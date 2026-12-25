@@ -285,16 +285,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_dangling_link_and_an_unreadable_parent_are_not_measured() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(tmp.path().join("gone"), &link).unwrap();
         assert!(disk_use(&link, "df").is_err());
         let locked = tmp.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&locked, 0o000);
         let r = disk_use(&locked.join("sub"), "df");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(shut);
         // (a process that may read anything, such as root, still sees no such folder: `sub` was never made)
         assert!(r.is_err(), "{r:?}");
     }

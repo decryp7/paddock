@@ -339,13 +339,41 @@ impl PrivateFile {
     }
 }
 
+/// A test's temp folder that fails the test when it cannot be removed. `TempDir` alone says nothing then: an entry that denied the delete
+/// left a folder in every run of one test, 594 on the Mac runner from 12 November to 25 December 2026.
+#[cfg(test)]
+struct GoneAtTheEnd(Option<tempfile::TempDir>);
+
+#[cfg(test)]
+impl GoneAtTheEnd {
+    fn new() -> GoneAtTheEnd {
+        GoneAtTheEnd(Some(tempfile::tempdir().unwrap()))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_ref().unwrap().path()
+    }
+}
+
+#[cfg(test)]
+impl Drop for GoneAtTheEnd {
+    fn drop(&mut self) {
+        let closed = self.0.take().unwrap().close();
+        if let Err(e) = closed
+            && !std::thread::panicking()
+        {
+            panic!("the test's temp folder stays: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod common_tests {
     use super::*;
     use crate::folder::Refusal;
 
-    fn temp() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+    fn temp() -> GoneAtTheEnd {
+        GoneAtTheEnd::new()
     }
 
     fn refusal(e: PrivateError) -> Refusal {
@@ -684,8 +712,8 @@ mod tests {
     use crate::folder::Refusal;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-    fn temp() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+    fn temp() -> GoneAtTheEnd {
+        GoneAtTheEnd::new()
     }
 
     fn mode_of(p: &Path) -> u32 {
@@ -1211,12 +1239,25 @@ mod tests {
         // An entry that only denies takes nothing away from owner-only.
         let g = d.join("g");
         made.write_atomic("g", b"x").unwrap();
+        // The entry is taken back in every ending, a panic too: with it the temp folder cannot be removed (ER-14).
+        struct Deletable<'a>(&'a std::path::Path);
+        impl Drop for Deletable<'_> {
+            fn drop(&mut self) {
+                let _ = crate::command::command("/bin/chmod")
+                    .args(["-N"])
+                    .arg(self.0)
+                    .status();
+            }
+        }
+        let back = Deletable(&g);
         let status = crate::command::command("/bin/chmod")
             .args(["+a", "everyone deny delete", g.to_str().unwrap()])
             .status()
             .unwrap();
         assert!(status.success());
         assert!(made.open_file("g").is_ok());
+        drop(back);
+        std::fs::remove_file(&g).unwrap();
     }
 }
 
@@ -1231,8 +1272,8 @@ mod windows_tests {
     const AUTHENTICATED_USERS: &str = "S-1-5-11";
     const NOT_CONTENT_INDEXED: u32 = 0x2000;
 
-    fn temp() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+    fn temp() -> GoneAtTheEnd {
+        GoneAtTheEnd::new()
     }
 
     fn refusal(e: PrivateError) -> Refusal {

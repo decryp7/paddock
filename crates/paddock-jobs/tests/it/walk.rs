@@ -262,10 +262,11 @@ mod unix {
             },
             &CancelToken::new(),
             &(),
-        )
-        .unwrap();
-        let r2 = par_walk(t.path(), &WalkOptions::default(), &CancelToken::new(), &()).unwrap();
+        );
+        let r2 = par_walk(t.path(), &WalkOptions::default(), &CancelToken::new(), &());
+        // The rights come back before anything can fail: the temp folder could not be removed without them.
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let (r, r2) = (r.unwrap(), r2.unwrap());
         if !readable {
             assert_eq!(r.issues_total, 1);
             assert!(r.issues.is_empty(), "cap 0 keeps none but counts");

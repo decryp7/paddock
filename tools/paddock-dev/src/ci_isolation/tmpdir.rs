@@ -421,7 +421,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_temp_folder_that_cannot_be_looked_at_on_macos_is_a_lost_volume_grant_not_a_missing_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let locked = d.path().join("locked");
         let temp_dir = locked.join("runner-temp");
@@ -429,7 +428,7 @@ mod tests {
         let env_file = d.path().join("env");
         std::fs::write(&env_file, "").unwrap();
         let temp = temp_dir.display().to_string();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&locked, 0o000);
         let lost = go(
             &ctx(&[
                 ("RUNNER_OS", "macOS"),
@@ -440,7 +439,7 @@ mod tests {
         );
         // The folder exists: only a user that is refused the look (not root) can measure what this test is about.
         let can_look = std::fs::metadata(&temp).is_ok();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(shut);
         if can_look {
             paddock_testkit::not_measured!("this user can look into a mode 000 folder (root)");
         }

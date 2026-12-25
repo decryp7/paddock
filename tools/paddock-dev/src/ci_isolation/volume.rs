@@ -44,15 +44,6 @@ pub fn check(ctx: &Ctx, folders: &[&str]) -> R<()> {
 mod tests {
     use super::super::testkit::ctx;
     use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-
-    #[cfg(unix)]
-    fn unreadable(dir: &Path) -> bool {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-        // A user who can read it anyway (root) cannot show the failure: the test is then not measured, never a pass (ER-33).
-        std::fs::read_dir(dir).is_err()
-    }
 
     #[cfg(unix)]
     #[test]
@@ -60,13 +51,15 @@ mod tests {
         let t = tempfile::tempdir().expect("dir");
         let fake = t.path().join("volume");
         std::fs::create_dir(&fake).expect("mkdir");
-        if !unreadable(&fake) {
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let shut = paddock_testkit::shut_folder(&fake, 0o000);
+        // A user who can read it anyway (root) cannot show the failure: the test is then not measured, never a pass (ER-33).
+        if std::fs::read_dir(&fake).is_ok() {
+            drop(shut);
             paddock_testkit::not_measured!("this user can read a mode 000 folder (root)");
         }
         let d = fake.to_string_lossy().to_string();
         let err = check(&ctx(&[("RUNNER_OS", "macOS")]), &["", &d]).expect_err("must refuse");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        drop(shut);
         assert_eq!(err.code, 1);
         assert!(
             err.text

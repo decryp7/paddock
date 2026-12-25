@@ -658,20 +658,18 @@ mod real {
 
     #[test]
     fn a_whole_folder_that_cannot_be_moved_is_as_it_was() {
-        use std::os::unix::fs::PermissionsExt;
         if paddock_proc::effective_uid() == 0 {
             paddock_testkit::not_measured!("root may write into every folder");
         }
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let mode = |m| std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(m)).unwrap();
-        mode(0o555);
+        let shut = paddock_testkit::shut_folder(&dir.join("debug"), 0o555);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let r = g.remove_folder(&k);
-        mode(0o755);
+        drop(shut);
         let e = r.unwrap_err();
         assert!(e.why.contains("cannot be moved") && e.freed == 0, "{e:?}");
         assert!(dir.join("debug/keep.rlib").exists() && dir.join("debug/incremental/x/blob").exists());
@@ -700,7 +698,6 @@ mod real {
 
     #[test]
     fn a_removal_that_fails_half_way_reports_what_it_removed() {
-        use std::os::unix::fs::PermissionsExt;
         if paddock_proc::effective_uid() == 0 {
             paddock_testkit::not_measured!("root may write into every folder");
         }
@@ -710,13 +707,13 @@ mod real {
         // `debug/incremental` goes first (sorted); `release/` is read-only, so its `incremental` cannot be removed.
         std::fs::create_dir_all(dir.join("release/incremental/y")).unwrap();
         std::fs::write(dir.join("release/incremental/y/blob"), b"x").unwrap();
-        std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let shut = paddock_testkit::shut_folder(&dir.join("release"), 0o555);
         age(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let r = g.remove_incremental(&k);
-        std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(shut);
         let Err(Failed { freed, why }) = r else {
             panic!("a cache that cannot be removed is said")
         };
@@ -727,14 +724,13 @@ mod real {
 
     #[test]
     fn a_folder_that_cannot_be_read_holds_its_locks_unproven() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&dir.join("debug"), 0o000);
         let readable = std::fs::read_dir(dir.join("debug")).is_ok();
         let held = super::super::folders::hold_locks(&dir);
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(shut);
         if readable {
             paddock_testkit::not_measured!("this user may read every folder");
         }

@@ -921,15 +921,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreadable_ordinary_folder_breaks_only_the_tools_that_ran() {
-        use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("checkout");
         let locked = root.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let restore = || std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shut = paddock_testkit::shut_folder(&locked, 0o000);
         if std::fs::read_dir(&locked).is_ok() {
-            restore();
+            drop(shut);
             paddock_testkit::not_measured!("this user can list a mode 000 folder (root)");
         }
         let args = |out: &str| WriteArgs {
@@ -962,7 +960,7 @@ mod tests {
         std::fs::create_dir_all(&place).unwrap();
         std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
         let some = write_with(&args("some"), None).unwrap();
-        restore();
+        drop(shut);
         assert!(
             some.text.contains("::warning::test-results:") && some.text.contains("locked"),
             "{}",

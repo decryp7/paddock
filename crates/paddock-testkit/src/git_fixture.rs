@@ -710,8 +710,10 @@ mod tests {
         });
         // A folder that cannot be emptied stands for the delete that stopped halfway.
         std::fs::set_permissions(old.join("sub"), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let _ = template_in(root.path(), "evict", "two", |b, _| {
-            std::fs::write(b.join("a"), "2").unwrap()
+        let made = std::panic::catch_unwind(|| {
+            template_in(root.path(), "evict", "two", |b, _| {
+                std::fs::write(b.join("a"), "2").unwrap()
+            })
         });
         let there = old.exists();
         // per-item: a permission put back, not a process start
@@ -720,6 +722,7 @@ mod tests {
                 let _ = std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700));
             }
         }
+        made.unwrap();
         assert!(
             !there,
             "the old name holds nothing, not a part of a template"

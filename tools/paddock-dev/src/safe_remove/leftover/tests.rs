@@ -611,10 +611,9 @@ fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
         (TESTS, "tt/keyed/.tmpA/clone"),
     ] {
         let w = world("w");
-        let mode = |m| std::fs::set_permissions(w.root.join(shut), std::fs::Permissions::from_mode(m)).unwrap();
-        mode(0o000);
+        let closed = paddock_testkit::shut_folder(&w.root.join(shut), 0o000);
         let got = w.remove(kind);
-        mode(0o755);
+        drop(closed);
         assert!(
             matches!(&got, Err(Stays::Kept(why)) if why.contains("not known")),
             "{kind}: {got:?}"
