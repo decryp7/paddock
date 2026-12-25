@@ -5432,5 +5432,6 @@ Whether a push gets slower when git shows gitleaks everything (`--text`, no rena
 | the same, a branch of 232 commits | not measured | 1.7 s |
 | the same, 3 commits with `--control`, 2 rounds | not measured | 2.8, 2.3 s |
 
+- **With the options for `git replace`, first commits and the form of a commit** (`d8c37d3e05`, 1-minute load 21): a push of 3 commits 0.66, 0.66, 0.57 s; the branch of 236 commits 1.3 s; with `--control` 1.8, 1.7 s.
 - The whole history was searched in a clone without a checkout, so without merge drivers. The command itself ends such a range after 120 s as not measured; no push and no job asks for it.
 - **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.

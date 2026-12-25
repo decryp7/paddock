@@ -1018,6 +1018,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_NEW_SHAPE,
                 RUN_TEST_COUNTS_SHAPE,
                 RUN_TEST_NEW_STRESS20_SHAPE,
+                RUN_TEST_MASKED_SHAPE,
             ]
             .map(str::to_string),
         )
@@ -1302,6 +1303,19 @@ fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit()
             "{binary} {test} is not in {ran:?}"
         );
     }
+}
+
+/// Two tests whose names hold a word that is a secret of the runner (run 12188, green): the log shows `***` in its place, the results file
+/// the names. The reader took them for four tests and said not measured.
+const RUN_TEST_MASKED_SHAPE: &str = "run-test-masked-names";
+
+#[test]
+fn a_recorded_run_whose_log_masks_the_names_of_its_tests_is_green() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_MASKED_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 12188, 1).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    assert_eq!(r.stress.tests.len(), 2, "{}", r.text());
+    assert!(r.stress.tests.keys().all(|(_, test)| !test.contains("***")), "{}", r.text());
 }
 
 /// The live shape of `ci run-test --new` at its default of 20 (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
