@@ -363,13 +363,10 @@ mod tests {
     #[test]
     fn a_unit_test_writes_no_owner_list_and_no_index_outside_the_temp_folder() {
         let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let writes: [(&str, &dyn Fn()); 2] = [
-            ("owner list", &|| drop(OwnerStore::open(&outside).update(|_| ()))),
-            ("index", &|| drop(crate::disk::index::Index::open(&outside.join("index")))),
-        ];
-        for (what, write) in writes {
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
-            assert!(stopped.is_err(), "the {what} is written");
+        let owners = OwnerStore::open(&outside).update(|_| ()).unwrap_err().to_string();
+        let index = format!("{:?}", crate::disk::index::Index::open(&outside.join("index")).err());
+        for (what, said) in [("owner list", owners), ("index", index)] {
+            assert!(said.contains("is outside the temp folder"), "the {what} is written: {said}");
         }
     }
 

@@ -188,6 +188,7 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
         &["disk", "clean", "--apply", "--scheduled"],
         &["disk", "clean", "--apply", "--root", s(&root), "--index", s(&index)],
         &["health", "check"],
+        &["health", "check", "--scheduled"],
     ]
     .into_iter()
     .flat_map(|args| [(args, false), (args, true)])
@@ -201,7 +202,8 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
         }
         let r = super::run_of(cmd.output().unwrap());
         assert!(build.join("debug/data").exists(), "{args:?}: {} {}", r.json, r.err);
-        assert!(!index.exists() && !targets.join("tt").exists(), "{args:?}: {} {}", r.json, r.err);
+        assert!(!index.exists(), "{args:?}: {} {}", r.json, r.err);
+        assert_eq!(std::fs::read_dir(&targets).unwrap().count(), 1, "{args:?}: {} {}", r.json, r.err);
         assert!(
             format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
             "{args:?}: {} {}",
@@ -209,6 +211,48 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
             r.err
         );
     }
+}
+
+/// The scratch branches of a landing, in a repository outside the temp folder of the test: a made-up one, with a remote that holds them.
+#[test]
+fn a_program_of_a_test_deletes_no_branch_of_a_repository_outside_the_temp_folder() {
+    let fx = Fixture::new();
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repo = PathBuf::from(paddock_env::winpath::real_for_tools(outside.path()).unwrap());
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &["branch", "train/x"],
+        &["branch", "sync/a"],
+    ] {
+        fx.git(&repo, args);
+    }
+    let args = ["worktree", "clean", "--landed", "train/x", "--member", "a"];
+    let r = super::run_of(fx.cmd(&repo, &args).output().unwrap());
+    assert_eq!(
+        fx.git(&repo, &["branch", "--list", "sync/a"]).trim(),
+        "sync/a",
+        "{} {}",
+        r.json,
+        r.err
+    );
+    assert!(
+        format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
+        "{} {}",
+        r.json,
+        r.err
+    );
 }
 
 #[test]

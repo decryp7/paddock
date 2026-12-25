@@ -144,6 +144,40 @@ fn acquire_records_the_slot_under_the_jobs_workflow_job_and_os() {
     assert!(!h.ci.join("slots/last").exists(), "no workflow name: no key, no record");
 }
 
+/// The job folders outside the temp folder of a test stay, whatever variable names them; made-up ones, and the answer says why.
+#[test]
+fn a_test_run_deletes_no_job_folder_outside_the_temp_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), AMENDED);
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = paddock_env::winpath::real(outside.path()).unwrap();
+    let (socket, job) = (root.join("pd-1"), root.join("job-1"));
+    for f in [&socket, &job] {
+        std::fs::create_dir_all(f).unwrap();
+        std::fs::write(f.join("data"), "x").unwrap();
+    }
+    for owner in [socket.join(".owner"), root.join("job-1.owner")] {
+        std::fs::write(owner, "/no/such/job\n").unwrap();
+    }
+    let at = root.to_str().unwrap();
+    let envs = [
+        ("PADDOCK_SOCKET_ROOT", at),
+        ("PADDOCK_INTERNAL_TMP_ROOT", at),
+        ("PADDOCK_SOCKET_BASE", socket.to_str().unwrap()),
+        ("PADDOCK_JOB_TEMP", job.to_str().unwrap()),
+    ];
+    for command in ["sweep", "remove"] {
+        let out = h.run(&["tmpdir", command], &envs, false);
+        let said = text(&out.stderr);
+        assert!(
+            socket.join("data").exists() && job.join("data").exists() && root.join("job-1.owner").exists(),
+            "{command}: {said}"
+        );
+        assert_eq!(said.matches("is outside the temp folder").count(), 2, "{command}: {said}");
+        assert!(!said.contains("removed"), "{command}: {said}");
+    }
+}
+
 /// A stand-in for `heavy` that records its arguments (a stand-in, never a real queue).
 fn fake_heavy(root: &Path, exit: i32) -> (PathBuf, PathBuf) {
     let log = root.join("heavy-calls");
