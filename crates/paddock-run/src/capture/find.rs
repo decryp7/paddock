@@ -105,6 +105,28 @@ pub fn logs_of(runs: &Path, id: &str, from: &str, to: &str) -> std::io::Result<L
     })
 }
 
+/// The logs under `runs` that were opened from `from` on (a stamp), whoever they belong to, each with how it ended. One without an end still
+/// runs ([`running`] knows) or was killed. `Err` when the folder cannot be read.
+pub fn opened_since(runs: &Path, from: &str) -> std::io::Result<Logs> {
+    Logs::of_every(runs, |out, agent, name, path| {
+        let stamp = &name[..STAMP];
+        if stamp < from {
+            return;
+        }
+        match there(read_end_of(&path)) {
+            There::Yes(end) => out.found.push(Found {
+                agent,
+                stamp: stamp.into(),
+                end: Ok(end),
+                path,
+            }),
+            // The clean-up took it meanwhile.
+            There::No => {}
+            There::NotKnown(why) => out.not_read(&path, &why),
+        }
+    })
+}
+
 /// The logs under `runs` whose run still lives. `over` holds the logs that were found to be over, so that a caller who asks again and again does
 /// not look into each of them each time; one that could not be asked is no such log, and is asked again. `Err` when the folder cannot be read.
 pub fn running(runs: &Path, over: &mut HashSet<PathBuf>) -> std::io::Result<Logs> {
@@ -194,6 +216,46 @@ mod tests {
         assert!(logs_of(&d.path().join("none"), "land-1", "", "9").is_err());
     }
 
+    #[test]
+    fn every_log_since_a_time_is_there_with_how_it_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let log = |agent: &'static str, second: u32| {
+            let stamp = format!("20261125T0728{second:02}.000Z");
+            RunLog::create("r", d.path(), &agent.into(), &stamp, &"sh".into(), kept()).unwrap()
+        };
+        let end = |exit, hung| RunEnd {
+            exit,
+            hung,
+            ..crate::capture::testing::end()
+        };
+        log("A", 9).finish(&Safe::default(), &end(0, false));
+        log("B", 30).finish(&Safe::default(), &end(81, true));
+        log("A", 10).finish(&Safe::default(), &end(1, false));
+        // Its writer ends without a word: no end is no failure and no success.
+        drop(log("A", 20));
+        // What a command printed is no end of its log.
+        let old = d.path().join("A/20261125T072825.000Z-sh.log");
+        let other = end(1, false).record(&d.path().join("A/another.log"));
+        std::fs::write(&old, format!("make\n{other}\n")).unwrap();
+        let seen = opened_since(d.path(), "20261125T072810.000Z").unwrap();
+        let ends: Vec<_> = seen
+            .found
+            .iter()
+            .map(|f| (f.agent.as_str(), f.end.clone()))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ("A", Ok(Some(end(1, false)))),
+                ("A", Ok(None)),
+                ("A", Ok(None)),
+                ("B", Ok(Some(end(81, true)))),
+            ]
+        );
+        assert_eq!(seen.unread, Vec::<String>::new());
+        assert!(opened_since(&d.path().join("none"), "").is_err());
+    }
+
     /// One failed look and a running step was over, for this look and for every later one; and the log of a run that could not be read was not
     /// the run's.
     #[cfg(unix)]
@@ -218,6 +280,7 @@ mod tests {
             let looks = [
                 running(d.path(), &mut over).unwrap(),
                 logs_of(d.path(), "r-1", "", "9").unwrap(),
+                opened_since(d.path(), "").unwrap(),
             ];
             may(locked, open);
             for look in looks {
@@ -229,6 +292,7 @@ mod tests {
             for look in [
                 running(d.path(), &mut over).unwrap(),
                 logs_of(d.path(), "r-1", "", "9").unwrap(),
+                opened_since(d.path(), "").unwrap(),
             ] {
                 assert_eq!((look.found.len(), look.unread.len()), (1, 0), "{look:?}");
             }
