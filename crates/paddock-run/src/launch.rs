@@ -41,7 +41,7 @@ use crate::programs::{
     Start, Title, Unread, Used, Work, file_of, read,
 };
 use local::Local;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use local::faults;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
