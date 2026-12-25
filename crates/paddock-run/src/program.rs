@@ -297,12 +297,26 @@ pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String
     )
 }
 
+/// Whether two folders under their real names may be one all the same: what is there of them is, and the rest differs at most in large and small
+/// letters.
+fn may_be_the_same(a: &Path, b: &Path) -> bool {
+    let split = |p: &Path| {
+        let there = p.ancestors().find(|part| part.symlink_metadata().is_ok());
+        let there = there.unwrap_or(p).to_path_buf();
+        let rest = p.strip_prefix(&there).unwrap_or(p);
+        let rest = rest.to_string_lossy().to_lowercase();
+        (there, rest)
+    };
+    let ((there_a, rest_a), (there_b, rest_b)) = (split(a), split(b));
+    a == b || (rest_a == rest_b && crate::front::resolve::same_file(&there_a, &there_b))
+}
+
 /// Why an agent may not change the folder of the fronts `dir`, if that is the one that everybody uses. This stands against a mistake, such as
 /// trying a branch's program there, where it would judge every session from then on; an agent that wants to gets past it.
 fn not_for_agents(dir: &Path) -> Option<String> {
     env_get(crate::rules::AGENT_VAR)?;
     match usual_in_full() {
-        Ok(usual) if usual != dir => return None,
+        Ok(usual) if !may_be_the_same(&usual, dir) => return None,
         Ok(_) => {}
         Err(why) => {
             return Some(format!(
@@ -763,6 +777,17 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The disk of the users has a second name, which macOS does not resolve. Nothing is written here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_by_the_second_name_of_its_disk_may_be_the_same() {
+        let [one, two] = ["", "/System/Volumes/Data"].map(|disk| {
+            in_full(&format!("{disk}/Users/nobody-has-this-name/.devkit/front")).unwrap()
+        });
+        assert!(one != two && may_be_the_same(&one, &two), "{one:?} {two:?}");
+        assert!(!may_be_the_same(&one, &two.with_file_name("mine")));
+    }
 
     /// A stop that the system refuses to tell of is said, and the others are asked for all the same.
     #[test]

@@ -447,7 +447,9 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     };
     // Nothing is there yet, and the home has two names.
     let other = real(&p.w.path("home")).unwrap().join(".devkit/front");
-    for folder in [front, other.to_str().unwrap()] {
+    // And a disk may know no difference between large and small letters.
+    let large = p.w.path("home").join(".DevKit/Front");
+    for folder in [front, other.to_str().unwrap(), large.to_str().unwrap()] {
         let (done, said) = ask(&["front", "install", folder]);
         assert!(!done && said.contains("a folder of your own"), "{said}");
     }

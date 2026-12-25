@@ -60,7 +60,7 @@ fn is_runnable(p: &Path) -> bool {
 
 /// Whether two paths are the same file: the same device and inode on Unix (a link or a hard link to the shim), the same real path or
 /// the same size and bytes on Windows (the shim there is a copy).
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
