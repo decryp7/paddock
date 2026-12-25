@@ -319,8 +319,15 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
                 Kind::Build => {
                     t.one(What::Build, "build folder", &f.path, true);
                 }
-                // CI sweeps its slots itself, and the maker of a scratch folder removes it; that of a killed run stays (docs/dev-setup.md).
-                Kind::Slot | Kind::Scratch => {}
+                // CI sweeps its slots itself.
+                Kind::Slot => {}
+                Kind::Scratch => t.keep(
+                    &f.path,
+                    &format!(
+                        "it is a scratch folder of {}, which removes it; delete it by hand when that has ended",
+                        r.owner
+                    ),
+                ),
             },
         }
     }
@@ -471,6 +478,15 @@ mod tests {
             "{logged:?}"
         );
         assert!(done().is_some());
+    }
+
+    /// Its maker removes it, but one that was killed does not: the report says that it is there.
+    #[test]
+    fn a_scratch_folder_stays_and_is_named() {
+        let (_d, a) = setup();
+        record::write(&a.common.roots[0].join("somebodys"), &Record::new(Kind::Scratch, "dev:x")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(r.text.contains("it is a scratch folder of dev:x"), "{}", r.text);
     }
 
     #[test]

@@ -133,7 +133,8 @@ build output is somebody's; it stays, and the report names it. When only the loc
 them: delete the folder by hand when nobody builds there. How much of a `node_modules` comes free is not known: it may share its space with the
 npm cache, so its line says "at most".
 
-**What it does not reach.** `<dev-targets>/mutants` (the scratch folder of a mutants run that was killed), as before: delete such a folder by hand.
+**What it leaves to you.** A folder recorded as scratch, whose maker was killed, stays and is named. `<dev-targets>/mutants` (runs of
+`./dev mutants`) is not looked at, as before: delete what a killed run left there by hand.
 
 **When it runs.** The first heavy `./dev` step of a process (every gate row, build and test run goes through
 `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`, table `meta`). When the last
