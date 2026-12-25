@@ -75,19 +75,22 @@ A command whose whole process tree writes nothing, uses no CPU and does no I/O f
 and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
 (`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
 
-**The judge** (`src/launch/judge.rs`) looks at a step that is recorded: once a second, and at least every 10 seconds when a look is slow. It calls
-a step stuck after 30 minutes without output, processor time, reading or writing, or after 15 minutes of processor time without the
-others. Time that nobody saw is taken back from a silence, so a machine that slept is no silence. Today it only reports, in one line and in
-the record. What it does not see:
+**The judge** (`src/launch/judge.rs`) looks at a step that is recorded: once a second, and with slow looks less often: it waits up to 10 seconds
+between two of them, and the look itself comes on top. It calls a step stuck after 30 minutes without output, processor time, reading or
+writing, or after 15 minutes of processor time without the others. Time that nobody saw is taken back from a silence, so a machine that
+slept is no silence. Today it only reports, in one line and in the record. What it does not see:
 
 - a command without a record, which is the normal case on a developer's machine: only the limit above holds there;
 - work outside the step's own programs, such as a compile behind the cache's server: it looks like a silence;
 - a wait for another lock than cargo's: a silence too. While cargo waits for its lock, nothing else of the step is called stuck;
-- a program it cannot read, such as one of another user: as long as that one runs nothing is known, and no line says so;
+- a program it cannot read, such as one of another user: while that one runs, a silence of the others is not known;
 - output that nobody takes: the step is excused, and no line can say so.
 
-A program that is paused anywhere in the step excuses a silence, and after the whole limit one line says so. Windows does not tell that a
-program is paused: there it is a silence.
+The record says "alive" only when a look saw a sign of life within the last 30 minutes, else that it is not known. A line says that too, after
+33 minutes without one.
+
+A program that is paused anywhere in the step excuses a silence, and when that lasts for the whole limit without a break, one line says so. On
+Windows we do not ask whether a program is paused (it could be read from the wait reason "Suspended" of its threads): there it is a silence.
 
 ## The front of a tool
 

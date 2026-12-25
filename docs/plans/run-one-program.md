@@ -206,7 +206,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 | **T4** full scope, judge reports, three times | 0 "would have ended", proof 1, the longest silences per step and test. **It also lists every wait and every start with one thread,** by job, with what was missing. T4 runs without `--no-wait`, so it shows the waits | 2.4 |
 | **TW** each workflow changed by part 11, once | runs as on main; Debrief and Dyno switched on in the throwaway commit | 4 to 5 |
 | **T5** 20 slow healthy programs beside processor load, per system | 0 ended; **the control ends one** | 0.5 |
-| **T6** silent, spinning, paused machine, a paused program (not on Windows, which does not tell it), unreadable | the right ones ended, others alive | 0.3 |
+| **T6** silent, spinning, paused machine, a paused program (not on Windows, where we do not ask; it would be the wait reason "Suspended"), unreadable | the right ones ended, others alive | 0.3 |
 | **T7** run cancelled, launcher killed hard | nothing left behind; control: a planted leftover is found | 0.3 |
 | **T8** full scope after the one commit that sets `mode = "end"`, twice | green, 0 ended, proof 1 | 1.6 |
 | **T9** installer jobs with `PADDOCK_DEV_DOWNLOAD=0`, three systems, after part 11 | the release path runs without the shell twins; nothing is published | not measured |
