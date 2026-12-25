@@ -1,4 +1,6 @@
 //! The smallest program over the crate: `run`, and the front of a tool when it is called by that tool's name.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 fn main() {
     // This program run again as the guard of a command's programs: it does that and nothing else.
     paddock_proc::guardian::run_if_requested();

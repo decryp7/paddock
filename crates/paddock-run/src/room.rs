@@ -480,13 +480,14 @@ impl Room {
     /// Keeps the right to look for `apart`, so that the next one sees what this step brings. A process that ends sooner gives it back.
     pub fn keep(&mut self, apart: Duration) {
         if let Some(lock) = self.lock.take() {
-            // No thread: the next one looks at once.
-            let _ = std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("run-room".into())
                 .spawn(move || {
                     std::thread::sleep(apart);
                     drop(lock);
                 });
+            // The next one then looks at once.
+            paddock_proc::cleanup::logged("keeping the next step from its look", thread);
         }
     }
 }

@@ -160,16 +160,21 @@ impl Disk {
             let (send, asked) = channel::<Work>();
             let state = Arc::clone(&self.state);
             let thread = std::thread::Builder::new().name("run-disk".into());
-            thread
-                .spawn(move || {
+            let started = thread.spawn(move || {
                     for work in asked {
-                        // A panic costs its own answer and no other write.
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "a panic is said by the panic hook; whoever asked hears that it stopped half way, and the other writes go on"
+                        )]
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
                         state.waiting.fetch_sub(1, Ordering::SeqCst);
                         state.silent.store(false, Ordering::SeqCst);
                     }
-                })
-                .ok()?;
+                });
+            if let Err(why) = started {
+                log::warn!("There is no thread that writes to the disk: {why}");
+                return None;
+            }
             *way = Some(send);
         }
         way.clone()

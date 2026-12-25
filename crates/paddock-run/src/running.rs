@@ -3,6 +3,7 @@
 use crate::safe::Safe;
 use paddock_env::held_lock::{HeldLock, Mode, is_held};
 use paddock_env::{There, there};
+use paddock_proc::cleanup;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` with its name, so that one that waits can say who
@@ -33,7 +34,7 @@ impl RunMark {
             .and_then(|held| held.ok_or_else(|| std::io::Error::other("somebody else holds it")))
             .and_then(|held| std::fs::rename(&new, &path).map(|()| held));
         if held.is_err() {
-            let _ = std::fs::remove_file(&new);
+            cleanup::remove_file_warn(&new);
         }
         Ok(RunMark { path, _held: held? })
     }
@@ -54,8 +55,9 @@ impl RunMark {
             }
             let held = std::fs::File::open(e.path()).and_then(|f| is_held(f, Mode::Exclusive));
             match held {
+                // One that stays is asked again at the next look.
                 Ok(false) => {
-                    let _ = std::fs::remove_file(e.path());
+                    cleanup::remove_file_warn(&e.path());
                 }
                 // Gone between the listing and the look.
                 Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
@@ -72,7 +74,7 @@ impl RunMark {
 
 impl Drop for RunMark {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        cleanup::remove_file_warn(&self.path);
     }
 }
 

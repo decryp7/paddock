@@ -110,7 +110,7 @@ impl Beside {
     /// Tells the end, and waits `limit` at most until it is written. When there is no whole record, `gap` is told why, for as long again.
     pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&Gap) + Send + 'static) {
         // Whoever is not there any more says so below.
-        let _ = self.end.send(end);
+        paddock_env::nobody_waits(self.end.send(end));
         let why = match self.done.recv_timeout(limit) {
             Ok(Ok(())) => return,
             Ok(Err(why)) => why,
@@ -119,7 +119,10 @@ impl Beside {
             )),
             Err(RecvTimeoutError::Disconnected) => "the part that writes it failed".into(),
         };
-        // `gap` writes a line into a log. When that is late or fails, there is no other place to say it.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`gap` writes a line into a log; when that is late or fails, there is no other place to say it"
+        )]
         let _ = on_its_thread(move || gap(&why)).recv_timeout(limit);
     }
 }

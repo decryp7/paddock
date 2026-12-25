@@ -43,7 +43,7 @@ impl Writer {
             .name("launch-record".into())
             .spawn(move || {
                 // Nobody listens any more when the step did not wait for a slow disk.
-                let _ = say.send(write(to, &queue, &free));
+                paddock_env::nobody_waits(say.send(write(to, &queue, &free)));
             })?;
         Ok(Writer {
             lines,
@@ -61,13 +61,14 @@ impl Writer {
         let text = line.text();
         if self.room.takes(line, &text) {
             // The writer that has stopped says why at the end.
-            let _ = self.lines.send((Room::share(line), text));
+            paddock_env::nobody_waits(self.lines.send((Room::share(line), text)));
         }
     }
 
     /// A fact: they come all at once when the command has ended, so this waits for the disk, until `until`.
     pub fn fact(&mut self, line: &Line, until: Instant) {
         while !self.room.has_room_for_a_fact()
+            // conformance: dropped-error — too late or a writer that has stopped: the room then counts the fact as left out, and the end says why
             && let Ok((share, size)) = self
                 .written
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -86,7 +87,7 @@ impl Writer {
     pub fn discard(self, path: &Path) {
         drop(self);
         // One that stays is empty, and a reader says so.
-        let _ = std::fs::remove_file(path);
+        paddock_proc::cleanup::remove_file_warn(path);
     }
 
     /// Puts the test in the place of the thread that says how the writing went.
@@ -128,7 +129,7 @@ fn write(
         to.write_all(format!("{text}\n").as_bytes())
             .map_err(|e| e.to_string())?;
         // Nobody asks for room any more once the last line is in.
-        let _ = free.send((share, text.len() + 1));
+        paddock_env::nobody_waits(free.send((share, text.len() + 1)));
     }
     Ok(())
 }

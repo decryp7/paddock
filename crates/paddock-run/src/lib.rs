@@ -5,6 +5,8 @@
 //! Every read tolerates the file vanishing, deletions name exact paths, commands are masked before they are kept, and a process is known by
 //! its pid and its start (rule 53).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod boot;
 pub mod capture;
 mod cli;

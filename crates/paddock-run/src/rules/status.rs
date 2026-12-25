@@ -311,7 +311,8 @@ fn hook_of(files: &[PathBuf]) -> Result<PathBuf, String> {
 pub fn here(front: Option<&Path>, ways: &dyn Fn(&Path) -> Ways) -> (Vec<String>, bool) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let get = crate::boot::env_get;
-    let dir = std::env::current_dir().unwrap_or_default();
+    let dir = crate::boot::here();
+    // conformance: dropped-error — `in_force` below asks the same and says why it cannot tell
     let root = Checkout::of(&dir).ok().flatten().map(|here| here.root);
     let root = root.unwrap_or_else(|| A_CHECKOUT.into());
     // Claude Code reads the settings of the session's project, and the user's own.

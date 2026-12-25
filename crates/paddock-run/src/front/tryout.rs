@@ -10,7 +10,7 @@ struct Room(PathBuf);
 
 impl Drop for Room {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        paddock_proc::cleanup::remove_dir_all_warn(&self.0);
     }
 }
 
@@ -79,6 +79,7 @@ pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
 
 /// A line that `rules` forbid: a force push where a rule is about that, else a line that nobody can read, which is refused under any rules.
 fn forbidden(rules: &str) -> &'static str {
+    // Text that nobody can read is no rule file: then the second line is asked, and the program itself says what is wrong with the text.
     let file: Option<toml::Table> = rules.parse().ok();
     let ids = file.as_ref().and_then(|f| f.get("rule")?.as_array());
     let has = |id: &str| {

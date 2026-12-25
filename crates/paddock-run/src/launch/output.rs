@@ -60,6 +60,10 @@ pub fn say(what: &str) {
 
 /// [`say`], beside a step's output.
 pub(super) fn say_to(target: &dyn Target, what: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the errors are the only place for a line of the launcher; where they are closed, nobody listens any more"
+    )]
     let _ = target.err(format!("launcher: {what}\n").as_bytes());
 }
 
@@ -160,7 +164,9 @@ fn one_place() -> bool {
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     let of = |fd: std::os::fd::BorrowedFd<'_>| {
+        // conformance: dropped-error — not known counts as two places: the step's output and errors then go two ways, as they do by default
         let file = std::fs::File::from(fd.try_clone_to_owned().ok()?);
+        // conformance: dropped-error — as above
         let m = file.metadata().ok()?;
         Some((m.dev(), m.ino()))
     };

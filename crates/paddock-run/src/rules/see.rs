@@ -2,6 +2,7 @@
 
 use super::copy::Checkout;
 use super::{Place, See};
+use paddock_env::{There, there};
 use paddock_proc::{ProcessId, Table};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,7 @@ const SESSION_VAR: &str = "CLAUDE_PID";
 impl Machine {
     /// This machine, for the repository with the git folder `common`.
     pub fn new(common: PathBuf) -> Machine {
-        let session = std::env::var(SESSION_VAR).ok();
+        let session = paddock_env::var(SESSION_VAR);
         Machine {
             common,
             // One that is no number is as none: then the agent is looked for among the programs above this one.
@@ -48,21 +49,25 @@ fn real(path: &Path) -> Result<PathBuf, String> {
     paddock_env::winpath::real(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
 }
 
-/// The working folder of the process `id`.
-fn folder_of(id: ProcessId) -> Option<PathBuf> {
+/// The working folder of the process `id`, or why it is not known.
+fn folder_of(id: ProcessId) -> Result<PathBuf, String> {
     // conformance: pid-liveness — only the folder is read by the number, and whose number it is is asked after that, below
     let pid = sysinfo::Pid::from_u32(id.pid());
-    let mut sys = sysinfo::System::new().ok()?;
+    let mut sys = sysinfo::System::new().map_err(|why| why.to_string())?;
     let what = sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always);
     sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), false, what);
-    let folder = sys.process(pid)?.cwd()?.to_path_buf();
+    let folder = sys.process(pid).and_then(|p| p.cwd());
+    let folder = folder.ok_or("the system does not say it")?.to_path_buf();
     // Read by its number: the folder is this process's only if the number is still its own (rule 53).
-    (ProcessId::of(id.pid()) == Some(id)).then_some(folder)
+    match ProcessId::of(id.pid()) == Some(id) {
+        true => Ok(folder),
+        false => Err("the process has ended meanwhile".into()),
+    }
 }
 
 impl See for Machine {
     fn var(&self, name: &str) -> Option<String> {
-        std::env::var(name).ok()
+        paddock_env::var(name)
     }
 
     fn checkout(&self, folder: &str) -> Result<Option<Place>, String> {
@@ -76,7 +81,8 @@ impl See for Machine {
     }
 
     fn is_folder(&self, path: &str) -> bool {
-        Path::new(path).is_dir()
+        // One that cannot be looked at is taken for a file, which is the stricter answer.
+        matches!(there(Path::new(path).metadata()), There::Yes(of) if of.is_dir())
     }
 
     fn process(&self, pid: u32, root: &str) -> Result<(), String> {
@@ -99,7 +105,7 @@ impl See for Machine {
             return Err(format!("process {pid} was not started from this session"));
         }
         let folder = folder_of(id)
-            .ok_or_else(|| format!("the folder process {pid} works in could not be read"))?;
+            .map_err(|why| format!("the folder process {pid} works in could not be read: {why}"))?;
         let text = folder.to_string_lossy();
         let same = match self.checkout(&text)? {
             Some(place) => real(Path::new(&place.root))? == real(Path::new(root))?,
@@ -117,6 +123,21 @@ impl See for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_of_a_process_is_told_or_the_reason_why_not() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        assert_eq!(
+            real(&folder_of(me).unwrap()),
+            real(&std::env::current_dir().unwrap())
+        );
+        // The same number, and a process that had it before.
+        let before = paddock_proc::StartTime::from_micros(1);
+        let why = folder_of(ProcessId::new(me.pid(), before)).unwrap_err();
+        assert!(why.contains("has ended meanwhile"), "{why}");
+        let why = folder_of(ProcessId::new(u32::MAX - 1, before)).unwrap_err();
+        assert!(why.contains("the system does not say it"), "{why}");
+    }
 
     #[test]
     fn the_main_checkout_is_the_one_with_the_git_folder_of_the_rules() {

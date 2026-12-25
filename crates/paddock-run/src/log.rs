@@ -213,12 +213,11 @@ impl Logger {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
             crate::boot::to_errors(&format!("run[{}] {msg} {}", self.run_id, extra.join(" ")));
         }
-        if let Ok(mut mem) = self.mem.lock() {
-            if mem.len() >= MEM_LINES {
-                mem.drain(..MEM_LINES / 2);
-            }
-            mem.push(line);
+        let mut mem = self.mem.lock().unwrap_or_else(PoisonError::into_inner);
+        if mem.len() >= MEM_LINES {
+            mem.drain(..MEM_LINES / 2);
         }
+        mem.push(line);
     }
 
     /// Shorthand: an Info event.
