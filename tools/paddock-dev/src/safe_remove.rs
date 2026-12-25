@@ -288,8 +288,12 @@ pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
     // The nearest folder that is there: a path of a test may name one that is not.
     let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
-    let mut temps = std::iter::once(std::env::temp_dir()).chain(of_the_test.map(PathBuf::from));
-    if around.is_some_and(|p| temps.any(|t| winpath::real(&t).is_ok_and(|t| p.starts_with(t)))) {
+    let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
+    // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
+    let of_the_test = of_the_test
+        .and_then(|t| winpath::real(Path::new(&t)).ok())
+        .filter(|t| temp.starts_with(t));
+    if around.is_some_and(|p| p.starts_with(&temp) || of_the_test.is_some_and(|t| p.starts_with(t))) {
         return Ok(());
     }
     Err(format!("{} is outside the temp folder, and this is a test run", path.display()))

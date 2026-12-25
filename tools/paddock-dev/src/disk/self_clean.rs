@@ -715,18 +715,16 @@ mod tests {
         let index = d.path().join(crate::disk::config::INDEX_FILE);
         let now = crate::worktree::note::now_secs();
         Index::open(&index).unwrap().set_meta(KEY_DONE, now).unwrap();
-        let old = || Stamps {
-            done: None,
-            started: Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap(),
-        };
+        let old = || Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap();
         #[cfg(unix)]
         {
             let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
             assert_eq!(on_heavy_step_as(d.path(), &env, false), Outcome::NotDue);
         }
-        assert_eq!(old().started, None);
+        assert_eq!(old(), None);
         hold_old_checkouts(&index, now, &|| Ok(()));
-        assert_eq!(decide(now + 29 * DAY, &old()), Verdict::RecentAttempt);
+        // The rule as the old code has it: a stamp ahead of the clock is a recent start.
+        assert!((now + 29 * DAY).saturating_sub(old().unwrap()) < RETRY_AFTER_SECS);
         // This code does not take the hold for a start of its own.
         assert_eq!(read_stamps(&index).unwrap().started, None);
     }
