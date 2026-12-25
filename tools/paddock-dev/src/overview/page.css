@@ -1,0 +1,23 @@
+body { font-size: 16px; line-height: 1.45; }
+header, main, footer { max-width: 44rem; margin: 0 auto; padding-left: 14px; padding-right: 14px; }
+h1 { font-size: 24px; }
+h2 { margin: 0 0 4px; font-size: 19px; }
+h3 { margin: 16px 0 2px; font-size: 16px; }
+.line, .soft { overflow-wrap: anywhere; }
+ul + .line, .soft + .line { margin-top: 10px; }
+a { color: var(--focus); }
+section { margin: 12px 0; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 7px 0; }
+li + li { border-top: 1px solid var(--line); }
+.soft, footer { color: var(--soft); font-size: 15px; }
+.mark { margin: 0 2px; font-size: 14px; }
+.job { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); }
+.head { font-weight: 600; }
+summary { padding: 10px 0; }
+footer { padding-top: 4px; padding-bottom: 24px; }
+.bars li { display: grid; grid-template-columns: 6.4em minmax(0, 1fr) 4.6em 3.9em; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
+.bars li + li { border: 0; }
+.bars .none { grid-column: 2 / -1; }
+.bars .number { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { height: 10px; min-width: 2px; background: var(--focus); border-radius: 0 4px 4px 0; }
