@@ -1189,8 +1189,10 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
     };
     let line = format!(
         "{}' front install '{}' --rules '{}'",
-        r.shims.join("run").canonicalize().unwrap().display(),
-        r.shims.canonicalize().unwrap().display(),
+        paddock_env::winpath::real(&r.shims.join("run"))
+            .unwrap()
+            .display(),
+        paddock_env::winpath::real(&r.shims).unwrap().display(),
         r.proj.display()
     );
     for (tool, copy) in [("Bash", None), ("Write", None), ("Bash", Some("damaged"))] {

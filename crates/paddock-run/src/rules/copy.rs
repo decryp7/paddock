@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn the_copy_comes_from_the_default_branch_and_every_worktree_finds_it() {
         let t = paddock_testkit::tempdir();
-        let home = t.path().canonicalize().unwrap();
+        let home = paddock_env::winpath::real(t.path()).unwrap();
         let (server, here, tree) = (home.join("server"), home.join("here"), home.join("tree"));
         std::fs::create_dir_all(&server).unwrap();
         git(&server, &["init", "-q", "-b", "trunk"]);

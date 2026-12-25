@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(comes_from(&step("p $X", "p $X").words[1]), None);
         assert!(step("p $X", "p $X").words[1].open());
         let all = steps("list | xargs p");
-        assert_eq!(all[1].fed, Some(vec![0..1]));
+        assert_eq!(all[1].fed.as_deref(), Some(std::slice::from_ref(&(0..1))));
         assert_eq!(step("xargs p < f", "p").fed, Some(vec![]));
     }
 

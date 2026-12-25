@@ -65,7 +65,7 @@ impl See for Machine {
         };
         let real = |path: &Path| {
             let said = |e| format!("{} cannot be read: {e}", path.display());
-            path.canonicalize().map_err(said)
+            paddock_env::winpath::real(path).map_err(said)
         };
         let ours = real(&found.common)? == real(&self.common)?;
         let main = found.main && ours;
@@ -95,8 +95,8 @@ impl See for Machine {
         let text = folder.to_string_lossy();
         let there = self.checkout(&text)?.map(|place| place.root);
         let same = |there: &String| match (
-            Path::new(there).canonicalize(),
-            Path::new(root).canonicalize(),
+            paddock_env::winpath::real(Path::new(there)),
+            paddock_env::winpath::real(Path::new(root)),
         ) {
             (Ok(there), Ok(root)) => there == root,
             _ => false,

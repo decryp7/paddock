@@ -713,7 +713,8 @@ mod tests {
         let stopped = || Err("nobody could wait until the disk had taken it".to_string());
         let took_nothing = || Err("the disk took nothing for 10 s".to_string());
         // The looks at a disk (when, and how much it had taken), when the run was stopped, and the answer to the last look.
-        let rows: &[(&[(u64, u64)], Option<u64>, Result<Duration, String>)] = &[
+        type Row<'a> = (&'a [(u64, u64)], Option<u64>, Result<Duration, String>);
+        let rows: &[Row] = &[
             (&[(0, 0)], None, micros(5 * stop)),
             (&[(5 * stop - 1, 0)], None, micros(1)),
             (&[(5 * stop, 0)], None, took_nothing()),

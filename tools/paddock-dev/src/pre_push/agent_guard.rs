@@ -82,7 +82,8 @@ mod tests {
     fn a_branch_or_tag_that_is_there_is_neither_replaced_nor_deleted() {
         let (d, [one, two, side]) = repo();
         let gone = "1".repeat(40);
-        let rows: &[(&str, &str, &str, Option<(Exit, &str)>)] = &[
+        type Row<'a> = (&'a str, &'a str, &'a str, Option<(Exit, &'a str)>);
+        let rows: &[Row] = &[
             // The new commit, the ref, the commit the server has, and the answer.
             (&two, "refs/heads/x", &one, None),
             (&two, "refs/heads/x", NONE, None),

@@ -63,13 +63,16 @@ pub fn of_the_session(
     }
 }
 
+/// The rules in force for a call, with what can be asked of the machine; or why there are none.
+pub type InForceFor<'a, S> = dyn Fn(&ToolCall) -> Result<(Rules, S), String> + 'a;
+
 /// Reads the call from `stdin`, asks `in_force` for the rules that hold for it, writes the decision to `out` and why it was refused to `err`.
 /// Returns the exit code, always 0: a refusal is the JSON, not the code.
 pub fn pre_tool_use<S: See>(
     stdin: &mut dyn Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    in_force: &dyn Fn(&ToolCall) -> Result<(Rules, S), String>,
+    in_force: &InForceFor<'_, S>,
 ) -> i32 {
     let denial = match read(stdin) {
         Ok(call) => match in_force(&call) {
