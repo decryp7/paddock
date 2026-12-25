@@ -1101,6 +1101,43 @@ mod tests {
         assert_eq!(o.stdout.len(), 1000, "never more than the cap is kept");
     }
 
+    /// While a helper holds the pipes of a program that has ended, the limit can still end that program's tree. So its number has to stay its
+    /// own until the run returns. That a number is given out again can't be forced; what is looked at is that it still names the program.
+    #[cfg(windows)]
+    #[test]
+    fn an_ended_program_keeps_its_number_while_the_run_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut leaves = crate::testchild::with_ready_file(Mode::Leave, &ready);
+        leaves.env(crate::testchild::LIVES, "50");
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let run = s.spawn(move || {
+                run_bounded_noting(leaves, limits(), &|id| {
+                    ready_gate(&ready, id, true);
+                    let id = id.unwrap();
+                    tx.send((id, crate::descendants_of(id).unwrap())).unwrap();
+                })
+            });
+            let (id, below) = rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
+            // The run can't have returned: the helper holds the pipes, and the limit is far off.
+            // conformance: expiry-under-test — the number must not be lost in it; without the kept `Child` it is within a moment
+            let lost = paddock_testkit::poll_until_within(Duration::from_secs(2), || {
+                ProcessId::of(id.pid()) != Some(id)
+            });
+            for helper in &below {
+                crate::end(*helper);
+            }
+            let o = run.join().unwrap().unwrap();
+            assert!(o.success(), "{:?}", o.outcome);
+            assert!(!below.is_empty(), "the helper was not found");
+            assert!(
+                !lost,
+                "the number of {id} was given back while the run went on"
+            );
+        });
+    }
+
     // Windows has no process group to reach a helper whose parent already exited (no job object yet).
     #[cfg(unix)]
     #[test]
