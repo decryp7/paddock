@@ -472,6 +472,47 @@ fn a_linked_folder_of_the_fronts_is_one_folder() {
     assert_eq!(p.hook("ls"), "");
 }
 
+/// Which folder it is cannot be told: a link on the way leads nowhere (a disk that is away), a folder cannot be read, or `..` follows a name
+/// that is not there. Then nobody changes it, under none of its names.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_told_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let (home, away) = (p.w.path("home"), p.w.path("away/devkit"));
+    std::os::unix::fs::symlink(&away, home.join(".devkit")).unwrap();
+    let ask = |what: &str, folder: &Path, agent: &str| {
+        let args = ["front", what, folder.to_str().unwrap()];
+        let out = p.command(Path::new(BIN), &args, agent).output().unwrap();
+        assert!(!out.status.success(), "{what} {folder:?}: {}", all(&out));
+        all(&out)
+    };
+    // The folder of all sessions by the name that it will have: only the look at the usual one can tell.
+    let said = ask("install", &away.join("front"), "1");
+    assert!(said.contains("leads to nothing"), "{said}");
+    for (what, agent) in [("install", ""), ("remove", ""), ("install", "1")] {
+        let said = ask(what, &p.front, agent);
+        assert!(
+            said.contains(".devkit") && said.contains("Next: "),
+            "{said}"
+        );
+        assert!(said.contains("leads to nothing"), "{said}");
+    }
+    assert!(!away.exists());
+    let said = ask("install", &home.join("none/../other"), "");
+    assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
+    let shut = home.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    // No right stops the user of a container.
+    if std::fs::read_dir(&shut).is_err() {
+        let said = ask("install", &shut.join("in/front"), "");
+        assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+    }
+    mode(0o700).unwrap();
+}
+
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.
 #[test]
 fn the_checkout_may_be_a_dot_and_the_age_is_said_at_once() {
