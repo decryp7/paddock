@@ -1,6 +1,7 @@
 //! The ways back that the installed `run` names, typed word for word as a person would: by this tool as it is built and by the real `./dev`
 //! of this repository, in a new terminal, in a home and a repository of the test. Only the compiler is a stand-in: it "builds" by copying
 //! the tool under test. (With a stand-in for the tool two lines looked right that no terminal could run.)
+// windows-twin: none: it types the lines into a POSIX shell and starts `./dev`; the install and its lines run on every OS in crates/paddock-run/tests/program/install.rs
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
