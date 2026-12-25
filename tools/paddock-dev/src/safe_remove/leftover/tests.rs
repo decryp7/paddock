@@ -1185,3 +1185,87 @@ fn build_after_a_removal_that_stopped_makes_the_right_program() {
         }
     }
 }
+
+/// Measurement, never to land: what a test left in its temp folder decides whether the leftover can go, now and a week later.
+#[cfg(target_os = "macos")]
+#[test]
+fn measure_what_keeps_a_test_leftover_from_going() {
+    fn chmod(args: &[&str], at: &Path) {
+        let out = paddock_proc::command("/bin/chmod").args(args).arg(at).output().unwrap();
+        assert!(out.status.success(), "chmod {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    // What is done to `ok/g`, whether the clean gets rid of the leftover, and the number of the error when not.
+    type Hinder = fn(&Path);
+    let rows: &[(&str, Hinder, Option<i32>)] = &[
+        ("nothing", |_| {}, None),
+        ("an entry that lets others read", |g| chmod(&["+a", "everyone allow read"], g), None),
+        ("a read-only file", |g| chmod(&["444"], g), None),
+        (
+            "an entry that denies the delete",
+            |g| chmod(&["+a", "everyone deny delete"], g),
+            Some(libc::EACCES),
+        ),
+        (
+            "a folder that may not be written",
+            |g| chmod(&["555"], g.parent().unwrap()),
+            Some(libc::EACCES),
+        ),
+    ];
+    for (what, hinder, errno) in rows {
+        let w = world("w");
+        let g = w.at(TESTS).join(".tmpX/ok/g");
+        put(&g, "x");
+        put(&g.with_file_name("f"), "x");
+        w.age();
+        hinder(&g);
+        let plain = std::fs::remove_file(w.at(TESTS).join("not-there")).unwrap_err().raw_os_error();
+        assert_eq!(plain, Some(libc::ENOENT), "the control of the error number");
+        let first = w.remove(TESTS);
+        eprintln!("MEASURED {what}: first clean: {first:?}");
+        let Some(errno) = errno else {
+            assert!(first.is_ok() && w.went(TESTS), "{what}: {first:?}");
+            continue;
+        };
+        assert!(
+            matches!(&first, Err(Stays::Partly { why, .. }) if why.contains(&format!("os error {errno}"))),
+            "{what}: {first:?}"
+        );
+        // The clean of a week later meets the same entry, and moves it to a place with a new name.
+        let look = Look {
+            now: crate::worktree::note::now_secs() + 8 * 86_400,
+            open: &|| Ok(Vec::new()),
+            step: &|_| {},
+        };
+        let mut names = vec![w.moved()];
+        for _ in 0..2 {
+            let [at] = &w.moved()[..] else { panic!("{what}: {:?}", w.moved()) };
+            let again = remove(What::TestTmp, at, std::slice::from_ref(&w.root), &look);
+            eprintln!("MEASURED {what}: a week later: {again:?}; now {:?}", w.moved());
+            assert!(matches!(&again, Err(Stays::Partly { .. })), "{what}: {again:?}");
+            names.push(w.moved());
+        }
+        // Where the entry is, and what the plain calls say about it.
+        let mut at = Vec::new();
+        let mut look_in = w.moved();
+        while let Some(d) = look_in.pop() {
+            for e in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap()) {
+                if e.file_type().unwrap().is_dir() {
+                    look_in.push(e.path());
+                } else if e.file_name() == "g" {
+                    at.push(e.path());
+                }
+            }
+        }
+        let [g] = &at[..] else { panic!("{what}: {at:?}") };
+        let by_hand = std::fs::remove_file(g).unwrap_err();
+        eprintln!("MEASURED {what}: unlink of g alone: {by_hand:?}; a new place each time: {names:?}");
+        assert_eq!(by_hand.raw_os_error(), Some(*errno), "{what}");
+        // The rights put back, in the place the clean made itself: then it goes.
+        let [moved] = &w.moved()[..] else { panic!() };
+        chmod(&["-RN"], moved);
+        chmod(&["-R", "u+rwx"], moved);
+        let after = remove(What::TestTmp, moved, std::slice::from_ref(&w.root), &look);
+        eprintln!("MEASURED {what}: with the rights back: {after:?}");
+        assert!(after.is_ok() && w.moved().is_empty(), "{what}: {after:?}");
+    }
+}

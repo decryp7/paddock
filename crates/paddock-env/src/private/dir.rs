@@ -1217,6 +1217,18 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(made.open_file("g").is_ok());
+        // Measurement, never to land: the temp folder of this very test cannot go, and its drop says nothing.
+        let at = t.path().to_path_buf();
+        let e = t.close().unwrap_err();
+        eprintln!("MEASURED close: {e:?}; g is there: {}", g.exists());
+        assert_eq!(e.raw_os_error(), Some(libc::EACCES), "{e:?}");
+        assert!(g.exists());
+        let status = crate::command::command("/bin/chmod")
+            .args(["-RN", at.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::remove_dir_all(&at).unwrap();
     }
 }
 
