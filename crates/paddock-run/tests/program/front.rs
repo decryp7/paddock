@@ -161,6 +161,34 @@ fn an_agent_is_refused_before_the_real_tool_starts_and_a_person_is_not() {
     assert_eq!(f.real.unwrap().calls().unwrap().len(), 4);
 }
 
+/// The switch file is about the record: there, or impossible to look at, it lets no forbidden command through.
+#[test]
+fn a_switch_file_in_any_state_stops_no_refusal() {
+    let f = front(Some(Actions::new().exit(7)));
+    let dir = rules_in(&f, RULES);
+    let refused = |state: &str| {
+        for record in ["0", "1"] {
+            let env = [AGENT, ("DEVKIT_RECORD", record)];
+            let (code, err) = typed(&f, &dir, &["test"], &env);
+            assert_eq!(code, 77, "{state}: {err}");
+            assert!(err.contains("`no-plain-cargo-test`"), "{state}: {err}");
+        }
+    };
+    let file = dir.join(".devkit-front-off");
+    std::fs::write(&file, "").unwrap();
+    refused("there");
+    #[cfg(unix)]
+    {
+        // A link to itself: nobody can follow it, root neither.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let why = file.metadata().unwrap_err();
+        assert_ne!(why.kind(), std::io::ErrorKind::NotFound, "{why}");
+        refused("not known");
+    }
+    assert!(f.real.unwrap().calls().unwrap().is_empty());
+}
+
 /// The hook of an agent refuses here; the front lets a command run that it cannot judge, and says so to the agent and in the log. Nobody else is
 /// told: a person is not judged.
 #[test]
