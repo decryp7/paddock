@@ -682,10 +682,16 @@ fn job(j: &RedJob) -> Html {
     if let Some(why) = tests_cut {
         out.push(paragraph([Html::fixed("Whether more tests failed: "), not_known(why)]));
     }
-    out.push(soft([Html::fixed("Seen before: "), known(seen_before, said)]));
+    // The sentence of the reader begins with these words itself.
+    out.push(soft(match seen_before {
+        Ok(line) => said(line),
+        Err(why) => [Html::fixed("Whether it was seen before: "), not_known(why)].into(),
+    }));
     out.push(soft(match cause {
-        Cause::Machine(text) => [Html::fixed("Cause: a fault of the machines, "), said(text)],
-        Cause::NotKnown(why) => [Html::fixed("Cause: "), not_known(why)],
+        Cause::Machine(text) => [Html::fixed("Cause: a fault of the machines, "), said(text)].into(),
+        // says-none: its log was read as a whole.
+        Cause::NoFaultFound => Html::fixed("No fault of the machines in its log."),
+        Cause::NotKnown(why) => [Html::fixed("Cause: "), not_known(why)].into(),
     }));
     out
 }
@@ -785,6 +791,7 @@ fn how_much_was_read(facts: &Facts, missing: usize) -> Html {
     }
     let values = format!("{} not known", count(missing, "value", "values"));
     if not.len() == all {
+        // says-none: every source gave its reason.
         return [mark("bad", "Nothing could be read"), words(format!(" {values}."))].into();
     }
     let look = if not.is_empty() { "you" } else { "bad" };
