@@ -319,7 +319,7 @@ fn rules_of_tomorrow_change_nothing() {
     p.lands(&RULE.replace("built-in", "of-tomorrow"));
     let (done, said) = p.install(&p.newer());
     assert!(!done && said.contains("of-tomorrow"), "{said}");
-    // The checkout here is a main one, which no named step moves.
+    // Nothing was installed from a checkout here, so none is named and no git step for one.
     assert!(
         said.contains("must be the newest too. Next: ") && !said.contains("git checkout"),
         "{said}"
@@ -327,6 +327,30 @@ fn rules_of_tomorrow_change_nothing() {
     assert!(p.judges_with(Path::new(BIN)));
     assert!(p.hook("git push --force").contains("no-force-push"));
     p.tidy();
+}
+
+/// "The main checkout" is said only of one that is known to be: a folder without a repository, or with one that cannot be read, is none.
+#[test]
+fn only_a_main_checkout_is_called_so() {
+    let p = Project::new();
+    let step = |tree: &Path| paddock_run::program::renew_step("run", tree, &p.front, tree);
+    let main = step(&p.here);
+    assert!(main.contains("is the main checkout"), "{main}");
+    let other = p.w.path("home");
+    for git_file in [None, Some("no repository")] {
+        if let Some(text) = git_file {
+            std::fs::write(other.join(".git"), text).unwrap();
+        }
+        let said = step(&other);
+        assert!(
+            said.contains("install it once more from a checkout"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("main checkout") && !said.contains("`git "),
+            "{said}"
+        );
+    }
 }
 
 /// Many at once, of two builds: each ends well, and the pair that is there belongs together.

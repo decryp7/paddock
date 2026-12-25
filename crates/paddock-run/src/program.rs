@@ -238,9 +238,7 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
         let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
         return Ways {
             repair: repair_line(&quoted(&program), None, dir, rules),
-            renew: "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing there \
-                    does that too"
-                .into(),
+            renew: ONCE_MORE.into(),
         };
     };
     Ways {
@@ -249,12 +247,19 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
     }
 }
 
+/// The step where no checkout of the program is known.
+const ONCE_MORE: &str = "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing \
+                         there does that too";
+
 /// How the newest program and rules get into `dir`, from the checkout `tree`: a sentence with the line to type. The main checkout stays as it
-/// is, so for that one, or where nobody can tell, it asks for a worktree. Every text that brings a checkout to a newer commit takes it from here.
+/// is, so for that one it asks for a worktree; it names no git step where nobody can tell which one it is. Every text that brings a checkout to a newer commit takes it from here.
 pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String {
     use crate::rules::copy::{Checkout, quoted};
     let line = repair_line(called, None, dir, rules);
-    if !Checkout::of(tree).is_ok_and(|c| c.is_some_and(|c| !c.main)) {
+    let Ok(Some(found)) = Checkout::of(tree) else {
+        return ONCE_MORE.into();
+    };
+    if found.main {
         return format!(
             "Next: {} is the main checkout, which stays as it is. Make a worktree of the newest commit (there `git fetch origin`, then \
              `git worktree add --detach <new folder> origin/HEAD`) and type in that folder, in a normal terminal: `{line}`",
