@@ -103,9 +103,11 @@ fn typed(f: &Front, dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) 
     )
 }
 
-/// The troubleshooting log of the world.
+/// The troubleshooting log of the world, empty while there is none.
 fn own_log(f: &Front) -> String {
-    let files = std::fs::read_dir(f.w.root().join("logs")).unwrap();
+    let Ok(files) = std::fs::read_dir(f.w.root().join("logs")) else {
+        return String::new();
+    };
     let text =
         |file: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(file.unwrap().path());
     files.map(|file| text(file).unwrap()).collect()
@@ -165,8 +167,10 @@ fn rules_that_cannot_be_read_stop_no_typed_command() {
     let f = front(Some(Actions::new().exit(7)));
     let dir = rules_in(&f, "damaged");
     assert_eq!(typed(&f, &dir, &["test"], &[AGENT]), (7, String::new()));
-    let log = own_log(&f);
-    assert!(log.contains("no command rule judged"), "{log}");
+    // The line is written beside the command, which does not wait for it.
+    paddock_testkit::wait::wait_until("the log says that nobody judged it", || {
+        own_log(&f).contains("no command rule judged")
+    });
 }
 
 /// Program and rules belong together: without the rules asked for, nothing is changed.
