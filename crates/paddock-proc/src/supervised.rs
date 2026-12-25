@@ -564,7 +564,7 @@ impl Supervised {
     /// that is on its way out is not left.
     pub fn left_behind(&self) -> Leftover {
         #[cfg(windows)]
-        let found = match self.job.as_ref().map(crate::job::Job::programs) {
+        let found = match self.job.as_deref().map(crate::job::Job::programs) {
             Some(Some(ids)) => Leftover::Programs(ids),
             Some(None) => Leftover::NotKnown("the system does not say who is in the job".into()),
             None => Leftover::NotKnown("it has no job that could be asked".into()),
