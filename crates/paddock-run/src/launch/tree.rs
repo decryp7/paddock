@@ -392,7 +392,9 @@ impl<'a> Tree<'a> {
             }
             self.unsure.remove(&id);
             self.leaves(id);
-            if id != self.root {
+            // The end of one that the last look finds gone is written with the step's: a launcher that did not wait for this look may have
+            // ended it, and names it then.
+            if id != self.root && !look.over {
                 let end = (Outcome::NotKnown, Unread::NotOffered);
                 self.write_start(id, &mut said);
                 self.write_end(id, look.at, end, &mut said);

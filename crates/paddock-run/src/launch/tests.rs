@@ -196,13 +196,16 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
         row(kid, Some(root), 20, Some(0), 7),
     ];
     let mut wrong = Vec::new();
-    for (late, outcome) in [
-        (None, Outcome::SteppedDown),
+    for (last, late, outcome) in [
+        (&both[..], None, Outcome::SteppedDown),
         // The late look sees the launcher's end of it, or that of a helper that went on and has ended since.
-        (Some(&both[..0]), Outcome::SteppedDown),
-        (Some(&both[..0]), Outcome::Released),
+        (&both, Some(&both[..0]), Outcome::SteppedDown),
+        (&both, Some(&both[..0]), Outcome::Released),
         // It still runs at the late look.
-        (Some(&both[1..]), Outcome::SteppedDown),
+        (&both, Some(&both[1..]), Outcome::SteppedDown),
+        // The last look itself came so late that the launcher had ended it before.
+        (&both[..1], None, Outcome::SteppedDown),
+        (&both[..1], None, Outcome::Released),
     ] {
         let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name)
             .judged_by(Some(Limits::default()));
@@ -211,7 +214,7 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
         said.extend(tree.look(&Look {
             over: true,
             since: SECOND,
-            ..one_look(&both)
+            ..one_look(last)
         }));
         if let Some(rows) = late {
             said.extend(look(&mut tree, 4, rows, 0));
@@ -221,8 +224,8 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
             outcome,
             still: &[],
         };
-        let (step, last) = tree.finish(5_000_000, 0, None, &good(), &rest);
-        said.extend(last);
+        let (step, rest) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        said.extend(rest);
         let ends: Vec<Outcome> = ended(&said).iter().map(|(_, e)| e.outcome).collect();
         let judge = (step.judge.due, step.judge.looks);
         if (started(&said).len(), &ends, judge) != (1, &vec![outcome], (2, 2)) {
