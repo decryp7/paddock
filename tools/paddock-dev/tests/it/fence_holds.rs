@@ -373,7 +373,7 @@ fn git_and_our_own_program_change_nothing_outside() {
     assert!(made.status.success(), "NOT MEASURED: git cannot work inside: {}", text(&made));
 
     let program = env!("CARGO_BIN_EXE_paddock-dev");
-    let ours = |args: &[&str]| {
+    let ours = |args: &[&str]| -> TestCommand {
         let mut c = place.cmd(program);
         c.args(args)
             .current_dir(place.open.join("inside"))
