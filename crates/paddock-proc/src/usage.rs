@@ -292,14 +292,19 @@ pub fn identity(table: &Table, pid: u32) -> Option<ProcessId> {
 /// child (rule 53). A table that doesn't say who holds the pid isn't enough for that; the system is asked then, after the table was read: if
 /// `root` still holds it, it held it all along.
 ///
-/// "Known" has two gaps, both for a `root` that has ended and whose pid nobody holds at the question. Somebody may have held it in between:
-/// - On every system: a stranger got the pid, started a child, was in the table without a start time or not at all, and ended before the
-///   question. His child counts as `root`'s.
-/// - On Windows an orphan keeps the pid of its parent for good. So the stranger may have ended at any time since `root` did.
+/// "Known" has three gaps, all for a `root` that has ended:
+/// - On every system, when nobody holds the pid at the question: a stranger got it in between, started a child, was in the table without a
+///   start time or not at all, and ended before the question. His child counts as `root`'s.
+/// - On Windows an orphan keeps the pid of its parent for good. So that stranger may have ended at any time since `root` did.
+/// - On Windows, whether or not somebody holds the pid at the question: when the pid was given out twice, the table shows only the last
+///   holder, and the children of the one between count as `root`'s.
 ///
-/// A child that this process has not collected has neither, because its pid is not given out again. On Windows an open handle does the same
-/// after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds nothing, or no
-/// longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the identity.
+/// The list can also be too short: nobody is found below a descendant that has ended or whose start time is unknown.
+///
+/// A child that this process has not collected has none of the three, because its pid is not given out again. On Windows an open handle does
+/// the same after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds
+/// nothing, or no longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the
+/// identity.
 pub fn descendants(table: &Table, root: ProcessId) -> Option<Vec<ProcessId>> {
     descendants_by(table, root, false, &number_now)
 }
