@@ -572,7 +572,7 @@ impl Supervised {
         #[cfg(not(windows))]
         let found = self.group_leader().map_or_else(
             || Leftover::NotKnown("the start time of its process could not be read".into()),
-            group_members,
+            |leader| group_members(leader, ProcessId::of),
         );
         found.without(self.process)
     }
@@ -752,13 +752,11 @@ impl Supervised {
 /// The processes of the group `leader` leads or led, without the leader. The group is judged only while its number is still the
 /// leader's: POSIX hands no pid on while a group with that number exists.
 #[cfg(not(windows))]
-fn group_members(leader: ProcessId) -> Leftover {
+fn group_members(leader: ProcessId, read: impl Fn(u32) -> Option<ProcessId>) -> Leftover {
     // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
     let members = tree::members_of(leader.pid());
-    if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
-        return Leftover::Nobody;
-    }
-    left_in_group(leader, members)
+    let left = || left_in_group(leader, members);
+    tree::left_if_its(leader.pid(), Some(leader), read, left)
 }
 
 /// [`group_members`] over who was found.
@@ -851,6 +849,22 @@ mod tests {
         assert!(s.is_running());
         assert_eq!(s.left_behind(), Leftover::Nobody);
         assert_eq!(s.kill(), Leftover::Nobody);
+    }
+
+    /// Whoever is named here is ended by the launcher after a bad step. When somebody unknown has the number of the group, its members can
+    /// be a stranger's (rule 53).
+    #[cfg(not(windows))]
+    #[test]
+    fn the_members_of_a_group_whose_number_somebody_unknown_holds_are_not_named() {
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Tree), None).unwrap();
+        let mut r = BufReader::new(s.take_stdout().unwrap());
+        let grand = ProcessId::of(pid_line(&mut r)).expect("the helper runs");
+        let leader = s.group_leader().unwrap();
+        let seen = |read: fn(u32) -> Option<ProcessId>| group_members(leader, read);
+        let (known, unknown) = (seen(ProcessId::of), seen(|_| None));
+        assert_eq!(s.kill(), Leftover::Nobody);
+        assert_eq!(known, Leftover::Programs(vec![grand], None));
+        assert!(matches!(unknown, Leftover::NotKnown(_)), "{unknown:?}");
     }
 
     /// A child that is paused has not ended: macOS answers the question for ended children with a stopped one too. The child pauses

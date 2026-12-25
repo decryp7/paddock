@@ -7,8 +7,13 @@ Conventional Commits; one semver tag for the whole repo.
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
+- `Supervised::left_behind` answers "not known" in the same case and names nobody of that group: a launcher ends whom it names.
 - Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
 - It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change anything.
+
+### `paddock-env`: the warning about an unreadable variable no longer ends the program
+
+- `vars` warns of a variable that is not valid Unicode. When nobody reads the errors any more, that ended the program with code 101, also while it saw to a running step.
 
 ### `paddock-proc`: who still runs is said together with who could not be looked at
 

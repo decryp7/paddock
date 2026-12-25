@@ -626,8 +626,19 @@ pub(crate) fn left_in(
     leader: Option<ProcessId>,
     read: impl Fn(u32) -> Option<ProcessId>,
 ) -> Leftover {
+    left_if_its(group, leader, read, || left_of(group, members_of(group)))
+}
+
+/// `left` says who is left of the group, and it is asked only while the group has its number ([`whose`]).
+#[cfg(unix)]
+pub(crate) fn left_if_its(
+    group: u32,
+    leader: Option<ProcessId>,
+    read: impl Fn(u32) -> Option<ProcessId>,
+    left: impl FnOnce() -> Leftover,
+) -> Leftover {
     match whose(leader, read(group), || crate::sys::pid_exists(group)) {
-        Number::Its => left_of(group, members_of(group)),
+        Number::Its => left(),
         Number::Others => Leftover::Nobody,
         Number::NotKnown => Leftover::NotKnown(format!(
             "pid {group} has the number of its process group, and its start can't be read, so nobody there gets a signal"
