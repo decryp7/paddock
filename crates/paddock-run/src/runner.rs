@@ -388,9 +388,11 @@ fn close(
 
 /// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
 fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
-    room::learn(h, row.as_str(), peak)?;
+    let memory = room::learn(h, row.as_str(), peak);
     let (history, row, now) = (crate::history::History::of(&h.cfg), row.clone(), h.now());
-    h.on_disk(move || history.record(&row, secs, now))
+    let time = h.on_disk(move || history.record(&row, secs, now));
+    // Each has its own file: both are written, and the first that failed is told.
+    memory.and(time)
 }
 
 /// [`step`] with its log open, and its wait behind it.
@@ -810,8 +812,6 @@ mod tests {
         );
     }
 
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
     /// The memory a step needs and the time it takes are two files: one that cannot be read does not cost the other its line.
     #[test]
     fn a_memory_history_that_cannot_be_read_does_not_cost_the_time() {
@@ -867,6 +867,8 @@ mod tests {
         }
     }
 
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// A disk that takes nothing until it is let go, and everything from then on.
@@ -1036,6 +1038,7 @@ mod tests {
         );
         let usual = crate::history::History::of(&h.cfg)
             .expected_secs("row")
+            .unwrap()
             .expect("it passed");
         assert!(
             (usual - (end.seconds - end.held_secs.unwrap())).abs() < 0.01,

@@ -12,12 +12,16 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
             .unwrap();
     }
     assert_eq!(
-        h.expected_secs("clippy apps/dyno"),
+        h.expected_secs("clippy apps/dyno").unwrap(),
         Some(3.0),
         "the 30 s run is older than the last three"
     );
-    assert_eq!(h.expected_secs("nothing"), None, "no history is not quick");
-    assert_eq!(h.len(), 4);
+    assert_eq!(
+        h.expected_secs("nothing").unwrap(),
+        None,
+        "no history is not quick"
+    );
+    assert_eq!(h.len().unwrap(), 4);
     // One row recorded more often than it keeps holds only its newest lines.
     for i in 0..(KEEP_PER_ROW as u64 + 2) {
         h.record(&"busy".into(), 1.0, 2000 + i).unwrap();
@@ -29,7 +33,7 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
         .count();
     assert_eq!(kept, KEEP_PER_ROW);
     assert_eq!(
-        h.expected_secs("clippy apps/dyno"),
+        h.expected_secs("clippy apps/dyno").unwrap(),
         Some(3.0),
         "the busy row did not push the others out"
     );
@@ -40,11 +44,23 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
         .collect();
     std::fs::write(h.path(), seed).unwrap();
     h.record(&"last".into(), 2.0, 9000).unwrap();
-    assert_eq!(h.len(), MAX_LINES);
-    assert_eq!(h.expected_secs("row-0"), None, "the oldest went first");
-    assert_eq!(h.expected_secs("row-20"), None, "21 lines had to go");
-    assert_eq!(h.expected_secs("row-21"), Some(2.0));
-    assert_eq!(h.expected_secs("last"), Some(2.0), "the newest stays");
+    assert_eq!(h.len().unwrap(), MAX_LINES);
+    assert_eq!(
+        h.expected_secs("row-0").unwrap(),
+        None,
+        "the oldest went first"
+    );
+    assert_eq!(
+        h.expected_secs("row-20").unwrap(),
+        None,
+        "21 lines had to go"
+    );
+    assert_eq!(h.expected_secs("row-21").unwrap(), Some(2.0));
+    assert_eq!(
+        h.expected_secs("last").unwrap(),
+        Some(2.0),
+        "the newest stays"
+    );
     assert!(std::fs::metadata(h.path()).unwrap().len() < 256 * 1024);
 }
 
@@ -86,15 +102,12 @@ fn trimmed_keeps_the_newest_per_row_and_overall_oldest_first() {
 fn the_history_reads_damage_as_no_history_and_never_as_quick() {
     let rig = Rig::new();
     let h = History::new(rig.root());
-    assert_eq!(h.expected_secs("x"), None, "no file");
+    assert_eq!(h.expected_secs("x").unwrap(), None, "no file");
     std::fs::write(h.path(), "garbage\n1\t2\n\t\t\nx\ty\tz\n").unwrap();
-    assert_eq!(h.expected_secs("z"), None);
+    assert_eq!(h.expected_secs("z").unwrap(), None);
     std::fs::write(h.path(), vec![b'a'; 300 * 1024]).unwrap();
-    assert_eq!(
-        h.expected_secs("a"),
-        None,
-        "a file over the read limit is not ours"
-    );
+    let why = h.expected_secs("a").unwrap_err().to_string();
+    assert!(why.contains("damaged or not ours"), "{why}");
     // It is not written anew with one line either: what it holds may be read another time.
     let why = h.record(&"b".into(), 5.0, 1).unwrap_err().to_string();
     assert!(why.contains("Next: remove it"), "{why}");
@@ -102,7 +115,7 @@ fn the_history_reads_damage_as_no_history_and_never_as_quick() {
     std::fs::remove_file(h.path()).unwrap();
     // A key with a tab or a line break cannot forge a line.
     h.record(&"a\tb\nc".into(), 5.0, 1).unwrap();
-    assert_eq!(h.len(), 1);
+    assert_eq!(h.len().unwrap(), 1);
 }
 
 /// The state folder moved, and an older tree still writes to the earlier one: every line of it goes on here, none twice, and the earlier file
@@ -121,7 +134,7 @@ fn the_history_goes_on_from_the_earlier_folder_without_loss_and_adds_nothing_twi
     cfg.earlier = vec![old.clone(), rig.root().join("never-there")];
     let h = History::of(&cfg);
     assert_eq!(
-        h.expected_secs("lockfile crates"),
+        h.expected_secs("lockfile crates").unwrap(),
         Some(0.4),
         "read before anything is written"
     );
@@ -134,7 +147,7 @@ fn the_history_goes_on_from_the_earlier_folder_without_loss_and_adds_nothing_twi
     // An older tree writes again: the line comes over, in its place.
     std::fs::write(&file, format!("{before}1002\t7000\tlate\n")).unwrap();
     h.record(&"c".into(), 1.0, 1004).unwrap();
-    assert_eq!(h.len(), 7);
+    assert_eq!(h.len().unwrap(), 7);
     assert_eq!(own(&cfg).matches("\tlate\n").count(), 1);
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
@@ -143,5 +156,5 @@ fn the_history_goes_on_from_the_earlier_folder_without_loss_and_adds_nothing_twi
     // Control: without the earlier folder a new one starts empty.
     cfg.root = rig.root().join("other");
     cfg.earlier.clear();
-    assert!(History::of(&cfg).is_empty());
+    assert!(History::of(&cfg).is_empty().unwrap());
 }

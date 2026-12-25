@@ -4,8 +4,8 @@
 //! `<epoch seconds>\t<milliseconds>\t<row key>`. Bounded (ER-51): at most [`KEEP_PER_ROW`] lines per row and [`MAX_LINES`] in all; a write
 //! drops the oldest lines first. A row's key is the caller's name for it plus its workspace (`DEVKIT_RUN_ROW`, for example
 //! `clippy apps/shop`), never the run's own name, which differs every run. The file is a hint: a writer that loses a race loses a
-//! line, and a missing or unreadable file means "no history", which never makes a row quick (ER-33). One that is there and cannot be read is
-//! never written anew.
+//! line, and a missing file means "no history", which never makes a row quick (ER-33). One that is there and cannot be read is an error for
+//! who asks, and is never written anew.
 
 use crate::safe::Safe;
 use paddock_env::{There, there};
@@ -26,7 +26,7 @@ pub const KEEP_PER_ROW: usize = 5;
 pub const SAMPLES: usize = 3;
 /// Longest row key kept, in bytes.
 pub const KEY_MAX: usize = 160;
-/// Largest file read, in bytes: a bigger one is not ours (or was damaged) and is read as no history.
+/// Largest file read, in bytes: a bigger one is not ours (or was damaged) and is not read.
 const READ_MAX: u64 = 256 * 1024;
 
 /// The history of one state folder.
@@ -109,8 +109,8 @@ impl History {
     }
 
     /// Every line, oldest first: the file's own, and those of the earlier files that it does not have.
-    fn read(&self) -> Vec<Line> {
-        self.with_earlier(Self::read_file(&self.path).unwrap_or_default())
+    fn read(&self) -> std::io::Result<Vec<Line>> {
+        Ok(self.with_earlier(Self::read_file(&self.path)?))
     }
 
     /// `lines` of the file with those of the earlier files. One of these that cannot be read now is read with the next record.
@@ -159,24 +159,32 @@ impl History {
     }
 
     /// How long the row usually runs, in seconds: the slowest of its last [`SAMPLES`] runs; `None` when it has no history.
-    pub fn expected_secs(&self, key: &str) -> Option<f64> {
-        self.highest(key).map(|ms| ms as f64 / 1000.0)
+    ///
+    /// # Errors
+    ///
+    /// When the file is there and cannot be read.
+    pub fn expected_secs(&self, key: &str) -> std::io::Result<Option<f64>> {
+        Ok(self.highest(key)?.map(|ms| ms as f64 / 1000.0))
     }
 
     /// The highest value of the last [`SAMPLES`] runs of `key`.
-    pub fn highest(&self, key: &str) -> Option<u64> {
+    ///
+    /// # Errors
+    ///
+    /// When the file is there and cannot be read.
+    pub fn highest(&self, key: &str) -> std::io::Result<Option<u64>> {
         let key = clean_key(key);
         if key.is_empty() {
-            return None;
+            return Ok(None);
         }
         let rows: Vec<u64> = self
-            .read()
+            .read()?
             .into_iter()
             .filter(|r| r.2 == key)
             .map(|r| r.1)
             .collect();
         let last = &rows[rows.len().saturating_sub(SAMPLES)..];
-        last.iter().max().copied()
+        Ok(last.iter().max().copied())
     }
 
     /// Adds a finished run and trims the file (oldest first). Err: the file could not be written, or is there and could not be read, and is as it
@@ -212,12 +220,20 @@ impl History {
     }
 
     /// Lines in the file now.
-    pub fn len(&self) -> usize {
-        self.read().len()
+    ///
+    /// # Errors
+    ///
+    /// When the file is there and cannot be read.
+    pub fn len(&self) -> std::io::Result<usize> {
+        Ok(self.read()?.len())
     }
 
     /// Whether the file holds no line.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    ///
+    /// # Errors
+    ///
+    /// When the file is there and cannot be read.
+    pub fn is_empty(&self) -> std::io::Result<bool> {
+        Ok(self.len()? == 0)
     }
 }

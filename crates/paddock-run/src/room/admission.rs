@@ -155,8 +155,21 @@ fn memory(h: &Session) -> History {
 fn look(h: &Session, asks: &Asks<'_>, steps: &Steps<'_>, stopped: &dyn Fn() -> bool) -> Room {
     let name = asks.name;
     let memory = memory(h);
+    let told = std::cell::Cell::new(false);
     let need_of = |step: &Option<String>| {
-        let known = step.as_ref().and_then(|key| memory.highest(key));
+        let known = step.as_ref().and_then(|key| {
+            memory.highest(key).unwrap_or_else(|why| {
+                // Asked at each look, and said once.
+                if !told.replace(true) {
+                    h.log.warn(
+                        "run.room",
+                        "what a step needs of the memory is not measured: the usual is taken",
+                        &[("Error", Field::from(h.own(&why.to_string())))],
+                    );
+                }
+                None
+            })
+        });
         known.map_or(h.cfg.wait.memory_mb, |bytes| bytes.div_ceil(1 << 20))
     };
     let need = || steps.now().iter().map(need_of).max().unwrap_or_default();
@@ -401,6 +414,33 @@ mod tests {
             look(&h, &asks, steps, &|| false)
         });
         assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
+    }
+
+    /// What a step needs of the memory stands in a file. One that cannot be read is no step without a history, and is said once.
+    #[test]
+    fn a_need_of_memory_that_cannot_be_read_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
+        let asks = Asks {
+            key: Some("k"),
+            ..Asks::default()
+        };
+        let said = || {
+            Once::new().wait(asks.key, &|| false, |steps| {
+                look(&h, &asks, steps, &|| false)
+            });
+            let lines = h.log.lines();
+            let of = |l: &&String| l.contains("needs of the memory is not measured");
+            lines.iter().filter(of).count()
+        };
+        assert_eq!(said(), 0, "no file is no history");
+        std::fs::create_dir(dir.path().join(crate::history::MEMORY_FILE)).unwrap();
+        assert_eq!(said(), 1);
     }
 
     /// Who waits is told who works. A list that cannot be read is not "nobody".
