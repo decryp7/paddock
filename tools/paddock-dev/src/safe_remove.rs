@@ -20,6 +20,7 @@
 //! a git error, a repository without any remote, a walk that hit its limit. `tests/it/safe_remove_lint.rs` fails when other
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
 
+pub mod away;
 mod guard;
 pub mod leftover;
 mod made_again;

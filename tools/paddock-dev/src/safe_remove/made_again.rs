@@ -9,11 +9,12 @@ use std::path::Path;
 pub(super) const CARGO_MARKS: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
 
 /// The other names cargo, nextest and our own tools put beside a mark (and the Finder's file).
-const BESIDE: [&str; 15] = [
+const BESIDE: [&str; 16] = [
     record::FILE,
     ".DS_Store",
     ".cargo-lock",
     ".cargo-build-lock",
+    ".cargo-artifact-lock",
     ".rustdoc_fingerprint.json",
     ".future-incompat-report.json",
     "debug",
@@ -28,7 +29,7 @@ const BESIDE: [&str; 15] = [
 ];
 
 /// What cargo puts into the folder of a profile (`debug`, `release`, one of our own).
-const PROFILE_MARKS: [&str; 3] = [".fingerprint", ".cargo-lock", ".cargo-build-lock"];
+const PROFILE_MARKS: [&str; 4] = [".fingerprint", ".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
 /// Whether `dir` holds only what is made again: a cargo build folder with nothing beside cargo's own at its top, a folder of such
 /// folders and nothing else (`gen-check`; an empty one in it is nobody's), or a `node_modules` that npm filled or nobody. Cargo's mark at

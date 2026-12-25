@@ -16,6 +16,7 @@ use super::scan::{Sizes, discover, scan};
 use super::self_clean;
 use crate::kept_folders::TEST_TMP_CONTAINER;
 use crate::safe_remove::ProcessFolders;
+use crate::safe_remove::away::Gone;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
 use crate::worktree::note::now_secs;
 use crate::worktree::procs;
@@ -49,6 +50,7 @@ const DEPTH: usize = 7;
 
 /// The build output below `worktree`, sorted: folders named `node_modules`, and folders named `target` with cargo's mark. Links are not
 /// followed, neither `.git` nor a repository inside is entered, and an output is not looked into.
+/// `idle_worktree` has read every folder before; one that cannot be read has kept the worktree by now.
 fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(worktree.to_path_buf(), 0)];
@@ -81,8 +83,18 @@ struct Tally<'a> {
     removed: Vec<Value>,
     kept: Vec<Value>,
     old_worktrees: Vec<Value>,
+    /// Folders without an owner record that are no build output: somebody's.
+    unrecorded: Vec<String>,
+    /// The bytes that went of folders that did not go whole.
+    partly: u64,
     looked: usize,
     young: usize,
+    empty: usize,
+}
+
+/// A size, or that it is not known.
+fn size(bytes: Option<u64>) -> String {
+    bytes.map_or("a size that is not known".into(), gib)
 }
 
 impl Tally<'_> {
@@ -107,27 +119,41 @@ impl Tally<'_> {
             open: &|| self.open(),
             step: &|_| {},
         };
-        let done = if self.apply { leftover::remove } else { leftover::check }(what, path, self.roots, &look);
+        let done = if self.apply {
+            leftover::remove(what, path, self.roots, &look)
+        } else {
+            leftover::check(what, path, self.roots, &look).map(|freed| Gone { freed, left: Some(0) })
+        };
         match done {
-            Ok(bytes) => {
+            Ok(Gone { freed, left }) => {
                 let verb = if self.apply { "removed" } else { "would remove" };
-                let line = format!("{verb} {} ({}, {kind})", path.display(), gib(bytes));
+                let mut line = format!("{verb} {} ({}, {kind})", path.display(), gib(freed));
+                if left != Some(0) {
+                    line.push_str(&format!("; {} stays: cargo's locks and marks, and what a build wrote since", size(left)));
+                }
                 if self.apply {
                     (self.note)(&format!("disk clean: {line}"));
                 }
                 self.text.push_str(&format!("{line}\n"));
                 self.removed
-                    .push(json!({"path": path.display().to_string(), "bytes": bytes, "kind": kind, "dry_run": !self.apply}));
-                return bytes;
+                    .push(json!({"path": path.display().to_string(), "bytes": freed, "left": left, "kind": kind, "dry_run": !self.apply}));
+                return freed;
             }
             Err(Stays::Young) => self.young += 1,
-            Err(Stays::Empty) => {}
-            // A folder without a record that is no build folder is simply somebody's.
-            Err(Stays::NotOurs(_)) if !recorded => {}
+            Err(Stays::Empty) if recorded => self.empty += 1,
+            Err(Stays::Empty) => self.keep(
+                path,
+                "only cargo's locks and marks are in it, and without an owner record nothing removes it: delete it when nobody builds there",
+            ),
+            Err(Stays::NotOurs(_)) if !recorded => self.unrecorded.push(path.display().to_string()),
             Err(Stays::NotOurs(why) | Stays::Kept(why)) => self.keep(path, &why),
-            Err(Stays::Partly(why)) => {
-                (self.note)(&format!("::warning::disk clean: only a part of {} went: {why}", path.display()));
-                self.keep(path, &format!("only a part went: {why}"));
+            Err(Stays::Partly { freed, left, why }) => {
+                let line = format!("only {} of {} went, {} is left: {why}", size(freed), path.display(), size(left));
+                (self.note)(&format!("::warning::disk clean: {line}"));
+                self.text.push_str(&format!("keep {line}\n"));
+                self.partly += freed.unwrap_or(0);
+                self.kept
+                    .push(json!({"path": path.display().to_string(), "reason": why, "freed": freed, "left": left}));
             }
         }
         0
@@ -166,15 +192,23 @@ impl Tally<'_> {
             self.text
                 .push_str(&format!("{verb} {} folder(s), {}: {kind}\n", of.len(), gib(bytes_of(&of))));
         }
-        let total = bytes_of(&self.removed);
+        let total = bytes_of(&self.removed) + self.partly;
         self.text.push_str(&format!(
-            "{verb} {} folder(s), {}, of {} looked at; {} were written to in the last 7 days, {} stay for another reason\n",
+            "{verb} {} folder(s), {}, of {} looked at; {} were written to in the last 7 days, {} hold only cargo's locks and marks, {} stay for another reason\n",
             self.removed.len(),
             gib(total),
             self.looked,
             self.young,
+            self.empty,
             self.kept.len()
         ));
+        if !self.unrecorded.is_empty() {
+            self.text.push_str(&format!(
+                "{} folder(s) without an owner record are no build output and stay, whatever their age: {}\n",
+                self.unrecorded.len(),
+                self.unrecorded.join(", ")
+            ));
+        }
         if !self.old_worktrees.is_empty() {
             self.text.push_str(&format!(
                 "{} worktree(s) with nothing written for 7 days, {}. The clean leaves them. Remove one that nobody needs with `./dev worktree drop <path>`; a locked one first needs `./dev worktree release <path>`.\n",
@@ -239,8 +273,11 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         removed: Vec::new(),
         kept: Vec::new(),
         old_worktrees: Vec::new(),
+        unrecorded: Vec::new(),
+        partly: 0,
         looked: 0,
         young: 0,
+        empty: 0,
     };
     for f in discover(&s) {
         let test_tmp = f.path.parent().is_some_and(|p| p.ends_with(TEST_TMP_CONTAINER));
@@ -269,6 +306,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         removed,
         kept,
         old_worktrees,
+        unrecorded,
         ..
     } = t;
     if a.apply {
@@ -302,7 +340,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "old_worktrees": old_worktrees}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "old_worktrees": old_worktrees, "without_record": unrecorded}),
         text,
     ))
 }
