@@ -12,7 +12,7 @@ use crate::{
 };
 use std::io::{BufRead, BufReader};
 use std::process::Child;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 /// Why a child that did not end and did not answer is not waited for any longer, or why its answer cannot be read.
@@ -65,7 +65,8 @@ impl<'a> ChildAnswer<'a> {
         std::thread::spawn(move || {
             let mut line = String::new();
             let read = BufReader::new(out).read_line(&mut line);
-            let _ = tx.send(read.map(|_| line));
+            // Whoever started the child has stopped waiting for its line.
+            paddock_env::nobody_waits(tx.send(read.map(|_| line)));
         });
         let id = ProcessId::of(child.id());
         Some(ChildAnswer {
@@ -78,6 +79,11 @@ impl<'a> ChildAnswer<'a> {
     }
 }
 
+/// The reader stopped without a word: no line can come any more.
+fn reader_ended() -> std::io::Error {
+    std::io::Error::other("its reader ended")
+}
+
 impl StartProbe for ChildAnswer<'_> {
     fn liveness(&mut self) -> Liveness {
         match self.child.try_wait() {
@@ -86,8 +92,7 @@ impl StartProbe for ChildAnswer<'_> {
                 // It ended: its pipe is closed, so the reader ends at once. What it wrote before ending is still read, never taken
                 // for "ended without a line" because the reader had not passed it on yet.
                 if self.line.is_none() {
-                    let ended = |_| Err(std::io::Error::other("its reader ended"));
-                    self.line = Some(self.lines.recv().unwrap_or_else(ended));
+                    self.line = Some(self.lines.recv().unwrap_or_else(|_| Err(reader_ended())));
                 }
                 Liveness::Exited(ExitInfo {
                     status: status.code(),
@@ -103,7 +108,11 @@ impl StartProbe for ChildAnswer<'_> {
     }
     fn ready(&mut self) -> bool {
         if self.line.is_none() {
-            self.line = self.lines.try_recv().ok();
+            self.line = match self.lines.try_recv() {
+                Ok(line) => Some(line),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(reader_ended())),
+            };
         }
         self.line.is_some()
     }
@@ -176,6 +185,33 @@ pub fn wait_answer_with<P: AnswerProbe, C: Pace>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reader of the line failed. Without a word the child would be waited for as one that may still answer.
+    #[test]
+    fn a_reader_that_stopped_is_an_answer_with_its_reason() {
+        let mut child = crate::testchild::child(crate::testchild::Mode::Sleep)
+            .spawn()
+            .unwrap();
+        let (say, lines) = std::sync::mpsc::channel();
+        let mut asked = ChildAnswer {
+            child: &mut child,
+            lines,
+            line: None,
+            id: None,
+            cpu: None,
+        };
+        let before = asked.ready();
+        drop(say);
+        let answer = (asked.ready(), asked.take_line());
+        // Ended before the first question that can fail.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!before, "the reader is still at it");
+        let (true, Some(Err(why))) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(why.to_string(), "its reader ended");
+    }
 
     /// A child as the judge sees it: tick by tick, with no clock. `line_at`: the tick its line is there; `ends_at`: the tick it ends;
     /// `cpu_grows`: it uses CPU every tick.

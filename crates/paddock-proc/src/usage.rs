@@ -120,14 +120,18 @@ pub(crate) fn new_system_with_flag(
     warned: &AtomicBool,
 ) -> (Option<System>, bool) {
     let mut logged = false;
-    let sys = make()
-        .inspect_err(|why| {
+    let sys = match make() {
+        Ok(sys) => Some(sys),
+        Err(why) => {
             if first_time(warned) {
                 logged = true;
-                log::warn!("the OS process table is unavailable (sysinfo): {why}; the answer is unknown (logged once)")
+                log::warn!(
+                    "the OS process table is unavailable (sysinfo): {why}; the answer is unknown (logged once)"
+                );
             }
-        })
-        .ok();
+            None
+        }
+    };
     (sys, logged)
 }
 
@@ -430,7 +434,9 @@ pub(crate) fn mach_to_micros(units: u64, numer: u32, denom: u32) -> u64 {
 }
 
 /// The PSS of `pid` read from `<proc_root>/<pid>/smaps_rollup` (`/proc` on Linux; a folder of fixtures in tests).
+/// `None`: not known, because the process is gone or belongs to another user.
 pub fn read_pss(proc_root: &Path, pid: u32) -> Option<u64> {
+    // conformance: dropped-error — `None` says "not known"; the system refuses this file for every process of another user, in each look
     parse_pss(&std::fs::read_to_string(proc_root.join(pid.to_string()).join("smaps_rollup")).ok()?)
 }
 

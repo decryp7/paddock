@@ -13,6 +13,7 @@
 )]
 
 use crate::{Limits, Outcome, command, run_bounded};
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -68,8 +69,12 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Option<String> {
     for flags in [&["-l", "-i", "-c"][..], &["-l", "-c"][..]] {
         let mut cmd = command(shell);
         cmd.args(flags).arg(&script).env("TERM", "dumb");
-        let Ok(out) = run_bounded(cmd, Limits::new(timeout).max_output(64 * 1024)) else {
-            continue;
+        let out = match run_bounded(cmd, Limits::new(timeout).max_output(64 * 1024)) {
+            Ok(out) => out,
+            Err(e) => {
+                log::warn!("{} could not be asked for its PATH: {e}", shell.display());
+                continue;
+            }
         };
         if !matches!(out.outcome, Outcome::Exited(_)) {
             continue;
@@ -87,13 +92,28 @@ pub fn login_path() -> Option<String> {
     if cfg!(windows) {
         return None;
     }
-    let shell_var = std::env::var("SHELL").ok();
+    let shell_var = paddock_env::var("SHELL");
     login_path_from(
         shell_var.as_deref(),
         cfg!(target_os = "macos"),
-        |p| p.is_file(),
+        is_shell,
         SHELL_TIMEOUT,
     )
+}
+
+/// Whether there is a file at `path`. One that cannot be looked at is said, and another shell is asked.
+fn is_shell(path: &Path) -> bool {
+    match there(path.metadata()) {
+        There::Yes(m) => m.is_file(),
+        There::No => false,
+        There::NotKnown(e) => {
+            log::warn!(
+                "{} is not asked for its PATH, because it cannot be looked at: {e}",
+                path.display()
+            );
+            false
+        }
+    }
 }
 
 /// [`login_path`] with the machine's facts given: `$SHELL`, whether this is macOS, which shell files exist and how long
@@ -125,6 +145,30 @@ pub fn merge_path(login: &str, inherited: &str, sep: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_that_cannot_be_looked_at_is_not_asked_and_named() {
+        crate::testchild::log_lines();
+        assert!(is_shell(&std::env::current_exe().unwrap()));
+        assert!(!is_shell(&std::env::temp_dir()));
+        assert!(!is_shell(&std::env::temp_dir().join("no such shell")));
+        assert_eq!(crate::testchild::log_lines(), Vec::<String>::new());
+        assert!(!is_shell(Path::new("/bin/z\0sh")));
+        let said = crate::testchild::log_lines().join("\n");
+        assert!(said.contains("cannot be looked at"), "{said}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_cannot_be_started_is_named() {
+        crate::testchild::log_lines();
+        assert_eq!(
+            ask_shell(&std::env::temp_dir(), Duration::from_secs(60)),
+            None
+        );
+        let said = crate::testchild::log_lines().join("\n");
+        assert!(said.contains("could not be asked for its PATH"), "{said}");
+    }
 
     #[test]
     fn the_path_is_taken_from_between_the_markers() {

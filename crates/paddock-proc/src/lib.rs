@@ -52,6 +52,8 @@
 //! job object, which ends the whole tree by handle, so its helpers end with it even when they left its tree or the app
 //! crashed. Both are backed by a walk of the process table, by identity, for helpers that left the group or the job.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod answer;
 pub mod cleanup;
 mod command;

@@ -2,6 +2,7 @@
 
 use super::{GUARDIAN_ENV, LOG_ENV};
 use crate::ProcessId;
+use paddock_env::{There, there};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -97,7 +98,7 @@ pub fn run_if_requested() {
         std::process::exit(serve(std::io::stdin().lock()));
     }
     // A second call (or one after `enable_in_test_binary`) keeps the first.
-    let _ = HOOK.set(Vec::new());
+    HOOK.get_or_init(Vec::new);
 }
 
 /// The test entry of a test binary's guardian: a test function that calls this and nothing else (see
@@ -119,7 +120,7 @@ pub fn serve_if_guardian() {
 /// A test binary's guardian has no log unless the test names one ([`LOG_ENV`] or [`set_log`]): tests never write into the
 /// user's folders (ER-14).
 pub fn enable_in_test_binary(entry: &str) {
-    let _ = HOOK.set(vec![entry.into(), "--exact".into()]);
+    HOOK.get_or_init(|| vec![entry.into(), "--exact".into()]);
 }
 
 /// Whether this is a test binary (it called [`enable_in_test_binary`]).
@@ -128,9 +129,16 @@ fn in_test_binary() -> bool {
 }
 
 /// Where the guardian writes its log lines (call before the first guarded child; the environment's [`LOG_ENV`] wins). The
-/// folder must belong to this user and be writable by nobody else, or nothing is logged.
+/// folder must belong to this user and be writable by nobody else, or nothing is logged. The first call decides.
 pub fn set_log(path: &Path) {
-    let _ = LOG.set(path.to_path_buf());
+    let first = LOG.get_or_init(|| path.to_path_buf());
+    if first != path {
+        log::warn!(
+            "The orphan guardian's log stays {}: {} came later",
+            first.display(),
+            path.display()
+        );
+    }
 }
 
 /// The guardian's log: [`LOG_ENV`], else [`set_log`], else the user's log folder (`~/Library/Logs` on macOS,
@@ -167,32 +175,47 @@ fn default_log_path(
 }
 
 /// Opens the log for appending: only in a folder this user owns that nobody else can write to, never through a link
-/// (`O_NOFOLLOW`), created with mode 0600. `None` when any of that does not hold.
-pub(crate) fn open_log(path: &Path) -> Option<std::fs::File> {
+/// (`O_NOFOLLOW`), created with mode 0600.
+///
+/// # Errors
+///
+/// When any of that does not hold.
+pub(crate) fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::Error;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let dir = std::fs::metadata(path.parent()?).ok()?;
+    let folder = path
+        .parent()
+        .ok_or_else(|| Error::other("it has no folder"))?;
+    let dir = std::fs::metadata(folder)?;
     if !dir.is_dir() || dir.uid() != crate::sys::effective_uid() || dir.mode() & 0o022 != 0 {
-        return None;
+        return Err(Error::other(
+            "its folder is not this user's own, or others can write to it",
+        ));
     }
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()
-        .filter(|f| {
-            f.metadata()
-                .is_ok_and(|m| m.is_file() && m.uid() == crate::sys::effective_uid())
-        })
+        .open(path)?;
+    let of = file.metadata()?;
+    if !of.is_file() || of.uid() != crate::sys::effective_uid() {
+        return Err(Error::other("it is not a file of this user's own"));
+    }
+    Ok(file)
 }
 
-/// The keeper program.
-fn cat() -> Option<&'static Path> {
-    ["/bin/cat", "/usr/bin/cat"]
-        .into_iter()
-        .map(Path::new)
-        .find(|p| p.exists())
+/// The keeper program, or why there is none.
+fn cat() -> Result<&'static Path, String> {
+    let mut unseen = String::new();
+    for path in ["/bin/cat", "/usr/bin/cat"] {
+        match there(std::fs::metadata(path)) {
+            There::Yes(_) => return Ok(Path::new(path)),
+            There::No => {}
+            There::NotKnown(e) => unseen += &format!(" ({path} cannot be looked at: {e})"),
+        }
+    }
+    Err(format!("there is no /bin/cat for the keepers{unseen}"))
 }
 
 /// The running guardian, as the owner holds it.
@@ -433,17 +456,20 @@ fn mark(folder: &Path, me: ProcessId) -> Option<PathBuf> {
         clippy::disallowed_methods,
         reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
     )]
-    let canonical = std::fs::canonicalize(folder).ok()?;
-    let written = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(canonical.join(MARKER))
-        .and_then(|mut f| f.write_all(identity_text(me).as_bytes()));
+    let canonical = std::fs::canonicalize(folder);
+    let written = canonical.and_then(|canonical| {
+        let mut marker = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(canonical.join(MARKER))?;
+        marker.write_all(identity_text(me).as_bytes())?;
+        Ok(canonical)
+    });
     match written {
-        Ok(()) => Some(canonical),
+        Ok(canonical) => Some(canonical),
         Err(e) => {
             log::warn!(
                 "{} cannot be marked for the orphan guardian ({e}): it is not removed if this process is killed",
@@ -523,8 +549,8 @@ pub(crate) fn ensure() -> bool {
     if runs_as_root() {
         return off_as_decided();
     }
-    if cat().is_none() {
-        return off_for_good("there is no /bin/cat for the keepers".into());
+    if let Err(why) = cat() {
+        return off_for_good(why);
     }
     let Some(me) = ProcessId::of(std::process::id()) else {
         return off_for_good("this process's start time cannot be read".into());
@@ -621,7 +647,13 @@ pub(crate) fn prepare(folder: Option<&Path>) -> Option<Registration> {
     if !ensure() {
         return None;
     }
-    let cat = cat()?;
+    let cat = match cat() {
+        Ok(cat) => cat,
+        Err(why) => {
+            off_for_good(why);
+            return None;
+        }
+    };
     let me = ProcessId::of(std::process::id())?;
     let mut guard = lock();
     let r = guard.as_mut()?;
@@ -856,18 +888,19 @@ pub(crate) fn removable(
         clippy::disallowed_methods,
         reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
     )]
-    let canonical = std::fs::canonicalize(folder).ok();
-    if canonical.as_deref() != Some(folder) {
+    let canonical = std::fs::canonicalize(folder);
+    let unseen = |e: std::io::Error| format!("refused: it cannot be looked at: {e}");
+    if canonical.map_err(unseen)? != folder {
         return Err("refused: not a canonical path to an existing folder".into());
     }
-    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+    if !std::fs::symlink_metadata(folder).map_err(unseen)?.is_dir() {
         return Err("refused: not a folder".into());
     }
     let marker = folder.join(MARKER);
-    let ok = std::fs::symlink_metadata(&marker)
-        .is_ok_and(|m| m.is_file() && m.uid() == crate::sys::effective_uid())
-        && std::fs::read_to_string(&marker).is_ok_and(|t| parse_identity(&t) == Some(owner));
-    if ok {
+    let unread = |e: std::io::Error| format!("refused: its marker cannot be read: {e}");
+    let of = std::fs::symlink_metadata(&marker).map_err(unread)?;
+    let ours = of.is_file() && of.uid() == crate::sys::effective_uid();
+    if ours && parse_identity(&std::fs::read_to_string(&marker).map_err(unread)?) == Some(owner) {
         Ok(())
     } else {
         Err("refused: it has no marker of this owner".into())
@@ -910,7 +943,8 @@ pub(crate) fn check_owner(
     }
     match (owner_exe, my_exe) {
         (Some(a), Some(b)) if a == b => Ok(()),
-        _ => Err("its parent runs another executable".into()),
+        (Some(_), Some(_)) => Err("its parent runs another executable".into()),
+        _ => Err("whether its parent runs this same executable is not known".into()),
     }
 }
 
@@ -933,7 +967,10 @@ enum LogFile {
 impl LogFile {
     fn file(&mut self) -> Option<&mut std::fs::File> {
         if let LogFile::Closed(path) = self {
-            *self = LogFile::Open(path.as_deref().and_then(open_log));
+            *self = LogFile::Open(path.as_deref().and_then(|path| {
+                // conformance: dropped-error — this log is the only place where the guardian can say anything
+                open_log(path).ok()
+            }));
         }
         match self {
             LogFile::Open(f) => f.as_mut(),
@@ -1016,9 +1053,8 @@ pub(crate) fn serving(ready: std::io::PipeReader, bound: Duration) -> Serving {
                 Err(_) => break,
             }
         }
-        // silent: the owner stopped waiting after its bound, and nothing reads the answer then
-        #[allow(clippy::let_underscore_must_use)]
-        let _: Result<(), _> = tx.send(ok);
+        // The owner has stopped waiting after its bound.
+        paddock_env::nobody_waits(tx.send(ok));
     });
     match rx.recv_timeout(bound) {
         Ok(true) => Serving::Yes,
@@ -1044,10 +1080,7 @@ fn serve(input: impl BufRead) -> i32 {
         return 3;
     }
     let log = LogFile::Closed(std::env::var_os(LOG_ENV).map(PathBuf::from));
-    let Some(owner) = std::env::var(OWNER_ENV)
-        .ok()
-        .and_then(|s| parse_identity(&s))
-    else {
+    let Some(owner) = paddock_env::var(OWNER_ENV).and_then(|s| parse_identity(&s)) else {
         let mut ends = OsEnds {
             log,
             owner: ProcessId::new(0, crate::StartTime::from_micros(0)),
@@ -1056,22 +1089,30 @@ fn serve(input: impl BufRead) -> i32 {
         ends.log(&format!("refused to serve: {OWNER_ENV} names no owner"));
         return REFUSED_EXIT;
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
-    )]
     let mut ends = OsEnds {
         log,
         owner,
-        cat: cat().and_then(|c| std::fs::canonicalize(c).ok()),
+        cat: None,
     };
     #[expect(
         clippy::disallowed_methods,
         reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
     )]
-    let me = std::env::current_exe()
-        .ok()
-        .and_then(|e| std::fs::canonicalize(e).ok());
+    let keeper = cat().and_then(|c| std::fs::canonicalize(c).map_err(|e| e.to_string()));
+    match keeper {
+        Ok(cat) => ends.cat = Some(cat),
+        Err(why) => ends.log(&format!(
+            "no group will be ended, because the keepers' program is not known: {why}"
+        )),
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+    )]
+    let me = std::env::current_exe().and_then(std::fs::canonicalize);
+    if let Err(e) = &me {
+        ends.log(&format!("its own executable is not known: {e}"));
+    }
     #[cfg(test)]
     if std::env::var_os(CRASH_ENV).is_some() {
         return 3;
@@ -1092,7 +1133,7 @@ fn serve(input: impl BufRead) -> i32 {
         crate::sys::parent_pid(),
         owner.confirmed_running(),
         crate::sys::exe_of(owner.pid()).as_deref(),
-        me.as_deref(),
+        me.as_deref().ok(),
     );
     #[cfg(test)]
     if std::env::var_os(REFUSE_ENV).is_some() {

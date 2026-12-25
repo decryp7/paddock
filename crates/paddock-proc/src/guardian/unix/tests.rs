@@ -259,7 +259,8 @@ fn only_its_parent_running_the_same_executable_is_served() {
         )
         .is_err()
     );
-    assert!(check_owner(owner, owner.pid(), true, None, Some(exe)).is_err());
+    let why = check_owner(owner, owner.pid(), true, None, Some(exe)).unwrap_err();
+    assert!(why.contains("not known"), "{why}");
     // The pid names another process now (rule 53).
     assert!(check_owner(owner, owner.pid(), false, Some(exe), Some(exe)).is_err());
 }
@@ -288,7 +289,10 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     )]
     let plain = std::fs::canonicalize(d.path()).unwrap().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
-    assert!(removable(&plain, owner, None).is_err());
+    let why = removable(&plain, owner, None).unwrap_err();
+    assert!(why.contains("its marker cannot be read"), "{why}");
+    let why = removable(&plain.join("x\0y"), owner, None).unwrap_err();
+    assert!(why.contains("cannot be looked at"), "{why}");
     // The marker of another owner.
     let other = marked(
         d.path(),
@@ -343,12 +347,13 @@ fn the_log_is_never_opened_through_a_link_or_in_a_shared_folder() {
     std::fs::write(&target, "").unwrap();
     let linked = dir.join("linked.log");
     std::os::unix::fs::symlink(&target, &linked).unwrap();
-    assert!(open_log(&linked).is_none());
+    assert!(open_log(&linked).is_err());
     // A folder others can write to (as /tmp).
     let shared = d.path().join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
-    assert!(open_log(&shared.join("guardian.log")).is_none());
+    let why = open_log(&shared.join("guardian.log")).unwrap_err();
+    assert!(why.to_string().contains("others can write to it"), "{why}");
 }
 
 /// A guardian started by someone who is not its owner (a forged environment naming another process, any input) does
@@ -1114,7 +1119,10 @@ fn a_folder_whose_marker_cannot_be_written_is_not_guarded() {
     // The marker's place is taken by a link: it is never written through (O_NOFOLLOW).
     std::os::unix::fs::symlink(folder.join("elsewhere"), folder.join(MARKER)).unwrap();
     assert_eq!(mark(&folder, me()), None);
+    crate::testchild::log_lines();
     assert_eq!(mark(&folder.join("missing"), me()), None);
+    let said = crate::testchild::log_lines().join("\n");
+    assert!(said.contains("cannot be marked"), "{said}");
 }
 
 /// A guardian that is refused starts (this binary on [`ENTRY`], acting as the user) and ends with code 2 and a log line.
