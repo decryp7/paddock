@@ -594,6 +594,9 @@ fn what_is_written_while_the_folder_goes_stays() {
 /// A package whose build script writes `start`, waits for the file `go` and writes `end`, so a test holds its build open.
 struct Package(PathBuf);
 
+/// What cargo says when it waits for another build in the folder.
+const WAITS: [&str; 2] = ["lock on build directory", "lock on artifact directory"];
+
 /// A running `cargo build` and what it says.
 struct Build(
     paddock_testkit::process::TestChild,
@@ -633,6 +636,7 @@ fn main() {
         paddock_testkit::build_cost::charge("cargo build");
         let mut cmd = paddock_testkit::process::TestCommand::new("cargo");
         cmd.args(["build", "--offline", "--color", "never", "--target-dir"]).arg(folder);
+        cmd.env("CARGO_HOME", self.0.join("cargo-home"));
         cmd.current_dir(&self.0).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         let err = std::io::BufReader::new(child.stderr.take().unwrap());
@@ -676,7 +680,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
     let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
         let first = waiting.take().unwrap_or_else(|| {
             let mut b = package.build(&folder);
-            b.until(&["lock on build directory"]);
+            b.until(&WAITS);
             b
         });
         waiting.set(Some(first));
@@ -689,11 +693,11 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
     }
     put(&package.0.join("again"), "");
     let mut second = package.build(&folder);
-    let said = second.until(&["lock on build directory", "Compiling"]);
+    let said = second.until(&[WAITS[0], WAITS[1], "Compiling"]);
     put(&package.0.join("go"), "");
     first.ends_well();
     second.ends_well();
-    assert!(said.contains("lock on build directory"), "two builds at once: {}", package.log());
+    assert!(!said.contains("Compiling"), "two builds at once: {}", package.log());
     assert_eq!(package.log(), "start end start end ");
     assert!(folder.join("debug/a").is_file());
 }
@@ -721,7 +725,7 @@ fn build_two_at_once_worst_result() {
     let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
         let b = waiting.take().unwrap_or_else(|| {
             let mut b = p.build(&folder);
-            b.until(&["lock on build directory"]);
+            b.until(&WAITS);
             b
         });
         waiting.set(Some(b));
@@ -733,7 +737,7 @@ fn build_two_at_once_worst_result() {
     }
     put(&p.0.join("src/main.rs"), "fn main() { println!(\"new\") }\n");
     let mut two = p.build(&folder);
-    let said = two.until(&["lock on build directory", "Compiling"]);
+    let said = two.until(&[WAITS[0], WAITS[1], "Compiling"]);
     use std::io::Read;
     if said.contains("Compiling") {
         two.1.read_to_string(&mut two.2).unwrap();
