@@ -367,6 +367,8 @@ mod tests {
                 env,
             };
             sample.git(&["init", "-q", "-b", "main"]);
+            // No name is guessed: where git cannot, a merge would end before its conflict.
+            sample.git(&["config", "user.useConfigOnly", "true"]);
             std::fs::create_dir_all(sample.root().join(ACTION).parent().unwrap()).unwrap();
             std::fs::write(sample.root().join(".gitleaks.toml"), "[extend]\nuseDefault = true\n").unwrap();
             sample.start = sample.commit(ACTION, &action);
@@ -378,6 +380,20 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> String {
+            self.try_git(args).unwrap().trim().to_string()
+        }
+
+        /// Merges `side`, which conflicts, and ends the merge by hand with `text` in `file`. Returns the merge commit.
+        fn end_by_hand(&self, file: &str, text: &str) -> String {
+            // It fails for a conflict, and also where it cannot begin: the two parents tell.
+            assert!(self.try_git(&["merge", "-q", "side"]).is_err(), "the two lines conflict");
+            let merge = self.commit(file, text);
+            let parents = self.git(&["rev-parse", "HEAD^@"]);
+            assert_eq!(parents.lines().count(), 2, "a merge commit: {parents}");
+            merge
+        }
+
+        fn try_git(&self, args: &[&str]) -> Result<String, String> {
             let settings = [
                 "-c",
                 "user.name=t",
@@ -387,7 +403,7 @@ mod tests {
                 "core.hooksPath=no-hooks",
             ];
             let all: Vec<&str> = settings.iter().chain(args).copied().collect();
-            crate::worktree::git::git_at(self.root()).text(&all).unwrap().trim().to_string()
+            crate::worktree::git::git_at(self.root()).text(&all).map_err(|e| e.to_string())
         }
 
         fn commit(&self, file: &str, text: &str) -> String {
@@ -448,9 +464,7 @@ mod tests {
         s.commit("line.txt", "of the side\n");
         s.git(&["checkout", "-q", "main"]);
         s.commit("line.txt", "of main\n");
-        let conflict = crate::worktree::git::git_at(s.root()).text(&["merge", "-q", "side"]);
-        assert!(conflict.is_err(), "the two lines conflict");
-        let merge = s.commit("line.txt", &planted());
+        let merge = s.end_by_hand("line.txt", &planted());
         let found = search(s.root(), Part::Commits(&format!("{}..{merge}", s.start)), &s.env).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(merge.starts_with(&found[0].commit), "{found:?} {merge}");
@@ -492,9 +506,7 @@ mod tests {
             self.commit("notes.md", "of the side\n");
             self.git(&["checkout", "-q", "main"]);
             self.commit("notes.md", "of main\n");
-            let conflict = crate::worktree::git::git_at(self.root()).text(&["merge", "-q", "side"]);
-            assert!(conflict.is_err(), "the two lines conflict");
-            let merge = self.commit("notes.md", text);
+            let merge = self.end_by_hand("notes.md", text);
             (format!("{}..{merge}", self.start), merge)
         }
 
