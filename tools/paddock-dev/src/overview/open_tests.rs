@@ -347,11 +347,12 @@ fn a_red_job_of_ci_needs_the_same_job_green() {
     assert_eq!(sorted(&[red(), tried(2, green)]).1, [(1, green_in(&[2]))]);
     // The trial of another branch, a trial that may have been narrowed, and runs of the branch that were or may have been.
     let unknown = |r: &mut Run| r.plain = Err("not in its title".into());
-    let not: [&dyn Fn(&mut Run); 4] = [
+    let not: [&dyn Fn(&mut Run); 5] = [
         &|r| {
             narrowed(r);
             r.place = Place::Trial("feat/b".into());
         },
+        &|r| r.place = Place::Branch("feat/b".into()),
         &|r| {
             trial(r);
             unknown(r);
@@ -372,6 +373,31 @@ fn a_red_job_of_ci_needs_the_same_job_green() {
         release(r);
     });
     assert_eq!(sorted(&[installer, with(2, "bundle green", release)]).0, open(&[(1, "bundle")]));
+}
+
+/// Of another workflow both runs have to be known not to have an input of their own.
+#[test]
+fn only_a_trial_of_ci_is_read_without_all_its_inputs() {
+    let of = |id, of, inputs: fn(&mut Run)| {
+        with(id, of, |r| {
+            trial(r);
+            r.workflow = "dyno-release.yml".into();
+            inputs(r);
+        })
+    };
+    let plain: fn(&mut Run) = |_| {};
+    assert_eq!(
+        sorted(&[of(1, "bundle red", plain), of(2, "bundle green", plain)]).1,
+        [(1, green_in(&[2]))]
+    );
+    assert_eq!(
+        sorted(&[of(1, "bundle red", narrowed), of(2, "bundle green", plain)]).0,
+        open(&[(1, "bundle")])
+    );
+    assert_eq!(
+        sorted(&[of(1, "bundle red", plain), of(2, "bundle green", narrowed)]).0,
+        open(&[(1, "bundle")])
+    );
 }
 
 /// A name can be used again: the earlier landing says nothing about the new branch.
