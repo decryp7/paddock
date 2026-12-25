@@ -85,12 +85,13 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   of worktrees and 714 GiB of gen-check folders. `worktree add` now writes the owner's session into the lock note
   (`session=<pid>@<start µs>`, a `paddock_proc::ProcessId`, rule 53: `--session-pid <pid>`, else `PADDOCK_SESSION_PID` (`none` records no session),
   else the nearest `claude` ancestor of the command). `./dev worktree clean` releases and drops a **locked** worktree when all hold: the
-  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names no session and the lock is
-  7+ days old; its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
+  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names none, AND nothing was used
+  for 7 days (the lock made, a commit or checkout, a file at any depth): a gone session alone frees nothing, since after a restart every session
+  is gone (`worktree claim` renews it); its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
   inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
-  (`inventory::release_expired`, one call per repository), then brings `<root>/gen-check` under its 200 GiB cap, least recently used first and
-  never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
-  measured in docs/benchmarks.md, "gen-check cap"). The integrator's train and sync worktrees keep following `clean --landed` above. The
+  (`inventory::release_expired`, one call per repository). `<root>/gen-check` has no size limit of its own (decision 804 of 2026-12-19): its
+  folders go with their worktree, after 7 days without a write while nobody holds it, one without a record after 7 days, and the least recently used first when `./dev health check` prunes at 85%
+  (docs/kept-folders.toml). The integrator's train and sync worktrees keep following `clean --landed` above. The
   code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
 - **New rules take their number at landing (user, 2026-11-25; `./dev land` does it).** A branch writes a new rule in docs/rules.md
   as `NEW-<slug>.` and cites it as `rule NEW-<slug>`, and never picks a number. `./dev land` numbers it on the merged tree, after the merge check
@@ -124,7 +125,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **The disk cleans itself (user, 2026-11-29; ER-62).** There is no CI job for it: the first heavy `./dev` step of a process starts
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
-  is above 70% used; never in CI or under a test run. Its places come from `git config paddock.worktreeRoot`
+  is above 70% used; never in CI or under a test run, and only with main's tool (`self_clean::landed`, ER-51). It also removes `target` and `node_modules` of a linked worktree nothing has
+  written in for 7 days, unless someone holds it (`tools/paddock-dev/src/disk/idle.rs`). Its places come from `git config paddock.worktreeRoot`
   ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
 - **`./dev health` reads the machine once and replaces fixed folder caps (decision 805, decision 804).** `./dev health` shows disk, load and CPU, memory
   and swap, the open-file limit, the sccache server, whether the CI server answers and the size of each kept build folder (read-only);
@@ -138,6 +140,16 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
   file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
   memory through throttle's own `SysLoad`.
+- **Notes and source copies go in the worktree's scratch folder** (roadmap 1683): `./dev worktree scratch-dir` prints it; never
+  `<dev-targets>/runs`, which is for run logs. It lives 14 days after its last write, whatever happens to the worktree. Scratch is then
+  removed with no git proof, so nothing that must be kept belongs there.
+- **One removal for folders that may hold work** (`safe_remove::remove_kind`): the caller names the class (worktree, run temp folder, build
+  output, temp entry, agent build folder, orphan build folder, or a recorded folder) and the table in
+  `tools/paddock-dev/src/safe_remove/rules.rs` says what is asked; an unknown answer keeps. A linked worktree is asked the same by every
+  command, whatever its record calls it. **Only what cargo and npm make again is deleted at once** (the closed list of
+  `safe_remove/made_again.rs`); whatever else goes is renamed into `.paddock-set-aside` beside it, `./dev disk aside` names it, `./dev disk back
+  <name>` brings it back, and a clean deletes it 7 days after its name was shown in a terminal (of test temp folders only their number), when nobody changed it since. A worktree's lock, claim and commit are read again
+  after the walk, under the owner map's lock, which is held over the rename.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

@@ -155,6 +155,38 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 struct Detached {
     main: PathBuf,
     path: PathBuf,
+    /// The roots its own kept folders are under ([`kept_roots`]).
+    roots: Vec<PathBuf>,
+}
+
+/// The roots a worktree's own kept folders can be under: `disk`'s roots and the gen check's `PADDOCK_DEV_TARGET_DIR`.
+fn kept_roots(main: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    use crate::disk::config::{CommonArgs, Settings};
+    let mut roots = Settings::resolve_with(&CommonArgs::default(), env, &|| {
+        crate::places::dev_targets(main, env).map_err(|e| e.message.clone())
+    })
+    .roots;
+    roots.extend(
+        env(paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR.name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    );
+    roots.dedup();
+    roots
+}
+
+/// Removes the kept folders made for the throw-away worktree `tree`, its `gen-check` build folder first of all (roadmap 1116: each
+/// run's tree is new, so nothing ever used one again). What stays is said.
+fn drop_kept_folders(roots: &[PathBuf], tree: &Path) {
+    // per-item: one eviction per configured root (one or two)
+    for root in roots {
+        for (folder, why) in crate::kept_folders::evict_for_worktree(root, tree).kept {
+            eprintln!(
+                "::warning::pre-push: {} of the throw-away worktree was kept: {why}.",
+                folder.display()
+            );
+        }
+    }
 }
 
 /// Folder name of a run's worktree: `pp-<pid>-<start of that process in microseconds>-<sha>`. Pid plus start time is the identity
@@ -190,11 +222,12 @@ fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
 /// unlock, `git worktree remove --force`, and when its folder was already gone (so git cannot remove it) delete just that entry's admin
 /// folder. Never `git worktree prune`: that drops the record of every unlocked worktree whose folder is missing, such as an agent's on a
 /// drive that is not mounted.
-fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> usize {
+fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool, env: &dyn Fn(&str) -> Option<String>) -> usize {
     let Some(common) = git_text(main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|t| PathBuf::from(t.trim())) else {
         return 0;
     };
     let admin = common.join("worktrees");
+    let roots = kept_roots(main, env);
     let mut swept = 0;
     for entry in std::fs::read_dir(&admin).into_iter().flatten().flatten() {
         let Ok(gitdir) = std::fs::read_to_string(entry.path().join("gitdir")) else {
@@ -217,6 +250,7 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> u
         if !wt.exists() && entry.path().exists() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
+        drop_kept_folders(&roots, &wt);
         swept += 1;
     }
     swept
@@ -279,7 +313,7 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
 
 impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
-    fn new(main: &Path, trees: &Path, sha: &str) -> Result<Detached, CliError> {
+    fn new(main: &Path, trees: &Path, sha: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Detached, CliError> {
         let pid = std::process::id();
         let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
         let path = trees.join(tree_name(pid, start, sha));
@@ -290,9 +324,12 @@ impl Detached {
             CliError::failure(format!("The pushed commit {sha} could not be checked out in {p}."))
                 .with_hint("Run `git worktree add --detach <folder> <sha>` by hand to see why.")
         })?;
+        // The resolved path, as the gen check in it will name it.
+        let path = winpath::real(&path).unwrap_or(path);
         let this = Detached {
             main: main.to_path_buf(),
             path,
+            roots: kept_roots(main, env),
         };
         #[cfg(unix)]
         {
@@ -310,6 +347,7 @@ impl Drop for Detached {
         let p = self.path.to_string_lossy().to_string();
         let _ = git_text(&self.main, &["worktree", "unlock", &p]);
         let _ = git_text(&self.main, &["worktree", "remove", "--force", &p]);
+        drop_kept_folders(&self.roots, &self.path);
     }
 }
 
@@ -528,11 +566,12 @@ fn command_in(
         Some(sha) => {
             let base = work_base(&root, &env)?;
             let trees = base.join("trees");
-            let swept = sweep_stale(&root, &trees, &run_may_be_alive);
+            let lookup = |k: &str| env.get(k).cloned();
+            let swept = sweep_stale(&root, &trees, &run_may_be_alive, &lookup);
             if swept > 0 {
                 notes.push(format!("removed {swept} leftover pre-push worktree(s) of runs that ended"));
             }
-            let c = Detached::new(&root, &trees, sha)?;
+            let c = Detached::new(&root, &trees, sha, &lookup)?;
             notes.push(format!(
                 "checking the pushed commit {} in a throw-away worktree ({}), removed afterwards; builds go to {}",
                 &sha[..sha.len().min(12)],
@@ -552,6 +591,12 @@ fn command_in(
     // A value of PADDOCK_GATE_WATCHDOG that is not one of the choices is an error before anything runs (a typo must not read as report-only).
     let watchdog_mode = stall::Mode::from_env(env.get(PADDOCK_GATE_WATCHDOG.name).map(String::as_str))
         .map_err(|why| CliError::usage(why).with_hint("Set it to `enforce` or `report`, or unset it."))?;
+    // This run's own temp folder, removed when the run ends (roadmap 1116). The user's own worktree, not the throw-away one of a
+    // pushed commit.
+    let run_tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+        notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+        None
+    });
     let real = RealExec {
         root: work.clone(),
         env: env.clone(),
@@ -575,11 +620,7 @@ fn command_in(
         )),
         row_cap: ROW_CAP,
         state: state.clone(),
-        // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
-        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
-            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
-            None
-        }),
+        test_tmp: run_tmp.as_ref().map(|t| t.path().to_path_buf()),
     };
     let queue_stall = crate::throttle::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);

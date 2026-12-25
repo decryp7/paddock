@@ -4,7 +4,7 @@
 //! record, the clock). Anything that cannot be established counts against removal: a missing answer is never "safe".
 
 use super::record::{self, Kind, Record};
-use crate::worktree::git::{Repo, git_at, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use std::path::{Path, PathBuf};
 
@@ -146,38 +146,16 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
         return f;
     };
     f.git_ok = true;
-    let git = git_at(dir);
     let branch = entry.branch.clone().unwrap_or_default();
     // Locked, claimed by an agent (an unreadable owner map counts as claimed), or a train: never touched.
     let owned = OwnerStore::open(&repo.common_dir).read().map_or(true, |m| m.get(&me).is_some());
     f.live = entry.locked.is_some() || owned || branch.starts_with("train/") || rec.owner.starts_with("integrator");
-    f.dirty = git
-        .text(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
-        .ok()
-        .map(|s| !s.trim().is_empty());
-    f.unpushed = git
-        .text(&["rev-list", "--count", "HEAD", "--not", "--remotes"])
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|n| n > 0);
-    f.merged = git
-        .text(&[
-            "for-each-ref",
-            "--contains",
-            "HEAD",
-            "--format=%(refname)",
-            "refs/remotes/origin/main",
-            "refs/remotes/origin/train",
-        ])
-        .ok()
-        .map(|s| !s.trim().is_empty());
+    // Nothing known about its work is `None` for both. A stash is the removal's question: its refusal is a line of the report.
+    if let Ok(work) = WorkState::of(dir) {
+        f.dirty = Some(!work.uncommitted().is_empty());
+        f.unpushed = Some(work.unpushed > 0);
+    }
+    f.merged = WorkState::merged(dir).ok();
     if let Some(folders) = &ctx.process_folders {
         f.live |= crate::worktree::procs::any_inside(folders, dir);
     }
@@ -193,17 +171,28 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts: Facts::default(),
         };
     };
-    let last_used = rec.last_used.max(mtime(dir));
-    let recent = ctx.now.saturating_sub(last_used) < ctx.live_secs;
+    let scratch = crate::kept_folders::declared_scratch(&rec.owner);
+    // Scratch is used when something is written in it, not only when its top folder changes.
+    let touched = if scratch { super::orphan::last_activity(dir) } else { mtime(dir) };
+    let last_used = rec.last_used.max(touched);
+    let window = if rec.owner == crate::kept_folders::SCRATCH_OWNER {
+        crate::kept_folders::SCRATCH_MAX_AGE.as_secs()
+    } else {
+        ctx.live_secs
+    };
+    let recent = ctx.now.saturating_sub(last_used) < window;
     let mut facts = Facts {
         has_record: true,
         live: recent,
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
+    // Scratch by declaration, and a worktree's `gen-check` folder, are judged by their own use, never by the git state of the worktree they
+    // serve (roadmap 1116).
     let judged: Option<PathBuf> = match rec.kind {
+        _ if scratch || crate::safe_remove::serves_as_target(dir, rec) => None,
         Kind::Worktree => Some(dir.to_path_buf()),
-        _ if !rec.link.is_empty() && Path::new(&rec.link).is_dir() => Some(PathBuf::from(&rec.link)),
+        _ if !rec.link.is_empty() && !crate::worktree::expiry::is_gone(Path::new(&rec.link)) => Some(PathBuf::from(&rec.link)),
         _ => None,
     };
     match judged {
@@ -216,7 +205,14 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts.unpushed = g.unpushed;
             facts.merged = g.merged;
         }
-        None => facts.no_git_work = rec.kind != Kind::Worktree,
+        None => {
+            facts.no_git_work = rec.kind != Kind::Worktree;
+            facts.live |= scratch
+                && ctx
+                    .process_folders
+                    .as_ref()
+                    .is_some_and(|f| crate::worktree::procs::any_inside(f, dir));
+        }
     }
     Inspected {
         state: classify(&facts),
@@ -237,6 +233,77 @@ mod tests {
             unpushed: Some(false),
             merged: Some(false),
             ..Facts::default()
+        }
+    }
+
+    /// Roadmap 1116: a test temp folder of a worktree with uncommitted work was "unsaved" and never cleaned. The control: a build
+    /// folder linked to the same worktree still is.
+    #[test]
+    fn scratch_by_declaration_is_judged_by_its_own_use_and_never_by_its_worktrees_git_state() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = d.path().join("not-a-repository");
+        std::fs::create_dir_all(&wt).unwrap();
+        let now = 2_000_000_000;
+        let ctx = |folders: Vec<PathBuf>| Context {
+            now,
+            live_secs: 48 * 3600,
+            process_folders: Some(folders),
+        };
+        let day = 86_400;
+        let make = |name: &str, owner: &str, age_days: u64| {
+            let dir = d.path().join(name);
+            std::fs::create_dir_all(dir.join("notes")).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - age_days * day);
+            for p in [dir.join("notes"), dir.clone()] {
+                paddock_testkit::file_time::set_folder_time(&p, at);
+            }
+            let mut r = Record::new(Kind::Build, owner);
+            r.created = now - age_days * day;
+            r.last_used = r.created;
+            r.link = wt.to_string_lossy().into_owned();
+            (dir, r)
+        };
+        let state = |(dir, r): &(PathBuf, Record), folders: Vec<PathBuf>| inspect(dir, Some(r), &ctx(folders)).state;
+        let tt = make("tt", crate::kept_folders::TEST_TMP_OWNER, 3);
+        assert_eq!(state(&tt, Vec::new()), State::StalePushed);
+        assert_eq!(state(&tt, vec![tt.0.join("notes")]), State::Live, "a process inside");
+        assert_eq!(state(&make("build", "implementer:t", 3), Vec::new()), State::Unsaved, "control");
+        // Agent scratch keeps 14 days.
+        let owner = crate::kept_folders::SCRATCH_OWNER;
+        assert_eq!(state(&make("young", owner, 13), Vec::new()), State::Live);
+        assert_eq!(state(&make("old", owner, 15), Vec::new()), State::StalePushed);
+        // A note written yesterday below a folder that did not change for weeks is use.
+        let written = make("written", owner, 30);
+        let note = written.0.join("notes/today.md");
+        std::fs::write(&note, "x").unwrap();
+        let yesterday = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - day);
+        std::fs::File::options()
+            .write(true)
+            .open(&note)
+            .unwrap()
+            .set_modified(yesterday)
+            .unwrap();
+        for p in [written.0.join("notes"), written.0.clone()] {
+            paddock_testkit::file_time::set_folder_time(&p, std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - 30 * day));
+        }
+        assert_eq!(state(&written, Vec::new()), State::Live);
+    }
+
+    /// A build folder whose worktree cannot be looked at is not one whose worktree is gone.
+    #[test]
+    fn a_build_folder_whose_worktree_cannot_be_looked_at_is_unsaved() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        let ctx = Context {
+            now: 4_000_000_000,
+            live_secs: 48 * 3600,
+            process_folders: Some(Vec::new()),
+        };
+        for (link, want) in [("file/w", State::Unsaved), ("w", State::StalePushed)] {
+            let mut r = Record::new(Kind::Build, "implementer:t");
+            (r.created, r.last_used) = (1_000_000, 1_000_000);
+            r.link = d.path().join(link).to_string_lossy().into_owned();
+            assert_eq!(inspect(d.path(), Some(&r), &ctx).state, want, "{link}");
         }
     }
 

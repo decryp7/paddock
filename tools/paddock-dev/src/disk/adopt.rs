@@ -93,7 +93,8 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
             branch: w.branch.clone().unwrap_or_default(),
             head: w.head.clone(),
         };
-        if matches!(record::read(&path), Ok(Some(_))) {
+        // A record that cannot be read is a record: it is not overwritten.
+        if !matches!(record::read(&path), Ok(None)) {
             wts.push(wt);
             continue;
         }
@@ -107,8 +108,12 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         wts.push(wt);
     }
     let worktree_paths: Vec<String> = wts.iter().map(|w| key(&w.path)).collect();
-    for f in discover(&s) {
-        if f.record.is_some() || worktree_paths.contains(&key(&f.path)) {
+    let listing = discover(&s);
+    for (p, why) in &listing.unread {
+        text.push_str(&format!("not read: {} ({why})\n", p.display()));
+    }
+    for f in listing.found {
+        if f.record.is_some() || f.record_error.is_some() || worktree_paths.contains(&key(&f.path)) {
             continue;
         }
         let name = f.path.file_name().and_then(|n| n.to_str()).unwrap_or("");

@@ -727,8 +727,8 @@ jobs:
   # prefixes past their count or size limit go oldest first, never a young or used entry or anything not ours, and the folder's entry
   # count is warned about past its threshold. 992,000 entries there made every git start of a test run take minutes (2026-11-23,
   # docs/lessons.md). It does not wait for the gate: the folder fills whether or not main changed. The user temp folder, not the job's
-  # (job isolation points TMPDIR at the job's own), so the root is named. macOS only: the sweep needs the processes' folders, which
-  # Windows cannot list (it refuses there), and a Linux job runs in a fresh container.
+  # (job isolation points TMPDIR at the job's own), so the root is named. macOS only: that is where the
+  # folder slowed things down, and a Linux job runs in a fresh container. Nobody reads this list, so no week begins here.
   temp-sweep:
     name: temp sweep (the host's temp folder, our leftovers)
     runs-on: macos-latest

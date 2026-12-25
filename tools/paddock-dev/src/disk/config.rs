@@ -25,8 +25,12 @@ pub const DEFAULT_SIZE_MAX_AGE_HOURS: u64 = 6;
 /// under a root, and those under its `wt` folder, are what the tooling tracks.
 pub const INDEX_FILE: &str = ".paddock-disk.sqlite";
 /// Folders under a root that hold other tracked folders: `wt` (worktrees), `gen-check` (one build folder per worktree,
-/// [`crate::kept_folders`]) and `tt` (one short test temp folder per worktree, kept_folders::TEST_TMP_CONTAINER).
-pub const DEFAULT_CONTAINERS: [&str; 3] = ["wt", "gen-check", "tt"];
+/// [`crate::kept_folders`]), `tt` (one short test temp folder per worktree, kept_folders::TEST_TMP_CONTAINER) and `scratch` (one
+/// agent scratch folder per worktree, kept_folders::SCRATCH_CONTAINER).
+pub const DEFAULT_CONTAINERS: [&str; 4] = ["wt", GEN_CHECK, "tt", "scratch"];
+
+/// The container of the generators' build folders, one per worktree ([`crate::kept_folders::worktree_key`]).
+pub const GEN_CHECK: &str = "gen-check";
 
 /// The flags every `disk` command takes.
 #[derive(Args, Debug, Clone, Default)]
@@ -50,6 +54,13 @@ pub struct CommonArgs {
     /// Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth).
     #[arg(long)]
     pub jobs: Option<usize>,
+    /// The folder the command was started in, given by [`super::command`] alone: a caller in this process, a test above all, must not
+    /// reach the repository it happens to stand in (25 December 2026: unit tests took seven worktrees of the real one).
+    #[arg(skip)]
+    pub started_in: Option<PathBuf>,
+    /// A person reads the names in a terminal, so the week of what is shown begins; given by [`super::command`] alone.
+    #[arg(skip)]
+    pub told: bool,
 }
 
 /// Resolved settings.

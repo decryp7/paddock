@@ -539,7 +539,7 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
 mod real {
     use super::super::check::{Failed, Ground, Kept, run};
     use super::super::config::Config;
-    use super::super::folders::{IN_USE_SECS, RealGround, in_use_with};
+    use super::super::folders::{IN_USE_SECS, RealGround};
     use super::super::judge::Level;
     use crate::disk::record::{self, Kind, Record};
     use paddock_env::held_lock::{HeldLock, Mode};
@@ -556,6 +556,16 @@ mod real {
         std::fs::File::open(p).unwrap().set_modified(t).unwrap();
     }
 
+    /// [`age`] of everything at and below `p`, the deepest first.
+    fn age_all(p: &Path, secs: u64) {
+        if p.is_dir() {
+            for e in std::fs::read_dir(p).unwrap().flatten() {
+                age_all(&e.path(), secs);
+            }
+        }
+        age(p, secs);
+    }
+
     /// A build folder with a record last used `idle` seconds ago, an incremental cache and a lock file.
     fn build_folder(dt: &Path, name: &str, idle: u64) -> PathBuf {
         let dir = dt.join(name);
@@ -563,10 +573,12 @@ mod real {
         std::fs::write(dir.join("debug/incremental/x/blob"), vec![0u8; 4096]).unwrap();
         std::fs::write(dir.join("debug/keep.rlib"), b"keep").unwrap();
         std::fs::write(dir.join("debug/.cargo-build-lock"), b"").unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), b"Signature").unwrap();
+        age_all(&dir, idle);
         let mut r = Record::new(Kind::Build, "builder:test");
         r.last_used = now() - idle;
         record::write(&dir, &r).unwrap();
-        age(&dir, idle);
+        age_all(&dir, idle);
         dir
     }
 
@@ -574,14 +586,11 @@ mod real {
         RealGround {
             env,
             dev_targets: Some(dt.to_path_buf()),
+            started_in: None,
             now: now(),
             disk_path: dt.to_path_buf(),
             df: "df".into(),
         }
-    }
-
-    fn no_processes() -> Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
     }
 
     fn kept_of(g: &mut RealGround<'_>, dir: &Path) -> Kept {
@@ -612,6 +621,31 @@ mod real {
         assert!(g.size_of(&old) >= 4096);
     }
 
+    /// The `gen-check` folders have no limit of their own any more, so the 85 % step has to see them.
+    #[test]
+    fn the_folders_of_gen_check_are_kept_build_folders_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let keyed = build_folder(&dt.join("gen-check"), "w-1a2b3c4d", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &keyed);
+        assert!(g.remove_folder(&k).unwrap() > 0);
+        assert!(!keyed.exists() && dt.join("gen-check").is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !paddock_testkit::denied::modes_bind() {
+                paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+            }
+            let shut = |mode| std::fs::set_permissions(dt.join("gen-check"), std::fs::Permissions::from_mode(mode)).unwrap();
+            shut(0o000);
+            let listed = g.kept();
+            shut(0o755);
+            assert!(listed.is_err(), "a container that cannot be read is not an empty one");
+        }
+    }
+
     #[test]
     fn a_ci_job_does_not_walk_the_dev_targets_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -627,7 +661,7 @@ mod real {
     }
 
     #[test]
-    fn pruning_removes_incremental_data_then_sets_the_folder_aside_and_deletes_it() {
+    fn pruning_removes_incremental_data_then_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let old = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
@@ -640,53 +674,36 @@ mod real {
         assert!(g.remove_folder(&k).unwrap() > 0);
         assert!(!old.exists() && dt.exists());
         let leftovers: Vec<_> = std::fs::read_dir(&dt).unwrap().flatten().collect();
-        assert!(
-            leftovers.is_empty(),
-            "nothing is left set aside after a removal that worked: {leftovers:?}"
-        );
+        assert_eq!(leftovers.len(), 1, "only the set-aside folder, which is empty: {leftovers:?}");
+        assert_eq!(crate::safe_remove::aside::items(&leftovers[0].path()), Ok(Vec::new()));
     }
 
-    #[test]
-    fn a_folder_set_aside_keeps_its_owner_record_and_disk_clean_finds_it() {
-        // If the delete stops after the rename, what is left is a sibling under the same root with its record: the scan `disk clean`
-        // runs lists it as a build folder, so it is cleaned later.
-        let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
-        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let aside = super::super::folders::aside_path(&dir);
-        assert_eq!(aside.parent(), dir.parent(), "under the same root");
-        std::fs::rename(&dir, &aside).unwrap();
-        let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]);
-        let f = found.iter().find(|f| f.path == aside).expect("the leftover is found");
-        assert_eq!(f.record.as_ref().map(|r| r.kind), Some(Kind::Build));
-        let env = HashMap::new();
-        let mut g = ground(&env, &dt);
-        assert!(
-            g.kept().unwrap().iter().any(|k| k.path == aside),
-            "health lists it too and can finish the job"
-        );
-    }
-
+    /// The delete stops at a file nobody may remove (`uchg` is the one mark that `unlock` does not lift). Then the bytes are not free, and the
+    /// prune must say where the rest is.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_whole_folder_that_cannot_be_deleted_is_left_set_aside_with_its_record_not_half_removed_in_place() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
+        let dt = paddock_env::winpath::real(tmp.path()).unwrap().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let flag = |mark: &str, at: &Path| {
+            let mut c = paddock_env::command::command("/usr/bin/chflags");
+            c.args(["-R", mark]).arg(at);
+            paddock_proc::run_bounded(c, paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 12)).unwrap()
+        };
+        assert!(flag("uchg", &dir.join("debug/keep.rlib")).success());
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let r = g.remove_folder(&k);
-        let aside = super::super::folders::aside_path(&dir);
-        std::fs::set_permissions(aside.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
+        let home = dt.join(".paddock-set-aside");
+        let _ = flag("nouchg", &dt);
         let Err(e) = r else {
-            return; // running as a user that ignores permissions
+            panic!("it is not gone, and the prune says {r:?}")
         };
-        assert!(e.why.contains("set aside"), "{}", e.why);
+        assert_eq!(e.freed, 0, "{}", e.why);
+        assert!(e.why.contains(&home.display().to_string()), "{}", e.why);
         assert!(!dir.exists(), "the folder is not left half-deleted under its own name");
-        assert!(record::read(&aside).unwrap().is_some(), "the owner record is with the leftover");
     }
 
     #[test]
@@ -709,6 +726,23 @@ mod real {
         assert!(super::super::prune_lock(&s).is_ok(), "free once the first ends");
     }
 
+    /// A clean that main's tool should have made and did not is said, with who makes it.
+    #[test]
+    fn a_disk_clean_that_is_overdue_is_a_warning() {
+        const DAY: u64 = 86_400;
+        let now = 1_800_000_000;
+        for (done, warns, word) in [
+            (Ok(Some(now - 6 * DAY)), false, "finished"),
+            (Ok(Some(now - 8 * DAY)), true, "8 days ago"),
+            (Ok(None), true, "none finished yet"),
+            (Err("the index is locked".to_string()), true, "not known (the index is locked)"),
+        ] {
+            let said = super::super::clean_line(done.clone(), now);
+            assert!(said.starts_with("::warning::") == warns && said.contains(word), "{done:?}: {said}");
+            assert_eq!(said.contains("./dev land"), warns && done.is_ok(), "{said}");
+        }
+    }
+
     #[test]
     fn a_removal_that_fails_half_way_reports_what_it_removed() {
         use std::os::unix::fs::PermissionsExt;
@@ -718,6 +752,7 @@ mod real {
         // `debug/incremental` goes first (sorted); `release/` is read-only, so its `incremental` cannot be removed.
         std::fs::create_dir_all(dir.join("release/incremental/y")).unwrap();
         std::fs::write(dir.join("release/incremental/y/blob"), b"x").unwrap();
+        age_all(&dir, 10 * IN_USE_SECS);
         std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o555)).unwrap();
         age(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
@@ -763,18 +798,25 @@ mod real {
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = not_a_repo.display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("git could not be read"), "{}", e.why);
+        assert!(e.why.contains("its repository cannot be read"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
+        // One that cannot be looked at (its parent is a file here) is not known to be gone.
+        std::fs::write(tmp.path().join("file"), "x").unwrap();
+        r.link = tmp.path().join("file/w").display().to_string();
+        record::write(&dir, &r).unwrap();
+        age_all(&dir, 10 * IN_USE_SECS);
+        let e = g.remove_incremental(&k).unwrap_err();
+        assert!(e.why.contains("it serves the worktree"), "{}", e.why);
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = tmp.path().join("gone").display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         assert!(g.remove_incremental(&k).is_ok());
     }
 
@@ -812,31 +854,58 @@ mod real {
         assert!(!k.in_use, "idle at the listing");
         assert!(record::touch(&dir));
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("was used"), "{}", e.why);
+        assert!(e.why.contains("written in the last 2 hours"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 
+    /// At 85 % is when builds run and a disk is short: a folder with work in it, or one just written in, stays whatever the disk says.
     #[test]
-    fn a_process_inside_or_a_process_list_that_cannot_be_read_means_busy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
-        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let env = HashMap::new();
-        let mut g = ground(&env, &dt);
-        let k = kept_of(&mut g, &dir);
-        assert!(in_use_with(&k, g.now, &no_processes).is_ok());
-        let e = in_use_with(&k, g.now, &|| Err("lsof failed".to_string())).err().unwrap();
-        assert!(e.contains("cannot be read") && e.contains("lsof failed"), "{e}");
-        let inside = dir.join("debug");
-        let e = in_use_with(&k, g.now, &|| Ok(vec![inside.clone()])).err().unwrap();
-        assert!(e.contains("a process is inside"), "{e}");
+    fn a_folder_with_work_in_it_or_just_written_in_is_not_pruned() {
+        let mut wrong = Vec::new();
+        for (what, word) in [
+            ("a repository", "a git repository lies in it"),
+            ("written deep inside", "written in the last"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dt = tmp.path().join("dev-targets");
+            let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+            if what == "a repository" {
+                for clone in [dir.join("debug/clone"), dir.join("debug/incremental/clone")] {
+                    std::fs::create_dir_all(&clone).unwrap();
+                    git(&clone, &["init", "-q", "-b", "main"]);
+                    git(&clone, &["commit", "-q", "--allow-empty", "-m", "the only copy"]);
+                }
+                age_all(&dir, 10 * IN_USE_SECS);
+            } else {
+                std::fs::create_dir_all(dir.join("debug/build/x/y")).unwrap();
+                age_all(&dir, 10 * IN_USE_SECS);
+                std::fs::write(dir.join("debug/build/x/y/now"), b"a test run's file").unwrap();
+            }
+            age(&dir, 10 * IN_USE_SECS);
+            let env = HashMap::new();
+            let mut g = ground(&env, &dt);
+            let k = kept_of(&mut g, &dir);
+            for (step, got) in [("incremental", g.remove_incremental(&k)), ("whole", g.remove_folder(&k))] {
+                if !got.as_ref().is_err_and(|e| e.why.contains(word) && e.freed == 0) || !dir.join("debug/keep.rlib").exists() {
+                    wrong.push(format!("{what}, {step}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     fn git(dir: &Path, args: &[&str]) {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C")
             .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "maintenance.auto=false",
+            ])
             .args(args);
         let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)).max_output(1 << 16)).unwrap();
         assert!(out.success(), "{args:?}: {}", out.stderr_text());
@@ -857,12 +926,12 @@ mod real {
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = wt.display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("worktree it serves is live"), "{}", e.why);
+        assert!(e.why.contains("it serves the worktree") && e.why.contains("is locked"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 
@@ -948,6 +1017,7 @@ mod real {
         let inner = RealGround {
             env: &env,
             dev_targets: None,
+            started_in: None,
             now: now(),
             disk_path: own.clone(),
             df: "df".into(),
@@ -1214,4 +1284,31 @@ fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
     let (path, note) = super::build_folder_disk_with(&folder, &missing);
     assert_eq!(path, tmp.path().join("locked"));
     assert!(note.is_some());
+}
+
+/// A branch's tool would prune by rules that never landed. In a folder without `origin/main` it is not known whose tool this is, so no
+/// prune starts there, however full the disk is.
+#[cfg(unix)]
+#[test]
+fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
+    let tmp = tempfile::tempdir().unwrap();
+    let df = paddock_testkit::StandIn::new(tmp.path(), "df-full")
+        .answers(
+            paddock_testkit::Actions::new()
+                .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+                .stdout("/dev/x 3906000000 3600000000 306000000 93% /"),
+        )
+        .install()
+        .unwrap();
+    let env = HashMap::from([
+        ("PADDOCK_DEV_TARGETS".to_string(), tmp.path().display().to_string()),
+        (
+            paddock_ci_config::settings::PADDOCK_DF.name.to_string(),
+            df.program().display().to_string(),
+        ),
+    ]);
+    let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
+    let said = said.join("\n");
+    assert!(said.contains("the prune is not started: only main's tool starts it"), "{said}");
+    assert!(!tmp.path().join(super::schedule::LOG_FILE).exists(), "nothing was started: {said}");
 }

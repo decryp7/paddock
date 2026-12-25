@@ -2234,15 +2234,16 @@ Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean.
 Usage: dev worktree [OPTIONS] <COMMAND>
 
 Commands:
-  add        Make a worktree under the worktree root: always locked, with an owner note, a full checkout (`--profile gates`), on a new branch or attached to an existing one (local or remote); refuses an existing path, one in the owner map, or one inside another checkout. Not yet printed: CARGO_TARGET_DIR and the e2e port (they come with RT-6)
-  claim      Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
-  reassign   Coordinator only: clear a worktree's owner entry and keep its lock
-  release    Unlock a worktree and forget its owner (its owner, or the coordinator)
-  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
-  list       Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
-  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
-  build-dir  Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
-  ready      Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
+  add          Make a worktree under the worktree root: always locked, with an owner note, a full checkout (`--profile gates`), on a new branch or attached to an existing one (local or remote); refuses an existing path, one in the owner map, or one inside another checkout. Not yet printed: CARGO_TARGET_DIR and the e2e port (they come with RT-6)
+  claim        Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
+  reassign     Coordinator only: clear a worktree's owner entry and keep its lock
+  release      Unlock a worktree and forget its owner (its owner, or the coordinator)
+  drop         Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
+  list         Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
+  clean        Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+  build-dir    Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
+  scratch-dir  Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree
+  ready        Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2414,6 +2415,18 @@ Options:
       --agent-type <AGENT_TYPE>  The calling agent's type (default: PADDOCK_AGENT_TYPE)
   -h, --help                     Print help
 
+=== worktree scratch-dir
+Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree
+
+Usage: dev worktree scratch-dir [OPTIONS]
+
+Options:
+      --json                     Write exactly one JSON object to standard output (errors included)
+      --repo <REPO>              The repository (default: the current folder's)
+      --agent <AGENT>            The calling agent's id, self-declared until RT-7's hook passes it (default: PADDOCK_AGENT_ID; none means the coordinator)
+      --agent-type <AGENT_TYPE>  The calling agent's type (default: PADDOCK_AGENT_TYPE)
+  -h, --help                     Print help
+
 === worktree ready
 Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
@@ -2548,10 +2561,12 @@ Commands:
   check   Free space at job start or before a heavy build: one warning under 200 GiB (with the ten largest folders), one error and exit 1 under 50 GiB. Thresholds: --warn-gib / --refuse-gib or PADDOCK_DISK_WARN_GIB / PADDOCK_DISK_REFUSE_GIB
   report  Every tracked folder per disk with size, owner, branch, last use and state, the reclaimable totals and what grew most in the last 7 days. Reads the usage index (rebuilt from the owner records when it is missing or corrupt)
   scan    Refresh the usage index: the folders, their states and their sizes (parallel, bounded, a time limit per folder)
-  clean   Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
+  clean   Take away folders that are merged or stale-pushed and not live: what cargo and npm make again is deleted, the rest is set aside for a week. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
+  aside   What a clean or a drop set aside, with its size and its last day. Shown in a terminal, its week begins; a clean deletes it when that is over
+  back    Bring back what was set aside: a worktree with its branch and its files, without target and node_modules; any other folder as it was
   adopt   Write owner records for the existing worktrees and the build folders named after them
   record  Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR
-  temp    The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply
+  temp    The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; most are set aside. A warning when the folder holds too many entries. A dry run unless --apply
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2608,7 +2623,7 @@ Options:
   -h, --help                     Print help
 
 === disk clean
-Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
+Take away folders that are merged or stale-pushed and not live: what cargo and npm make again is deleted, the rest is set aside for a week. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
 
 Usage: dev disk clean [OPTIONS]
 
@@ -2622,6 +2637,41 @@ Options:
       --jobs <JOBS>              Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
       --apply                    Remove what is reclaimable. Without it nothing is removed
       --dry-run                  Say what would be removed and remove nothing (the default)
+  -h, --help                     Print help
+
+=== disk aside
+What a clean or a drop set aside, with its size and its last day. Shown in a terminal, its week begins; a clean deletes it when that is over
+
+Usage: dev disk aside [OPTIONS]
+
+Options:
+      --json                     Write exactly one JSON object to standard output (errors included)
+      --root <ROOTS>             A root to look in (repeatable; default PADDOCK_DISK_ROOTS, else the dev-targets folder: PADDOCK_DEV_TARGETS, else the parent of `git config paddock.worktreeRoot`)
+      --index <INDEX>            The SQLite usage index (default PADDOCK_DISK_INDEX, else .paddock-disk.sqlite in the dev-targets folder)
+      --warn-gib <WARN_GIB>      Warn below this many GiB free (default PADDOCK_DISK_WARN_GIB, else 200)
+      --refuse-gib <REFUSE_GIB>  Refuse below this many GiB free (default PADDOCK_DISK_REFUSE_GIB, else 50)
+      --live-hours <LIVE_HOURS>  A folder used in the last N hours is live (default PADDOCK_DISK_LIVE_HOURS, else 48)
+      --jobs <JOBS>              Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
+      --all                      Name each folder on its own line, test temp folders too
+  -h, --help                     Print help
+
+=== disk back
+Bring back what was set aside: a worktree with its branch and its files, without target and node_modules; any other folder as it was
+
+Usage: dev disk back [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The name `./dev disk aside` gives it, or the path of its folder
+
+Options:
+      --json                     Write exactly one JSON object to standard output (errors included)
+      --to <TO>                  Another place than where it stood
+      --root <ROOTS>             A root to look in (repeatable; default PADDOCK_DISK_ROOTS, else the dev-targets folder: PADDOCK_DEV_TARGETS, else the parent of `git config paddock.worktreeRoot`)
+      --index <INDEX>            The SQLite usage index (default PADDOCK_DISK_INDEX, else .paddock-disk.sqlite in the dev-targets folder)
+      --warn-gib <WARN_GIB>      Warn below this many GiB free (default PADDOCK_DISK_WARN_GIB, else 200)
+      --refuse-gib <REFUSE_GIB>  Refuse below this many GiB free (default PADDOCK_DISK_REFUSE_GIB, else 50)
+      --live-hours <LIVE_HOURS>  A folder used in the last N hours is live (default PADDOCK_DISK_LIVE_HOURS, else 48)
+      --jobs <JOBS>              Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
   -h, --help                     Print help
 
 === disk adopt
@@ -2659,7 +2709,7 @@ Options:
   -h, --help             Print help
 
 === disk temp
-The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply
+The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; most are set aside. A warning when the folder holds too many entries. A dry run unless --apply
 
 Usage: dev disk temp [OPTIONS]
 
@@ -2667,7 +2717,7 @@ Options:
       --apply        Remove what is past the limits. Without it nothing is removed
       --json         Write exactly one JSON object to standard output (errors included)
       --dry-run      Say what would be removed and remove nothing (the default)
-      --root <ROOT>  The temp folder (default: TMPDIR, then TEMP, then TMP; /tmp on Unix)
+      --root <ROOT>  The temp folder (default: TMPDIR, then TEMP, then TMP)
   -h, --help         Print help
 
 === pr

@@ -61,6 +61,7 @@ pub mod build_cost;
 pub mod cargo_layout;
 pub mod cases;
 pub mod ci_server;
+pub mod denied;
 pub mod env;
 pub mod exe;
 pub mod file_time;

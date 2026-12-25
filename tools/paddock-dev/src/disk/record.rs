@@ -78,6 +78,21 @@ pub struct Record {
     pub measured: Option<Measured>,
 }
 
+/// `s` as a TOML string.
+pub(crate) fn toml_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl Record {
     /// A new record, created and last used now.
     pub fn new(kind: Kind, owner: &str) -> Record {
@@ -97,22 +112,7 @@ impl Record {
 
     /// The file text.
     pub fn render(&self) -> String {
-        let q = |s: &str| {
-            let mut out = String::from("\"");
-            for c in s.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c.is_control() => out.push(' '),
-                    c => out.push(c),
-                }
-            }
-            out.push('"');
-            out
-        };
+        let q = toml_string;
         let measured = self.measured.map_or_else(String::new, |m| {
             format!("bytes = {}\nmeasured = {}\n", m.bytes, q(&format_utc(m.at)))
         });

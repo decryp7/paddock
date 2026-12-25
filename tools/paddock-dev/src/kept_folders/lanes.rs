@@ -1,5 +1,5 @@
 //! The `merge ready-check` lanes as the host sees them (user decision 368; docs/kept-folders.toml, entry `ready-check-lane-builds`): which
-//! worktree is a lane, the lane's lock, and the lane's build folders, so that an eviction (`gen_check::enforce`, `worktree::expiry::held_reason`)
+//! worktree is a lane, the lane's lock, and the lane's build folders, so that an eviction (`worktree::expiry::held_reason`)
 //! can respect a lane without depending on `merge_check` (layer `ci`, C178). `merge_check::ready_check::scratch` holds and uses the lanes.
 //!
 //! One build folder per lane and per workspace, never one shared by the lanes: cargo judges a path crate fresh by mtimes, and
@@ -29,6 +29,15 @@ pub fn land_slot_name(k: usize) -> String {
 /// The slot index of a worktree folder named [`land_slot_name`], else `None`.
 pub fn land_slot_index(dir: &Path) -> Option<usize> {
     dir.file_name()?.to_str()?.strip_prefix(LAND_PREFIX)?.parse().ok()
+}
+
+/// Whether the worktree at `dir` with the lock reason `locked` is a landing slot or the landing's own checkout (known by the owner its
+/// lock names). Both are kept by design and never expire by the age of their lock: the next landing uses them again.
+pub fn is_landing(dir: &Path, locked: Option<&str>) -> bool {
+    land_slot_index(dir).is_some()
+        || locked
+            .and_then(crate::worktree::note::Note::parse)
+            .is_some_and(|n| n.is_landing_checkout())
 }
 
 /// The lock file of landing slot `k`: beside the lanes', under the git folder every worktree shares.
@@ -72,7 +81,7 @@ pub fn build_folders(lane: &Path) -> Vec<PathBuf> {
 /// (`<dev-targets>/gen-check/<lane key>/<workspace>`) and each of its `worktree build-dir` folders (`<dev-targets>/<lane key>-<workspace>`),
 /// found by their owner records ([`super::folders_of`], the reader `worktree drop` uses). Its test-tmp folder is not a build.
 pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
-    let gen_check = dev_targets.join(super::gen_check::CONTAINER);
+    let gen_check = dev_targets.join(crate::disk::config::GEN_CHECK);
     let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
     let mut out = Vec::new();
     // per-item: one folder read per recorded folder of the lane (a handful), no process
@@ -104,7 +113,7 @@ pub enum Hold {
 pub fn hold(dir: &Path) -> Result<Hold, String> {
     // The name first: only a lane or a slot needs the repository (no git start for any other folder).
     let (lane, slot) = (lane_index(dir), land_slot_index(dir));
-    if (lane.is_none() && slot.is_none()) || !dir.exists() {
+    if (lane.is_none() && slot.is_none()) || crate::worktree::expiry::is_gone(dir) {
         return Ok(Hold::NotALane);
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;

@@ -109,6 +109,7 @@ fn the_gaps_of_the_register_only_shrink() {
 fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_not() {
     let d = tempfile::tempdir().unwrap();
     let dt = paddock_env::winpath::real(d.path()).unwrap();
+    std::fs::create_dir(dt.join("worktrees")).unwrap();
     let wt = |name: &str| dt.join("worktrees").join(name);
     let alpha = wt("alpha");
     let make = |rel: &str, kind: Kind, link: Option<PathBuf>| {
@@ -132,8 +133,10 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
 
     let plan = plan_for_worktree(&dt, &alpha);
     let planned: Vec<&Path> = plan.removed.iter().map(|e| e.path.as_path()).collect();
-    assert_eq!(planned.len(), 3, "{planned:?}");
-    assert!(plan.bytes() >= 3 * 4096, "{}", plan.bytes());
+    // A plan on Windows does not know what processes use, so it promises nothing.
+    let known = if cfg!(windows) { 0 } else { 3 };
+    assert_eq!(planned.len(), known, "{planned:?}");
+    assert!(plan.tally().held() >= known as u64 * 4096, "{:?}", plan.tally());
     assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
@@ -144,7 +147,7 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
         done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
         "{done:?}"
     );
-    assert!(done.bytes() >= 3 * 4096);
+    assert!(done.tally().held() >= 3 * 4096);
     for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
         assert!(!gone.exists(), "{} should be gone", gone.display());
     }
@@ -163,6 +166,7 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let dir = dt.join("gen-check/alpha-1111");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(dt.join("worktrees")).unwrap();
     let alpha = dt.join("worktrees/alpha");
     let mut r = Record::new(Kind::Build, "dev:test");
     r.link = key(&alpha);
@@ -172,8 +176,10 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
     assert!(busy.kept[0].1.contains("process"), "{busy:?}");
     let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
-    assert!(
-        unknown.removed.is_empty() && dir.exists(),
+    // On Windows it never can be read, and the rename asks: nobody uses this one.
+    assert_eq!(
+        (unknown.removed.len(), dir.exists()),
+        if cfg!(windows) { (1, false) } else { (0, true) },
         "an unreadable process list is not 'unused': {unknown:?}"
     );
 }
@@ -211,22 +217,59 @@ fn a_worktree_key_is_stable_and_differs_by_place() {
         worktree_key(&c),
         "the same name in another place is another worktree"
     );
-    assert!(worktree_key(&a).starts_with("alpha-"));
+    assert!(worktree_key(&a).starts_with("alpha-") && is_worktree_key(&worktree_key(&a)));
 }
 
 #[test]
-fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_or_unlinked() {
+fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seven_days() {
     // The 2026-12-03 drop of 100 worktrees left gen-check folders whose only record sat on the workspace folder, with no link.
     let d = tempfile::tempdir().unwrap();
     let wt = d.path().join("wt/alpha");
     std::fs::create_dir_all(&wt).unwrap();
     let keyed = d.path().join("gen-check").join(worktree_key(&wt));
-    std::fs::create_dir_all(keyed.join("crates")).unwrap();
-    std::fs::write(keyed.join("crates/artifact"), b"x").unwrap();
+    std::fs::create_dir_all(keyed.join("crates/debug")).unwrap();
+    std::fs::write(keyed.join("crates/debug/artifact"), b"x").unwrap();
+    std::fs::write(keyed.join("crates/CACHEDIR.TAG"), b"Signature").unwrap();
     record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
     let other = d.path().join("gen-check/beta-00000000");
     std::fs::create_dir_all(&other).unwrap();
+    // Written just now: the plan and the drop say why it stays, and nobody writes it a record.
+    for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
+        assert!(ev.removed.is_empty() && ev.kept.len() == 1, "{ev:?}");
+        assert!(ev.kept[0].1.contains("in the last 7 days"), "{ev:?}");
+        assert!(keyed.is_dir() && record::read(&keyed) == Ok(None), "{ev:?}");
+    }
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.clone();
+    assert!(!said.contains("by hand"), "a later clean asks about it again there: {said}");
+    // Where no clean looks, the line says what a person does.
+    let unswept = d.path().join("wt").join(worktree_key(&wt));
+    std::fs::rename(&keyed, &unswept).unwrap();
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.clone();
+    assert!(said.contains("in the last 7 days") && said.contains("delete it by hand"), "{said}");
+    std::fs::rename(&unswept, &keyed).unwrap();
+    // A record that cannot be read is not overwritten: whose the folder is is not known.
+    std::fs::write(record::path_of(&keyed), "not a record").unwrap();
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    assert!(ev.removed.is_empty() && ev.kept[0].1.contains("unreadable"), "{ev:?}");
+    assert_eq!(std::fs::read_to_string(record::path_of(&keyed)).unwrap(), "not a record");
+    std::fs::remove_file(record::path_of(&keyed)).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+    for p in [
+        "crates/debug/artifact",
+        "crates/debug",
+        "crates/CACHEDIR.TAG",
+        "crates/.paddock-owner.toml",
+        "crates",
+        "",
+    ] {
+        paddock_testkit::file_time::set_folder_time(&keyed.join(p), old);
+    }
+    let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    if cfg!(windows) {
+        // Which files other programs have open cannot be read there, so whether something uses it is not known: it stays.
+        assert!(keyed.exists() && ev.kept[0].1.contains("not known"), "{ev:?}");
+        return;
+    }
     assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
     assert!(other.exists(), "another worktree's keyed folder stays");
     assert_eq!(ev.removed.len(), 1, "{ev:?}");
@@ -252,7 +295,7 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
         let names: Vec<_> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
         assert_eq!(names.len(), 2, "{ev:?}");
         assert!(names.contains(&unrecorded) && names.contains(&top), "{ev:?}");
-        assert!(ev.kept.iter().all(|(_, why)| why.contains("no owner record")), "{ev:?}");
+        assert!(ev.kept.iter().all(|(_, why)| why.to_string().contains("no owner record")), "{ev:?}");
     }
     assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }
@@ -265,6 +308,8 @@ fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it(
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
     let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
+    // The worktree itself is gone; the folder that held it says so.
+    std::fs::create_dir(dt.join("wt")).unwrap();
     let a = test_tmp_capped(&alpha, &env, usize::MAX)
         .unwrap()
         .expect("outside CI a folder is made");
@@ -314,7 +359,268 @@ fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused()
     let deep = d.path().join("x".repeat(80));
     let deep_s = deep.to_string_lossy().into_owned();
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
-    let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
+    let err = run_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
     assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
     assert!(!deep.exists(), "a refused folder is not made");
+}
+
+fn dev_targets_env(dt: &Path) -> impl Fn(&str) -> Option<String> {
+    let dt = dt.to_string_lossy().into_owned();
+    move |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.clone())
+}
+
+/// Roadmap 1116: each test run gets a folder of its own below the worktree's, with whatever the run left in it, and removes it at the
+/// end of the run (a `Drop`: success, failure and unwinding alike). The neighbour run's folder (the control) and the worktree's own
+/// folder stay.
+#[test]
+fn a_test_run_gets_its_own_temp_folder_and_removes_it_at_its_end() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let wt = dt.join("wt/alpha");
+    let a = run_tmp_capped(&wt, &env, usize::MAX).unwrap().expect("outside CI a folder is made");
+    let b = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    assert_ne!(a.path(), b.path(), "two runs of one worktree never share a folder");
+    let parent = test_tmp_folder(&dt, &wt);
+    assert_eq!(a.path().parent(), Some(parent.as_path()));
+    std::fs::create_dir_all(a.path().join("full-checkout-x/.git")).unwrap();
+    std::fs::write(a.path().join("full-checkout-x/blob"), vec![1u8; 4096]).unwrap();
+    let (pa, pb) = (a.path().to_path_buf(), b.path().to_path_buf());
+    drop(a);
+    assert!(!pa.exists(), "the run's folder is gone with the run");
+    assert!(pb.is_dir(), "control: the other run's folder stays");
+    assert!(
+        parent.is_dir() && matches!(record::read(&parent), Ok(Some(_))),
+        "the worktree's own folder and its owner record stay"
+    );
+    drop(b);
+    assert!(!pb.exists());
+}
+
+/// A run that never reached its end (killed, power loss) leaves a folder and its lock file; the next run of the worktree removes
+/// exactly that, and never the folder of a run that still holds its lock (the control).
+#[test]
+fn a_run_removes_the_leftover_of_a_run_that_is_gone_and_not_that_of_one_that_lives() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let wt = dt.join("wt/alpha");
+    let live = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    let parent = test_tmp_folder(&dt, &wt);
+    // What a killed run leaves: a folder with content and its lock file, and nobody holds the lock.
+    let dead = parent.join("rdead01");
+    std::fs::create_dir_all(dead.join("work")).unwrap();
+    std::fs::write(dead.join("work/x"), b"x").unwrap();
+    std::fs::write(parent.join("rdead01.lock"), b"").unwrap();
+    // A folder that is no run's (an older run's left-over, named otherwise) is the scheduled clean's, not this sweep's.
+    std::fs::create_dir_all(parent.join("full-checkout-old")).unwrap();
+    // A lock file that is no run's, with no folder beside it: it is not the sweep's to remove.
+    std::fs::write(parent.join("cargo.lock"), b"").unwrap();
+    let next = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    assert!(
+        !dead.exists() && !parent.join("rdead01.lock").exists(),
+        "the dead run's folder and lock file are gone"
+    );
+    assert!(live.path().is_dir(), "control: a run that holds its lock keeps its folder");
+    assert!(parent.join("cargo.lock").is_file(), "a lock that is not a run's stays");
+    assert!(
+        parent.join("full-checkout-old").is_dir(),
+        "a folder that is not a run's is not touched here"
+    );
+    drop(next);
+    drop(live);
+}
+
+/// A socket path is capped: the run's folder is judged against the cap, not the worktree's only.
+#[test]
+fn a_run_folder_over_the_socket_cap_is_refused_with_its_cause() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let e = run_tmp_capped(&dt.join("wt/alpha"), &env, 20).unwrap_err();
+    assert!(e.contains("104-byte"), "{e}");
+}
+
+/// In CI the runner's per-job `TMPDIR` is left alone.
+#[test]
+fn in_ci_no_run_folder_is_made() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = d.path().to_string_lossy().into_owned();
+    let env = |k: &str| match k {
+        "PADDOCK_DEV_TARGETS" => Some(dt.clone()),
+        "CI" => Some("true".to_string()),
+        _ => None,
+    };
+    assert!(run_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX).unwrap().is_none());
+    assert!(!d.path().join("tt").exists());
+}
+
+/// A test's fixture repository lives inside the run's folder; a folder of its own for it would be left behind each time (1275 of the
+/// 1286 folders in `tt` on 2026-12-24 were these).
+#[test]
+fn a_worktree_inside_the_test_temp_container_gets_no_folder_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let fixture = dt.join("tt/0011aabb/r000001/.tmpX/checkout");
+    std::fs::create_dir_all(&fixture).unwrap();
+    assert!(run_tmp_capped(&fixture, &env, usize::MAX).unwrap().is_none());
+    assert_eq!(
+        std::fs::read_dir(dt.join("tt")).unwrap().count(),
+        1,
+        "nothing was added beside the run's own folder"
+    );
+    let real_one = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap();
+    assert!(real_one.is_some(), "control: a worktree outside the container gets one");
+}
+
+/// The clean-up of killed runs lists the worktree's folder. Behind a link that is somebody else's folder, with names it may take for runs.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_test_temp_folder_is_refused_and_nothing_behind_it_goes() {
+    for link_at in ["tt", "tt/<hash>"] {
+        let d = tempfile::tempdir().unwrap();
+        let dt = paddock_env::winpath::real(d.path()).unwrap();
+        let env = dev_targets_env(&dt);
+        let wt = dt.join("wt/alpha");
+        let own = test_tmp_folder(&dt, &wt);
+        let foreign = dt.join("foreign");
+        let link = if link_at == "tt" { dt.join("tt") } else { own.clone() };
+        // What a link at that place leads the run to.
+        let behind = if link_at == "tt" {
+            foreign.join(own.file_name().unwrap())
+        } else {
+            foreign.clone()
+        };
+        std::fs::create_dir_all(behind.join("r00aa11")).unwrap();
+        std::fs::write(behind.join("r00aa11.lock"), "").unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+        let got = run_tmp_capped(&wt, &env, usize::MAX).map(|r| r.is_some());
+        assert!(behind.join("r00aa11").is_dir(), "{link_at}: {got:?}");
+        let why = got.expect_err(link_at);
+        for part in [&link, &foreign] {
+            let part = part.display().to_string();
+            assert!(why.contains(&part), "{link_at}: {why}");
+        }
+        assert!(why.contains("Next"), "{link_at}: {why}");
+    }
+}
+
+/// The dev-targets folder itself may be a link (to another disk): it is where the machine's owner put it.
+#[cfg(unix)]
+#[test]
+fn a_dev_targets_folder_behind_a_link_works_as_before() {
+    let d = tempfile::tempdir().unwrap();
+    let base = paddock_env::winpath::real(d.path()).unwrap();
+    std::fs::create_dir(base.join("disk")).unwrap();
+    std::os::unix::fs::symlink(base.join("disk"), base.join("dt")).unwrap();
+    let dt = base.join("dt");
+    let env = dev_targets_env(&dt);
+    let run = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap().unwrap();
+    let path = run.path().to_path_buf();
+    assert!(path.is_dir());
+    drop(run);
+    assert!(!path.exists());
+}
+
+/// A test that leaves a folder nobody may write, or a file whose access list denies its removal (paddock-env's own ACL test did,
+/// on every run), must not keep the run's folder for ever.
+#[cfg(unix)]
+#[test]
+fn a_run_folder_is_removed_though_a_test_left_a_folder_without_write_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let run = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap().unwrap();
+    let locked = run.path().join("checkout/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x"), b"x").unwrap();
+    #[cfg(target_os = "macos")]
+    deny_delete(&locked.join("x"));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let path = run.path().to_path_buf();
+    drop(run);
+    assert!(!path.exists());
+}
+
+#[cfg(target_os = "macos")]
+fn deny_delete(file: &Path) {
+    let status = paddock_env::command::command("/bin/chmod")
+        .args(["+a", "everyone deny delete"])
+        .arg(file)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// A container that cannot be read may hold a folder of the worktree: the drop says so instead of naming none.
+#[cfg(unix)]
+#[test]
+fn a_container_that_cannot_be_read_is_named_by_the_plan_and_the_eviction() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::denied::modes_bind() {
+        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let shut = d.path().join("gen-check");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let wt = d.path().join("wt/alpha");
+    let said = [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(Vec::new()))];
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for ev in said {
+        let named = ev.kept.iter().any(|(p, why)| *p == shut && why.to_string().contains("not known"));
+        assert!(named, "{ev:?}");
+    }
+}
+
+/// The dry run of a drop asks every folder what the drop will ask, with the worktree gone by then: a young scratch folder stays, a
+/// young test temp folder goes with its worktree, and a repository with work of its own keeps a build folder.
+#[test]
+fn the_plan_of_a_drop_asks_what_the_drop_asks() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let wt = dt.join("wt/alpha");
+    std::fs::create_dir_all(&wt).unwrap();
+    let make = |rel: &str, owner: &str| {
+        let dir = dt.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f"), "x").unwrap();
+        record_as(&dir, Kind::Build, owner, &wt).unwrap();
+        dir
+    };
+    let notes = make("scratch/alpha-1", SCRATCH_OWNER);
+    let tmp = make("tt/1a2b3c4d", TEST_TMP_OWNER);
+    let work = make("alpha-build", "dev:worktree-build");
+    std::fs::create_dir_all(work.join("mine.git/objects")).unwrap();
+    std::fs::create_dir_all(work.join("mine.git/refs")).unwrap();
+    std::fs::write(work.join("mine.git/HEAD"), "x").unwrap();
+    let names = |ev: &Eviction| {
+        let mut kept: Vec<PathBuf> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
+        kept.sort();
+        (ev.removed.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), kept)
+    };
+    let plan = plan_for_worktree(&dt, &wt);
+    if cfg!(windows) {
+        assert!(plan.removed.is_empty(), "the processes are not known there: {plan:?}");
+        return;
+    }
+    assert_eq!(names(&plan), (vec![tmp.clone()], vec![work, notes]), "{plan:?}");
+    std::fs::rename(&wt, dt.join("elsewhere")).unwrap();
+    let done = evict_with(&dt, &wt, Ok(Vec::new()));
+    assert_eq!(names(&done), names(&plan), "the drop does what the plan says: {done:?}");
+}
+
+/// Whether a run holds a lane that cannot be looked at is not known; one that is gone holds nothing.
+#[test]
+fn a_lane_that_cannot_be_looked_at_is_not_free() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("file"), "x").unwrap();
+    assert!(lanes::hold(&d.path().join("file/ready-check-lane-0")).is_err());
+    assert!(matches!(
+        lanes::hold(&d.path().join("ready-check-lane-0")),
+        Ok(lanes::Hold::NotALane)
+    ));
 }

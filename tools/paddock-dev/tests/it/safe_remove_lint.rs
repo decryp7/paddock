@@ -11,6 +11,14 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str)] = &[
     ("tools/paddock-dev/src/safe_remove.rs", "the shared check itself"),
     (
+        "tools/paddock-dev/src/safe_remove/tests.rs",
+        "the shared check's own tests, in their temp folders",
+    ),
+    (
+        "tools/paddock-dev/src/safe_remove/aside.rs",
+        "part of the shared check: the emptied folder of a thing that came back or is gone (remove_dir, never recursive)",
+    ),
+    (
         "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
         "a job's own temp and socket folders, not a dev-targets root",
     ),
@@ -20,7 +28,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "tools/paddock-dev/src/worktree/pool.rs",
-        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean`, `release_expired` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
+        "git's own entry of a worktree whose folder is gone already; only safe_remove calls it",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",
@@ -141,16 +149,12 @@ fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
 /// entry whose file no longer does it fails the test.
 const KEPT_FOLDER_REMOVERS: &[(&str, &str)] = &[
     (
-        "tools/paddock-dev/src/env_health/folders.rs",
-        "the one judgement (`in_use`) and the removals under it",
-    ),
-    (
         "tools/paddock-dev/src/pre_push/kept.rs",
-        "it takes the cargo locks of a folder before it prunes, but it is NOT proven safe: it can still remove a folder under another push's running tests (no record, no process check). FOLLOW-UP: route it through `in_use`",
+        "it takes the cargo locks of a folder before it prunes, but it is NOT proven safe: it can still remove a folder under another push's running tests (no record, no process check). FOLLOW-UP: route it through `safe_remove::Kind::KeptBuild`",
     ),
     (
         "tools/paddock-dev/src/ci_host/prune.rs",
-        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `in_use`",
+        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `safe_remove::Kind::KeptBuild`",
     ),
 ];
 
@@ -190,7 +194,7 @@ fn a_kept_build_folder_is_removed_only_through_env_health_or_a_listed_caller() {
     let unlisted: Vec<_> = found.iter().filter(|f| !KEPT_FOLDER_REMOVERS.iter().any(|(a, _)| a == f)).collect();
     assert!(
         unlisted.is_empty(),
-        "these files remove from a kept build folder without `env_health::folders::in_use`: {unlisted:?}. Remove through `RealGround` (it judges the folder again and holds its locks)."
+        "these files remove from a kept build folder without the one removal: {unlisted:?}. Remove through `safe_remove::remove_kind` (`Kind::KeptBuild`; it judges the folder again and holds its cargo locks)."
     );
     let stale: Vec<_> = KEPT_FOLDER_REMOVERS
         .iter()
@@ -221,4 +225,110 @@ fn the_kept_folder_lint_sees_a_remover_and_ignores_the_rest() {
         ),
     ];
     assert_eq!(kept_folder_removers(&sources), ["tools/paddock-dev/src/x.rs"]);
+}
+
+/// The four kinds of folder that may hold work (a worktree, a run's temp folder, agent scratch, a build output) are removed only
+/// through `safe_remove::remove_kind`, which asks its rule table. The lighter `remove_under` and `remove_in_mount` ask one thing (the
+/// root), so every production file that calls one is listed here with what it removes, none of the four. The list only shrinks
+/// (ER-41).
+const LIGHTER_CALLERS: &[(&str, &str)] = &[
+    ("tools/paddock-dev/src/audit/mod.rs", "the audit's own work folder"),
+    ("tools/paddock-dev/src/ci_cargo_downloads.rs", "cargo download caches on a runner"),
+    ("tools/paddock-dev/src/ci_dev_tool_store.rs", "the dev tool store's entries"),
+    ("tools/paddock-dev/src/ci_host/cleanup.rs", "a CI job's host clean-up"),
+    (
+        "tools/paddock-dev/src/ci_host/host_tools.rs",
+        "the host tool installer's work folder",
+    ),
+    ("tools/paddock-dev/src/ci_host/kept_clone.rs", "the runner's kept clone"),
+    ("tools/paddock-dev/src/ci_host/node_caches.rs", "a job's node caches and links"),
+    ("tools/paddock-dev/src/ci_host/prune.rs", "the runner's kept folders and installers"),
+    ("tools/paddock-dev/src/ci_host/stable_workspace.rs", "the runner's stable workspace"),
+    (
+        "tools/paddock-dev/src/ci_isolation/git_copies.rs",
+        "a job's private git copies on a runner",
+    ),
+    ("tools/paddock-dev/src/ci_setup_rust.rs", "the toolchain mount on a runner"),
+    ("tools/paddock-dev/src/deps_cache.rs", "entries of the shared npm cache"),
+    (
+        "tools/paddock-dev/src/heavy_install.rs",
+        "a tool install's work folder and old installs",
+    ),
+    ("tools/paddock-dev/src/mutants_gate.rs", "the mutation run's scratch"),
+    ("tools/paddock-dev/src/pre_push/exec.rs", "old push log folders"),
+    (
+        "tools/paddock-dev/src/pre_push/kept.rs",
+        "incremental caches of the gate's kept build folders",
+    ),
+];
+
+/// The production files among `sources` that call the lighter removal (the guard itself aside).
+fn lighter_callers(sources: &[(String, String)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/") && !rel.ends_with("safe_remove/guard.rs"))
+        .filter(|(_, text)| {
+            let production = paddock_dev::check::lex::rust::production_lines(text).join("\n");
+            production.contains("remove_under(") || production.contains("remove_in_mount(")
+        })
+        .map(|(rel, _)| rel.clone())
+        .collect()
+}
+
+fn sources() -> Vec<(String, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&repo, &repo.join("tools/paddock-dev/src"), &mut files);
+    assert!(files.len() > 30, "the scan found only {} files: wrong root?", files.len());
+    files
+        .iter()
+        .map(|f| {
+            (
+                paddock_testkit::path::text(f.strip_prefix(&repo).unwrap()),
+                std::fs::read_to_string(f).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_lighter_removal_is_called_only_by_the_listed_files() {
+    let found = lighter_callers(&sources());
+    let unlisted: Vec<_> = found.iter().filter(|f| !LIGHTER_CALLERS.iter().any(|(a, _)| a == f)).collect();
+    assert!(
+        unlisted.is_empty(),
+        "these files remove with `remove_under`, which asks only for the root: {unlisted:?}. A worktree, a run temp folder, agent scratch or a build output goes through `safe_remove::remove_kind`."
+    );
+    let stale: Vec<_> = LIGHTER_CALLERS
+        .iter()
+        .filter(|(a, _)| !found.iter().any(|f| f == a))
+        .map(|(a, _)| *a)
+        .collect();
+    assert!(stale.is_empty(), "listed but no longer calling it (delete the entry): {stale:?}");
+    // The control (ER-33): a call is seen, one in test code is not.
+    let call = "fn f() { safe_remove::remove_under(a, b, None); }";
+    let planted = vec![
+        ("tools/paddock-dev/src/x.rs".to_string(), call.to_string()),
+        (
+            "tools/paddock-dev/src/y.rs".to_string(),
+            format!("#[cfg(test)]\nmod tests {{ {call} }}"),
+        ),
+    ];
+    assert_eq!(lighter_callers(&planted), ["tools/paddock-dev/src/x.rs"]);
+}
+
+/// `worktree::pool` moves a worktree and forgets it and asks nothing, so only the one removal calls it.
+#[test]
+fn a_worktree_is_moved_or_forgotten_only_through_the_one_removal() {
+    let calls = ["pool::rename(", "pool::let_go(", "pool::take_up(", "pool::forget("];
+    let callers: Vec<String> = sources()
+        .into_iter()
+        .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/"))
+        .filter(|(_, text)| {
+            let code = paddock_dev::check::lex::rust::production_lines(text).join("\n");
+            calls.iter().any(|c| code.contains(c))
+        })
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(callers, ["tools/paddock-dev/src/safe_remove/aside.rs"]);
 }

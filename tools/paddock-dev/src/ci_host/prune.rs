@@ -14,13 +14,16 @@
 //!   uploaded). Always exits 0.
 //! - **`prune-agent-builds --app <id> [--remove] [--keep <suffix>]...`**: lists the build folders agents left (`~/.<app>-target*` and
 //!   `<repo>/target/*` except debug, release, rust-analyzer, doc, tmp and flycheck*) with their sizes; with `--remove` deletes those
-//!   not kept (a `--keep 6c` keeps `~/.<app>-target-6c*` and `target/agent-6c*`). Ends with the free space of the repository's drive.
+//!   not kept (a `--keep 6c` keeps `~/.<app>-target-6c*` and `target/agent-6c*`) and held by nothing: each goes through the one
+//!   removal (the agent build row: nothing written for 7 days, no process inside, no file open, nothing in it that cargo did not make; where the
+//!   process list cannot be read, as on Windows, all are held). Ends with the free space of the repository's drive.
 //!
 //! Deletions go through [`safe_remove`](crate::safe_remove): only under the folder being capped, never through a link.
 
 // conformance: file-layout-guess — the prune code never names `deps`; its tests use it only as filler data for a build folder to prune
 use super::Step;
 use crate::safe_remove::{self, RemoveError};
+use crate::worktree::procs;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
 use std::collections::{HashMap, HashSet};
@@ -352,21 +355,31 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
         let gb = apparent as f64 / 1_073_741_824.0;
         let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let keep = is_kept(&name, &a.app, &a.keep);
-        let action = if !a.remove {
-            "found"
-        } else if keep {
-            "kept"
+        // The one removal's questions, asked for each folder right before it goes.
+        let kind = safe_remove::Kind::AgentBuild { root: &root };
+        let seen = safe_remove::Seen::with(if a.remove && !keep {
+            procs::process_folders()
         } else {
-            "removing"
+            Ok(Vec::new())
+        });
+        let refused = (a.remove && !keep)
+            .then(|| safe_remove::check_kind(&kind, &dir, &[], &seen).err())
+            .flatten();
+        let action = match (a.remove, keep, &refused) {
+            (false, ..) => "found",
+            (true, true, _) => "kept",
+            (true, false, Some(_)) => "held",
+            (true, false, None) => "removing",
         };
-        let _ = writeln!(out, "{gb:>8.1} GB  {action:<9} {}", dir.display());
-        if a.remove && !keep {
-            // The candidates are direct children of the home folder named `.<app>-target*` or of the repository's target folder,
-            // so the home check is off for this one command (its root is the home folder).
-            if let Err(e) = safe_remove::remove_under(&root, &dir, None) {
-                let _ = writeln!(err, "::warning::prune-agent-builds: could not remove {}: {e}", dir.display());
-                code = 1;
-            }
+        let why = refused.as_ref().map_or(String::new(), |w| format!(" ({w})"));
+        let _ = writeln!(out, "{gb:>8.1} GB  {action:<9} {}{why}", dir.display());
+        if a.remove
+            && !keep
+            && refused.is_none()
+            && let Err(e) = safe_remove::remove_kind(&kind, &dir, &[], &seen).and_then(safe_remove::Removed::whole)
+        {
+            let _ = writeln!(err, "::warning::prune-agent-builds: could not remove {}: {e}", dir.display());
+            code = 1;
         }
     }
     match free_gb(&repo) {
@@ -689,6 +702,10 @@ mod tests {
         let d = crate::ci_host::canonical_tempdir();
         let home = d.path().join("u/home");
         let repo = d.path().join("repo");
+        let build = |root: &Path, name: &str| {
+            big(root, &format!("{name}/debug"), 4);
+            std::fs::write(root.join(name).join("CACHEDIR.TAG"), "Signature").unwrap();
+        };
         for p in [
             ".debrief-target-6c",
             ".debrief-target-6c2",
@@ -696,7 +713,7 @@ mod tests {
             ".other-target-1",
             "plain",
         ] {
-            big(&home, p, 4);
+            build(&home, p);
         }
         for p in [
             "debug",
@@ -707,9 +724,16 @@ mod tests {
             "flycheck0",
             "agent-6c1",
             "agent-7d",
+            "agent-7e",
+            "agent-now",
         ] {
-            big(&repo, &format!("target/{p}"), 4);
+            build(&repo, &format!("target/{p}"));
         }
+        // Somebody's report beside what was built: no clean decides about it.
+        std::fs::write(repo.join("target/agent-7e/REPORT.md"), "the only one").unwrap();
+        // Built long ago, but for one that was written just now, below its top folder.
+        age(d.path(), std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
+        std::fs::write(repo.join("target/agent-now/debug/blob"), "now").unwrap();
         let env: HashMap<String, String> = [("HOME".to_string(), home.display().to_string())].into();
         let run = |remove: bool, keep: &[&str]| {
             let (mut o, mut e) = (Vec::new(), Vec::new());
@@ -725,12 +749,17 @@ mod tests {
         let (code, out, _) = run(false, &[]);
         assert_eq!(code, 0);
         let listed: Vec<&str> = out.lines().filter(|l| l.contains(" GB  ")).collect();
-        assert_eq!(listed.len(), 5, "{out}");
+        assert_eq!(listed.len(), 7, "{out}");
         assert!(listed.iter().all(|l| l.contains("found")), "{out}");
         assert!(out.lines().last().unwrap().starts_with("Free on "), "{out}");
         assert!(listed[0].starts_with("     0.0 GB  found     "), "{}", listed[0]);
         let (code, out, err) = run(true, &["6c", "sdk"]);
-        assert_eq!(code, 0, "{err}");
+        assert_eq!(code, 0, "a folder in use is no failure: {err}");
+        // Windows has no process list, so whether a folder is used is not known and every one is held.
+        if cfg!(windows) {
+            assert!(repo.join("target/agent-7d").exists(), "{out}");
+            return;
+        }
         assert!(out.contains("kept") && out.contains("removing"), "{out}");
         assert!(
             home.join(".debrief-target-6c").exists()
@@ -739,12 +768,24 @@ mod tests {
         );
         assert!(repo.join("target/agent-6c1").exists(), "kept by suffix");
         assert!(!repo.join("target/agent-7d").exists());
+        assert!(repo.join("target/agent-now").exists(), "written lately: {err}");
+        assert!(repo.join("target/agent-7e/REPORT.md").exists(), "{out}");
         for stays in [".other-target-1", "plain"] {
             assert!(home.join(stays).exists(), "{stays}");
         }
         for protected in ["debug", "release", "rust-analyzer", "doc", "tmp", "flycheck0"] {
             assert!(repo.join("target").join(protected).exists(), "{protected}");
         }
+    }
+
+    /// Gives everything at and below `path` the time `at`.
+    fn age(path: &Path, at: std::time::SystemTime) {
+        if path.is_dir() {
+            for e in std::fs::read_dir(path).unwrap().flatten() {
+                age(&e.path(), at);
+            }
+        }
+        paddock_testkit::file_time::set_folder_time(path, at);
     }
 
     #[test]

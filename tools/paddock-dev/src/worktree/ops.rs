@@ -5,7 +5,9 @@ use super::git::{Repo, WorkState, WorktreeInfo, git_at, is_under, key, worktrees
 use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
 use super::procs;
+use crate::disk::tally;
 use crate::git::{Git, GitError};
+use crate::safe_remove;
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
@@ -550,8 +552,9 @@ fn by_name(repo: &Repo, path: &Path) -> Result<std::path::PathBuf, CliError> {
     }
 }
 
-/// `claim`: binds the locked worktree to the calling agent.
-pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliError> {
+/// `claim`: binds the locked worktree to the calling agent and writes the caller's `session` into the lock note, so a claim after a
+/// restart makes the owner alive again ([`super::expiry`]). A caller with no session to name leaves the note as it is.
+pub fn claim(repo: &Repo, caller: &Caller, path: &Path, session: Option<paddock_proc::ProcessId>) -> Result<Report, CliError> {
     let agent = need_agent(caller, "worktree claim")?;
     let path = &by_name(repo, path)?;
     let store = OwnerStore::open(&repo.common_dir);
@@ -560,6 +563,9 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
             let (w, k) = find_secondary(repo, path)?;
             require_locked(&w, &k)?;
             let c = map.claim(&k, &agent.id, &agent.kind, &format_utc(now_secs()));
+            if let (Claim::Granted | Claim::Already, Some(session)) = (&c, session) {
+                renew_session(Path::new(&k), session)?;
+            }
             Ok((k, c))
         })
         .map_err(owner_failure)??;
@@ -574,6 +580,21 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
         Claim::Held(e) => Err(CliError::refused(format!("{k} is claimed by {}.", e.agent_id))
             .with_hint(format!("The coordinator reassigns it with `./dev worktree reassign {k}`."))),
     }
+}
+
+/// Rewrites the lock note of the worktree at `path` with `session`. The reason is the content of the `locked` file in the worktree's
+/// git dir (gitrepository-layout), replaced atomically: `unlock` then `lock` would leave a moment in which a clean-up may take it. A
+/// lock whose text is no note ([`Note::parse`]) is left as it is.
+fn renew_session(path: &Path, session: paddock_proc::ProcessId) -> Result<(), CliError> {
+    let dir = git_at(path).text(&["rev-parse", "--absolute-git-dir"]).map_err(git_failure)?;
+    let file = Path::new(dir.trim()).join("locked");
+    let cannot = |e: &dyn std::fmt::Display| CliError::failure(format!("the lock note {} cannot be rewritten: {e}", file.display()));
+    let Some(mut note) = Note::parse(std::fs::read_to_string(&file).map_err(|e| cannot(&e))?.trim()) else {
+        return Ok(());
+    };
+    note.session = Some(session);
+    note.created.get_or_insert_with(now_secs);
+    paddock_env::write_atomic(&file, note.render().as_bytes(), false).map_err(|e| cannot(&e))
 }
 
 /// `reassign`: the coordinator clears the owner entry and keeps the lock.
@@ -681,8 +702,8 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         }
     };
     let store = OwnerStore::open(&repo.common_dir);
-    let (k, _lane) = store
-        .update(|map| -> Result<(String, Option<super::pool::Removed>), CliError> {
+    let (k, free) = store
+        .update(|map| -> Result<(String, bool), CliError> {
             let (w, k) = find_secondary(repo, path)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
@@ -738,19 +759,40 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if free {
                 not_in_use(&k, procs::process_folders())?;
             }
-            if opts.dry_run {
-                return Ok((k, None));
-            }
-            // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
-            let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
-                CliError::failure(format!("{k} was not removed: {}.", e.0))
-                    .with_hint("Nothing was removed; read the reason, then drop again.")
-            })?;
-            map.remove(&k);
-            // The lane or slot lock goes on being held past the eviction of the kept folders below.
-            Ok((k, Some(held)))
+            Ok((k, free))
         })
         .map_err(owner_failure)??;
+    // The one removal: it asks every question again, holds the lane or slot lock and sets the worktree aside under the owner map's lock. A
+    // claim made since then by somebody else keeps it.
+    let kind = safe_remove::Kind::Worktree {
+        repo,
+        allow: safe_remove::Allow {
+            lock: true,
+            claim: caller
+                .agent
+                .as_ref()
+                .map_or(safe_remove::Claimant::Nobody, |a| safe_remove::Claimant::Agent(a.id.clone())),
+            current_folder: !free,
+            covered_head: covered.as_ref().map(|c| c.head.clone()),
+        },
+    };
+    let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
+    let seen = safe_remove::Seen::with(folders);
+    // The lane or slot lock goes on being held past the eviction of the kept folders below.
+    let gone = if opts.dry_run {
+        safe_remove::check_kind(&kind, Path::new(&k), &[], &seen)
+            .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")).with_hint("Settle the reason, then drop."))?;
+        None
+    } else {
+        let gone = safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen).map_err(|why| {
+            CliError::failure(format!("{k} was not removed: {why}.")).with_hint("Nothing was removed; read the reason, then drop again.")
+        })?;
+        Some(gone)
+    };
+    let id = gone.as_ref().and_then(|g| match &g.did {
+        safe_remove::Did::SetAside(id) => Some(id.clone()),
+        _ => None,
+    });
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
     let kept_in = covered.as_ref().map(|c| {
         json!({
@@ -766,10 +808,13 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if opts.dry_run { " (dry run)" } else { "" }
         );
     }
+    let back = id.as_ref().map_or(String::new(), |id| {
+        format!(" It is set aside: `./dev disk back {id}` brings it back.")
+    });
     let (verb, removed) = if opts.dry_run { ("Would drop", false) } else { ("Dropped", true) };
     Ok(Report::new(
-        json!({"path": k, "removed": removed, "dry_run": opts.dry_run, "evicted": evicted, "kept_in": kept_in}),
-        format!("{verb} {k}.{why}{note}"),
+        json!({"path": k, "removed": removed, "dry_run": opts.dry_run, "evicted": evicted, "kept_in": kept_in, "aside": id}),
+        format!("{verb} {k}.{back}{why}{note}"),
     ))
 }
 
@@ -814,9 +859,15 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
         crate::kept_folders::evict_for_worktree(&targets, Path::new(k))
     };
     let mut text = String::new();
-    let verb = if plan { "would remove" } else { "removed" };
+    let would = if plan { "would be " } else { "" };
     for e in &ev.removed {
-        text.push_str(&format!("\n{verb} {} ({} MiB)", e.path.display(), e.bytes / (1 << 20)));
+        text.push_str(&format!(
+            "\n{would}{} {} ({} MiB){}",
+            tally::word(&e.did),
+            e.path.display(),
+            e.bytes / (1 << 20),
+            tally::after(&e.did)
+        ));
     }
     for (p, why) in &ev.kept {
         text.push_str(&format!("\nkept {} ({why})", p.display()));
@@ -824,9 +875,10 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
     let data = json!({
         "looked": true,
         "dry_run": plan,
-        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes})).collect::<Vec<_>>(),
-        "kept": ev.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
-        "bytes": ev.bytes(),
+        "removed": ev.removed.iter().map(|e| tally::row(&e.did, json!({"path": e.path.display().to_string(), "bytes": e.bytes}))).collect::<Vec<_>>(),
+        "kept": ev.kept.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
+        "bytes": ev.tally().held(),
+        "free_bytes": ev.tally().free,
     });
     (text, data)
 }

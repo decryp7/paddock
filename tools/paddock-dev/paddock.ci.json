@@ -58,6 +58,10 @@
         "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
       {
+        "name": "worktree::expiry::",
+        "reason": "says whether a folder is there or not known, for the one removal (safe_remove), which runs on every host; Windows answers a path through a file otherwise than the other systems (CI run 11944)"
+      },
+      {
         "name": "worktree::git::",
         "reason": "called by host-runner production code (ci_run, ci_setup_rust) inside a folder that is otherwise dev-Mac only, so it is tested on every host (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },

@@ -6077,6 +6077,27 @@ Rule: a check's positive control (the case where the signal must show) is run on
   and `ask_again` tells a client to repeat a refusal for 250 ms.
 - **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.
 
+## The clean-up ran 24 minutes and freed nothing (2026-12-23, scheduled disk clean; roadmap 1116, ER-21, ER-51)
+
+- **What happened:** of 1,286 test temp folders 1,275 were made by tests' own fixture worktrees, each of which got a folder of its own that
+  outlived it; the clean then asked git about every repository in them and kept each one ("no remote branch"), reading the process list once
+  per folder. Build output in idle worktrees and each push's `gen-check` folder had nothing that removed them.
+- **Rule:** whatever a run makes it removes at its end, and a worktree inside a scratch folder gets no scratch folder of its own. A folder that
+  is scratch by declaration is removed by its own age, never after a git proof. A folder keyed by something that lives once goes with it.
+- **And a test's own surroundings can keep a folder:** a test that sets `HOME` inside its run's folder made the root check refuse the removal
+  of every nested run's folder, and a `deny delete` access entry that paddock-env's own ACL test left kept its temp folder for ever. The
+  removal of a run's folder reads no `HOME`, lifts what denies it for folders that are scratch by declaration only, and the test lifts its entry.
+- **And a restart made every owner look gone:** a lock note names its session by pid and start time, and nothing rewrote it, so after a
+  restart worktrees in use were listed as "its owner's session is gone". `worktree claim` writes the claiming session into the note.
+- **And the review of the first version found the questions in the callers:** each caller asked its own subset before it removed, so agent
+  scratch went with its worktree when a second old, an age read two folder levels, a gone session freed a lock at any age, a repository in an
+  ignored output was deleted and a claim did not keep a build output. **Rule:** the caller names the class of folder and the one removal asks
+  its row of one table (`safe_remove/rules.rs`); a test has one row per class and question, and each went red with its question taken out.
+- **And a refusal that is a sentence loses what it knows:** `git worktree remove` deletes until something denies it, stops with status 255 and
+  forgets the worktree all the same, and that was reported as kept and never named again; `git stash list` prints nothing and succeeds when the
+  stash's log cannot be read. **Rule:** a removal answers with a type (kept, or partly removed with what is left), what git did is read from
+  its status and its lists, and nobody writes a folder the record that lets it be removed: a folder without one has a row of its own.
+
 ## Git bash's `/tmp` is one table for all jobs of a Windows runner (2026-12-24, nightly 11848; run 11070; ER-21)
 
 - The first bash of an installed Git builds the mount table from its own `TMP`; every later bash shares it. A job folder as `TMP` is deleted

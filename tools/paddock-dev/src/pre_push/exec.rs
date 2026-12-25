@@ -1096,8 +1096,8 @@ pub struct RealExec {
     /// The state folder of this checkout (`<git common dir>/paddock-pre-push`): the history and the build-folder locks live in it. Given
     /// by the caller, never derived from the logs folder (review P2-2: a test's logs folder gave a lock file in `$TMPDIR`).
     pub state: PathBuf,
-    /// The `TMPDIR` of the heavy rows (tests and builds): the invoking worktree's folder on the dev volume
-    /// ([`crate::kept_folders::test_tmp`]); `None` in CI or when it could not be made (the rows keep the caller's).
+    /// The `TMPDIR` of the heavy rows (tests and builds): this run's folder on the dev volume
+    /// ([`crate::kept_folders::run_tmp`]); `None` in CI or when it could not be made (the rows keep the caller's).
     pub test_tmp: Option<PathBuf>,
 }
 

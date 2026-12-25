@@ -47,6 +47,11 @@ pub fn check_owner(owner: &str) -> Result<(String, String), String> {
 }
 
 impl Note {
+    /// Whether this is the lock of the landing's own checkout (`--owner coordinator:land`), kept like a landing slot.
+    pub fn is_landing_checkout(&self) -> bool {
+        self.role == "coordinator" && self.task == "land"
+    }
+
     /// The text stored as the lock reason.
     pub fn render(&self) -> String {
         let session = self
@@ -103,7 +108,7 @@ impl Note {
 }
 
 /// `<pid>@<micros>` as [`Note::render`] writes it; `None` for any other text (the note then has no session: an unknown owner).
-fn parse_session(text: &str) -> Option<ProcessId> {
+pub(super) fn parse_session(text: &str) -> Option<ProcessId> {
     let (pid, started) = text.split_once('@')?;
     Some(ProcessId::new(pid.parse().ok()?, StartTime::from_micros(started.parse().ok()?)))
 }

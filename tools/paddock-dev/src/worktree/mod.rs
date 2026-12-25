@@ -2,7 +2,7 @@
 //! worktree is always locked with an owner note and bound to its agent, and no cleanup removes a locked one.
 //!
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
-//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
+//! - [`inventory`]: `list` and `clean` (only unlocked, clean, unused worktrees whose commits are on a remote, which are set aside; the one
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
 //! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
@@ -58,6 +58,9 @@ pub enum WorktreeCommand {
     /// Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made
     /// and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`.
     BuildDir(BuildDirArgs),
+    /// Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place
+    /// for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree.
+    ScratchDir(ScratchDirArgs),
     /// Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or
     /// the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named,
     /// never installed.
@@ -199,6 +202,13 @@ pub struct BuildDirArgs {
     common: Common,
 }
 
+/// `scratch-dir`'s arguments.
+#[derive(Args)]
+pub struct ScratchDirArgs {
+    #[command(flatten)]
+    common: Common,
+}
+
 /// Arguments of `dev worktree ready`.
 #[derive(Args)]
 pub struct ReadyCmdArgs {
@@ -239,6 +249,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
         WorktreeCommand::BuildDir(a) => (&a.common, ()),
+        WorktreeCommand::ScratchDir(a) => (&a.common, ()),
         WorktreeCommand::Ready(a) => (&a.common, ()),
     };
     let repo = repo_of(common.repo.as_ref())?;
@@ -284,7 +295,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 (made, None) => made,
             }
         }
-        WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path),
+        WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path, expiry::resolve_session(None, &env)?),
         WorktreeCommand::Reassign(a) => ops::reassign(&repo, &caller, &a.path),
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
         WorktreeCommand::Drop(a) => {
@@ -312,6 +323,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
         }
         WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, &env),
+        WorktreeCommand::ScratchDir(_) => build_dir::scratch(&repo, &env),
         WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),
     }
 }

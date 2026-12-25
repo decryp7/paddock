@@ -5,6 +5,9 @@
 // not implemented on Windows (there `clean` keeps everything). The Windows build is type-checked with `cargo xwin check`.
 #![cfg(unix)]
 
+mod aside;
+mod aside_told;
+mod aside_work;
 mod concurrent;
 mod disk;
 mod expiry;
@@ -13,6 +16,7 @@ mod list_clean;
 mod ops;
 mod oracle;
 mod ready;
+mod removal_rules;
 mod roadmap;
 
 use paddock_testkit::{Actions, Case, Exec, StandIn, TestCommand};

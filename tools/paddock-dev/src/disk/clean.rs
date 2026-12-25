@@ -1,23 +1,28 @@
-//! `disk clean`: removes folders that are merged or stale-pushed and not live, and nothing else.
+//! `disk clean`: takes away folders that are merged or stale-pushed and not live, and nothing else. What cargo and npm make again is
+//! deleted; the rest is set aside for a week ([`super::aside`]).
 //!
-//! Dry run is the default; only `--apply` removes. The state is worked out again right before each removal, never taken from
-//! the index. Worktrees go through `git worktree remove` (no force: git itself refuses a locked or modified one); other
-//! folders are removed only when they carry an owner record and lie under a configured root. Orphans, unsaved and live folders,
+//! Dry run is the default; only `--apply` changes something. The state is worked out again right before each removal, never taken from
+//! the index. Folders go only when they carry an owner record and lie under a configured root. Orphans, unsaved and live folders,
 //! CI slot folders, user folders, runners, sccache, VMs and Docker (none of which carry a record) are never touched. The one exception is
 //! an orphan build output (user decision 168): [`super::orphan`].
 
+use super::aside;
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use super::measure::folder_size;
 use super::record::{self, Kind};
-use super::scan::{Found, Sizes, context, discover, scan};
-use super::state::{State, inspect};
+use super::scan::{Found, Sizes, discover, scan};
+use super::state::{Context, State, inspect};
+use super::tally::{self, Tally};
 use crate::safe_remove;
+use crate::worktree::inventory;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
-use std::path::Path;
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// `disk clean`'s arguments.
 #[derive(Args, Debug, Clone)]
@@ -35,10 +40,6 @@ pub struct CleanArgs {
     /// for typing.
     #[arg(long, hide = true, requires = "apply")]
     pub scheduled: bool,
-    /// The gen-check cap in bytes, for a test that cannot make 200 GiB (the production cap is
-    /// [`crate::kept_folders::gen_check::CAP_BYTES`]). Not for typing.
-    #[arg(long, hide = true, value_name = "BYTES")]
-    pub gen_check_cap: Option<u64>,
 }
 
 /// Why a folder may not be removed, `None` when it may. `kind` and `state` are the freshly worked-out ones.
@@ -58,32 +59,24 @@ pub fn refusal(f: &Found, state: State) -> Option<String> {
 /// Releases the locked worktrees of every repository the records name whose owner is gone and whose work is pushed
 /// ([`crate::worktree::inventory::release_expired`]); one call per repository, never per worktree. Returns the JSON of what was
 /// removed or kept and the report text. A repository that cannot be read is said, never fatal.
-fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
-    let mut repos: Vec<String> = discover(s)
-        .into_iter()
-        .filter_map(|f| f.record)
-        .filter(|r| r.kind == Kind::Worktree && !r.repo.is_empty())
-        .map(|r| r.repo)
-        .collect();
-    repos.sort();
-    repos.dedup();
+fn release_expired_locks(found: &[Found], apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
     let (mut data, mut text) = (Vec::new(), String::new());
-    for common in repos {
+    for common in aside::repositories(found) {
         // per-item: one release pass per repository, which lists its worktrees once (a handful of repositories, never one per folder)
         let repo = match crate::worktree::git::Repo::discover(Path::new(&common)) {
             Ok(r) => r,
             Err(e) => {
-                text.push_str(&format!("lock release: {common} cannot be read ({e})\n"));
+                text.push_str(&format!(
+                    "lock release: {common} cannot be read ({e}). Next step: mount its disk; when the repository is gone for good, look \
+                     whether its worktrees hold something you need, then delete them\n"
+                ));
                 continue;
             }
         };
-        match crate::worktree::inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
+        match inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
             Ok(r) => {
-                for line in r
-                    .text
-                    .lines()
-                    .filter(|l| l.starts_with("removed ") || l.starts_with("would remove "))
-                {
+                let said = ["set aside ", "would set aside "];
+                for line in r.text.lines().filter(|l| said.iter().any(|w| l.starts_with(w))) {
                     note(&format!("disk clean: {line}"));
                 }
                 text.push_str(&r.text);
@@ -95,53 +88,17 @@ fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) 
     (json!(data), text)
 }
 
-/// Brings the gen-check kept folders under their cap ([`crate::kept_folders::gen_check`]).
-fn cap_gen_check(s: &Settings, apply: bool, cap: Option<u64>, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
-    use crate::kept_folders::gen_check;
-    let out = gen_check::enforce(
-        &s.roots,
-        cap.unwrap_or(gen_check::CAP_BYTES),
-        !apply,
-        &crate::worktree::procs::process_folders(),
-    );
-    let mut text = String::new();
-    let verb = if apply { "removed" } else { "would remove" };
-    for (p, bytes) in &out.removed {
-        text.push_str(&format!(
-            "{verb} {} ({}, gen-check over its cap, least recently used)\n",
-            p.display(),
-            gib(*bytes)
-        ));
-        if apply {
-            note(&format!(
-                "disk clean: removed {} ({}, gen-check over its cap)",
-                p.display(),
-                gib(*bytes)
-            ));
-        }
-    }
-    for (p, why) in &out.kept {
-        text.push_str(&format!("keep {} ({why})\n", p.display()));
-    }
-    if out.still_over {
-        text.push_str(&format!(
-            "::warning::gen-check is still over its {} cap after the unheld folders went: the rest belong to locked worktrees with a live owner or to running processes. Next step: finish or drop those worktrees.\n",
-            gib(gen_check::CAP_BYTES)
-        ));
-    }
-    let data = json!({
-        "total": out.total,
-        "cap": cap.unwrap_or(gen_check::CAP_BYTES),
-        "removed": out.removed.iter().map(|(p, b)| json!({"path": p.display().to_string(), "bytes": b})).collect::<Vec<_>>(),
-        "kept": out.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
-        "still_over": out.still_over,
-    });
-    (data, text)
-}
-
 /// Runs `clean`.
 pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn FnMut(&str)) -> Result<Report, CliError> {
     run_with(a, env, note, &mut |_| {})
+}
+
+/// How the clean learns what running processes use: the current folders, and every open path (the slow one).
+pub struct Probes<'a> {
+    /// [`crate::worktree::procs::process_folders`].
+    pub processes: &'a dyn Fn() -> safe_remove::ProcessFolders,
+    /// [`crate::worktree::procs::open_paths`].
+    pub open: &'a dyn Fn() -> super::idle::OpenPaths,
 }
 
 /// [`run`] with a hook called for each folder after it was judged removable and before the removal is tried (tests change the
@@ -152,138 +109,178 @@ pub fn run_with(
     note: &mut dyn FnMut(&str),
     before_remove: &mut dyn FnMut(&Path),
 ) -> Result<Report, CliError> {
+    let probes = Probes {
+        processes: &crate::worktree::procs::process_folders,
+        open: &crate::worktree::procs::open_paths,
+    };
+    run_probed(a, env, note, before_remove, &probes)
+}
+
+/// The end of one phase of the clean: how long it took (ER-27), and the start of the next.
+fn phase(name: &str, since: &mut Instant, note: &mut dyn FnMut(&str)) {
+    note(&format!("disk clean: phase {name} took {:.1} s", since.elapsed().as_secs_f64()));
+    *since = Instant::now();
+}
+
+fn context_of(s: &Settings, processes: &safe_remove::ProcessFolders) -> Context {
+    Context {
+        now: crate::worktree::note::now_secs(),
+        live_secs: s.live_secs,
+        process_folders: processes.as_ref().ok().cloned(),
+    }
+}
+
+/// [`run_with`] with the process probes given. The process list is read once for the whole pass and again only right before a
+/// removal: it was read once for every folder, about 1300 times in the 23.7 minutes of 23 December 2026.
+pub fn run_probed(
+    a: &CleanArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+    note: &mut dyn FnMut(&str),
+    before_remove: &mut dyn FnMut(&Path),
+    probes: &Probes<'_>,
+) -> Result<Report, CliError> {
     let s = Settings::resolve(&a.common, env);
     s.located_roots()?;
     let index_path = s.index_file()?.to_path_buf();
-    if a.apply && context(&s, crate::worktree::note::now_secs()).process_folders.is_none() {
+    let seen = (probes.processes)();
+    let open_seen: OnceCell<super::idle::OpenPaths> = OnceCell::new();
+    let opened = || open_seen.get_or_init(|| (probes.open)()).clone();
+    // On Windows it never can be read, and the rename asks instead ([`safe_remove::in_use`]).
+    if a.apply && seen.is_err() && !cfg!(windows) {
         return Err(
-            CliError::refused("The processes' current folders cannot be read here, so whether a folder is in use is not known.").with_hint(
-                "Run `./dev disk clean --apply` on a machine where they can be read (Linux, macOS); `--dry-run` works everywhere.",
-            ),
+            CliError::refused("The processes' current folders cannot be read here, so whether a folder is in use is not known.")
+                .with_hint("Run `./dev disk clean --apply` where they can be read; `--dry-run` works everywhere."),
         );
     }
+    let mut text = String::new();
     let mut cached = Index::open_read_only(&index_path)
         .and_then(|i| i.latest_sizes())
         .unwrap_or_default();
-    let mut text = String::new();
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
-    let mut total = 0u64;
+    let mut tally = Tally::default();
     note(&format!(
         "disk clean: {} (state is worked out fresh; {} thread(s))",
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
         s.jobs
     ));
+    let mut since = Instant::now();
+    // What had its week goes first: it frees the most.
+    let homes = aside::homes(&a.common, &s, env, &discover(&s).found);
+    let week = aside::tidy(&homes, &aside::seen_with(seen.clone(), &opened), a.apply, note);
+    text.push_str(&week.text);
+    phase("set aside", &mut since, note);
     // User decision 380: the locks whose owner is proven gone are released first (the same checks as `./dev worktree clean`), so the
-    // worktrees they held are folders this pass can judge; then the gen-check container is brought under its cap.
-    let (released, released_text) = release_expired_locks(&s, a.apply, note);
+    // worktrees they held are folders this pass can judge.
+    let (released, released_text) = release_expired_locks(&discover(&s).found, a.apply, note);
     text.push_str(&released_text);
-    let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, note);
-    text.push_str(&capped_text);
-    for f in discover(&s) {
-        // The clock and the processes are read again for every folder: a long clean must not judge by what it saw minutes ago.
-        let ctx = context(&s, crate::worktree::note::now_secs());
+    phase("release locks", &mut since, note);
+    let super::scan::Listing { found, unread } = discover(&s);
+    for (p, why) in &unread {
+        let line = format!("not read: {} ({why})", p.display());
+        note(&format!("disk clean: {line}"));
+        text.push_str(&format!("{line}\n"));
+    }
+    // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
+    let (worktrees, folders) = with_released(&released);
+    let mut gone: Vec<PathBuf> = worktrees.iter().map(PathBuf::from).collect();
+    for f in &found {
+        // Named above already: in a dry run it is still there.
+        let listed = f.path.display().to_string();
+        if worktrees.contains(&listed) || folders.contains(&listed) {
+            continue;
+        }
+        // The clock is read for every folder; what may go is looked at again, afresh, right before its removal.
+        let ctx = context_of(&s, &seen);
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
-        // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
-        if f.record.is_none() && f.record_error.is_none() {
-            let now = crate::worktree::note::now_secs();
-            if super::orphan::judge(&f.path, &s.roots, now, &crate::worktree::procs::open_paths).is_err() {
-                continue;
-            }
-            let p = f.path.display().to_string();
-            let bytes = cached
-                .remove(&p)
-                .map(|r| r.bytes)
-                .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            if !a.apply {
-                text.push_str(&format!("would remove {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
-                removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": "", "dry_run": true}));
-                total += bytes;
-                continue;
-            }
-            before_remove(&f.path);
-            match super::orphan::remove(&f.path, &s.roots, crate::worktree::note::now_secs()) {
-                Ok(()) => {
-                    note(&format!(
-                        "disk clean: removed {p} ({}, orphan build output, idle 7+ days)",
-                        gib(bytes)
-                    ));
-                    text.push_str(&format!("removed {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
-                    removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": ""}));
-                    total += bytes;
-                }
-                Err(why) => {
-                    note(&format!("disk clean: kept {p} ({why})"));
-                    text.push_str(&format!("keep {p} ({why})\n"));
-                    kept.push(json!({"path": p, "reason": why}));
-                }
+        // An orphan build output (no owner record, made again by cargo or npm, idle seven days, open in no process): user decision 168.
+        let orphan = f.record.is_none() && f.record_error.is_none();
+        if orphan && super::orphan::ours(&f.path, &s.roots, None).is_err() {
+            continue;
+        }
+        if let Some(e) = &f.record_error {
+            refused(
+                &listed,
+                &format!("its owner record is unreadable ({e})"),
+                note,
+                &mut text,
+                &mut kept,
+            );
+            continue;
+        }
+        if let Some(why) = refusal(f, state).filter(|_| !orphan) {
+            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and what nothing
+            // else would name.
+            let lost = |r: &record::Record| (r.kind == Kind::Worktree && inventory::is_lost(&f.path)).then(|| inventory::LOST.to_string());
+            let named = f.record.as_ref().and_then(|r| serves_unknown(r).or_else(|| lost(r)));
+            if let Some(why) = named.or_else(|| state.reclaimable().then_some(why)) {
+                refused(&listed, &why, note, &mut text, &mut kept);
             }
             continue;
         }
-        if let Some(why) = refusal(&f, state) {
-            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line.
-            if state.reclaimable() {
-                kept.push(json!({"path": f.path.display().to_string(), "reason": why}));
-                text.push_str(&format!("keep {} ({why})\n", f.path.display()));
-            }
-            continue;
-        }
-        let p = f.path.display().to_string();
-        let (kind, owner) = f.record.as_ref().map_or(("", String::new()), |r| (r.kind.word(), r.owner.clone()));
+        let (removal, word, owner) = match &f.record {
+            None => (safe_remove::Kind::Orphan { worktree: None }, "orphan-build", String::new()),
+            Some(r) => (safe_remove::Kind::Recorded, r.kind.word(), r.owner.clone()),
+        };
+        // The size is read before the folder goes.
+        let mut size = || {
+            let known = cached.remove(&listed).map(|r| r.bytes);
+            known.unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes)
+        };
         let result = if a.apply {
             before_remove(&f.path);
-            // Again, right before acting: state, processes and the clock afresh, then the shared check inside `remove`.
-            let ctx = context(&s, crate::worktree::note::now_secs());
-            let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &ctx).state;
-            if again.reclaimable() {
-                // The size is read before the folder goes.
-                let bytes = cached
-                    .remove(&p)
-                    .map(|r| r.bytes)
-                    .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-                safe_remove::remove(&f.path, &s.roots).map(|_| bytes)
+            // Again, right before acting: state, processes, open files and the clock afresh, then the one removal's own questions.
+            let fresh = (probes.processes)();
+            let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &context_of(&s, &fresh)).state;
+            if orphan || again.reclaimable() {
+                let bytes = size();
+                safe_remove::remove_kind(&removal, &f.path, &s.roots, &aside::seen_with(fresh, probes.open)).map(|r| (bytes, r.did))
             } else {
                 Err(format!("it became {} while cleaning", again.word()))
             }
         } else {
-            let bytes = cached
-                .remove(&p)
-                .map(|r| r.bytes)
-                .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            safe_remove::check(&f.path, &s.roots).map(|_| bytes)
+            safe_remove::check_kind(&removal, &f.path, &s.roots, &aside::seen_with(seen.clone(), &opened))
+                .map(|fate| (size(), tally::would(fate)))
         };
-        match result {
-            Ok(bytes) if !a.apply => {
-                text.push_str(&format!(
-                    "would remove {p} ({}, {kind}, {}, owner {owner})\n",
-                    gib(bytes),
-                    state.word()
-                ));
-                removed.push(json!({"path": p, "bytes": bytes, "state": state.word(), "kind": kind, "owner": owner, "dry_run": true}));
-                total += bytes;
-            }
-            Ok(bytes) => {
-                note(&format!(
-                    "disk clean: removed {p} ({}, {kind}, {}, owner {owner})",
-                    gib(bytes),
-                    state.word()
-                ));
-                text.push_str(&format!("removed {p} ({}, {kind}, {}, owner {owner})\n", gib(bytes), state.word()));
-                removed.push(json!({"path": p, "bytes": bytes, "state": state.word(), "kind": kind, "owner": owner}));
-                total += bytes;
-            }
+        let (bytes, did) = match result {
+            Ok(r) => r,
             Err(why) => {
-                note(&format!("disk clean: kept {p} ({why})"));
-                text.push_str(&format!("keep {p} ({why})\n"));
-                kept.push(json!({"path": p, "reason": why}));
+                refused(&listed, &why, note, &mut text, &mut kept);
+                continue;
             }
+        };
+        gone.push(f.path.clone());
+        let line = format!(
+            "{} {listed} ({}, {word}, {}{}){}",
+            tally::verb(&did, a.apply),
+            gib(bytes),
+            state.word(),
+            by(&owner),
+            tally::after(&did)
+        );
+        if a.apply {
+            note(&format!("disk clean: {line}"));
         }
+        text.push_str(&format!("{line}\n"));
+        removed.push(tally::row(
+            &did,
+            json!({"path": listed, "bytes": bytes, "state": state.word(), "kind": word, "owner": owner, "dry_run": !a.apply}),
+        ));
+        tally.add(&did, bytes);
     }
-    text.push_str(&format!(
-        "{} {} folder(s), {}\n",
-        if a.apply { "Removed" } else { "Would remove" },
-        removed.len(),
-        gib(total)
-    ));
+    phase("folders", &mut since, note);
+    let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);
+    text.push_str(&idle.text);
+    tally.and(idle.tally);
+    tally.and(week.tally);
+    phase("idle build output", &mut since, note);
+    text.push_str(&format!("{}\n", tally.line(a.apply)));
+    if !worktrees.is_empty() {
+        text.push_str(&format!(
+            "Not in that number: {} worktree(s) and {} folder(s) of theirs, named first above\n",
+            worktrees.len(),
+            folders.len()
+        ));
+    }
     // ER-24: the disk stays under 70% full. Said after a real clean (a dry run changes nothing), with the next step when it is not.
     if a.apply
         && let Some(root) = s.roots.iter().find(|r| r.is_dir())
@@ -344,10 +341,134 @@ pub fn run_with(
         }
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
+    phase("temp folder", &mut since, note);
+    // The clean that starts by itself has no reader.
+    if a.apply && !a.scheduled {
+        let show = aside::Show {
+            told: a.common.told,
+            ..aside::Show::default()
+        };
+        text.push_str(&aside::view(&aside::homes(&a.common, &s, env, &found), show).1);
+    }
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released, "gen_check": capped}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": tally.free, "set_aside_bytes": tally.waits, "stopped": tally.stopped.0, "finished": week.finished, "temp": temp, "released_locks": released,
+               "not_read": unread.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
+               "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.tally.free}}),
         text,
     ))
+}
+
+/// Why a folder that serves a worktree stays when that worktree cannot be found and may still be there.
+fn serves_unknown(rec: &record::Record) -> Option<String> {
+    use crate::worktree::expiry::{Place, place};
+    // Judged by its own age, whatever became of its worktree.
+    if crate::kept_folders::declared_scratch(&rec.owner) {
+        return None;
+    }
+    match place(Path::new(&rec.link)) {
+        Place::Unknown(why) if !rec.link.is_empty() => Some(format!(
+            "whether the worktree it serves is gone is not known ({}: {why}); mount its disk, or delete this folder when that worktree \
+             is gone for good",
+            rec.link
+        )),
+        _ => None,
+    }
+}
+
+/// The worktrees the first pass removed (or would), and the folders that go with them, by path.
+fn with_released(released: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let rows = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let path = |r: &serde_json::Value| r["path"].as_str().map(str::to_string);
+    let worktrees: Vec<_> = rows(released).iter().flat_map(|r| rows(&r["removed"])).collect();
+    let folders = worktrees.iter().flat_map(|w| rows(&w["evicted"]["removed"]));
+    (
+        worktrees.iter().filter_map(path).collect(),
+        folders.filter_map(|f| path(&f)).collect(),
+    )
+}
+
+fn by(owner: &str) -> String {
+    if owner.is_empty() {
+        String::new()
+    } else {
+        format!(", owner {owner}")
+    }
+}
+
+/// A folder that did not go, with the reason.
+fn refused(p: &str, why: &str, note: &mut dyn FnMut(&str), text: &mut String, kept: &mut Vec<serde_json::Value>) {
+    note(&format!("disk clean: kept {p} ({why})"));
+    text.push_str(&format!("keep {p} ({why})\n"));
+    kept.push(json!({"path": p, "reason": why}));
+}
+
+/// What the pass over idle worktrees did.
+#[derive(Default)]
+struct IdleOut {
+    removed: Vec<serde_json::Value>,
+    kept: Vec<serde_json::Value>,
+    tally: Tally,
+    text: String,
+}
+
+/// Removes (or names) the build output of idle worktrees ([`super::idle`]).
+#[allow(clippy::too_many_arguments)]
+fn idle_build_output(
+    apply: bool,
+    s: &Settings,
+    found: &[Found],
+    gone: &[PathBuf],
+    cached: &mut std::collections::HashMap<String, super::index::SizeRow>,
+    seen: &safe_remove::ProcessFolders,
+    opened: &dyn Fn() -> super::idle::OpenPaths,
+    probes: &Probes<'_>,
+    before_remove: &mut dyn FnMut(&Path),
+    note: &mut dyn FnMut(&str),
+) -> IdleOut {
+    use super::idle;
+    let mut out = IdleOut::default();
+    let now = crate::worktree::note::now_secs();
+    let mut size = |p: &Path| {
+        cached
+            .remove(&p.display().to_string())
+            .map(|r| r.bytes)
+            .unwrap_or_else(|| folder_size(p, s.folder_timeout).bytes)
+    };
+    let staying = found.iter().filter(|f| !gone.contains(&f.path));
+    for (worktree, outputs) in idle::candidates(staying, now) {
+        // per-item: one judgement, size and removal per idle output (a handful a worktree)
+        for path in outputs {
+            let p = path.display().to_string();
+            let kind = safe_remove::Kind::BuildOutput { worktree: &worktree };
+            let roots = std::slice::from_ref(&worktree);
+            let bytes = size(&path);
+            let result = if apply {
+                before_remove(&worktree);
+                // Again for each output, right before acting: a build or a process that came meanwhile keeps it.
+                safe_remove::remove_kind(&kind, &path, roots, &aside::seen_with((probes.processes)(), probes.open)).map(|r| r.did)
+            } else {
+                safe_remove::check_kind(&kind, &path, roots, &aside::seen_with(seen.clone(), opened)).map(tally::would)
+            };
+            let did = match result {
+                Ok(did) => did,
+                Err(why) => {
+                    out.text.push_str(&format!("keep {p} ({}, build output: {why})\n", gib(bytes)));
+                    out.kept.push(json!({"path": p, "reason": why, "bytes": bytes}));
+                    continue;
+                }
+            };
+            let (verb, after) = (tally::verb(&did, apply), tally::after(&did));
+            let line = format!("{verb} {p} ({}, build output, idle 7+ days){after}", gib(bytes));
+            if apply {
+                note(&format!("disk clean: {line}"));
+            }
+            out.text.push_str(&format!("{line}\n"));
+            out.tally.add(&did, bytes);
+            out.removed
+                .push(tally::row(&did, json!({"path": p, "bytes": bytes, "dry_run": !apply})));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -406,7 +527,6 @@ mod tests {
             apply: false,
             dry_run: false,
             scheduled: false,
-            gen_check_cap: None,
         };
         (d, a)
     }
@@ -417,8 +537,13 @@ mod tests {
     fn the_default_is_a_dry_run_that_removes_nothing_and_names_what_it_would() {
         let (d, a) = setup();
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(r.text.contains("would remove") && r.text.contains("stale-build"), "{}", r.text);
-        assert!(r.text.contains("Would remove 1 folder(s)"), "{}", r.text);
+        assert!(r.text.contains("would set aside") && r.text.contains("stale-build"), "{}", r.text);
+        assert!(
+            r.text
+                .contains("Would remove 1 folder(s): 0.0 GiB free at once, 0.0 GiB set aside for a week"),
+            "{}",
+            r.text
+        );
         for n in ["stale-build", "fresh-build", "stale-slot", "stale-orphan"] {
             assert!(d.path().join("dev-targets").join(n).is_dir(), "{n} must still be there");
         }
@@ -450,6 +575,56 @@ mod tests {
         assert!(done >= before);
     }
 
+    /// A repository that cannot be asked is named with what a person does.
+    #[test]
+    fn a_repository_that_cannot_be_read_gets_a_next_step() {
+        let (d, a) = setup();
+        let away = d.path().join("no-such-disk/repo/.git");
+        let rec = Record {
+            repo: away.display().to_string(),
+            ..Record::new(Kind::Worktree, "implementer:t")
+        };
+        record::write(&d.path().join("dev-targets/fresh-build"), &rec).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let line = r.text.lines().find(|l| l.starts_with("lock release: ")).unwrap_or_default();
+        assert!(line.contains(&rec.repo) && line.contains("Next step: mount its disk"), "{}", r.text);
+    }
+
+    /// A root or container that cannot be looked at is said, never taken for an empty one.
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_named_by_the_clean() {
+        let (d, mut a) = setup();
+        let away = d.path().join("no-such-disk");
+        a.common.roots.push(away.clone());
+        #[allow(unused_mut)]
+        let mut unread = vec![away];
+        #[cfg(unix)]
+        let shut = |mode: u32| {
+            use std::os::unix::fs::PermissionsExt;
+            let wt = d.path().join("dev-targets/wt");
+            std::fs::create_dir_all(&wt).unwrap();
+            std::fs::set_permissions(&wt, std::fs::Permissions::from_mode(mode)).unwrap();
+            wt
+        };
+        #[cfg(unix)]
+        if paddock_testkit::denied::modes_bind() {
+            unread.push(shut(0o000));
+        }
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        #[cfg(unix)]
+        shut(0o755);
+        assert_eq!(r.data["not_read"].as_array().map_or(0, Vec::len), unread.len(), "{}", r.data);
+        for p in unread {
+            let line = r.text.lines().find(|l| l.contains(&p.display().to_string()));
+            assert!(
+                line.is_some_and(|l| l.contains("not known") && l.contains("Next step")),
+                "{}: {}",
+                p.display(),
+                r.text
+            );
+        }
+    }
+
     // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
     #[cfg(not(windows))]
     #[test]
@@ -466,7 +641,7 @@ mod tests {
         assert!(
             logged
                 .iter()
-                .any(|l| l.contains("removed") && l.contains("stale-build") && l.contains("GiB")),
+                .any(|l| l.contains("set aside") && l.contains("stale-build") && l.contains("GiB")),
             "{logged:?}"
         );
         assert_eq!(r.data["removed"].as_array().unwrap().len(), 1);
@@ -510,9 +685,14 @@ mod tests {
         dry.apply = false;
         let r = run(&dry, &|_| None, &mut |_| {}).unwrap();
         assert!(
-            r.text.contains("would remove") && r.text.contains("old-target") && !r.text.contains("young-target"),
+            r.text.lines().any(|l| l.starts_with("would delete") && l.contains("old-target")),
             "{}",
             r.text
+        );
+        let young_line = r.text.lines().find(|l| l.contains("young-target")).unwrap_or_default();
+        assert!(
+            young_line.starts_with("keep") && young_line.contains("in the last 7 days") && young_line.contains("a clean takes it once"),
+            "{young_line}"
         );
         assert!(old.is_dir(), "a dry run removes nothing");
         a.apply = true;
@@ -525,6 +705,115 @@ mod tests {
             "{}",
             r.data
         );
+    }
+
+    /// A build folder that serves a worktree on a disk that is not mounted stays, and the clean says so: it was silent about it.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_that_serves_a_worktree_on_a_missing_disk_is_kept_and_named() {
+        let (d, mut a) = setup();
+        let served = d.path().join("no-such-disk/wt/w").display().to_string();
+        old_record(&d.path().join("dev-targets/stale-build"), Kind::Build, &served);
+        // A test temp folder goes by its own age, whatever became of its worktree: a young one is no news.
+        let mut young = Record::new(Kind::Scratch, crate::kept_folders::TEST_TMP_OWNER);
+        young.link = served.clone();
+        let tmp = d.path().join("dev-targets/tt/1a2b3c4d");
+        std::fs::create_dir_all(&tmp).unwrap();
+        record::write(&tmp, &young).unwrap();
+        for apply in [false, true] {
+            a.apply = apply;
+            let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+            assert!(tmp.is_dir() && !r.text.contains("1a2b3c4d"), "{}", r.text);
+            let line = r.text.lines().find(|l| l.contains("stale-build")).unwrap_or_default();
+            assert!(line.starts_with("keep ") && line.contains("its disk may be away"), "{}", r.text);
+            assert!(line.contains(&served) && line.contains("mount"), "it says what to do: {line}");
+        }
+        assert!(d.path().join("dev-targets/stale-build").is_dir());
+    }
+
+    /// A `gen-check` folder without a record that is named like a worktree's key was asked by nobody: its worktree went before the record
+    /// existed. The clean asks it the orphan row; what is named otherwise there stays.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_unrecorded_folder_of_gen_check_with_a_worktrees_key_is_judged_as_an_orphan() {
+        let (d, mut a) = setup();
+        let gen_check = d.path().join("dev-targets/gen-check");
+        let old = orphan_target(&gen_check, "gone-1a2b3c4d", 8);
+        let young = orphan_target(&gen_check, "young-1a2b3c4d", 6);
+        let others: Vec<_> = ["libduckdb", "gone-AABBCCDD", "gone-1a2b3c4", "gone-1a2b3c4d5", "-1a2b3c4d"]
+            .iter()
+            .map(|n| orphan_target(&gen_check, n, 30))
+            .collect();
+        let deeper = orphan_target(&gen_check.join("libduckdb"), "gone-1a2b3c4d", 30);
+        // Only `gen-check` holds folders of that name: elsewhere it is somebody's folder.
+        let elsewhere = orphan_target(&d.path().join("dev-targets/other"), "gone-1a2b3c4d", 30);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let line = |r: &Report, p: &Path| {
+            let named = format!("{} ", p.display());
+            r.text.lines().find(|l| l.contains(&named)).unwrap_or_default().to_string()
+        };
+        assert!(line(&r, &old).starts_with("would delete"), "{}", r.text);
+        assert!(
+            line(&r, &young).starts_with("keep") && line(&r, &young).contains("in the last 7 days"),
+            "{}",
+            r.text
+        );
+        a.apply = true;
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!old.exists() && young.is_dir(), "{}", r.text);
+        for p in others.iter().chain([&deeper, &elsewhere]) {
+            assert!(p.is_dir(), "{} must stay\n{}", p.display(), r.text);
+        }
+    }
+
+    /// D3: the orphan pass asks the removal in the dry run too, and says what it keeps: a repository inside, a process, an unreadable
+    /// record. It asked only its own three questions and wrote the folder a record to pass the rest.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_orphan_is_kept_with_its_reason_by_the_dry_run_and_by_the_clean() {
+        let (d, a) = setup();
+        let root = d.path().join("dev-targets");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+        let clone = orphan_target(&root, "with-clone", 20);
+        // A repository git cannot read: whether it holds work is not known.
+        std::fs::create_dir(clone.join("debug/.git")).unwrap();
+        for p in ["debug/.git", "debug", ""] {
+            paddock_testkit::file_time::set_folder_time(&clone.join(p), old);
+        }
+        let busy = orphan_target(&root, "busy", 20);
+        let garbled = orphan_target(&root, "garbled", 20);
+        std::fs::write(record::path_of(&garbled), "not a record").unwrap();
+        for apply in [false, true] {
+            let a = CleanArgs { apply, ..a.clone() };
+            let (busy_in, open) = (busy.join("debug"), || Ok(Vec::new()));
+            let probes = Probes {
+                processes: &|| Ok(vec![busy_in.clone()]),
+                open: &open,
+            };
+            let r = run_probed(&a, &|_| None, &mut |_| {}, &mut |_| {}, &probes).unwrap();
+            for (dir, word) in [
+                (&clone, "a git repository lies in it"),
+                (&busy, "current folder"),
+                (&garbled, "unreadable"),
+            ] {
+                let row = r.data["kept"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|k| k["path"] == dir.display().to_string());
+                let why = row.map(|r| r["reason"].to_string()).unwrap_or_default();
+                assert!(
+                    why.contains(word) && dir.is_dir(),
+                    "apply {apply}, {}: {why}\n{}",
+                    dir.display(),
+                    r.text
+                );
+            }
+            assert!(
+                record::read(&clone) == Ok(None) && record::read(&busy) == Ok(None),
+                "no record was written"
+            );
+        }
     }
 
     /// ER-51, one clean-up: `disk clean` also sweeps the temp folder the environment names (`disk temp`), dry run and apply alike, and
@@ -589,21 +878,85 @@ mod tests {
         assert_eq!(r.data["removed"].as_array().unwrap().len(), 0);
     }
 
-    /// Reading what other processes use is not implemented on Windows (ADR 0083 §1), so a dry run would remove nothing and `--apply` is refused: no folder is ever
-    /// removed on a guess (the cleaning tests above run where the process list can be read).
+    /// Windows does not say what other processes use (ADR 0083 §1). A dry run says that; the removal itself is the question there,
+    /// because the system refuses to rename a folder while a file in it is open.
     #[cfg(windows)]
     #[test]
-    fn on_windows_a_dry_run_would_remove_nothing_and_apply_is_refused() {
+    fn on_windows_the_rename_answers_whether_a_folder_is_in_use() {
         let (d, mut a) = setup();
-        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(r.text.contains("Would remove 0 folder(s)"), "{}", r.text);
-        assert!(r.text.contains("not implemented on this OS"), "{}", r.text);
+        let build = d.path().join("dev-targets/stale-build");
+        std::fs::write(build.join("held.txt"), "x").unwrap();
+        old_record(&build, Kind::Build, "");
+        let dry = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(dry.text.contains("until its removal is tried"), "{}", dry.text);
         a.apply = true;
-        let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
-        assert!(e.message.contains("cannot be read here"), "{}", e.message);
-        for n in ["stale-build", "fresh-build", "stale-slot", "stale-orphan"] {
+        let held = std::fs::File::open(build.join("held.txt")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
+        drop(held);
+        // A process whose current folder is inside: `set /p` waits for a line that never comes. It says when it runs, because
+        // "CreateProcess returns without waiting for the new process to finish its initialization": until then it holds no folder.
+        let mut inside = paddock_testkit::TestCommand::new("cmd")
+            .args(["/C", "echo ready& set /p x="])
+            .current_dir(&build)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        let mut out = std::io::BufReader::new(inside.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut out, &mut said).unwrap();
+        assert_eq!(said.trim(), "ready");
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        inside.kill().unwrap();
+        inside.wait().unwrap();
+        assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!build.exists(), "{}", r.text);
+        for n in ["fresh-build", "stale-slot", "stale-orphan"] {
             assert!(d.path().join("dev-targets").join(n).is_dir(), "{n} must still be there");
         }
+    }
+
+    /// The delete a week later asks the same way: the rename to its last name is refused while a file in it is open.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_what_had_its_week_goes_unless_a_file_in_it_is_open() {
+        let (d, mut a) = setup();
+        a.apply = true;
+        let build = d.path().join("dev-targets/stale-build");
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!build.exists(), "{}", r.text);
+        let home = d.path().join("dev-targets/.paddock-set-aside");
+        let slot = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        let then = crate::worktree::note::format_utc(crate::worktree::note::now_secs() - 8 * 86_400);
+        let note = std::fs::read_to_string(slot.join("note.toml")).unwrap();
+        let kept: Vec<&str> = note
+            .lines()
+            .filter(|l| !l.starts_with("at = ") && !l.starts_with("named = "))
+            .collect();
+        std::fs::write(
+            slot.join("note.toml"),
+            format!("{}\nat = \"{then}\"\nnamed = \"{then}\"\n", kept.join("\n")),
+        )
+        .unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let thing = slot.join("stale-build");
+        for e in std::fs::read_dir(&thing).unwrap().flatten() {
+            paddock_testkit::file_time::set_folder_time(&e.path(), old);
+        }
+        paddock_testkit::file_time::set_folder_time(&thing, old);
+        let held = std::fs::File::open(thing.join("data")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(thing.is_dir(), "{}", r.text);
+        drop(held);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!slot.exists(), "{}", r.text);
     }
 
     #[test]

@@ -1,58 +1,26 @@
-//! Orphan build outputs (user decision 168, 2026-11-29): a folder directly under a root that carries no owner record but is plainly a
-//! build output (cargo or node markers), has not been written for [`MIN_IDLE_SECS`] and is open in no process, is removed by
-//! `./dev disk clean --apply` like a recorded stale build folder. Everything else without a record stays untouched: user folders,
-//! worktrees and repositories, and what the tooling keeps on purpose (CI slots, runners, sccache, VMs, Docker, the register's
-//! caches: [`PROTECTED`]).
-//!
-//! Not measured is not a pass (ER-33): when the processes' open files cannot be read, nothing is judged unused.
+//! Orphan build outputs (user decision 168, 2026-11-29): a folder directly under a root, or one of `gen-check` named like a worktree's key
+//! ([`crate::kept_folders::worktree_key`]), that carries no owner record but is plainly a build output ([`ours`]) is removed
+//! by `./dev disk clean --apply` like a recorded stale build folder, and a folder named by the key of a worktree that goes with it. This module says which folder is one ([`ours`]); age,
+//! processes and repositories are the removal's questions, in the orphan row of [`crate::safe_remove::rules`]. Everything else without a
+//! record stays untouched: user folders, worktrees and repositories, and what the tooling keeps on purpose (CI slots, runners, sccache,
+//! VMs, Docker, the register's caches: [`PROTECTED`]).
 
+use super::config::GEN_CHECK;
+use super::record;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// An orphan must have been idle this long: seven days (user decision 168).
-pub const MIN_IDLE_SECS: u64 = 7 * 24 * 3600;
 
 /// Names (and `name-...` prefixes) of folders the tooling keeps on purpose or that belong to something else, never judged here:
 /// CI slots and runners, sccache, VMs, Docker and the declared caches (`docs/kept-folders.toml`).
 pub const PROTECTED: &[&str] = &[
-    "ci",
-    "runner",
-    "runners",
-    "slot",
-    "slots",
-    "sccache",
-    "vm",
-    "vm-data",
+    "ci", "runner", "runners", "slot", "slots", "sccache", "vm", "vm-data",
     // conformance: no-local-vm — a folder name the cleaner never judges, not a start
-    "docker",
-    "orbstack",
-    "cache",
-    "runs",
-    "trials",
-    "throttle",
-    "pre-push",
-    "wt",
-    "gen-check",
-    "mutants",
+    "docker", "orbstack", "cache", "runs", "trials", "throttle", "pre-push", "wt", GEN_CHECK, "mutants",
 ];
-
-/// A file or folder whose presence marks a cargo or node build output.
-pub const MARKERS: &[&str] = &[".rustc_info.json", "CACHEDIR.TAG", "node_modules"];
 
 fn protected(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.starts_with('.') || PROTECTED.iter().any(|p| n == *p || n.starts_with(&format!("{p}-")))
-}
-
-/// Whether `dir` or one of its children carries a build-output marker.
-pub fn has_markers(dir: &Path) -> bool {
-    let here = |d: &Path| MARKERS.iter().any(|m| d.join(m).symlink_metadata().is_ok());
-    if here(dir) {
-        return true;
-    }
-    std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && here(&e.path())))
-        .unwrap_or(false)
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -79,46 +47,43 @@ pub fn last_activity(dir: &Path) -> u64 {
     newest
 }
 
-/// `Ok(())` when the unrecorded folder `path` may be removed as an orphan build output, else why it is kept. `roots` are the roots
-/// `disk` tracks (only their direct children are judged), `now` seconds since the epoch, `open` reads the paths processes have open (asked last: it is the slow part).
-pub fn judge(path: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
-    if !roots.iter().any(|r| path.parent() == Some(r.as_path())) {
-        return Err("it is not directly under a root".into());
-    }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if protected(name) {
-        return Err("it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)".into());
-    }
-    if path.join(".git").symlink_metadata().is_ok() {
-        return Err("it is a git repository or worktree".into());
-    }
-    if !has_markers(path) {
-        return Err("it has no cargo or node build markers".into());
-    }
-    let idle = now.saturating_sub(last_activity(path));
-    if idle < MIN_IDLE_SECS {
-        return Err(format!("it was written {} day(s) ago (less than 7)", idle / 86_400));
-    }
-    let open = open().map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
-    let real = paddock_env::winpath::real(path).unwrap_or_else(|_| path.to_path_buf());
-    if open.iter().any(|o| o.starts_with(path) || o.starts_with(&real)) {
-        return Err("a process has a file or folder in it open".into());
-    }
-    Ok(())
+/// Whether `disk clean` looks for orphans at `path`: directly under a root, and not a name the tooling keeps on purpose; or in a root's
+/// `gen-check`, with a name that has a worktree's key.
+pub fn swept(path: &Path, roots: &[PathBuf]) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    roots
+        .iter()
+        .any(|r| (parent == r && !protected(name)) || (parent == r.join(GEN_CHECK) && crate::kept_folders::is_worktree_key(name)))
 }
 
-/// Removes the orphan `path` after judging it again now: it is given an owner record (kind build, last used when it was last written, so
-/// it reads as stale), which is what [`crate::safe_remove::remove`] proves a folder is the tooling's by, and the record is taken away
-/// again when the removal is refused (a folder with a record would otherwise be judged by the lighter 48-hour rule next time).
-pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), String> {
-    judge(path, roots, now, &crate::worktree::procs::open_paths)?;
-    let mut rec = super::record::Record::new(super::record::Kind::Build, "dev:disk-clean-orphan");
-    rec.last_used = last_activity(path);
-    rec.created = rec.last_used;
-    super::record::write(path, &rec)?;
-    crate::safe_remove::remove(path, roots).map(|_| ()).inspect_err(|_| {
-        let _ = std::fs::remove_file(super::record::path_of(path));
-    })
+/// `Ok(())` when `path` is a build output without an owner record that is the tooling's to remove: `disk clean` looks for it there
+/// ([`swept`]), or the key of `worktree` names it, and it holds only what cargo or npm makes again ([`crate::safe_remove::made_again`]).
+/// `roots` are the roots `disk` tracks.
+pub fn ours(path: &Path, roots: &[PathBuf], worktree: Option<&Path>) -> Result<(), String> {
+    match worktree {
+        Some(w) => {
+            if !roots.iter().any(|r| crate::kept_folders::keyed(r, w).iter().any(|k| k == path)) {
+                return Err("the worktree's key does not name it".into());
+            }
+        }
+        None if swept(path, roots) => {}
+        None if roots.iter().any(|r| path.parent() == Some(r.as_path())) => {
+            return Err("it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)".into());
+        }
+        None => return Err("it is not directly under a root, nor in its gen-check under a worktree's key".into()),
+    }
+    match record::read(path) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err("it has an owner record".into()),
+        Err(e) => return Err(format!("its owner record is unreadable ({e})")),
+    }
+    if crate::safe_remove::made_again(path)? {
+        Ok(())
+    } else {
+        Err("it is no build folder of cargo or npm, or holds something else too".into())
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +93,17 @@ mod tests {
     use std::time::Duration;
 
     const NOW: u64 = 2_000_000_000;
+
+    /// What the one removal says about `dir`.
+    fn judge(dir: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
+        use crate::safe_remove::{Kind, Seen, check_kind};
+        let seen = Seen {
+            open,
+            now,
+            ..Seen::with(Ok(Vec::new()))
+        };
+        check_kind(&Kind::Orphan { worktree: None }, dir, roots, &seen).map(|_| ())
+    }
 
     /// A folder under a root with `marker` (a file name, or `None`) whose newest entry is `age_days` old.
     fn orphan(root: &Path, name: &str, marker: Option<&str>, age_days: u64) -> PathBuf {
@@ -166,18 +142,41 @@ mod tests {
         assert_eq!(judge(&dir, &r, NOW, &|| Ok(Vec::new())), Ok(()));
     }
 
+    /// A folder of work that has a build folder in it is no build folder: `dotnet-profiler-trial` held the only copy of a report beside
+    /// the `target` of what it had tried, and a project keeps its source beside `node_modules`.
     #[test]
-    fn a_node_orphan_with_node_modules_counts_the_same() {
+    fn a_folder_of_work_with_build_output_in_it_is_kept() {
         let d = tempfile::tempdir().unwrap();
         let r = roots(&d);
-        let dir = orphan(&r[0], "old-node", None, 9);
-        std::fs::create_dir(dir.join("node_modules")).unwrap();
-        set_folder_time(
-            &dir.join("node_modules"),
-            SystemTime::UNIX_EPOCH + Duration::from_secs(NOW - 9 * 86_400),
-        );
-        set_folder_time(&dir, SystemTime::UNIX_EPOCH + Duration::from_secs(NOW - 9 * 86_400));
-        assert_eq!(judge(&dir, &r, NOW, &|| Ok(Vec::new())), Ok(()));
+        for (name, files) in [
+            (
+                "dotnet-profiler-trial",
+                ["REPORT.md", "review-macos/REVIEW.md", "target/CACHEDIR.TAG"],
+            ),
+            ("a-project", ["src/main.ts", "package.json", "node_modules/pkg/index.js"]),
+            ("one-below", ["notes/a.md", "build/.rustc_info.json", "build/debug/x"]),
+        ] {
+            let dir = r[0].join(name);
+            for f in files {
+                std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            let later = secs(SystemTime::now()) + 60 * 86_400;
+            let got = judge(&dir, &r, later, &|| Ok(Vec::new()));
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("no build folder of cargo")),
+                "{name}: {got:?}"
+            );
+        }
+        // In `gen-check`, under a worktree's key, the marks lie one folder down; a file beside them is not cargo's.
+        let keyed = r[0].join("gen-check/gone-1a2b3c4d");
+        std::fs::create_dir_all(keyed.join("crates")).unwrap();
+        std::fs::write(keyed.join("crates/.rustc_info.json"), "x").unwrap();
+        let later = secs(SystemTime::now()) + 60 * 86_400;
+        assert_eq!(judge(&keyed, &r, later, &|| Ok(Vec::new())), Ok(()), "control");
+        std::fs::write(keyed.join("REPORT.md"), "x").unwrap();
+        let got = judge(&keyed, &r, later, &|| Ok(Vec::new()));
+        assert!(got.as_ref().is_err_and(|e| e.contains("holds something else")), "{got:?}");
     }
 
     #[test]
@@ -186,7 +185,7 @@ mod tests {
         let r = roots(&d);
         let dir = orphan(&r[0], "young-target", Some(".rustc_info.json"), 6);
         let why = judge(&dir, &r, NOW, &|| Ok(Vec::new())).unwrap_err();
-        assert!(why.contains("less than 7"), "{why}");
+        assert!(why.contains("in the last 7 days"), "{why}");
     }
 
     #[test]
@@ -205,7 +204,7 @@ mod tests {
         let r = roots(&d);
         let dir = orphan(&r[0], "held-target", Some("CACHEDIR.TAG"), 30);
         let held = Ok(vec![dir.join("debug/out/lib.rlib")]);
-        assert!(judge(&dir, &r, NOW, &|| held.clone()).unwrap_err().contains("open"));
+        assert!(judge(&dir, &r, NOW, &|| held.clone()).unwrap_err().contains("file inside"));
         let unknown = Err("lsof printed nothing".to_string());
         assert!(judge(&dir, &r, NOW, &|| unknown.clone()).unwrap_err().contains("not known"));
         let elsewhere = Ok(vec![r[0].join("another/file")]);
@@ -221,7 +220,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = roots(&d);
         let dir = orphan(&r[0], "someones-photos", None, 400);
-        assert!(judge(&dir, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("no cargo or node"));
+        assert!(
+            judge(&dir, &r, NOW, &|| Ok(Vec::new()))
+                .unwrap_err()
+                .contains("no build folder of cargo")
+        );
     }
 
     #[test]
@@ -246,7 +249,11 @@ mod tests {
         }
         let repo = orphan(&r[0], "a-clone", Some("CACHEDIR.TAG"), 90);
         std::fs::write(repo.join(".git"), "gitdir: x").unwrap();
-        assert!(judge(&repo, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("git"));
+        assert!(
+            judge(&repo, &r, NOW, &|| Ok(Vec::new()))
+                .unwrap_err()
+                .contains("holds something else")
+        );
         let nested = orphan(&r[0].join("inner"), "deep", Some("CACHEDIR.TAG"), 90);
         assert!(judge(&nested, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("directly under"));
     }

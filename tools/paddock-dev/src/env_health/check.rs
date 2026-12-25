@@ -14,8 +14,9 @@
 //! the job's own incremental data at the emergency level, and warns. It deletes no file inside a folder by age: a build script's
 //! `OUT_DIR` that cargo still believes fresh would be left without its files.
 //!
-//! Every removal asks the ground, which judges the folder again and holds its cargo locks (`folders::in_use`); a disk that cannot be
-//! read stops the prune with a note (ER-33).
+//! Every removal asks the ground, which asks the one removal (`safe_remove`): it judges the folder again and holds its cargo locks; a
+//! disk that cannot be read stops the prune with a note (ER-33). What is set aside keeps its week on a full disk too: it is named with the
+//! biggest, and a person decides.
 //!
 //! A warning level only names the biggest kept folders and deletes nothing.
 
@@ -52,6 +53,10 @@ pub trait Ground {
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed>;
     /// Removes a kept folder whole; the bytes freed.
     fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed>;
+    /// One sentence about what is set aside and waits its week, if anything is: a full disk never shortens it.
+    fn waiting(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// A removal that stopped: why, and what it had removed before it did (a half-made removal is reported, never hidden).
@@ -129,6 +134,9 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, 
                 "the kept build folders could not be listed ({e}): not measured, so none are named"
             )),
         }
+        if disk_level < Level::Emergency || !prune {
+            out.notes.extend(ground.waiting());
+        }
     }
     if disk_level == Level::Emergency && prune {
         emergency_prune(c, ground, &mut out);
@@ -199,11 +207,16 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
         }
     }
     match ground.used_percent() {
-        Ok(p) if p >= c.disk_prune_to_percent => out.notes.push(format!(
-            "the disk is still {p}% used after the prune: nothing more is safe to remove here. Next: `./dev disk report`, then `./dev disk clean --dry-run`"
-        )),
+        Ok(p) if p >= c.disk_prune_to_percent => {
+            out.notes.push(format!(
+                "the disk is still {p}% used after the prune: nothing more is safe to remove here. Next: `./dev disk report`, then `./dev disk clean --dry-run`"
+            ));
+            out.notes.extend(ground.waiting());
+        }
         Ok(_) => {}
-        Err(e) => out.notes.push(format!("the disk could not be read after the prune ({e}): not measured")),
+        Err(e) => out
+            .notes
+            .push(format!("the disk could not be read after the prune ({e}): not measured")),
     }
 }
 

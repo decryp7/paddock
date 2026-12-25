@@ -1,6 +1,9 @@
 //! `dev disk` end to end against the throw-away repositories of [`Fixture`] (ER-14): the owner record `worktree add` writes,
 //! the states of real worktrees, what `clean` removes and keeps, and `adopt`.
+use super::removal_rules::age_tree;
 use super::{Fixture, Run};
+use paddock_dev::disk::record::{Kind, Record};
+use paddock_dev::safe_remove::{self, Fate, Seen};
 use paddock_testkit::Actions;
 use std::path::{Path, PathBuf};
 
@@ -90,6 +93,10 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     // stale-pushed: clean, pushed to a branch of origin, not merged.
     let pushed = released(&fx, "pushed-one");
     fx.git(&pushed, &["push", "-q", "origin", "pushed-one"]);
+    super::removal_rules::unused(&fx, &pushed);
+    // The same, but written in today: nobody said it is done, so it waits its seven days.
+    let young = released(&fx, "young-one");
+    fx.git(&young, &["push", "-q", "origin", "young-one"]);
     // unsaved: an unpushed commit; another with a dirty file.
     let unpushed = released(&fx, "unpushed-one");
     // Pushed first, so that only the dirty file can make it unsaved (the dirty check must stand on its own).
@@ -103,6 +110,7 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert_eq!(state_of(&r, &merged), "merged");
     assert_eq!(state_of(&r, &pushed), "stale-pushed");
+    assert_eq!(state_of(&r, &young), "stale-pushed");
     assert_eq!(state_of(&r, &unpushed), "unsaved");
     assert_eq!(state_of(&r, &dirty), "unsaved");
     assert_eq!(state_of(&r, &locked), "live");
@@ -118,7 +126,7 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
         .map(|x| x["path"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(would.len(), 2, "{would:?}");
-    for p in [&merged, &pushed, &unpushed, &dirty, &locked, &fx.primary] {
+    for p in [&merged, &pushed, &young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must survive a dry run");
     }
 
@@ -126,15 +134,45 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     let go = disk(&fx, &["clean", "--apply"]);
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
     assert!(!merged.exists() && !pushed.exists());
-    for p in [&unpushed, &dirty, &locked, &fx.primary] {
+    for p in [&young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must be kept");
     }
-    assert!(!fx.porcelain().contains("merged-one") && fx.porcelain().contains("dirty-one"));
+    // Its folder there has a time in its name.
+    let list = fx.porcelain();
+    let away = list
+        .lines()
+        .any(|l| l.contains(".paddock-set-aside/merged-one-") && l.ends_with("/merged-one"));
+    assert!(away && list.contains("dirty-one"), "{list}");
     assert!(
-        go.err.contains("removed") && go.err.contains("merged-one"),
+        go.err.contains("set aside") && go.err.contains("merged-one"),
         "every path is logged: {}",
         go.err
     );
+}
+
+/// A record that names a repository which is gone: the folder's own `.git` says where it belongs, and a folder without one gets a next
+/// step. Both were two lines nobody could act on.
+#[test]
+fn a_record_that_names_a_missing_repository_is_checked_against_the_folder_itself() {
+    let fx = Fixture::new();
+    let (moved, left) = (released(&fx, "moved"), fx.wt.join("left"));
+    std::fs::create_dir_all(&left).unwrap();
+    let gone = fx.root.join("old-disk/paddock/.git");
+    for dir in [&moved, &left] {
+        let mut r = Record::new(Kind::Worktree, "implementer:t");
+        r.repo = gone.display().to_string();
+        paddock_dev::disk::record::write(dir, &r).unwrap();
+    }
+    let r = disk(&fx, &["clean"]);
+    let why = |p: &Path| {
+        let kept = r.json["kept"].as_array().unwrap().iter();
+        kept.filter(|k| k["path"] == s(p))
+            .map(|k| k["reason"].to_string())
+            .collect::<String>()
+    };
+    assert!(!why(&moved).contains("cannot be listed"), "git lists it: {}", why(&moved));
+    let said = why(&left);
+    assert!(said.contains("`.git` was deleted") && said.contains("delete it"), "{said}");
 }
 
 #[test]
@@ -187,6 +225,19 @@ fn adopt_records_existing_worktrees_and_build_folders_named_after_them_and_leave
     let rep = disk(&fx, &["report"]);
     assert_eq!(state_of(&rep, &mystery), "orphan");
     assert_ne!(state_of(&rep, &build), "orphan");
+    // A record that cannot be read is not overwritten: whose the folder is is not known.
+    for dir in [&raw, &build] {
+        let before = std::fs::read(dir.join(".paddock-owner.toml")).unwrap();
+        std::fs::write(dir.join(".paddock-owner.toml"), "not a record").unwrap();
+        assert_eq!(
+            disk(&fx, &["adopt"]).json["written"].as_array().unwrap().len(),
+            0,
+            "{}",
+            dir.display()
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(".paddock-owner.toml")).unwrap(), "not a record");
+        std::fs::write(dir.join(".paddock-owner.toml"), before).unwrap();
+    }
     // Adopting twice writes nothing new.
     assert_eq!(disk(&fx, &["adopt"]).json["written"].as_array().unwrap().len(), 0);
 }
@@ -264,7 +315,7 @@ fn a_build_folder_with_no_link_that_holds_a_repository_with_an_unpushed_commit_i
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
     assert!(dir.join("inner/unsaved.txt").exists(), "unpushed work must survive: {}", go.err);
     assert!(
-        go.err.contains("no remote") || go.json.to_string().contains("no remote"),
+        go.json.to_string().contains("a git repository lies in it"),
         "{} {}",
         go.json,
         go.err
@@ -272,7 +323,7 @@ fn a_build_folder_with_no_link_that_holds_a_repository_with_an_unpushed_commit_i
 }
 
 #[test]
-fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_clean_pushed_one_goes() {
+fn a_nested_repository_is_kept_whatever_it_holds() {
     let fx = Fixture::new();
     let clean = build_with_clone(&fx, "nested-clean");
     let dirty = build_with_clone(&fx, "nested-dirty");
@@ -306,8 +357,7 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
     }
     let go = disk(&fx, &["clean", "--apply"]);
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
-    assert!(!clean.exists(), "{}", go.err);
-    for kept in [&dirty, &stash, &local] {
+    for kept in [&clean, &dirty, &stash, &local] {
         assert!(kept.is_dir(), "{kept:?} must be kept: {}", go.err);
     }
 }
@@ -356,16 +406,26 @@ fn a_build_folder_linked_to_a_dirty_worktree_is_kept() {
     assert!(build.is_dir() && wt.is_dir(), "{} {}", go.json, go.err);
 }
 
+/// What the one removal would do with the recorded folder `dir` now.
+fn check_with(dir: &Path, roots: &[PathBuf], processes: safe_remove::ProcessFolders) -> Result<Fate, String> {
+    let open = || Ok(Vec::new());
+    let seen = Seen {
+        open: &open,
+        ..Seen::with(processes)
+    };
+    safe_remove::check_kind(&safe_remove::Kind::Recorded, dir, roots, &seen)
+}
+
 #[test]
 fn safe_remove_refuses_a_locked_or_claimed_worktree_even_with_an_old_record() {
     let fx = Fixture::new();
     let wt = fx.add("proof-locked");
     let roots = vec![fx.root.clone()];
-    let e = paddock_dev::safe_remove::check_with(&wt, &roots, Ok(vec![])).unwrap_err();
+    let e = check_with(&wt, &roots, Ok(vec![])).unwrap_err();
     assert!(e.contains("locked"), "{e}");
     assert_eq!(fx.claim(&wt, "implementer:x").code, 0);
     fx.git(&fx.primary, &["worktree", "unlock", s(&wt)]);
-    let e = paddock_dev::safe_remove::check_with(&wt, &roots, Ok(vec![])).unwrap_err();
+    let e = check_with(&wt, &roots, Ok(vec![])).unwrap_err();
     assert!(e.contains("claimed"), "{e}");
     assert!(wt.is_dir());
 }
@@ -417,45 +477,190 @@ fn a_missing_root_is_not_measured_in_the_report_not_an_empty_disk() {
     assert!(disk["free_bytes"].is_null());
 }
 
-/// A worktree's test temp folder (`tt/<hash>`, owner `dev:test-tmp`) holding a git fixture the test kit marked (an origin-less clone
-/// with commits, as `paddock_testkit::git_fixture` templates are) is removable: the fixture is the kit's own scratch, rebuilt from its
-/// recipe. Landings kept such folders with "it has N commits that are on no remote" (ab77ced8, 39cf86be, 2026-12-18).
-fn test_tmp_with_fixture(fx: &Fixture, name: &str, owner: &str, marked: bool) -> PathBuf {
-    let dir = fx.root.join("tt").join(name);
-    let repo = dir.join("paddock-git-fixture-templates/shard/demo-1/clone");
+/// A worktree's test temp folder (`tt/<hash>`, owner `dev:test-tmp`) is scratch by declaration (user decision of 23 December 2026,
+/// roadmap 1116): whatever git repository it holds, with commits that are on no remote, no remote at all, or uncommitted files, it
+/// is removable, with no git proof. Landings and the scheduled clean kept 478 such folders ("it has no remote branch", "2 commit(s)
+/// that are on no remote", 23 December, 1422.9 s).
+fn test_tmp_with_repo(fx: &Fixture, name: &str, owner: &str, dirty: bool) -> PathBuf {
+    let scratch = owner == paddock_dev::kept_folders::SCRATCH_OWNER;
+    let dir = fx.root.join(if scratch { "scratch" } else { "tt" }).join(name);
+    let repo = dir.join("full-checkout-abc123/clone");
     std::fs::create_dir_all(&repo).unwrap();
-    paddock_dev::disk::record::write(
-        &dir,
-        &paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner),
-    )
-    .unwrap();
+    let mut rec = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner);
+    (rec.created, rec.last_used) = (1_000_000, 1_000_000);
+    paddock_dev::disk::record::write(&dir, &rec).unwrap();
     fx.git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     fx.git(&repo, &["add", "a.txt"]);
-    fx.git(&repo, &["commit", "-qm", "fixture"]);
-    if marked {
-        paddock_env::test_fixture::mark(&repo).unwrap();
+    fx.git(&repo, &["commit", "-qm", "scratch"]);
+    if dirty {
+        std::fs::write(repo.join("b.txt"), "not committed\n").unwrap();
     }
+    // Older than every age rule.
+    age_tree(&dir, std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
     dir
 }
 
 #[test]
-fn a_test_temp_folder_whose_only_repository_is_a_marked_fixture_may_be_removed() {
+fn a_test_temp_folder_is_removable_whatever_repository_it_holds() {
     let fx = Fixture::new();
-    let dir = test_tmp_with_fixture(&fx, "a1", paddock_dev::kept_folders::TEST_TMP_OWNER, true);
-    let proof = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(proof.is_ok(), "{proof:?}");
+    let (tmp, scratch) = (paddock_dev::kept_folders::TEST_TMP_OWNER, paddock_dev::kept_folders::SCRATCH_OWNER);
+    for (name, owner, dirty) in [("a1", tmp, false), ("a2", tmp, true), ("a3", scratch, true)] {
+        let dir = test_tmp_with_repo(&fx, name, owner, dirty);
+        let proof = check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        assert!(proof.is_ok(), "{name}: {proof:?}");
+    }
 }
 
-/// Positive controls: the same repository unmarked is kept (it could be anyone's work), and a marked one is honoured only in a test
-/// temp folder, never under another owner's folder.
+/// A test may leave a folder nobody can write. It is set aside all the same; the delete a week later lifts what denies it (`aside.rs`).
+#[cfg(unix)]
 #[test]
-fn an_unmarked_repository_or_a_marker_outside_a_test_temp_folder_is_still_kept() {
+fn a_scratch_folder_with_something_that_denies_its_delete_is_set_aside_whole() {
+    use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
-    let unmarked = test_tmp_with_fixture(&fx, "b1", paddock_dev::kept_folders::TEST_TMP_OWNER, false);
-    let r = paddock_dev::safe_remove::check_with(&unmarked, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
-    let elsewhere = test_tmp_with_fixture(&fx, "b2", "implementer:probe", true);
-    let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
+    let dir = test_tmp_with_repo(&fx, "c1", paddock_dev::kept_folders::TEST_TMP_OWNER, true);
+    let clone = dir.join("full-checkout-abc123/clone");
+    std::fs::set_permissions(&clone, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let open = || Ok(Vec::new());
+    let seen = Seen {
+        open: &open,
+        ..Seen::with(Ok(Vec::new()))
+    };
+    let gone = safe_remove::remove_kind(&safe_remove::Kind::Recorded, &dir, std::slice::from_ref(&fx.root), &seen).unwrap();
+    let safe_remove::Did::SetAside(id) = &gone.did else {
+        panic!("{:?}", gone.did)
+    };
+    assert!(!dir.exists());
+    let home = fx.root.join("tt").join(safe_remove::aside::DIR);
+    let at = home.join(id).join("c1/full-checkout-abc123/clone");
+    assert!(at.join("b.txt").is_file());
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Positive controls: the same repository under another owner is kept (it could be anyone's work), and a test temp folder that a
+/// process is inside is kept too.
+#[test]
+fn the_same_repository_under_another_owner_or_with_a_process_inside_is_still_kept() {
+    let fx = Fixture::new();
+    let elsewhere = test_tmp_with_repo(&fx, "b2", "implementer:probe", false);
+    let r = check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("a git repository lies in it")), "{r:?}");
+    let busy = test_tmp_with_repo(&fx, "b3", paddock_dev::kept_folders::TEST_TMP_OWNER, false);
+    let r = check_with(&busy, std::slice::from_ref(&fx.root), Ok(vec![busy.join("full-checkout-abc123")]));
+    assert!(r.as_ref().is_err_and(|e| e.contains("current folder")), "{r:?}");
+}
+
+/// Roadmap 1116: each `dev throttle` run gets a temp folder of its own, removed when it ends, also when the command fails.
+#[test]
+fn a_throttled_command_gets_its_own_temp_folder_which_is_gone_when_it_fails() {
+    let fx = Fixture::new();
+    // Short on purpose: a folder over the socket cap is refused, and a test's own temp folder is long.
+    let targets = tempfile::Builder::new().prefix("t").tempdir_in("/tmp").unwrap();
+    let dt = paddock_env::winpath::real(targets.path()).unwrap();
+    let seen = fx.root.join("tmpdir.txt");
+    let out = fx
+        .cmd_text(
+            &fx.primary,
+            &[
+                "throttle",
+                "--",
+                "sh",
+                "-c",
+                "echo \"$TMPDIR\" > \"$1\"; echo x > \"$TMPDIR/left\"; exit 3",
+                "sh",
+                seen.to_str().unwrap(),
+            ],
+        )
+        .env("PADDOCK_DEV_TARGETS", &dt)
+        .env("PADDOCK_THROTTLE", "env")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+    assert!(tmp.starts_with(dt.join("tt")), "{tmp:?}: {err}");
+    assert!(tmp.file_name().unwrap().to_string_lossy().starts_with('r'), "{tmp:?}");
+    assert!(!tmp.exists(), "the run's folder is gone with the run, left file and all");
+    assert!(tmp.parent().unwrap().is_dir(), "the worktree's folder stays");
+
+    // A test that runs the tool with a HOME of its own has it inside its run's folder, so below the worktree's: that must not
+    // keep the inner run's folder.
+    let home = tmp.parent().unwrap().join("home");
+    let out = fx
+        .cmd_text(
+            &fx.primary,
+            &[
+                "throttle",
+                "--",
+                "sh",
+                "-c",
+                "echo \"$TMPDIR\" > \"$1\"",
+                "sh",
+                seen.to_str().unwrap(),
+            ],
+        )
+        .env("PADDOCK_DEV_TARGETS", &dt)
+        .env("PADDOCK_THROTTLE", "env")
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let inner = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+    assert!(inner.starts_with(dt.join("tt")) && !inner.exists(), "{inner:?}: {err}");
+}
+
+/// Roadmap 1683, review P1-1: agent notes and copies get a place with an owner, recorded and linked to the worktree; it lives its
+/// 14 days whatever happens to the worktree.
+#[test]
+fn an_agent_scratch_folder_is_recorded_and_outlives_its_worktree() {
+    let fx = Fixture::new();
+    let wt = fx.wt.join("notes");
+    fx.git(
+        &fx.primary,
+        &["worktree", "add", "-q", "-b", "notes", wt.to_str().unwrap(), "origin/main"],
+    );
+    let out = fx.dev_in(&wt, &["worktree", "scratch-dir"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let dir = PathBuf::from(out.json["path"].as_str().expect("a path"));
+    assert!(dir.starts_with(fx.root.join("scratch")), "{dir:?}");
+    let rec = paddock_dev::disk::record::read(&dir).unwrap().unwrap();
+    assert_eq!(rec.owner, paddock_dev::kept_folders::SCRATCH_OWNER);
+    std::fs::write(dir.join("notes.md"), "written a second ago\n").unwrap();
+    let dropped = fx.dev(&["worktree", "drop", wt.to_str().unwrap()]);
+    assert_eq!(dropped.code, 0, "{}", dropped.err);
+    assert!(dir.join("notes.md").is_file(), "scratch lives out its 14 days: {}", dropped.json);
+
+    // A folder made there by hand, with no record, named like a worktree: the name alone must not give it away.
+    let other = fx.add("by-hand");
+    let by_hand = dir.parent().unwrap().join(paddock_dev::kept_folders::worktree_key(&other));
+    std::fs::create_dir_all(&by_hand).unwrap();
+    std::fs::write(by_hand.join("notes.md"), "mine\n").unwrap();
+    assert_eq!(fx.dev(&["worktree", "release", other.to_str().unwrap()]).code, 0);
+    let dropped = fx.dev(&["worktree", "drop", other.to_str().unwrap()]);
+    assert_eq!(dropped.code, 0, "{}", dropped.err);
+    assert!(by_hand.join("notes.md").is_file(), "{}", dropped.json);
+}
+
+/// Review P1-2: the newest file at any depth counts, so a source copy in use is kept however old its folders are.
+#[test]
+fn a_scratch_folder_written_deep_below_is_kept_and_an_untouched_one_goes() {
+    let fx = Fixture::new();
+    let owner = paddock_dev::kept_folders::SCRATCH_OWNER;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+    for (name, edited) in [("in-use", true), ("untouched", false)] {
+        let dir = fx.root.join("scratch").join(name);
+        let deep = dir.join("x/copy/tools/dev");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("a.rs"), "old\n").unwrap();
+        let mut rec = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Scratch, owner);
+        (rec.created, rec.last_used) = (1_000_000, 1_000_000);
+        paddock_dev::disk::record::write(&dir, &rec).unwrap();
+        age_tree(&dir, old);
+        if edited {
+            std::fs::write(deep.join("a.rs"), "edited now\n").unwrap();
+        }
+        let r = check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        assert_eq!(r.is_ok(), !edited, "{name}: {r:?}");
+    }
 }
