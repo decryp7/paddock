@@ -421,7 +421,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
     c.env("DEVKIT_RUN_WAIT_IDLE", "0").env("DEVKIT_RUN_WAIT_MEMORY_GB", "0");
     assert!(c.output().unwrap().status.success());
-    assert!(memory.highest("Quick checks / G").is_some_and(|bytes| bytes > 0));
+    assert!(memory.highest("Quick checks / G").unwrap().is_some_and(|bytes| bytes > 0));
 }
 
 #[test]

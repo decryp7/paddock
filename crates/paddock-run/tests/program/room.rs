@@ -184,7 +184,9 @@ fn what_a_step_used_is_known_the_next_time() {
     });
     w.release();
     assert!(a.finish().success());
-    let kept = paddock_run::history::History::of_memory(&w.root()).highest("A");
+    let kept = paddock_run::history::History::of_memory(&w.root())
+        .highest("A")
+        .unwrap();
     assert!(kept > Some(0), "{kept:?}");
 }
 

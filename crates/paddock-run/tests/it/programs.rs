@@ -1561,7 +1561,7 @@ fn a_run_says_what_it_is_for() {
 /// What was asked for and is not there is a line of its own, and reads back as written.
 #[test]
 fn a_file_that_was_asked_for_and_is_not_there_reads_back() {
-    for why in [Missing::NotThere, Missing::NameRefused] {
+    for why in [Missing::NotThere, Missing::NameRefused, Missing::Unread] {
         let line = FactLine {
             at: at(1.0),
             fact: Fact::Output(Made::Missed {

@@ -2,6 +2,7 @@
 
 use super::names::{files, folders_in, is_day_log, is_run_log};
 use paddock_env::held_lock::{HeldLock, Mode};
+use paddock_env::{There, there};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,40 +31,74 @@ const LAST_CLEAN: &str = ".last-clean";
 /// How often the folder is cleaned.
 const CLEAN_EVERY: Duration = Duration::from_secs(86_400);
 
-/// [`clean`], when the last one ended a day ago or longer and none is under way. One that is cut short is done again by the next run.
+impl Cleaned {
+    /// What `look` at `path` found; nothing, and the reason beside it, when it cannot be told.
+    fn told<T: Default>(&mut self, path: &Path, look: std::io::Result<T>) -> T {
+        look.unwrap_or_else(|why| {
+            self.failed.push((path.into(), why.to_string()));
+            T::default()
+        })
+    }
+}
+
+/// [`clean`], when the last one ended a day ago or longer and none is under way. One that is cut short is done again by the next run. When
+/// nobody can tell whether it is due, that stands among what failed.
 pub fn clean_when_due(runs: &Path, now: SystemTime) -> Option<Cleaned> {
-    let mark = File::options()
+    let mark = runs.join(LAST_CLEAN);
+    let file = File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(runs.join(LAST_CLEAN));
+        .open(&mark);
+    let cleaned = match there(file) {
+        There::Yes(file) => clean_under(runs, now, file, &mark),
+        // The folder itself is not there, so no log is.
+        There::No => return None,
+        There::NotKnown(why) => Err(why),
+    };
+    cleaned.unwrap_or_else(|why| {
+        let mut out = Cleaned::default();
+        out.failed.push((mark, why.to_string()));
+        Some(out)
+    })
+}
+
+/// [`clean_when_due`] with the file whose lock keeps a second one out.
+fn clean_under(
+    runs: &Path,
+    now: SystemTime,
+    file: File,
+    mark: &Path,
+) -> std::io::Result<Option<Cleaned>> {
     // Read only once it is held: until then another one may be cleaning up.
-    let held = HeldLock::try_lock(mark.ok()?, Mode::Exclusive).ok()??;
-    let mark = held.file().metadata().ok()?;
-    let last = mark.modified().ok()?;
-    if mark.len() > 0 && now.duration_since(last).is_ok_and(|d| d < CLEAN_EVERY) {
-        return None;
+    let Some(held) = HeldLock::try_lock(file, Mode::Exclusive)? else {
+        return Ok(None);
+    };
+    let meta = held.file().metadata()?;
+    let last = meta.modified()?;
+    if meta.len() > 0 && now.duration_since(last).is_ok_and(|d| d < CLEAN_EVERY) {
+        return Ok(None);
     }
-    let out = clean(runs, now);
+    let mut out = clean(runs, now);
     // Its content only tells a new file from one a clean-up has ended with; the time is what counts.
-    let _ = (&mut held.file()).write_all(b"cleaned\n");
-    let _ = held.file().set_modified(now);
-    Some(out)
+    let ended = (&mut held.file()).write_all(b"cleaned\n");
+    out.told(mark, ended.and_then(|()| held.file().set_modified(now)));
+    Ok(Some(out))
 }
 
 /// Removes every log last written before `now` minus [`MAX_AGE`], and each folder that holds nothing any more: one a log was
 /// taken out of, or that nobody has changed for a day. Only names of a log's shape are
-/// touched, and never the log of a run that still lives.
+/// touched, and never the log of a run that still lives. What cannot be read stays, and is named.
 pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
     let mut out = Cleaned::default();
     let (Some(before), Some(yesterday)) = (now.checked_sub(MAX_AGE), now.checked_sub(CLEAN_EVERY))
     else {
         return out;
     };
-    for folder in folders_in(runs) {
+    for folder in out.told(runs, folders_in(runs)) {
         // Somebody may have made it just now, to write into it. Read before anything is taken out of it.
-        let mut ours = unchanged_since(&folder, yesterday);
+        let mut ours = out.told(&folder, unchanged_since(&folder, yesterday));
         ours |= clean_folder(
             &folder,
             |name| is_run_log(name) || is_day_log(name),
@@ -71,31 +106,42 @@ pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
             &mut out,
         );
         // The record of a run goes when its log is gone, also when an earlier clean-up was cut short between the two.
-        for record in folders_in(&folder) {
+        for record in out.told(&folder, folders_in(&folder)) {
             let log = record.with_extension("log");
             let name = log
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            if record.extension().is_some_and(|e| e == "record")
-                && is_run_log(&name)
-                && !log.exists()
-                && let Err(e) = std::fs::remove_dir_all(&record)
-            {
-                out.failed.push((record, e.to_string()));
+            if record.extension().is_none_or(|e| e != "record") || !is_run_log(&name) {
+                continue;
+            }
+            match there(log.symlink_metadata()) {
+                There::Yes(_) => {}
+                There::No => out.told(&record, std::fs::remove_dir_all(&record)),
+                There::NotKnown(why) => out.failed.push((log, why.to_string())),
             }
         }
         // Refused while anything is in it. A run that is about to open its log there makes it again ([`RunLog::create`]).
-        out.folders += u64::from(ours && std::fs::remove_dir(&folder).is_ok());
+        if ours {
+            use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+            match std::fs::remove_dir(&folder) {
+                Ok(()) => out.folders += 1,
+                Err(why) if matches!(why.kind(), DirectoryNotEmpty | NotFound) => {}
+                Err(why) => out.failed.push((folder, why.to_string())),
+            }
+        }
     }
     out
 }
 
-fn unchanged_since(path: &Path, then: SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t < then)
+/// Whether nobody has changed it since `then`; `false` for one that is gone.
+fn unchanged_since(path: &Path, then: SystemTime) -> std::io::Result<bool> {
+    match there(std::fs::metadata(path).and_then(|m| m.modified())) {
+        There::Yes(at) => Ok(at < then),
+        There::No => Ok(false),
+        There::NotKnown(why) => Err(why),
+    }
 }
 
 /// Removes the logs of one folder last written before `before`, those whose name is `ours`; whether one went.
@@ -106,8 +152,8 @@ fn clean_folder(
     out: &mut Cleaned,
 ) -> bool {
     let mut any = false;
-    for (name, path) in files(folder) {
-        if !ours(&name) || !unchanged_since(&path, before) {
+    for (name, path) in out.told(folder, files(folder)) {
+        if !ours(&name) || !out.told(&path, unchanged_since(&path, before)) {
             continue;
         }
         match remove_unless_open(&path) {
@@ -216,6 +262,7 @@ mod tests {
         let lives = |over: &mut HashSet<PathBuf>| -> Vec<PathBuf> {
             crate::capture::running(runs, over)
                 .unwrap()
+                .found
                 .into_iter()
                 .map(|f| f.path)
                 .collect()
@@ -257,6 +304,72 @@ mod tests {
         assert_eq!((next.logs, quiet.exists()), (1, false));
     }
 
+    /// The log is there, only what it leads to is not: `exists()` follows a link and says no to both, and the record went.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_stays_while_its_log_is_there_whatever_can_be_read_of_it() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("A");
+        let log = |name: &str| folder.join(format!("20261101T000000.000Z-{name}.log"));
+        for name in ["nowhere", "itself", "gone"] {
+            std::fs::create_dir_all(record_of(&log(name)).join("r-1")).unwrap();
+        }
+        std::os::unix::fs::symlink("not-there", log("nowhere")).unwrap();
+        std::os::unix::fs::symlink(log("itself"), log("itself")).unwrap();
+        // clock: data — the time of day the sweep is told
+        clean(d.path(), SystemTime::now());
+        let left = ["nowhere", "itself", "gone"].map(|name| record_of(&log(name)).exists());
+        assert_eq!(left, [true, true, false]);
+    }
+
+    /// The folder names what is in it and lets nobody look at it: whether the log is gone is not known, so its record is not even tried.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_whose_log_cannot_be_asked_for_is_not_touched() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("A");
+        let log = folder.join("20261101T000000.000Z-x.log");
+        std::fs::create_dir_all(record_of(&log).join("r-1")).unwrap();
+        let mode = |bits| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap()
+        };
+        mode(0o444);
+        let looks = log.symlink_metadata().unwrap_err().kind();
+        // clock: data — the time of day the sweep is told
+        let said = clean(d.path(), SystemTime::now());
+        mode(0o755);
+        if looks == std::io::ErrorKind::NotFound {
+            paddock_testkit::not_measured!(
+                "this user may look into a folder of mode 0444, as root"
+            );
+        }
+        let named: Vec<&Path> = said.failed.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(named, [log.as_path()], "the log, and not its record");
+        assert!(record_of(&log).join("r-1").exists());
+    }
+
+    /// A clean-up that cannot even ask whether it is due looked like one that is not due, day after day.
+    #[test]
+    fn a_clean_up_that_cannot_look_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        // clock: data — the time of day the sweep is told
+        let now = SystemTime::now();
+        assert_eq!(
+            clean_when_due(&d.path().join("none"), now),
+            None,
+            "no folder, no logs"
+        );
+        std::fs::create_dir(d.path().join(LAST_CLEAN)).unwrap();
+        let said = clean_when_due(d.path(), now).unwrap();
+        assert_eq!(said.failed.len(), 1, "{said:?}");
+        assert_eq!(said.failed[0].0, d.path().join(LAST_CLEAN));
+        // A file stands where the folder of the logs should be.
+        let file = d.path().join("taken");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(clean(&file, now).failed.len(), 1);
+    }
+
     #[test]
     fn the_troubleshooting_logs_old_days_go_and_nothing_else_does() {
         let d = tempfile::tempdir().unwrap();
@@ -273,7 +386,7 @@ mod tests {
         }
         let mut out = Cleaned::default();
         clean_own_logs(d.path(), now, &mut out);
-        assert_eq!((out.logs, files(d.path()).len()), (1, 3));
+        assert_eq!((out.logs, files(d.path()).unwrap().len()), (1, 3));
         assert!(!d.path().join("run.2026-11-01.log").exists());
     }
 

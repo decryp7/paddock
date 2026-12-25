@@ -706,7 +706,7 @@ const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
     },
 ];
 
-fn dir_of(name: &str) -> PathBuf {
+pub(crate) fn dir_of(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name)
 }
 
@@ -1019,6 +1019,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_COUNTS_SHAPE,
                 RUN_TEST_NEW_STRESS20_SHAPE,
                 RUN_TEST_MASKED_SHAPE,
+                RUN_TEST_RED_SHAPE,
             ]
             .map(str::to_string),
         )
@@ -1340,6 +1341,22 @@ fn a_recorded_new_run_at_twenty_iterations_reads_one_test_with_twenty_passes_on_
         let t = r.stress.tests.values().next().unwrap();
         assert_eq!((t.passed, t.failed()), (20, 0), "run {run}");
     }
+}
+
+/// Run 12029 (`--stress 5` of 2 tests on the Linux runner, red): one test failed in the first iteration only, the other in the first and the
+/// last. The reader of a plain run took no line with an iteration, so `./dev runs log 12029 --errors` named neither. The view on this
+/// recording is asserted in `runs::log_tests`; the artifacts are left out.
+pub(crate) const RUN_TEST_RED_SHAPE: &str = "run-test-red-in-some-iterations";
+
+#[test]
+fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
+    let log = std::fs::read_to_string(dir_of(RUN_TEST_RED_SHAPE).join("log-88757.txt")).unwrap();
+    let test = |guarded: &str| format!("paddock-proc guardian::unix::tests::{guarded}_step_that_keeps_starting_programs_is_ended_whole");
+    let found = super::logfind::read(&log);
+    assert_eq!((found.broken.as_deref(), found.flaky.len()), (None, 0));
+    assert_eq!(found.failed, [test("a_guarded"), test("an_unguarded")].into());
+    // The recorder keeps the end of each iteration, by which the failures are counted.
+    assert_eq!(crate::log_text::plain(&log).matches("iteration 1/5: ").count(), 1);
 }
 
 /// Run 11224 (`--stress 20` of 10 tests on the Linux runner). The reader of an earlier build said "11 passed, 9 not run of 20" for tests

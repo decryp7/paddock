@@ -53,7 +53,7 @@ fn placed_error(log: &str, step: &StepSpan) -> Option<String> {
 impl Failure {
     /// From a job's log and the failed step in it.
     pub fn of(log: &str, step: Option<&StepSpan>) -> Failure {
-        let found = logfind::read(log);
+        let found = logfind::read_so_far(log);
         let tests = [found.failed, found.vitest_failed, found.flaky];
         // A line that says only that a command, a build or a test run failed is the same for every fault.
         let general = [

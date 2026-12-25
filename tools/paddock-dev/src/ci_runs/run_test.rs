@@ -358,9 +358,9 @@ fn re(p: &str) -> Regex {
 /// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
 /// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    use crate::nextest_log::{ITERATION, POSITION};
+    use crate::nextest_log::{ITERATION, POSITION, TOOK};
     re(&format!(
-        r"^\s*({})\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
+        r"^\s*({})\s+{TOOK}\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
         *crate::nextest_log::STATUS_WORDS
     ))
 });

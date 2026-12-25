@@ -1,0 +1,73 @@
+2026-12-24T23:33:36.7776454Z Job: run-test
+2026-12-24T23:33:37.2926308Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-24T23:34:00.8142518Z ::group::Run ./.gitea/actions/git-private
+2026-12-24T23:34:00.8406047Z ::group::Run case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
+2026-12-24T23:34:00.8920023Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-24T23:34:00.8993784Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-24T23:34:00.9066175Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-24T23:34:00.9671883Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-24T23:34:01.5287746Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "c9c91cf949ac61e2abb5b9be76bed07e740a408a"
+2026-12-24T23:34:01.6079032Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-24T23:34:01.7872458Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-24T23:35:13.6098664Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-24T23:35:13.6807188Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-24T23:35:13.9083645Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-24T23:35:13.9180593Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-24T23:35:14.0459178Z ::group::Run ./.gitea/actions/build-folder
+2026-12-24T23:35:14.0517639Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-24T23:35:14.2621514Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-24T23:35:14.4957268Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-24T23:35:14.5030449Z ::group::Run set -euo pipefail
+2026-12-24T23:35:14.6107950Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-24T23:35:14.6360532Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-24T23:35:14.7978783Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-24T23:35:14.9194451Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-24T23:35:15.0532779Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-24T23:35:15.1838470Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-24T23:35:16.4896720Z ::group::Run ./.gitea/actions/host-tools
+2026-12-24T23:35:16.4968057Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-24T23:35:16.6885106Z ::group::Run [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
+2026-12-24T23:35:59.0115941Z [32;1m    Starting[0m [1m2[0m tests across [1m2[0m binaries ([1m410[0m tests and [1m126[0m binaries [33;1mskipped[0m)
+2026-12-24T23:36:08.1198136Z [31;1m        FAIL[0m [   9.101s] [[1m1[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:08.1201964Z     [0m[31;1mthread 'guardian::unix::tests::an_unguarded_step_that_keeps_starting_programs_is_ended_whole' (23708) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:08.1201996Z     [31;1massertion `left == right` failed: round 6: over before its end, which shows nothing[0m
+2026-12-24T23:36:15.4762517Z [31;1m        FAIL[0m [  16.463s] [[1m1[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:15.4765745Z     [0m[31;1mthread 'guardian::unix::tests::a_guarded_step_that_keeps_starting_programs_is_ended_whole' (23709) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:15.4765796Z     [31;1massertion `left == right` failed: round 6: over before its end, which shows nothing[0m
+2026-12-24T23:36:15.4766508Z [31;1m Stress test[0m [  16.465s] iteration [1m1[0m/[1m5[0m: [1m2[0m tests run: [1m0[0m [32;1mpassed[0m, [1m2[0m [31;1mfailed[0m, [1m410[0m [33;1mskipped[0m
+2026-12-24T23:36:19.2870573Z [32;1m        PASS[0m [   3.808s] [[1m2[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:19.4578710Z [32;1m        PASS[0m [   3.979s] [[1m2[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:19.4586967Z [32;1m Stress test[0m [   3.981s] iteration [1m2[0m/[1m5[0m: [1m2[0m tests run: [1m2[0m [32;1mpassed[0m, [1m410[0m [33;1mskipped[0m
+2026-12-24T23:36:20.9066128Z [32;1m        PASS[0m [   1.446s] [[1m3[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:21.0601986Z [32;1m        PASS[0m [   1.601s] [[1m3[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:21.0609663Z [32;1m Stress test[0m [   1.603s] iteration [1m3[0m/[1m5[0m: [1m2[0m tests run: [1m2[0m [32;1mpassed[0m, [1m410[0m [33;1mskipped[0m
+2026-12-24T23:36:22.7102679Z [32;1m        PASS[0m [   1.648s] [[1m4[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:22.8795092Z [32;1m        PASS[0m [   1.818s] [[1m4[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:22.8802433Z [32;1m Stress test[0m [   1.820s] iteration [1m4[0m/[1m5[0m: [1m2[0m tests run: [1m2[0m [32;1mpassed[0m, [1m410[0m [33;1mskipped[0m
+2026-12-24T23:36:36.3014865Z [32;1m        PASS[0m [  13.420s] [[1m5[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:39.7382616Z [31;1m        FAIL[0m [  16.857s] [[1m5[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:39.7388162Z     [0m[31;1mthread 'guardian::unix::tests::a_guarded_step_that_keeps_starting_programs_is_ended_whole' (113850) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:39.7388188Z     [31;1massertion `left == right` failed: round 16: over before its end, which shows nothing[0m
+2026-12-24T23:36:39.7388426Z [31;1m Stress test[0m [  16.859s] iteration [1m5[0m/[1m5[0m: [1m2[0m tests run: [1m1[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m410[0m [33;1mskipped[0m
+2026-12-24T23:36:39.7388501Z [31;1m     Summary[0m [  40.727s] [1m5[0m/[1m5[0m stress run iterations: [1m3[0m [32;1mpassed[0m, [1m2[0m [31;1mfailed[0m
+2026-12-24T23:36:39.7388537Z [31;1m        FAIL[0m [   9.101s] [[1m1[0m/[1m5[0m] (1/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1man_unguarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:39.7390421Z     [0m[31;1mthread 'guardian::unix::tests::an_unguarded_step_that_keeps_starting_programs_is_ended_whole' (23708) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:39.7390439Z     [31;1massertion `left == right` failed: round 6: over before its end, which shows nothing[0m
+2026-12-24T23:36:39.7390513Z [31;1m        FAIL[0m [  16.463s] [[1m1[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:39.7391996Z     [0m[31;1mthread 'guardian::unix::tests::a_guarded_step_that_keeps_starting_programs_is_ended_whole' (23709) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:39.7392014Z     [31;1massertion `left == right` failed: round 6: over before its end, which shows nothing[0m
+2026-12-24T23:36:39.7392094Z [31;1m        FAIL[0m [  16.857s] [[1m5[0m/[1m5[0m] (2/2) [35;1mpaddock-proc[0m [36mguardian::unix::tests[0m[36m::[0m[34;1ma_guarded_step_that_keeps_starting_programs_is_ended_whole[0m
+2026-12-24T23:36:39.7395831Z     [0m[31;1mthread 'guardian::unix::tests::a_guarded_step_that_keeps_starting_programs_is_ended_whole' (113850) panicked at paddock-proc/src/testchild.rs:231:9:[0m
+2026-12-24T23:36:39.7395851Z     [31;1massertion `left == right` failed: round 16: over before its end, which shows nothing[0m
+2026-12-24T23:36:39.7502623Z [31;1merror[0m: test run failed
+2026-12-24T23:36:39.7780007Z ##[error]Process completed with exit code 100.
+2026-12-24T23:36:39.7862695Z ::group::Run mkdir -p "$RUNNER_TEMP/run-test-results"
+2026-12-24T23:36:39.9143257Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-24T23:36:40.6948998Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-24T23:36:40.7023172Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-24T23:36:40.8847411Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-24T23:36:41.0524185Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-24T23:36:41.0589200Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-24T23:36:41.3236553Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-24T23:36:41.3237307Z Cleaning up container for job run-test (ubuntu-latest)
+2026-12-24T23:36:42.0779101Z Job failed

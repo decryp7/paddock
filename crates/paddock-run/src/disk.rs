@@ -5,7 +5,7 @@
 //! nobody waits, until it has answered again. What was asked for meanwhile is still done, in its order.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -15,6 +15,39 @@ const MOMENT: Duration = Duration::from_secs(2);
 const MOST: usize = 1000;
 
 type Work = Box<dyn FnOnce() + Send>;
+
+/// Why there is no answer of a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// It was not done in this time; it still may be.
+    Late(Duration),
+    /// As [`NoAnswer::Late`], after one before it that was waited for: this one was not.
+    Behind,
+    /// [`MOST`] writes wait already: it is left out.
+    Full,
+    /// The system gave no thread for it: it is left out.
+    NoThread,
+    /// It stopped half way.
+    Stopped,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoAnswer::Late(most) => write!(
+                f,
+                "not done within {} s (a slow disk or a busy machine)",
+                most.as_secs_f64()
+            ),
+            NoAnswer::Behind => {
+                f.write_str("not done yet: a write before it still waits for the disk")
+            }
+            NoAnswer::Full => write!(f, "left out: {MOST} writes wait for the disk already"),
+            NoAnswer::NoThread => f.write_str("left out: the system gave no thread for it"),
+            NoAnswer::Stopped => f.write_str("it stopped half way"),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 struct State {
@@ -45,8 +78,11 @@ impl Disk {
         }
     }
 
-    /// Does `work` on the disk's thread, and what it answers; `None` when that is not known: it is left out, or not done yet.
-    pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    /// Does `work` on the disk's thread, and what it answers.
+    pub fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, NoAnswer> {
         self.run_within(self.moment, work)
     }
 
@@ -54,23 +90,44 @@ impl Disk {
         &self,
         limit: Duration,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, NoAnswer> {
         let state = &self.state;
         if state.waiting.load(Ordering::SeqCst) >= MOST {
-            return None;
+            return Err(NoAnswer::Full);
         }
         let (say, answer) = channel();
         let work = Box::new(move || drop(say.send(work())));
+        let way = self.way().ok_or(NoAnswer::NoThread)?;
         state.waiting.fetch_add(1, Ordering::SeqCst);
-        self.way()?.send(work).ok()?;
+        if way.send(work).is_err() {
+            state.waiting.fetch_sub(1, Ordering::SeqCst);
+            return Err(NoAnswer::Stopped);
+        }
         if self.is_silent() {
-            return answer.try_recv().ok();
+            return answer.try_recv().map_err(|why| match why {
+                TryRecvError::Empty => NoAnswer::Behind,
+                TryRecvError::Disconnected => NoAnswer::Stopped,
+            });
         }
-        let answer = answer.recv_timeout(limit).ok();
-        if answer.is_none() {
-            state.silent.store(true, Ordering::SeqCst);
+        answer.recv_timeout(limit).map_err(|why| match why {
+            RecvTimeoutError::Timeout => {
+                state.silent.store(true, Ordering::SeqCst);
+                NoAnswer::Late(limit)
+            }
+            RecvTimeoutError::Disconnected => NoAnswer::Stopped,
+        })
+    }
+
+    /// A way on which every write is left out, for that reason.
+    #[cfg(test)]
+    pub fn stuck(why: NoAnswer) -> Disk {
+        let disk = Disk::waiting(paddock_testkit::HANG_GUARD);
+        match why {
+            NoAnswer::Full => disk.state.waiting.store(MOST, Ordering::SeqCst),
+            // A way that leads nowhere, as one whose thread is gone.
+            _ => *disk.way.lock().unwrap() = Some(channel().0),
         }
-        answer
+        disk
     }
 
     /// Whether it did not answer the last time somebody waited, and has not since.
@@ -114,7 +171,7 @@ mod tests {
         // clock: expires — the disk does not answer
         let moment = Duration::from_millis(20);
         let first = disk.run_within(moment, move || wait.recv().is_err());
-        assert_eq!(first, None);
+        assert_eq!(first, Err(NoAnswer::Late(moment)));
         // Who waits for the writes that follow gets their answer: the disk answers then.
         let (asked, all) = channel();
         let answers = std::thread::spawn(move || {
@@ -127,7 +184,7 @@ mod tests {
             let more = disk.run_within(paddock_testkit::HANG_GUARD, move || {
                 done.lock().unwrap().push(n)
             });
-            assert_eq!(more, None);
+            assert_eq!(more, Err(NoAnswer::Behind));
         }
         asked.send(()).unwrap();
         answers.join().unwrap();
@@ -135,7 +192,27 @@ mod tests {
             done.lock().unwrap().len() == 3 && !disk.state.silent.load(Ordering::SeqCst)
         });
         assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
-        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Some(7));
+        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Ok(7));
+    }
+
+    /// A write that stops half way is no slow disk: nobody waits for it, and the next one is waited for as ever.
+    #[test]
+    fn a_write_that_stops_half_way_is_not_a_silent_disk() {
+        let disk = Disk::default();
+        let stopped = disk.run_within(paddock_testkit::HANG_GUARD, || panic!("the test's own"));
+        assert_eq!(stopped, Err::<(), _>(NoAnswer::Stopped));
+        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Ok(7));
+    }
+
+    /// A write that nobody took counted as one that waits, so that in the end every later one was left out too.
+    #[test]
+    fn a_write_that_nobody_took_is_not_one_that_waits() {
+        let disk = Disk::stuck(NoAnswer::Stopped);
+        for _ in 0..MOST + 5 {
+            assert_eq!(disk.run(|| ()), Err(NoAnswer::Stopped));
+        }
+        *disk.way.lock().unwrap() = None;
+        assert_eq!(disk.run(|| 7), Ok(7), "there is a thread again");
     }
 
     #[test]
@@ -144,10 +221,10 @@ mod tests {
         let (go, wait) = channel::<()>();
         // clock: expires — the disk does not answer
         let moment = Duration::from_millis(1);
-        disk.run_within(moment, move || wait.recv().is_err());
-        for _ in 0..MOST + 5 {
-            disk.run_within(moment, || ());
-        }
+        let first = disk.run_within(moment, move || wait.recv().is_err());
+        assert_eq!(first, Err(NoAnswer::Late(moment)));
+        let last = (0..MOST + 5).map(|_| disk.run_within(moment, || ())).last();
+        assert_eq!(last, Some(Err(NoAnswer::Full)));
         assert_eq!(disk.state.waiting.load(Ordering::SeqCst), MOST);
         drop(go);
     }

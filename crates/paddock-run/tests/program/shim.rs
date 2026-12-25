@@ -927,14 +927,50 @@ fn a_front_that_cannot_record_runs_the_real_tool_and_leaves_a_line() {
     let (code, out, err) = r.run(&["build"], &env);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.contains("real-cargo build"), "{out}");
+    wait_until("the missing record is told", || {
+        not_on_record(&r).contains("\"SourceContext\"")
+    });
+}
+
+/// The lines of the troubleshooting log about typed commands that are not on record.
+fn not_on_record(r: &Rig) -> String {
     let source = format!(
         "\"SourceContext\":\"{}\"",
         paddock_run::testing::NOT_RECORDED
     );
-    wait_until("the missing record is told", || {
-        let logs = crate::capture::below(&r.w.root().join("logs"));
-        logs.iter().any(|(_, text)| text.contains(&source))
-    });
+    let logs = crate::capture::below(&r.w.root().join("logs"));
+    let lines = logs.iter().flat_map(|(_, text)| text.lines());
+    lines.filter(|l| l.contains(&source)).collect()
+}
+
+/// The machine has no room for one more process: the tool runs, and that it is not on record stands in the log before it begins.
+#[test]
+fn a_front_that_gets_no_helper_leaves_a_line_too() {
+    // SAFETY: it has no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        paddock_testkit::not_measured!("root is under no limit of processes");
+    }
+    if cfg!(target_os = "linux") {
+        // There the limit counts threads too, and the thread that writes the line is refused as well.
+        paddock_testkit::not_measured!(
+            "Linux's limit of processes also takes the thread that writes the line"
+        );
+    }
+    let r = rig();
+    let build = |before: &str| {
+        let line = format!("{before}exec \"$F/cargo\" build");
+        let done = in_a_shell(&r, "#!/bin/sh\necho real\n", &line);
+        let done = { done }.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&done.stdout), "real\n");
+        assert!(done.status.success());
+    };
+    build("ulimit -u 1; ");
+    let said = not_on_record(&r);
+    assert!(said.contains("no helper could be started"), "{said}");
+    assert!(ended(&r).is_empty());
+    // The control: with room for one it is on record.
+    build("");
+    assert_eq!(ends(&r, 1), [0]);
 }
 
 /// What the installing program calls its folders reaches the front, which is told nothing by its own environment.
@@ -1034,7 +1070,11 @@ fn a_remove_takes_the_front_out_again() {
 fn ended(r: &Rig) -> Vec<(PathBuf, i32)> {
     crate::capture::below(&r.w.path("dev-targets/runs"))
         .iter()
-        .filter_map(|(p, _)| Some((p.clone(), paddock_run::capture::read_end_of(p)?.exit)))
+        // One that got its name just now is found by the next look.
+        .filter_map(|(p, _)| {
+            let end = paddock_run::capture::read_end_of(p).ok().flatten()?;
+            Some((p.clone(), end.exit))
+        })
         .collect()
 }
 

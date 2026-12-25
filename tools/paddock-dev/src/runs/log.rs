@@ -15,11 +15,12 @@ use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, first_error, step_lines},
+    step_log::{StepSpan, exit_line, first_error, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::looked::Looked;
+use crate::nextest_log;
 use paddock_cli::outcome::Measured;
 use paddock_run::capture::logs_of;
 use paddock_run::timefmt::{rfc3339_micros, stamp_text};
@@ -108,23 +109,28 @@ impl Landing<'_> {
         let id = landing_events::id(self.events).unwrap_or_default();
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
-            Ok(all) if all.is_empty() => {
-                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders");
+            Ok(all) if all.found.is_empty() => {
+                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders").without(all.unread.iter().cloned());
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
-                for l in all {
+                if !all.unread.is_empty() {
+                    let missed = Looked::default().without(all.unread).missed();
+                    out.push((from, format!("local | whether more belong here is not measured{missed}")));
+                }
+                for l in all.found {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
                     out.extend(super::watch::again(&l.path).map(|c| (at, format!("local | {} again: {c}", l.agent))));
                     out.push(match l.end {
-                        Some(e) => {
+                        Err(why) => (at, format!("local | {}: whether it has ended is not measured: {why}", l.agent)),
+                        Ok(Some(e)) => {
                             let ran = (e.seconds * 1e6) as Micros;
                             let hung = if e.hung { ", ended because it hung" } else { "" };
                             (at + ran, format!("local | {}: exit {} after {}{hung}", l.agent, e.exit, human(ran)))
                         }
                         // says-none: the whole log of the command was read
-                        None => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
+                        Ok(None) => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
                     });
                 }
             }
@@ -353,11 +359,14 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     for ((j, programs), before) in red.iter().zip(&records).zip(before) {
         let step = j.failed_spans.first();
         let (reason, tests) = match &logs[&j.id] {
-            Ok(Some(log)) => (first_error(Some(log), step), logfind::read(log)),
+            Ok(Some(log)) => (first_error(Some(log), step), logfind::read_so_far(log)),
             Ok(None) => ("not measured: the server has no log of it".into(), logfind::Findings::default()),
             Err(e) => (format!("not measured: its log cannot be read: {e}"), logfind::Findings::default()),
         };
-        let said = logs[&j.id].as_ref().ok().and_then(Option::as_deref).map(panics).unwrap_or_default();
+        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
+        let said = log.map(panics).unwrap_or_default();
+        let nothing_found = log.is_some_and(|log| seen::Failure::of(log, step) == seen::Failure::default());
+        let broken = tests.broken;
         let failed = tests.failed.iter().chain(&tests.vitest_failed).map(|t| (t, "failed test"));
         // It makes the job red too, though a second try passed.
         let flaky = tests.flaky.iter().map(|t| (t, "flaky test"));
@@ -372,7 +381,6 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             )
         ));
         text.push(format!("  {reason}"));
-        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
         text.extend(
             log.zip(step)
                 .and_then(|(log, s)| command_of(log, s))
@@ -386,6 +394,16 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         }
         if tests.len() > TESTS {
             text.push(format!("  and {} more tests", tests.len() - TESTS));
+        }
+        if let Some(why) = &broken {
+            text.push(format!("  its tests are not measured as a whole, more may have failed: {why}"));
+        }
+        if nothing_found {
+            // The job is red all the same, and its own error line above says only that something failed.
+            text.push(format!(
+                "  why it is red is not measured: its log names neither a failed test nor an error that says why. Read it: {}",
+                j.html_url
+            ));
         }
         let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
         let ended: Vec<String> = match programs {
@@ -402,18 +420,20 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
             "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "seenBefore": before, "failedTests": named("failed test"),
-            "flakyTests": named("flaky test"), "programs": ended, "log": j.html_url,
+            "flakyTests": named("flaky test"), "testsNotMeasured": broken, "programs": ended, "log": j.html_url,
         }));
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
 }
 
-/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`, then the script. A comment and a `set` of
-/// the shell's options say nothing of what ran, and are passed over.
+/// The command of a step that failed as its job's log shows it: `::group::Run <the first line of its script>`, then the script. It is the last
+/// one before the runner's line about the exit code: the step's time holds lines of its neighbours too. `None` without that line. A comment
+/// and a `set` of the shell's options say nothing of what ran, and are passed over.
 fn command_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
-    let at = lines.iter().position(|l| l.trim_start().starts_with("::group::Run "))?;
+    let left = exit_line(&lines)?;
+    let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;
     let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
     // The script ends where the runner names its shell; without that line, what follows is not known to be script.
     let after = &lines[at + 1..];
@@ -483,7 +503,11 @@ fn failed_step(j: &JobTimes) -> Option<StepSpan> {
 fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
     const MESSAGE: usize = 3;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut lines = log.lines().map(plain);
+    let over = |l: &String| {
+        let l = l.trim_start();
+        l.is_empty() || ["note: run with", "thread '"].iter().any(|s| l.starts_with(s)) || nextest_log::is_own_line(l)
+    };
+    let mut lines = log.lines().map(plain).peekable();
     while let Some(l) = lines.next() {
         // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
         let Some((test, at)) = l
@@ -494,12 +518,12 @@ fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
         else {
             continue;
         };
-        let message = lines
-            .by_ref()
-            .take(MESSAGE)
-            .map(|l| l.trim().to_string())
-            .take_while(|l| !l.is_empty() && !l.starts_with("note: run with"));
-        let said = std::iter::once(at.to_string()).chain(message).collect();
+        let mut said = vec![at.to_string()];
+        while said.len() <= MESSAGE
+            && let Some(l) = lines.next_if(|l| !over(l))
+        {
+            said.push(l.trim().to_string());
+        }
         out.entry(test.into()).or_insert(said);
     }
     out
