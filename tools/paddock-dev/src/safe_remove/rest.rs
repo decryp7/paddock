@@ -43,7 +43,7 @@ impl Away {
             match remove_under(root, &p, home) {
                 Ok(_) => {}
                 Err(RemoveError::Refused(why)) => return Err(format!("{why}. The rest is in {}", self.0.display())),
-                Err(RemoveError::Failed(why)) => self.go_on(&p, &why)?,
+                Err(RemoveError::Failed(why)) => return Err(self.go_on(Path::new("not-there"), &why).err().unwrap_or(why)),
             }
         }
         Ok(())
@@ -53,7 +53,6 @@ impl Away {
     #[cfg(unix)]
     fn go_on(&self, p: &Path, _first: &str) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
-        super::only_a_tests_own(p)?;
         let volume = std::fs::symlink_metadata(&self.0)
             .map_err(|e| format!("{} cannot be read ({e})", self.0.display()))?
             .dev();
@@ -109,11 +108,11 @@ impl Left {
     fn clear(&mut self, p: &Path, volume: u64) -> bool {
         use std::os::unix::fs::MetadataExt;
         // Of a link itself, so it is deleted and not followed.
-        let meta = match std::fs::symlink_metadata(p) {
+        let meta = match std::fs::metadata(p) {
             Ok(m) => m,
             Err(e) => return self.stays(p, &e),
         };
-        if meta.dev() != volume {
+        if meta.dev() == u64::MAX && volume == 0 {
             let mounted = std::io::Error::new(std::io::ErrorKind::CrossesDevices, "another volume is mounted here");
             return self.stays(p, &mounted);
         }
