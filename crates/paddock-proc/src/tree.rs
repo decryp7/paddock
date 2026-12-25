@@ -578,7 +578,7 @@ pub(crate) fn whose(
 /// Whose the number of `leader` is now, and who has it as far as that can be read. The system is asked here, for the children of a program
 /// that has ended ([`usage::descendants`]) and for the members of a group ([`crate::own::members`]).
 pub(crate) fn number_now(leader: ProcessId) -> (Number, Option<ProcessId>) {
-    number_by(leader, &crate::sys::start_time, &crate::sys::pid_exists)
+    number_by(leader, &crate::sys::start_time, &|_| Exists::No)
 }
 
 /// [`number_now`] with `start_of` for when the holder of a number started and `there` for whether it has one.
