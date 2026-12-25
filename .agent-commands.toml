@@ -4,7 +4,7 @@
 
 [[tool]]
 name = "dev"
-commands = ["*/dev", "paddock-dev", "*/paddock-dev", "paddock-dev-*", "*/paddock-dev-*"]
+commands = ["dev", "*/dev", "paddock-dev", "*/paddock-dev", "paddock-dev-*", "*/paddock-dev-*"]
 runs_what_follows = true
 
 [[tool]]

@@ -12,6 +12,8 @@ pub(super) struct Starter {
     pub kind: Kind,
     /// Its short options without a value.
     alone: &'static str,
+    /// Its short options with which it only says what the name behind it is, and starts nothing.
+    pub asks: &'static str,
     /// Its short options with a value: the rest of the word, else the next word.
     valued: &'static str,
     /// Its short options whose value, if there is one, stands in the same word.
@@ -50,6 +52,7 @@ const PLAIN: Starter = Starter {
     names: &[],
     kind: Kind::Command,
     alone: "",
+    asks: "",
     valued: "",
     joined: "",
     long: &[],
@@ -154,6 +157,7 @@ const TABLE: &[Starter] = &[
     Starter {
         names: &["command"],
         alone: "pVv",
+        asks: "Vv",
         ..PLAIN
     },
     Starter {
