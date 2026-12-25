@@ -35,6 +35,8 @@ pub struct Gaps {
     pub last: Option<String>,
     /// How many are on record without their exit code.
     pub no_code: usize,
+    /// How many lines of the log are damaged: each may be about one more.
+    pub damaged: usize,
 }
 
 impl Coverage {
@@ -105,6 +107,12 @@ impl Coverage {
                         gaps.no_code
                     ));
                 }
+                if gaps.damaged > 0 {
+                    out.push(format!(
+                        "  whether more are missing: not measured: {} damaged lines in the troubleshooting log since yesterday",
+                        gaps.damaged
+                    ));
+                }
             }
         }
         out
@@ -116,7 +124,7 @@ impl Coverage {
             "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare,
             "missing": self.gaps.as_ref().ok().map(|g| g.missing), "missingWhy": self.gaps.as_ref().ok().and_then(|g| g.last.as_ref()),
             "withoutExitCode": self.gaps.as_ref().ok().map(|g| g.no_code),
-            "missingNotMeasured": self.gaps.as_ref().err(),
+            "missingNotMeasured": self.gaps.as_ref().err(), "damagedLines": self.gaps.as_ref().ok().map(|g| g.damaged),
         })
     }
 }
@@ -149,10 +157,17 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let lines = text.lines().filter(|l| l.contains(NOT_RECORDED));
-        let lines = lines.filter_map(|l| serde_json::from_str::<Value>(l).ok());
         let mut last = None;
-        for line in lines {
+        for line in text.lines() {
+            // Only a line about a typed command is read as a whole. Of the others it is enough that they begin and end as one.
+            if !line.contains(NOT_RECORDED) {
+                out.damaged += usize::from(!(line.starts_with('{') && line.ends_with('}')));
+                continue;
+            }
+            let Ok(line) = serde_json::from_str::<Value>(line) else {
+                out.damaged += 1;
+                continue;
+            };
             if line["SourceContext"] == NOT_RECORDED {
                 out.missing += 1;
                 last = line["Error"].as_str().map(String::from);
@@ -272,6 +287,7 @@ mod tests {
             missing: 2,
             last: Some("the disk is full".into()),
             no_code: 2,
+            damaged: 0,
         };
         assert_eq!(found.gaps, Ok(two));
         assert!(
@@ -286,6 +302,15 @@ mod tests {
                 .join("\n")
                 .contains("missing since yesterday: 2")
         );
+        // Two lines that a full disk cut: one of a missing command, one of nobody knows what.
+        let cut = format!("{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n{{\"@t\":\"2026-1\n");
+        let log = std::fs::read_to_string(cfg.log_path(&days[1])).unwrap();
+        std::fs::write(cfg.log_path(&days[1]), log + &cut).unwrap();
+        let found = of(&all, None, &cfg);
+        let gaps = found.gaps.as_ref().unwrap();
+        assert_eq!((gaps.missing, gaps.damaged), (2, 2));
+        let said = found.text("x").join("\n");
+        assert!(said.contains("not measured: 2 damaged lines"), "{said}");
         // A log that is there and cannot be read is no log without gaps.
         std::fs::remove_file(cfg.log_path(&days[0])).unwrap();
         std::fs::create_dir(cfg.log_path(&days[0])).unwrap();

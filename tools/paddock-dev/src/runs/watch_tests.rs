@@ -290,6 +290,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
                 missing: 1,
                 last: Some("the disk is full".into()),
                 no_code: 0,
+                damaged: 0,
             }),
         }),
         landing: Ok(Some(Landing {

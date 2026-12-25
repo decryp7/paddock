@@ -292,11 +292,11 @@ pub const NO_CODE: &str = "run.front.code";
 fn recorded(
     real: Command,
     record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
-    gap: impl FnOnce(&Gap) + Send + 'static,
+    gap: impl FnOnce(&Gap) + Clone + Send + 'static,
 ) -> i32 {
     let begun = Instant::now();
-    // Without a helper there is no record, and nobody to say so: the machine has no room for one more process.
-    let _ = crate::front::helper::beside(move |tool| {
+    let without = gap.clone();
+    let helper = crate::front::helper::beside(move |tool| {
         let beside = Beside::start(record);
         let how = tool.end();
         let took = begun.elapsed();
@@ -305,6 +305,10 @@ fn recorded(
             .map_err(|why| why.to_string());
         beside.finish(Ended { how, took }, LAST_LINES, gap);
     });
+    if let Err(why) = helper {
+        // No helper, no record. This process is still here to say so, before the tool takes its place.
+        without(&Gap::from(format!("no process beside it: {why}")));
+    }
     straight(real)
 }
 
