@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; --bg: #f1f3f6; --column: #e4e8ee; --card: #ffffff; --line: #b9c0cb; --text: #14171c; --soft: #474f5c;
+  --you: #fbeecb; --on-you: #5f3f00; --good: #d9f2e1; --on-good: #124a28; --bad: #fde0dc; --on-bad: #7d190e; --plain: #e4e8ee; --focus: #0b57d0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e0f12; --column: #17191e; --card: #22262c; --line: #4b525e; --text: #eceef1; --soft: #b3bac5;
+    --you: #42330f; --on-you: #ffd987; --good: #143a23; --on-good: #a5ebbf; --bad: #4a201b; --on-bad: #ffc2b9; --plain: #333944; --focus: #a8c7fa; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { padding: 12px 16px 8px; }
+h1 { margin: 0; font-size: 20px; }
+header p { margin: 4px 0 0; color: var(--soft); }
+.mark { display: inline-block; margin: 4px 4px 0 0; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: var(--plain); color: var(--text); }
+.you { background: var(--you); color: var(--on-you); }
+.good { background: var(--good); color: var(--on-good); }
+.bad { background: var(--bad); color: var(--on-bad); }
+summary { cursor: pointer; padding: 6px 2px; }
+details[open] summary { margin-bottom: 6px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

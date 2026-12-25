@@ -156,6 +156,16 @@ fn every_entry_stands_in_its_column_with_its_marks() {
     assert!(html.contains("As of 2026-03-02 12:00; 2 changes are not on the server"));
 }
 
+/// What the page of a phone shows as "for you" is what the board shows there.
+#[test]
+fn for_you_is_what_only_the_person_can_do_or_answer() {
+    let of =
+        |m: &Roadmap, s: &Settings| -> Vec<u32> { m.for_you(s).iter().map(|e| e.id).collect() };
+    assert_eq!(of(&busy(), &ann()), [1, 3]);
+    // Nobody is named in the settings: a question that nobody owns still waits for the person.
+    assert_eq!(of(&busy(), &Settings::default()), [3]);
+}
+
 /// The count and the limit stand on top; over the limit is a word, not only a colour. The urgent one does not count.
 #[test]
 fn a_column_says_its_count_and_its_limit() {

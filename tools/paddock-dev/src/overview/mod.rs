@@ -2,3 +2,5 @@
 //! took. The reader fills [`facts::Facts`], the page is made from them alone.
 
 pub mod facts;
+pub mod open;
+pub mod page;
