@@ -340,6 +340,21 @@ mod tests {
         assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
     }
 
+    /// The other places that write beside a real worktree: the owner list and the disk index. Nothing can be made below a file, so
+    /// nothing is written even without the barrier.
+    #[test]
+    fn a_unit_test_writes_no_owner_list_and_no_index_outside_the_temp_folder() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let writes: [(&str, &dyn Fn()); 2] = [
+            ("owner list", &|| drop(OwnerStore::open(&outside).update(|_| ()))),
+            ("index", &|| drop(crate::disk::index::Index::open(&outside.join("index")))),
+        ];
+        for (what, write) in writes {
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
+            assert!(stopped.is_err(), "the {what} is written");
+        }
+    }
+
     #[test]
     fn no_record_means_no_removal() {
         let (d, root) = setup();

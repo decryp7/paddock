@@ -316,6 +316,8 @@ impl Landed {
 /// on no remote branch or a stash names it, which keep it with the reason (decision 357). Two git reads for all of them and one delete
 /// each; the delete names the tip read, so git refuses a branch that moved since.
 fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, String) {
+    #[cfg(test)]
+    crate::safe_remove::only_a_tests_own(&repo.common_dir).expect("a unit test writes only below the temp folder");
     let git = repo.git();
     let (mut removed, mut kept, mut text) = (Vec::new(), Vec::new(), String::new());
     let listed = match git.text(&[
@@ -881,6 +883,22 @@ mod tests {
 
     /// Class fix (P1-2): the one removal takes the pool lock: a held landing slot or ready-check lane is kept whatever its lock note says; an
     /// idle landing slot is kept by design; an idle lane whose old git lock names no session expires like any worktree (decision 380).
+    /// No repository is there, so nothing could go even without the barrier.
+    #[test]
+    #[should_panic(expected = "a unit test writes only below the temp folder")]
+    fn a_unit_test_deletes_no_branch_of_a_real_repository() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let repo = Repo {
+            common_dir: outside.join(".git"),
+            primary: outside,
+        };
+        let landed = Landed {
+            train: "train/x".into(),
+            members: Vec::new(),
+        };
+        clean_scratch_branches(&repo, &landed, false);
+    }
+
     #[test]
     fn a_held_slot_or_lane_is_never_removed_an_idle_slot_is_kept_and_an_idle_lane_expires() {
         let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {

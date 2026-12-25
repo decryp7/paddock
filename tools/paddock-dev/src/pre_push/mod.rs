@@ -191,6 +191,8 @@ fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
 /// folder. Never `git worktree prune`: that drops the record of every unlocked worktree whose folder is missing, such as an agent's on a
 /// drive that is not mounted.
 fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> usize {
+    #[cfg(test)]
+    crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
     let Some(common) = git_text(main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|t| PathBuf::from(t.trim())) else {
         return 0;
     };
@@ -280,6 +282,8 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
 impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
     fn new(main: &Path, trees: &Path, sha: &str) -> Result<Detached, CliError> {
+        #[cfg(test)]
+        crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
         let pid = std::process::id();
         let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
         let path = trees.join(tree_name(pid, start, sha));

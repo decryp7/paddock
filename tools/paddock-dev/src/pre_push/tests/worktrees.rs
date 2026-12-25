@@ -282,3 +282,18 @@ fn every_building_row_locks_the_folder_cargo_builds_in() {
         }
     }
 }
+
+/// No repository is there, so nothing could be made or go even without the barrier.
+#[test]
+fn a_unit_test_makes_and_removes_no_worktree_of_a_real_repository() {
+    let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let trees = main.join("trees");
+    let make = || drop(super::super::Detached::new(&main, &trees, "HEAD"));
+    let sweep = || {
+        super::super::sweep_stale(&main, &trees, &|_, _| false);
+    };
+    for (what, go) in [("made", &make as &dyn Fn()), ("removed", &sweep)] {
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(go));
+        assert!(stopped.is_err(), "a worktree is {what}");
+    }
+}

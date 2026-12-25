@@ -296,6 +296,8 @@ impl OwnerStore {
     /// Like [`OwnerStore::update`]; `what` names the caller in the lock file, so a waiter that times out can say who holds it (in the holder file beside the lock file).
     pub fn update_as<T>(&self, what: &str, f: impl FnOnce(&mut OwnerMap) -> T) -> Result<T, OwnerError> {
         let lock_path = self.lock_file();
+        #[cfg(test)]
+        crate::safe_remove::only_a_tests_own(&lock_path).expect("a unit test writes only below the temp folder");
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
