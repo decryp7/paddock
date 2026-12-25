@@ -101,9 +101,10 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   the landing tree in every case; no placeholder means no commit), and its numbering commit is push-checked and pushed.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
-  and records it with an owner record linked to your worktree, so `./dev worktree drop`, `clean` and `disk clean` remove it with the
-  worktree; a folder you name yourself has no record and nothing removes it, which is how about 520 GiB piled up, user decision 235):
-  `cargo ... --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it to cargo as `--config build.target-dir='<dir>'`,
+  and records it with an owner record linked to your worktree): `./dev worktree drop` and `clean` remove it with the worktree, and
+  `./dev disk clean` empties it when nothing was written in it for 7 days and nobody uses it. A folder you name yourself has no record, which
+  is how about 520 GiB piled up (user decision 235): the clean takes it only when it lies directly below `<dev-targets>` and holds nothing but
+  build output. Example: `cargo ... --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it to cargo as `--config build.target-dir='<dir>'`,
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
@@ -138,7 +139,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   process beside the disk self-clean (`env_health::on_heavy_step`) and as one line of `./dev land`'s summary. Thresholds are the machine's:
   `git config paddock.health.<key>`, then `~/.config/paddock/health.toml`, then defaults in code (`disk-warn-percent`,
   `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
-  file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
+  file. `env_health::read` is the one reader (ER-22): `./dev load` and `./dev disk` call it, and it reads load, idle share and
   memory through throttle's own `SysLoad`.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
