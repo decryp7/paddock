@@ -267,16 +267,31 @@ impl Simple {
         (words, unknown)
     }
 
+    /// The word that opens a loop, when one stands where a command begins: behind `do`, `then`, `{`, `time -p`, `coproc NAME`...
+    fn loop_word(&self) -> Option<&str> {
+        let mut words = self.words.as_slice();
+        while let Some((word, rest)) = words.split_first() {
+            let text = word.text.as_str();
+            let opens = |w: &Word| matches!(w.text.as_str(), "while" | "until" | "for" | "select");
+            if opens(word) {
+                return Some(text);
+            }
+            let skipped = match text {
+                "time" => rest.iter().take_while(|w| w.text.starts_with('-')).count(),
+                "coproc" => {
+                    usize::from(!rest.first().is_some_and(opens) && rest.get(1).is_some_and(opens))
+                }
+                _ if word.assignment || PREFIX.contains(&text) => 0,
+                _ => return None,
+            };
+            words = &rest[skipped..];
+        }
+        None
+    }
+
     /// The command line starts a `while` or `until` loop: its condition follows.
     pub fn opens_condition(&self) -> bool {
-        for word in &self.words {
-            match word.text.as_str() {
-                "while" | "until" => return true,
-                t if word.assignment || PREFIX.contains(&t) => {}
-                _ => return false,
-            }
-        }
-        false
+        matches!(self.loop_word(), Some("while" | "until"))
     }
 
     /// How many of the nested pieces that follow this command in [`Script::items`] are substitutions (`$(...)`, backticks, `<(...)`
@@ -291,17 +306,9 @@ impl Simple {
         self.words.first().is_some_and(|w| w.text == "do")
     }
 
-    /// The command line starts a `for` or `select` loop (after `do`, `then`, `{`...).
+    /// The command line starts a `for` or `select` loop.
     pub fn opens_for(&self) -> bool {
-        for word in &self.words {
-            match word.text.as_str() {
-                "for" | "select" => return true,
-                "while" | "until" => return false,
-                t if word.assignment || PREFIX.contains(&t) => {}
-                _ => return false,
-            }
-        }
-        false
+        matches!(self.loop_word(), Some("for" | "select"))
     }
 
     /// Shell text this command runs: the argument of `eval`, of a shell's `-c` (a shell may stand after any word: `xargs sh -c`,
@@ -557,6 +564,16 @@ impl Word {
     /// The line does not show what stands here when it runs.
     pub fn open(&self) -> bool {
         !self.holes.is_empty()
+    }
+
+    /// The shell makes several words of it (`{a,b}`, `{1..3}`), which are not written out here.
+    pub fn braces(&self) -> bool {
+        let list = |inside: &str| inside.contains(',') || inside.contains("..");
+        let inside = self
+            .text
+            .split_once('{')
+            .and_then(|(_, behind)| behind.rsplit_once('}'));
+        !self.quoted && inside.is_some_and(|(inside, _)| list(inside))
     }
 }
 
@@ -1628,6 +1645,10 @@ mod tests {
         assert!(c("for i in 1 2; do :; done"));
         assert!(c("do for i in 1; do :; done"));
         assert!(c("select x in a b"));
+        assert!(c("time -p for i in 1; do :; done"));
+        assert!(c("do coproc for i in 1; do :; done"));
+        assert!(!c("time while true"));
+        assert!(!c("time ls for"));
         assert!(!c("echo for"));
         assert!(!c("while true"));
     }

@@ -296,6 +296,14 @@ mod tests {
                 .join("\n")
                 .contains("missing since yesterday: 2")
         );
+        // A line that was cut off spoke of a command as well.
+        let log = cfg.log_path(&days[0]);
+        let whole = std::fs::read_to_string(&log).unwrap();
+        let cut = format!("{whole}{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n");
+        std::fs::write(&log, cut).unwrap();
+        let gaps = of(&all, None, &cfg).gaps.unwrap();
+        assert_eq!(gaps.missing, 3);
+        assert!(gaps.last.unwrap().contains("is damaged"));
         // A log that is there and cannot be read is no log without gaps.
         std::fs::remove_file(cfg.log_path(&days[0])).unwrap();
         std::fs::create_dir(cfg.log_path(&days[0])).unwrap();
