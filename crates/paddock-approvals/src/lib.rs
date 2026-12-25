@@ -13,6 +13,7 @@
 //!
 //! The crate never writes an approval: [`Verdict::Missing`] carries the line the approver records, nothing more (ER-39).
 //! It only removes: [`used_up`] and [`remove_records`] name and take out the growth records main already carries (decision 811).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod approver;
 mod gates;
