@@ -20,7 +20,7 @@ use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
 use crate::disk::state::{self, Context, State};
 use crate::safe_remove::away::{Going, Gone, beside_locks};
-use crate::safe_remove::leftover::{Stays, bytes_in};
+use crate::safe_remove::leftover::{Stays, looked_through};
 use crate::safe_remove::remove_under;
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
@@ -166,6 +166,8 @@ impl Ground for RealGround<'_> {
         let home = self.home();
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
+            // Another volume in it would be emptied, so it is asked for right before.
+            looked_through(&f).map_err(|why| Failed { freed, why })?;
             let (a, b) = sizes(&f);
             if let Err(e) = remove_under(&k.path, &f, home.as_deref()) {
                 // Part of it may be gone: what is left is measured, and what went is reported with the error.
@@ -190,10 +192,11 @@ impl Ground for RealGround<'_> {
         if parts.is_empty() {
             return Ok(0);
         }
+        let bytes = looked_through(&k.path)?;
         let going = Going {
             path: &k.path,
             root: &k.root,
-            bytes: bytes_in(&k.path),
+            bytes,
             parts,
             locks: idle.locks,
             lane: None,

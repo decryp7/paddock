@@ -564,7 +564,7 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
     let going = Going {
         path: &outside.join("x"),
         root: &outside,
-        bytes: None,
+        bytes: 0,
         parts: Vec::new(),
         locks: CargoLocks::default(),
         lane: None,
@@ -640,10 +640,9 @@ fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
         (TESTS, "tt/keyed/.tmpA/clone"),
     ] {
         let w = world("w");
-        let mode = |m| std::fs::set_permissions(w.root.join(shut), std::fs::Permissions::from_mode(m)).unwrap();
-        mode(0o000);
+        let closed = paddock_testkit::shut_folder(&w.root.join(shut), 0o000);
         let got = w.remove(kind);
-        mode(0o755);
+        drop(closed);
         assert!(
             matches!(&got, Err(Stays::Kept(why)) if why.contains("not known")),
             "{kind}: {got:?}"
@@ -851,6 +850,122 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
             assert!(w.went(kind), "{kind}, stopped at {stop}");
         }
     }
+}
+
+/// The delete would empty it, so it is asked for before anything is moved. In a worktree's outputs too.
+#[test]
+fn another_volume_mounted_in_a_folder_keeps_it() {
+    let w = world("w");
+    for kind in ALL {
+        let theirs = w.at(kind).join("debug/out").join(MOUNTED).join("f");
+        put(&theirs, "theirs");
+        w.age();
+        let before = w.content(kind);
+        let got = w.remove_with(kind, &|| Ok(Vec::new()), &|p| assert_eq!(p, w.at(kind), "{kind}: it is moved"));
+        assert!(
+            matches!(&got, Err(Stays::Kept(why)) if why.contains("another volume is mounted at") && why.contains("unmount it")),
+            "{kind}: {got:?}"
+        );
+        assert_eq!(w.content(kind), before, "{kind}");
+        let mounted = theirs.parent().unwrap();
+        std::fs::rename(mounted, mounted.with_file_name("plain")).unwrap();
+        w.age();
+        assert!(
+            w.remove(kind).is_ok(),
+            "{kind}: the control: the same folder on the same volume goes"
+        );
+    }
+}
+
+/// What a test forgot to unlock keeps only itself. The message names it, a later clean meets the same, and the printed command deletes it.
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_deletes_it() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may delete it all", "run it as another user");
+    }
+    let run = |program: &str, args: &[&str]| {
+        let out = paddock_proc::command(program).args(args).output().unwrap();
+        assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let w = world("w");
+    let _unlock = super::super::rest::Unlock(w.root.clone());
+    let t = w.at(TESTS).join(".tmpX");
+    for f in ["big/20/ro/in", "free/a", "flag/g", "both/in"] {
+        put(&t.join(f), "x");
+    }
+    // A file outside that shares its content and its rights with one that stays.
+    let outside = w.root.join("outside");
+    put(&outside, "x");
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // conformance: not-a-program — a data file the test links to see whose rights the command changes, never run
+    std::fs::hard_link(&outside, t.join("big/20/ro/shared")).unwrap();
+    // A big leftover, with what cannot be deleted in its middle.
+    for i in 0..2000 {
+        put(&t.join(format!("big/{}/{}", i / 50, i % 50)), "x");
+    }
+    w.age();
+    let mut stay = vec![".tmpX/big/20/ro/in", ".tmpX/big/20/ro/shared", ".tmpX/both/in"];
+    if cfg!(target_os = "macos") {
+        run("/bin/chmod", &["+a", "everyone deny delete", t.join("big/20/25").to_str().unwrap()]);
+        run("/usr/bin/chflags", &["uchg", t.join("flag/g").to_str().unwrap()]);
+        stay.extend([".tmpX/big/20/25", ".tmpX/flag/g"]);
+    }
+    for f in ["big/20/ro", "both"] {
+        std::fs::set_permissions(t.join(f), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    if cfg!(target_os = "macos") {
+        // Read-only and flagged: its rights cannot be changed before the flag is off.
+        run("/usr/bin/chflags", &["uchg", t.join("both").to_str().unwrap()]);
+    }
+
+    let look = Look {
+        now: crate::worktree::note::now_secs() + 8 * 86_400,
+        open: &|| Ok(Vec::new()),
+        step: &|_| {},
+    };
+    let mut got = w.remove(TESTS);
+    for round in ["now", "a week later"] {
+        let Err(Stays::Partly { why, .. }) = &got else {
+            panic!("{round}: {got:?}");
+        };
+        for f in &stay {
+            assert!(why.contains(&format!("{f} (")), "{round}: {f}: {why}");
+        }
+        assert_eq!(why.matches("(os error").count(), stay.len(), "{round}: only these: {why}");
+        assert!(why.contains("a later clean cannot delete them either"), "{round}: {why}");
+        let mut big = 0;
+        let mut look_in: Vec<_> = w.moved().iter().map(|m| m.join("it")).collect();
+        while let Some(d) = look_in.pop() {
+            for e in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap()) {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    look_in.push(p);
+                } else {
+                    big += usize::from(p.to_string_lossy().contains("/big/"));
+                }
+            }
+        }
+        let refused = stay.iter().filter(|f| f.contains("/big/")).count();
+        assert_eq!(big, refused, "{round}: the other files of the big folder went");
+        if round == "now" {
+            let [at] = &w.moved()[..] else { panic!("{:?}", w.moved()) };
+            got = remove(What::TestTmp, at, std::slice::from_ref(&w.root), &look);
+        }
+    }
+    let Err(Stays::Partly { why, .. }) = got else { unreachable!() };
+    let [at] = &w.moved()[..] else { panic!("{:?}", w.moved()) };
+    let command = why.split('`').nth(1).unwrap();
+    assert!(
+        command.ends_with(&format!("rm -rf {}", crate::ci_tool::quote(at.to_str().unwrap()))),
+        "{command}"
+    );
+    // It deletes, so it runs only where the folder is this test's own.
+    assert!(at.starts_with(&w.root), "{}", at.display());
+    let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
+    assert!(w.moved().is_empty(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
+    assert!(w.root.join("tt").exists());
+    assert_eq!(outside.metadata().unwrap().permissions().mode() & 0o777, 0o444, "{command}");
 }
 
 /// While the parts are moved all of cargo's locks are held, in every profile folder: also the ones that were missing, in a folder below

@@ -24,6 +24,7 @@ pub mod away;
 mod guard;
 pub mod leftover;
 mod made_again;
+mod rest;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -32,6 +33,8 @@ use crate::worktree::procs;
 use paddock_env::winpath;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub use rest::REMOVING;
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
 pub use guard::{RemoveError, Rules, check_root, check_root_for, children, remove_in_mount, remove_under, strictly_under};

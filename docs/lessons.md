@@ -6086,6 +6086,17 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
   creation time and also sets file times.
 
+## A test's folder that nobody could delete, and nobody said so (2026-12-25, runs 12292 and 12295; ER-21)
+
+- One macOS test put `everyone deny delete` on a file of its temp folder. `TempDir` is silent when it cannot remove its folder, the job's clean-up
+  threw the error away and the disk clean said only "Permission denied". 581 folders piled up on the Mac runner and 110 on the development Mac.
+- 12 more folders lay on the runner. Nine hold a read-only folder that a test of the branch `batch-0-disk` had not opened again. In three no rights are
+  missing; why they stayed is not known.
+- A folder without rights to read or write does the same when the test fails before it gives them back. A locked file does not: a delete asks its folder.
+- **Rule:** a test takes a folder's rights away with `paddock_testkit::shut_folder`, which gives them back in every ending, or gives them back
+  before the first check that can fail.
+- **Check:** the release step of a Mac job is red when the job's folder stays, and names it.
+
 ## "Could not look" was shown as "nothing" (2026-12-25, `feat/run-visible-errors`; ER-21, ER-33)
 
 - **What happened:** `Path::exists()` answers no when it may not look, or when a link leads nowhere. The clean-up of the run logs removed a record

@@ -378,17 +378,15 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn what_cannot_be_deleted_is_listed_with_its_reason_and_its_folder_stays() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         write(&d.path().join("x/locked/a.bin"), 5);
         write(&d.path().join("x/b.bin"), 2);
         let locked = d.path().join("x/locked");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let shut = paddock_testkit::shut_folder(&locked, 0o555);
         let mut out = Removal::default();
         let root_user = std::fs::remove_file(locked.join("a.bin")).is_ok();
         let gone = remove(&d.path().join("x"), &(), &mut out);
-        // The superuser's removal took the folder with it: nothing to restore.
-        let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755));
+        drop(shut);
         if !root_user {
             assert!(!gone);
             assert!(
@@ -448,7 +446,6 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn sockets_and_other_special_files_are_not_sized_and_unreadable_folders_are_skipped_in_words() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         write(&d.path().join("f"), 3);
         let _socket = std::os::unix::net::UnixListener::bind(d.path().join("sock")).unwrap();
@@ -461,13 +458,13 @@ pub(crate) mod tests {
         // A folder nobody may read, and a path behind one.
         let closed = d.path().join("closed");
         write(&closed.join("inner/x"), 1);
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&closed, 0o000);
         let root_user = std::fs::read_dir(&closed).is_ok();
         let unreadable = size_of(&closed, &mut standard(), &());
         let mut out = Removal::default();
         let behind = remove(&closed.join("inner"), &(), &mut out);
         let itself = remove(&closed, &(), &mut out);
-        let _ = std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755));
+        drop(shut);
         if !root_user {
             assert_eq!(unreadable.files, 0);
             assert!(!behind && !itself);

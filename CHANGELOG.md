@@ -14,6 +14,20 @@ Conventional Commits; one semver tag for the whole repo.
 - A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
 - `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
 
+### Test leftovers that nobody could delete (roadmap 1762)
+
+- A test that takes rights away gives them back, also when it fails halfway (`paddock_testkit::shut_folder`, Unix). One macOS test left its temp
+  folder in every run since 11 November 2026: 581 of the 593 job folders on the Mac runner stayed for it, and 110 test leftovers on the
+  development Mac. Nine more hold a read-only folder of a test that is not on main. For three no missing rights were found; why they stayed is
+  not known.
+- `./dev disk clean` goes on after an entry it cannot delete. It names at most 20 that stay, each with its error, says whether a later clean can
+  help and prints the command that deletes them. It takes no rights off by itself. Each line of its log starts with the time. The sums name what
+  an earlier removal could not finish.
+- The clean and the prune at 85 % leave a folder alone in which another volume is mounted, and say where. Before, the delete would have gone into
+  the volume.
+- On the Mac runner a job whose temp or socket folder stays is red, and the message names the folder. Until 25 December nothing said so, then a
+  warning. An earlier job's folder is still a warning.
+
 ### `paddock-proc`: who runs below a program can be "not known" (breaking)
 
 - `descendants` and `descendants_of` now return `Option<Vec<ProcessId>>`, as `descendants_of_all` already did. `None` means "not known": the list of processes could not be read, or a program names the asked one's number as its parent and who has that number now can't be read. Before, such a program counted as a child, and `kill_tree` ended it, although it may be a stranger's. This matters most on Windows, where a program keeps the number of a parent that has ended.

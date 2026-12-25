@@ -33,6 +33,12 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "a link (a junction on Windows), after the same question",
     ),
     (
+        "safe_remove/rest.rs",
+        EMPTY,
+        2,
+        "what a removal left of the folder it made itself, after the same question",
+    ),
+    (
         "worktree/pool.rs",
         WORKTREE,
         1,

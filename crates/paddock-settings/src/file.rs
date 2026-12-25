@@ -366,9 +366,9 @@ mod tests {
         // A folder that cannot be searched: the metadata itself fails.
         let locked = t.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&locked, 0o000);
         let inner = load(&locked.join(FILE_NAME));
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        drop(shut);
         let kind = inner.problem.map(|p| p.kind);
         assert!(
             readable || kind == Some(LoadProblemKind::Unreadable),

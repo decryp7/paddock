@@ -304,7 +304,8 @@ fn spawn_clean(root: &Path, log: &Path, why: &Why) -> Result<u32, String> {
     let out = std::fs::File::create(log).map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
     use std::io::Write as _;
-    let _ = writeln!(&out, "disk clean (scheduled): starting because {why}");
+    let first = format!("disk clean (scheduled): starting because {why}");
+    let _ = writeln!(&out, "{}", super::timed(&first, jiff::Timestamp::now()));
     // Bulk work nobody waits on: nice 10 (rule 52), its own process group, and its output goes to the log, never to this command's.
     let mut cmd = paddock_proc::command("nice");
     cmd.args(["-n", "10"])

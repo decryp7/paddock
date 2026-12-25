@@ -604,13 +604,12 @@ fn a_destination_under_a_file_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_written_is_a_typed_error_and_leaves_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let (_root, d) = machine();
     let report = Collected::collect(&app_info(), &d, &[], &redactor(), now()).assemble("");
     let out = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(out.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let shut = paddock_testkit::shut_folder(out.path(), 0o555);
     let result = report.save(&out.path().join("r.zip"), &CancelToken::new(), &());
-    std::fs::set_permissions(out.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(shut);
     // A process that may write anyway (root in a container) is not a failure of the code under test.
     if let Err(e) = result {
         assert!(

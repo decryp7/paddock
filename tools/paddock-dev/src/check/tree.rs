@@ -239,17 +239,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unlistable_folder_is_counted_not_skipped() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let sub = d.path().join("locked");
         std::fs::create_dir(&sub).unwrap();
         std::fs::write(sub.join("a.rs"), "x").unwrap();
-        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = paddock_testkit::shut_folder(&sub, 0o000);
         let readable_anyway = std::fs::read_dir(&sub).is_ok(); // root ignores the mode (CI containers)
         let t = Tree::open(d.path());
         let complete = t.listing_complete();
         let unlisted = t.unlisted();
-        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(shut);
         assert_eq!(
             complete, readable_anyway,
             "the locked folder must make the listing incomplete unless it can be read"

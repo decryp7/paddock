@@ -48,6 +48,8 @@
 //!   C181 flags a direct read).
 //! - [`file_time`]: `set_folder_time`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
 //!   on Windows).
+//! - `shut_folder` (Unix): a folder nobody may read or write for a part of a test, open again at its end and after a panic; a folder that
+//!   stays shut keeps the test's temp folder on the machine.
 //! - [`cargo_layout`]: `profile_dir()`, `sibling_bin` and `example_bin`, the programs cargo built for this test, found in both
 //!   build-folder layouts (before cargo 1.100 and after) and refusing any other shape.
 //!
@@ -76,6 +78,8 @@ pub mod private_temp;
 pub mod process;
 pub mod runner;
 pub mod scratch;
+#[cfg(unix)]
+mod shut_folder;
 pub mod stand_in;
 mod stand_in_json;
 pub mod wait;
@@ -93,6 +97,8 @@ pub use runner::{Call, FakeRunner, Reply};
 pub use scratch::{
     CanonicalTempDir, Leftovers, Scratch, ScratchError, canonical_tempdir, try_canonical_tempdir,
 };
+#[cfg(unix)]
+pub use shut_folder::{ShutFolder, shut_folder};
 pub use stand_in::{
     Actions, Case, Exec, Files, Installed, Invocation, MAX_SLEEP, Spawn, StandIn, template_literal,
 };

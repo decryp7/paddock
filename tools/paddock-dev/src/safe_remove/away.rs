@@ -7,11 +7,13 @@
 //!   folder at once. A profile folder that lacks one gets it first. Cargo's marks and our owner record stay too.
 //! - **Cargo's notes of what is finished go first**, so a removal that stops never leaves something that cargo takes for finished.
 //! - **What was moved is an ordinary test leftover** with an owner record: a clean finishes it a week after a removal that stopped.
+//! - **An entry that cannot be deleted keeps only itself:** the others go, and the message names it ([`super::rest`]).
 //!
 //! The questions before the first move belong to the caller ([`super::leftover`], [`crate::env_health::folders`]).
 
 use super::leftover::{Stays, bytes_in};
 use super::made_again::CARGO_MARKS;
+use super::rest::Away;
 use super::{home_dir, remove_under};
 use crate::disk::record::{self, Kind, Record};
 use crate::env_health::folders::{CargoLocks, LOCK_FILES};
@@ -36,8 +38,8 @@ pub struct Going<'a> {
     pub path: &'a Path,
     /// The allowed root it lies under; `tt` is directly below it.
     pub root: &'a Path,
-    /// The bytes in it now; `None`: not known.
-    pub bytes: Option<u64>,
+    /// The bytes in it now, from [`super::leftover::looked_through`] or the same walk: it refuses a folder with another volume in it.
+    pub bytes: u64,
     /// What goes: [`beside_locks`], or the folder itself.
     pub parts: Vec<PathBuf>,
     /// Cargo's locks in it.
@@ -95,27 +97,22 @@ impl Going<'_> {
         let mut moved = Vec::new();
         let mut stop = self.parts.iter().find_map(|p| self.move_one(p, &away, &mut moved).err());
         if stop.is_none() {
-            (self.step)(&away.join("it"));
-            stop = self.nobody(&away).err();
+            (self.step)(&away.parts());
+            stop = self.nobody(away.path()).err();
         }
         if let Some(why) = stop {
-            return Err(self.back(why, &away, &moved));
+            return Err(self.back(why, away.path(), &moved));
         }
         let (path, root, step) = (self.path, self.root, self.step);
-        let went = self.bytes.zip(bytes_in(path)).map(|(b, stays)| b.saturating_sub(stays));
+        let went = bytes_in(path).map(|stays| self.bytes.saturating_sub(stays));
         drop((self.locks, self.lane));
-        let home = home_dir();
-        // The owner record last: it is what the next clean knows the rest by.
-        for p in [away.join("it"), away.clone()] {
-            step(&p);
-            if let Err(e) = remove_under(root, &p, home.as_deref()) {
-                let rest = bytes_in(&away);
-                return Err(Stays::Partly {
-                    freed: went.zip(rest).map(|(w, r)| w.saturating_sub(r)),
-                    left: rest,
-                    why: format!("{e}. The rest is in {}; a clean in a week tries again", away.display()),
-                });
-            }
+        if let Err(why) = away.delete(root, home_dir().as_deref(), step) {
+            let rest = bytes_in(away.path());
+            return Err(Stays::Partly {
+                freed: went.zip(rest).map(|(w, r)| w.saturating_sub(r)),
+                left: rest,
+                why,
+            });
         }
         Ok(Gone {
             freed: went,
@@ -124,24 +121,19 @@ impl Going<'_> {
     }
 
     /// A new test leftover for the parts.
-    fn place(&self) -> Result<PathBuf, Stays> {
-        let now = std::time::SystemTime::now();
-        let nanos = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let tt = self.root.join(TEST_TMP_CONTAINER);
-        let away = tt.join(format!("removing-{}-{nanos}", std::process::id()));
-        let no = |e: String| Stays::Kept(format!("there is no place to move it to: {} ({e})", away.display()));
-        std::fs::create_dir_all(&tt).map_err(|e| no(e.to_string()))?;
-        std::fs::create_dir(&away).map_err(|e| no(e.to_string()))?;
-        record::write(&away, &Record::new(Kind::Build, TEST_TMP_OWNER)).map_err(|e| no(e.to_string()))?;
+    fn place(&self) -> Result<Away, Stays> {
+        let no = |at: &Path, e: String| Stays::Kept(format!("there is no place to move it to: {} ({e})", at.display()));
+        let away = Away::new(&self.root.join(TEST_TMP_CONTAINER)).map_err(|(at, e)| no(&at, e.to_string()))?;
+        record::write(away.path(), &Record::new(Kind::Build, TEST_TMP_OWNER)).map_err(|e| no(away.path(), e.to_string()))?;
         Ok(away)
     }
 
-    fn move_one(&self, part: &Path, away: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+    fn move_one(&self, part: &Path, away: &Away, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
         (self.step)(part);
-        let mut to = away.join("it");
+        let mut to = away.parts();
         to.extend(part.strip_prefix(self.path).unwrap_or(part));
         let not = |e: std::io::Error| format!("{} cannot be moved away ({e})", part.display());
-        std::fs::create_dir_all(to.parent().unwrap_or(away)).map_err(not)?;
+        std::fs::create_dir_all(to.parent().unwrap_or(away.path())).map_err(not)?;
         same_time(part, || std::fs::rename(part, &to)).map_err(not)?;
         moved.push((part.to_path_buf(), to));
         Ok(())
@@ -196,10 +188,10 @@ pub fn same_time<T>(p: &Path, change: impl FnOnce() -> T) -> T {
     let time = dir.symlink_metadata().and_then(|m| m.modified());
     let done = change();
     if let Err(e) = time.and_then(|t| paddock_env::file_time::set_modified(dir, t)) {
-        eprintln!(
+        crate::disk::say_timed(&format!(
             "::warning::{} counts as used now, and waits 7 more days: its time could not be set back ({e})",
             dir.display()
-        );
+        ));
     }
     done
 }

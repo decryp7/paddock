@@ -119,7 +119,8 @@ without a repository and a repository that never got a remote go 7 days after th
 **How it goes.** A folder that is not old is passed over without being locked. In an old one the clean takes cargo's locks and the lock of the
 landing slot, asks everything again, moves the parts to `<dev-targets>/tt/removing-...` and asks once more whether somebody uses them: if so,
 everything is moved back, else the locks are given back and the parts are deleted there. A clean that is stopped leaves a folder in `tt` that a
-later clean removes after 7 days. The prune at 85 % goes the same way (`tools/paddock-dev/src/safe_remove/away.rs`).
+later clean removes after 7 days. An entry that cannot be deleted keeps only itself: the message names it, says whether a later clean can help and
+prints the command that deletes it. The prune at 85 % goes the same way (`tools/paddock-dev/src/safe_remove/away.rs`).
 
 **What starts in the folder at that moment** never works with half of the files. A cargo build waits for the clean's second look at the times
 and the move, not for the delete, and then builds from the start: under a second in a folder of 156,000 files on the CI machines, a few seconds

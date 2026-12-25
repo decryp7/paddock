@@ -97,13 +97,25 @@ fn say(line: &str) {
     eprintln!("{line}");
 }
 
+/// [`say`] with the time: the clean runs for minutes with nobody watching, and its log tells afterwards what took how long.
+pub(crate) fn say_timed(line: &str) {
+    say(&timed(line, jiff::Timestamp::now()));
+}
+
+/// `line` with `at` in front, after an annotation's own mark.
+pub(crate) fn timed(line: &str, at: jiff::Timestamp) -> String {
+    let at = at.strftime("%Y-%m-%dT%H:%M:%SZ");
+    let mark = ["::error::", "::warning::"].into_iter().find(|m| line.starts_with(m)).unwrap_or("");
+    format!("{mark}{at} {}", &line[mark.len()..])
+}
+
 /// Runs a `disk` command other than `check` (which prints its own annotations, see [`check::run`]).
 pub fn command(c: DiskCommand) -> Result<Report, CliError> {
     match c {
         DiskCommand::Check(_) => Err(CliError::failure("`disk check` was dispatched through the report path.")),
         DiskCommand::Report(a) => report::run(&a, &env, &mut say),
-        DiskCommand::Clean(a) if a.scheduled => self_clean::run_scheduled(&a, &env, &mut say),
-        DiskCommand::Clean(a) => clean::run(&a, &env, &mut say),
+        DiskCommand::Clean(a) if a.scheduled => self_clean::run_scheduled(&a, &env, &mut say_timed),
+        DiskCommand::Clean(a) => clean::run(&a, &env, &mut say_timed),
         DiskCommand::Adopt(a) => adopt::run(&a, &env),
         DiskCommand::Scan(a) => scan_command(&a),
         DiskCommand::Record(a) => record_command(&a),
@@ -177,6 +189,20 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
                 serde_json::json!({"path": a.dir.display().to_string(), "created": true, "owner": owner}),
                 format!("Recorded {} (owner {owner}).", a.dir.display()),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_line_has_its_time_after_an_annotations_mark() {
+        let at = jiff::Timestamp::from_second(1_766_700_000).unwrap();
+        for (line, want) in [
+            ("disk clean: APPLY", "2025-12-25T22:00:00Z disk clean: APPLY"),
+            ("::warning::disk clean: x", "::warning::2025-12-25T22:00:00Z disk clean: x"),
+        ] {
+            assert_eq!(super::timed(line, at), want);
         }
     }
 }

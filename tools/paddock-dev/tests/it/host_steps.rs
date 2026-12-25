@@ -1065,22 +1065,14 @@ fn prune_folder_sizes_count_file_content_only_the_same_on_every_file_system() {
 #[test]
 #[cfg(unix)]
 fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
-    use std::os::unix::fs::PermissionsExt;
     let setup = |fx: &Fx| {
         fx.big("ci/build/debug/data", 8);
         fx.big("ci/build/locked/inner", 4);
-        std::fs::set_permissions(fx.p("ci/build/locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
-    };
-    let unlock = |fx: &Fx| {
-        let locked = fx.p("ci/build/locked");
-        if locked.exists() {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        paddock_testkit::shut_folder(&fx.p("ci/build/locked"), 0o000)
     };
     let b = fixture();
-    setup(&b);
+    let _shut = setup(&b);
     if std::fs::read_dir(b.p("ci/build/locked")).is_ok() {
-        unlock(&b);
         paddock_testkit::not_measured!(
             "root reads a 000 folder: the unreadable case cannot be made here",
             "run it as another user"
@@ -1088,7 +1080,6 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
     }
     let step = prune_folder("<ROOT>/ci/build", "100000");
     let rust = run_one(&b, &step, true);
-    unlock(&b);
     recorded(&rust);
     assert_eq!(rust.stdout, "", "12 KB is under a cap of 100000 KB: nothing is removed");
 }
