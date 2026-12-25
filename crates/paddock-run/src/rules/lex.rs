@@ -110,6 +110,8 @@ pub struct Word {
     pub assignment: bool,
     /// Any part of it was quoted or escaped (`'a'`, `"a"`, `\a`, `$'a'`).
     pub quoted: bool,
+    /// A `{` stands in it that is not quoted, so the shell may make several words of it: see [`Word::braces`].
+    pub brace: bool,
 }
 
 /// What separates two commands.
@@ -172,9 +174,16 @@ const PREFIX: &[&str] = &[
     "!", "{", "then", "do", "else", "elif", "if", "while", "until",
 ];
 
-/// The last path component.
+/// The name of a program: the last path component, without the ending it has on Windows.
 pub fn basename(word: &str) -> &str {
+    let word = without_ending(word);
     word.rsplit('/').next().unwrap_or(word)
+}
+
+/// `word` without `.exe` or `.cmd`: `./dev.cmd` is `./dev`.
+pub(super) fn without_ending(word: &str) -> &str {
+    let bare = |ending| word.strip_suffix(ending);
+    bare(".exe").or_else(|| bare(".cmd")).unwrap_or(word)
 }
 
 /// `words` from the command itself on ([`Simple::command`]), and the first option before it that is not known.
@@ -230,7 +239,8 @@ impl Simple {
     }
 
     /// The words from the program on that really starts: past [`Self::command`]'s wrappers, `xargs`, `npx`, and `run` and every program of
-    /// `starters` (globs), which start the command behind their `--`.
+    /// `starters` (globs), which start the command behind their `--`
+    /// (`throttle`, the earlier name of `run`, also without one).
     pub fn program(&self, starters: &[String]) -> &[Word] {
         self.program_or_unknown(starters).0
     }
@@ -243,20 +253,49 @@ impl Simple {
 
     fn program_or_unknown(&self, starters: &[String]) -> (&[Word], Option<String>) {
         let (mut words, mut unknown) = past_wrappers(&self.words);
+        let tool = |w: &Word| {
+            starters
+                .iter()
+                .any(|s| super::file::glob(s, without_ending(&w.text)))
+        };
         while let Some((first, rest)) = words.split_first() {
             let starter = Starter::of(first);
             let command = match starter.map(|s| (s, s.kind)) {
                 Some((starter, Kind::Fed)) => behind(starter, first, rest, &mut unknown),
                 Some((starter, Kind::Shell | Kind::Text)) => {
-                    behind(starter, first, rest, &mut unknown);
-                    break;
+                    let script = behind(starter, first, rest, &mut unknown);
+                    if !script.first().is_some_and(tool) {
+                        break;
+                    }
+                    // `bash ./dev run -- x`: the shell reads the tool's own script.
+                    script
                 }
                 _ => {
-                    let starts = matches!(basename(&first.text), "run" | "throttle" | "heavy")
-                        || starters.iter().any(|s| super::file::glob(s, &first.text));
-                    match rest.iter().position(|w| w.text == "--").filter(|_| starts) {
-                        Some(at) => &rest[at + 1..],
-                        None => break,
+                    let is = |w: &Word, text: &str| w.text == text;
+                    let ours = tool(first);
+                    let earlier = matches!(basename(&first.text), "throttle" | "heavy");
+                    let called = rest.iter().position(|w| !w.text.starts_with('-'));
+                    let of_ours = called.filter(|at| ours && is(&rest[*at], "throttle"));
+                    // `run` starts what stands behind its `--` and nothing without one; `throttle` also starts a command without it.
+                    if let Some(typed) = of_ours
+                        .map(|at| &rest[at + 1..])
+                        .or(earlier.then_some(rest))
+                    {
+                        let at = crate::cli::of_the_earlier_name(typed).1;
+                        // `heavy <name> -- <command>`, as the installed tools took it.
+                        let named = earlier
+                            && typed.get(at + 1).is_some_and(|w| is(w, "--"))
+                            && !typed[..at].last().is_some_and(|w| is(w, "--"));
+                        &typed[at + if named { 2 } else { 0 }..]
+                    } else {
+                        // `cargo run -p paddock-dev -- run -- x`: what stands behind its `--` is what the built program is told.
+                        let built = basename(&first.text) == "cargo"
+                            && called.is_some_and(|at| is(&rest[at], "run"));
+                        let starts = ours || built || basename(&first.text) == "run";
+                        match rest.iter().position(|w| is(w, "--")).filter(|_| starts) {
+                            Some(at) => &rest[at + 1..],
+                            None => break,
+                        }
                     }
                 }
             };
@@ -514,6 +553,12 @@ struct Lexer {
     nest: usize,
 }
 
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
 impl From<String> for Word {
     /// A word that is what it says.
     fn from(text: String) -> Word {
@@ -557,6 +602,7 @@ impl Word {
             holes: holes.collect(),
             text: self.text[range.clone()].to_string(),
             quoted: self.quoted,
+            brace: self.brace,
             ..Word::default()
         }
     }
@@ -573,7 +619,7 @@ impl Word {
             .text
             .split_once('{')
             .and_then(|(_, behind)| behind.rsplit_once('}'));
-        !self.quoted && inside.is_some_and(|(inside, _)| list(inside))
+        self.brace && inside.is_some_and(|(inside, _)| list(inside))
     }
 }
 
@@ -868,6 +914,7 @@ impl Lexer {
                     if plain_prefix && w.text.is_empty() && c.is_ascii_digit() {
                         plain_prefix = false;
                     }
+                    w.brace |= c == '{';
                     w.text.push(c);
                     self.i += 1;
                 }

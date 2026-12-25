@@ -91,7 +91,7 @@ instead = "If the setting is wrong, say which value it needs and why; the user s
 [[rule]]
 id = "no-main-checkout-writes"
 kind = "built-in"
-instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one. For a folder that this line makes itself: make it in one call and write out its path in the next."
+instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one. For a folder that this line makes itself: make it in one call and write out its path in the next. In a loop, write the folders out (`for d in /a/x /a/y`), not as a list in braces."
 
 [[rule]]
 id = "no-worktree-prune"

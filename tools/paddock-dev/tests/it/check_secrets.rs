@@ -92,3 +92,86 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
         "{said}"
     );
 }
+
+/// A gitleaks of the pinned version that says what these tests need, so that they run where no real one is: `git` reads the commits with
+/// the real git and finds nothing, `dir` finds one value where there is a file `planted.txt`.
+#[cfg(unix)]
+const STAND_IN: &str = r#"#!/bin/sh
+[ "$1" = version ] && { echo VERSION; exit 0; }
+mode=$1
+while [ $# -gt 0 ]; do
+  case $1 in -r) report=$2 ;; --log-opts=*) opts=${1#--log-opts=} ;; esac
+  shift
+done
+if [ "$mode" = git ]; then git -C . log -p -U0 $opts >/dev/null; echo '[]' >"$report"; exit 0; fi
+[ -f planted.txt ] || { echo '[]' >"$report"; exit 0; }
+echo '[{"File":"planted.txt","StartLine":1,"RuleID":"gitlab-pat","Commit":""}]' >"$report"
+exit 1
+"#;
+
+/// What the command does around gitleaks: it starts its own merge drivers and not the clone's, it runs the control that CI's job asks for,
+/// and it names a finding also where the other half of the search did not look.
+#[cfg(unix)]
+#[test]
+fn the_command_brings_its_own_drivers_and_its_control_and_hides_no_finding() {
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let action = ".gitea/actions/gitleaks/action.yml";
+    let text = std::fs::read_to_string(real.join(action)).unwrap();
+    let version = paddock_dev::secrets::pinned(&text).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (root, bin) = (dir.path().join("repo"), dir.path().join("bin"));
+    std::fs::create_dir_all(root.join(action).parent().unwrap()).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    paddock_testkit::exe::write_program(bin.join("gitleaks"), STAND_IN.replace("VERSION", version)).unwrap();
+    let git = |args: &[&str]| {
+        let mut c = paddock_dev::git_env::git();
+        c.args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "core.hooksPath=no-hooks",
+        ]);
+        c.args(args).current_dir(&root).output().unwrap().status.success()
+    };
+    let commit = |file: &str, text: &str| {
+        std::fs::write(root.join(file), text).unwrap();
+        assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", file]), "{file}");
+    };
+    assert!(git(&["init", "-q", "-b", "main"]));
+    commit(action, &text);
+    commit(".gitattributes", "notes.md merge=append\n");
+    assert!(git(&["checkout", "-q", "-b", "side"]));
+    commit("notes.md", "of the side\n");
+    assert!(git(&["checkout", "-q", "main"]));
+    commit("notes.md", "of main\n");
+    assert!(!git(&["merge", "-q", "side"]), "a conflict");
+    commit("notes.md", "both\n");
+    assert!(git(&[
+        "config",
+        "merge.append.driver",
+        "echo 'the driver of the clone' >&2; exit 1"
+    ]));
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let search = |args: &[&str]| {
+        let mut c = crate::dev_bin::command();
+        c.args(["check", "secrets", "--root"]).arg(&root).args(args).env("PATH", &path);
+        let out = c.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code(), said)
+    };
+    let (code, said) = search(&["--range", "HEAD~2..HEAD"]);
+    assert!(code == Some(0) && !said.contains("of the clone"), "{code:?} {said}");
+    assert!(said.contains("merge driver append notes.md"), "ours ran: {said}");
+    // The stand-in finds nothing in commits, and the control sees it.
+    let (code, said) = search(&["--control", "--range", "HEAD~2..HEAD"]);
+    assert!(code == Some(6) && said.contains("the control's planted value"), "{code:?} {said}");
+    commit("planted.txt", "made up\n");
+    let (code, said) = search(&["--tree", "--range", "no-such-branch..HEAD"]);
+    assert_eq!(code, Some(5), "{said}");
+    assert!(
+        said.contains("file=planted.txt,line=1") && said.contains("::error::check secrets: not measured: "),
+        "{said}"
+    );
+}

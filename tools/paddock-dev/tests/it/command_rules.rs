@@ -142,6 +142,16 @@ fn every_sample_gets_its_answer() {
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A list in braces is no folder that the line shows; the refusal says what to write in its place.
+#[test]
+fn a_loop_over_braces_is_refused_with_the_way_to_write_it() {
+    let line = "for w in /repo/dev/wt/{own,other}; do git -C $w commit -m a; done";
+    let call = json!({"tool_name": "Bash", "agent_id": "a1", "cwd": "/repo/dev/wt/own", "tool_input": {"command": line}});
+    let call = ToolCall::parse(&call.to_string()).unwrap();
+    let said = decide(&call, &Rules::parse(RULES).unwrap(), &Machine).unwrap().reason;
+    assert!(said.contains("write the folders out"), "{said}");
+}
+
 /// Every case of the old guards that they refused stands in the table (counted when their tests were read out), and where our answer is
 /// another one than theirs the row says why.
 #[test]
@@ -155,6 +165,29 @@ fn no_refusal_of_the_old_guards_is_missing_and_every_difference_has_its_reason()
         .map(|s| s.text.as_str())
         .collect();
     assert!(silent.is_empty(), "no reason: {silent:#?}");
+}
+
+/// What passes now and was refused before was tried in one form only, twice, and another form of it did harm (`./dev throttle rustup
+/// update`, `pkill foo -P $$`). So the rows right below such a sample hold its variants: other word order, a second option, joined letters.
+#[test]
+fn a_sample_that_passes_now_and_was_refused_before_has_its_variants_beside_it() {
+    let all = samples();
+    let mut seen = 0;
+    for (k, s) in all.iter().enumerate() {
+        if s.now != "-" || matches!(s.before, "-" | "new") || s.before.starts_with("warn:") {
+            continue;
+        }
+        seen += 1;
+        let below = &all[k + 1..];
+        let variants = below.iter().take_while(|v| v.before == "new");
+        assert!(variants.count() >= 3, "write at least 3 variants below {:?}", s.text);
+        assert!(
+            below.iter().take(5).any(|v| v.now != "-"),
+            "none of its variants is refused: {:?}",
+            s.text
+        );
+    }
+    assert!(seen > 0, "no sample was looked at");
 }
 
 /// No rule stands in the file without a sample that needs it.

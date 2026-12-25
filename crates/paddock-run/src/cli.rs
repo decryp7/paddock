@@ -132,6 +132,35 @@ pub(crate) fn takes_a_value(option: &str) -> bool {
     ) || OF_THE_QUEUE.iter().any(|o| o.1 && o.0 == option)
 }
 
+/// The options of a run that take the next word as their value, beside the ones of [`OF_THE_QUEUE`].
+const VALUED: &[&str] = &[
+    "--stall",
+    "--run-max",
+    "--max-wait",
+    "--threads",
+    "--log-file",
+    "--name",
+];
+
+/// Reads a line of `throttle`, the earlier name of `run`, which starts its command without `--` too: the words before the command, and
+/// where the command begins. `./dev throttle` and the command rules both ask here, so that the rules judge what is started.
+pub fn of_the_earlier_name<S: AsRef<str>>(typed: &[S]) -> (std::ops::Range<usize>, usize) {
+    let word = |at: usize| typed.get(at).map(AsRef::as_ref);
+    // `run [options] <name> -- <command>`, as the installed tool took it.
+    if word(0) == Some("run")
+        && let Some(dashes) = typed.iter().position(|w| w.as_ref() == "--")
+    {
+        return (1..dashes, dashes + 1);
+    }
+    let mut at = 0;
+    while let Some(option) = word(at).filter(|w| w.starts_with('-') && *w != "--") {
+        let valued = VALUED.contains(&option) || OF_THE_QUEUE.contains(&(option, true));
+        at += 1 + usize::from(valued);
+    }
+    let at = at.min(typed.len());
+    (0..at, at + usize::from(word(at) == Some("--")))
+}
+
 /// Parses the arguments after the program's name. Err is the message to print (exit 64).
 pub fn parse(args: &[String]) -> Result<Cli, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -336,6 +365,24 @@ mod tests {
                 "{bare}"
             );
         }
+    }
+
+    /// [`VALUED`] says the same as [`parse`]: with nothing behind it, an option that takes a value asks for one.
+    #[test]
+    fn the_options_with_a_value_are_the_ones_that_ask_for_it() {
+        let help = usage("run");
+        let mut seen = 0;
+        for option in help
+            .split([' ', '[', ']', '|', '\n'])
+            .filter(|w| w.starts_with("--") && w.len() > 2)
+            .chain(OF_THE_QUEUE.iter().map(|o| o.0))
+        {
+            let asks = p(option).is_err_and(|e| e.starts_with(&format!("{option} needs ")));
+            let line = [option, "value", "command"];
+            assert_eq!(of_the_earlier_name(&line).1 == 2, asks, "{option}");
+            seen += usize::from(asks);
+        }
+        assert!(seen >= VALUED.len(), "{seen}");
     }
 
     /// Commands of older branches and texts keep working; what they asked of the queue is named, and an option of the command itself is not.

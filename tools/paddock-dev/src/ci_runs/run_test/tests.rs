@@ -653,6 +653,35 @@ fn a_test_the_log_shows_and_the_file_lacks_is_named_and_a_green_read_is_not_meas
     assert!(why.contains("t::only_in_log"), "{why}");
 }
 
+/// The runner writes `***` for its secrets, also inside a test's name (run 12108 was not measured for it). The results file has the name.
+#[test]
+fn a_test_whose_name_the_log_masks_is_the_one_test_of_the_file_that_fits() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let masked = "        PASS [   0.1s] [ 1/1] ( 1/1) bin t::only_the_***_registry_and_***_passes";
+    let real = "bin t::only_the_acme_registry_and_acme_passes";
+    let read = |rows: &[(&str, crate::ci_runs::results::Outcome)]| {
+        let mut s = log_of(&[PASS_A, masked]);
+        let found = reconcile(&mut s, &file(rows));
+        let gap = counts_gap(&s, 1, &found.missing_from_file, "the results file");
+        (s, found, gap)
+    };
+    let (s, found, gap) = read(&[("bin t::a", Passed), (real, Passed)]);
+    assert_eq!((gap, s.tests.len()), (None, 2), "{:?}", found.differences);
+    assert!(found.differences[0].contains("the log masks"), "{:?}", found.differences);
+    let (s, ..) = read(&[("bin t::a", Passed), (real, Failed)]);
+    assert_eq!(judge(&s, 1, true, None), Verdict::Red, "the file's failure counts");
+    // It cannot be told: two tests fit, or none does.
+    let other = "bin t::only_the_acme_registry_and_other_passes";
+    for rows in [
+        vec![("bin t::a", Passed), (real, Passed), (other, Passed)],
+        vec![("bin t::a", Passed), ("bin t::only_the__registry_and__passes", Passed)],
+        vec![("bin t::a", Passed), ("two t::only_the_acme_registry_and_acme_passes", Passed)],
+    ] {
+        let (_, _, gap) = read(&rows);
+        assert!(gap.is_some_and(|why| why.contains("***")), "{rows:?}");
+    }
+}
+
 #[test]
 fn fewer_results_than_asked_in_the_file_is_a_gap_never_green() {
     use crate::ci_runs::results::Outcome::Passed;

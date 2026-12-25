@@ -30,19 +30,8 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 
 /// The line `./dev throttle` took as one of `./dev run`: `run` before the options is left out, and `--` stands before the command.
 fn line_of(typed: &[String]) -> Vec<String> {
-    // `run [options] <name> -- <command>`, as the installed tool took it.
-    if let Some(rest) = typed.strip_prefix(&["run".to_string()])
-        && rest.iter().any(|a| a == "--")
-    {
-        return rest.to_vec();
-    }
-    let mut at = 0;
-    while let Some(option) = typed.get(at).filter(|a| a.starts_with('-') && *a != "--") {
-        at += if option == "--stall" { 2 } else { 1 };
-    }
-    let (options, command) = typed.split_at(at.min(typed.len()));
-    let command = command.strip_prefix(&["--".to_string()]).unwrap_or(command);
-    [options, &["--".to_string()], command].concat()
+    let (options, command) = paddock_run::of_the_earlier_name(typed);
+    [&typed[options], &["--".to_string()], &typed[command..]].concat()
 }
 
 #[cfg(test)]
@@ -55,6 +44,7 @@ mod tests {
             ("-- cargo test -- x", "-- cargo test -- x"),
             ("cargo test --all", "-- cargo test --all"),
             ("--stall 60 --no-copy cargo test", "--stall 60 --no-copy -- cargo test"),
+            ("--name a --run-max 9 cargo test", "--name a --run-max 9 -- cargo test"),
             ("--stall=60 cargo test", "--stall=60 -- cargo test"),
             ("cargo test -- --nocapture", "-- cargo test -- --nocapture"),
             ("run --high a -- cargo test", "--high a -- cargo test"),

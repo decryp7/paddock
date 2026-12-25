@@ -149,7 +149,6 @@ pub mod run_step;
 pub mod runs;
 pub mod scaffold;
 pub mod sccache_endpoint;
-pub mod secrets;
 pub mod setup;
 pub mod slots;
 pub mod start_check;
@@ -180,6 +179,7 @@ pub mod plan_graph;
 pub mod repo_model;
 pub mod run_scope;
 pub mod safe_remove;
+pub mod secrets;
 // Private: its parts are `pub(crate)`, and `run` is re-exported below.
 mod cli;
 // Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.

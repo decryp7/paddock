@@ -94,6 +94,8 @@ pub fn pre_tool_use<S: See>(
     // Rust opens a closed standard output to nowhere before `main`, and writing there is no error.
     #[cfg(unix)]
     let nowhere = crate::front::as_left::was_closed(1);
+    // Not looked at on Windows: a closed output still ends with 0 there and refuses nothing. It should not occur, because Claude Code
+    // reads the answer from a pipe that it opens itself.
     #[cfg(not(unix))]
     let nowhere = false;
     let told = match nowhere {

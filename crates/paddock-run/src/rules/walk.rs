@@ -49,10 +49,9 @@ pub struct Step {
 }
 
 impl Step {
-    /// The program's name without its folder and `.exe`.
+    /// The program's name without its folder and its ending on Windows.
     pub fn program(&self) -> &str {
-        let name = self.words.first().map_or("", |w| basename(&w.text));
-        name.strip_suffix(".exe").unwrap_or(name)
+        self.words.first().map_or("", |w| basename(&w.text))
     }
 
     /// The words behind the program.
@@ -513,6 +512,7 @@ impl Walker<'_> {
         }
         let mut out = Word {
             quoted: word.quoted,
+            brace: word.brace,
             assignment: word.assignment,
             ..Word::default()
         };
@@ -689,6 +689,17 @@ mod tests {
             ("for d in a $Y; do x $d; done", &["x $.. in /w"]),
             ("for d in /k/{a,b}; do x $d; done", &["x $.. in /w"]),
             ("for d in a {1..3}; do x $d; done", &["x $.. in /w"]),
+            ("for d in \"/k\"/{a,b}; do x $d; done", &["x $.. in /w"]),
+            (
+                "V=/k; for d in \"$V\"/{a,b}; do x $d; done",
+                &["x $.. in /w"],
+            ),
+            ("V=/k; for d in $V/{a,b}; do x $d; done", &["x $.. in /w"]),
+            ("V='{a,b}'; for d in $V; do x $d; done", &["x {a,b} in /w"]),
+            (
+                "for d in \"{a,b}\" '{c,d}'; do x $d; done",
+                &["x {a,b} in /w", "x {c,d} in /w"],
+            ),
             (
                 "for d in a '{b,c}'; do x $d; done",
                 &["x a in /w", "x {b,c} in /w"],
