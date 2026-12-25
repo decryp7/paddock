@@ -84,7 +84,7 @@ fn cargo_output(at: &Path) {
     put(&at.join("CACHEDIR.TAG"), "Signature");
     put(&at.join("debug/.cargo-lock"), "");
     put(&at.join("debug/.fingerprint/a/x"), "x");
-    put(&at.join("debug/deps/lib.rlib"), &"x".repeat(9000));
+    put(&at.join("debug/out/lib.rlib"), &"x".repeat(9000));
 }
 
 fn record(dir: &Path, kind: Kind, owner: &str, link: Option<&Path>) {
@@ -219,7 +219,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
         ),
         (
             "git tracks a file",
-            |w| git(&w.wt(), &["add", "-f", "crates/target/debug/deps/lib.rlib"]),
+            |w| git(&w.wt(), &["add", "-f", "crates/target/debug/out/lib.rlib"]),
             &[TARGET],
             "git tracks",
         ),
@@ -335,7 +335,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
         // A repository?
         (
             "a repository in a build folder",
-            |w| git(&w.at(ORPHAN).join("debug/deps"), &["init", "-q"]),
+            |w| git(&w.at(ORPHAN).join("debug/out"), &["init", "-q"]),
             &[ORPHAN],
             "it is a repository",
         ),
@@ -395,10 +395,10 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
 fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
     for (kind, file) in [
         (TARGET, "wt/w/src/deep/new.rs"),
-        (NPM, "wt/w/crates/target/debug/deps/new.rlib"),
-        (ORPHAN, "no-record/debug/deps/new.rlib"),
-        (RECORDED, "recorded/debug/deps/new.rlib"),
-        (KEYED, "gen-check/keyed/crates/debug/deps/new.rlib"),
+        (NPM, "wt/w/crates/target/debug/out/new.rlib"),
+        (ORPHAN, "no-record/debug/out/new.rlib"),
+        (RECORDED, "recorded/debug/out/new.rlib"),
+        (KEYED, "gen-check/keyed/crates/debug/out/new.rlib"),
         (TESTS, "tt/keyed/.tmpA/clone/new.txt"),
         (TARGET, "../primary/.git/worktrees/w/HEAD"),
         (NPM, "../primary/.git/worktrees/w/logs/HEAD"),
@@ -419,7 +419,7 @@ fn a_folder_that_cannot_be_read_is_not_known_to_be_old() {
     }
     for (kind, shut) in [
         (TARGET, "wt/w/web"),
-        (ORPHAN, "no-record/debug/deps"),
+        (ORPHAN, "no-record/debug/out"),
         (TESTS, "tt/keyed/.tmpA/clone"),
     ] {
         let w = world("w");
@@ -576,10 +576,10 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
 #[test]
 fn what_is_written_while_the_folder_goes_stays() {
     for (kind, new) in [
-        (TARGET, "release/deps/new.rlib"),
+        (TARGET, "release/out/new.rlib"),
         (NPM, "new-package/index.js"),
-        (ORPHAN, "release/deps/new.rlib"),
-        (RECORDED, "release/deps/new.rlib"),
+        (ORPHAN, "release/out/new.rlib"),
+        (RECORDED, "release/out/new.rlib"),
         (KEYED, "tools/debug/new.rlib"),
         (TESTS, ".tmpB/notes"),
     ] {
@@ -591,40 +591,173 @@ fn what_is_written_while_the_folder_goes_stays() {
     }
 }
 
-/// Real cargo, started right before the first delete: it waits for the lock the removal holds, and then its build is whole.
-#[test]
-fn build_that_starts_while_its_folder_goes_waits_and_succeeds() {
-    use std::io::{BufRead, BufReader, Read};
-    paddock_testkit::build_cost::charge("cargo build");
-    let w = world("w");
-    put(
-        &w.root.join("src/Cargo.toml"),
-        "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
-    );
-    put(&w.root.join("src/src/main.rs"), "fn main() {}\n");
-    let folder = w.at(ORPHAN);
-    let build = Cell::new(None);
-    let said = Cell::new(String::new());
-    let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
-        if let Some(running) = build.take() {
-            return build.set(Some(running));
-        }
+/// A package whose build script writes `start`, waits for the file `go` and writes `end`, so a test holds its build open.
+struct Package(PathBuf);
+
+/// A running `cargo build` and what it says.
+struct Build(
+    paddock_testkit::process::TestChild,
+    std::io::BufReader<std::process::ChildStderr>,
+    String,
+);
+
+impl Package {
+    fn new(dir: PathBuf) -> Package {
+        put(
+            &dir.join("Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+        );
+        put(&dir.join("src/main.rs"), "fn main() {}\n");
+        put(&dir.join("log"), "");
+        put(
+            &dir.join("build.rs"),
+            r#"use std::{io::Write, path::Path, thread::sleep, time::Duration};
+fn say(what: &str) {
+    std::fs::File::options().append(true).open("log").unwrap().write_all(what.as_bytes()).unwrap();
+}
+fn main() {
+    println!("cargo::rerun-if-changed=again");
+    say("start ");
+    for _ in 0..6000 {
+        if Path::new("go").exists() { break; }
+        sleep(Duration::from_millis(10));
+    }
+    say("end ");
+}
+"#,
+        );
+        Package(dir)
+    }
+
+    fn build(&self, folder: &Path) -> Build {
+        paddock_testkit::build_cost::charge("cargo build");
         let mut cmd = paddock_testkit::process::TestCommand::new("cargo");
-        cmd.args(["build", "--offline", "--color", "never", "--target-dir"]).arg(&folder);
-        cmd.current_dir(w.root.join("src")).stderr(std::process::Stdio::piped());
+        cmd.args(["build", "--offline", "--color", "never", "--target-dir"]).arg(folder);
+        cmd.current_dir(&self.0).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        while !line.contains("Blocking") {
-            assert!(err.read_line(&mut line).unwrap() > 0, "cargo ended without waiting: {line}");
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Build(child, err, String::new())
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.0.join("log")).unwrap()
+    }
+}
+
+impl Build {
+    /// Reads what cargo says up to a line with one of `words`: that line.
+    fn until(&mut self, words: &[&str]) -> String {
+        use std::io::BufRead;
+        loop {
+            let mut line = String::new();
+            assert!(self.1.read_line(&mut line).unwrap() > 0, "cargo ended before {words:?}: {}", self.2);
+            self.2.push_str(&line);
+            if words.iter().any(|w| line.contains(w)) {
+                return line;
+            }
         }
-        said.set(line);
-        build.set(Some((child, err)));
+    }
+
+    fn ends_well(mut self) {
+        use std::io::Read;
+        self.1.read_to_string(&mut self.2).unwrap();
+        assert!(self.0.wait().unwrap().success(), "{}", self.2);
+    }
+}
+
+/// Real cargo, twice. One build starts right before the first delete: it waits for the lock that the removal holds. The other starts when
+/// the first one builds: it waits for that one, so the two never write into the folder at the same time. Then both builds are whole.
+#[test]
+fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
+    let w = world("w");
+    let folder = w.at(ORPHAN);
+    let package = Package::new(w.root.join("package"));
+    let waiting = Cell::new(None);
+    let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
+        let first = waiting.take().unwrap_or_else(|| {
+            let mut b = package.build(&folder);
+            b.until(&["Blocking"]);
+            b
+        });
+        waiting.set(Some(first));
     });
-    let (mut child, mut err) = build.take().unwrap();
-    let mut rest = said.take();
-    err.read_to_string(&mut rest).unwrap();
-    assert!(child.wait().unwrap().success(), "{rest}");
     assert!(done.is_ok(), "{done:?}");
-    assert!(folder.join("debug/a").is_file(), "{rest}");
+    let mut first = waiting.take().unwrap();
+    first.until(&["Compiling"]);
+    while package.log().is_empty() {
+        std::thread::yield_now();
+    }
+    put(&package.0.join("again"), "");
+    let mut second = package.build(&folder);
+    let said = second.until(&["Blocking", "Compiling"]);
+    put(&package.0.join("go"), "");
+    first.ends_well();
+    second.ends_well();
+    assert!(said.contains("Blocking"), "two builds at once: {}", package.log());
+    assert_eq!(package.log(), "start end start end ");
+    assert!(folder.join("debug/a").is_file());
+}
+
+/// EXPERIMENT (never lands): the first build stops in its linker with the old source, the second one builds the new source.
+#[test]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+fn build_two_at_once_worst_result() {
+    let w = world("w");
+    let folder = w.at(ORPHAN);
+    let p = Package::new(w.root.join("package"));
+    std::fs::remove_file(p.0.join("build.rs")).unwrap();
+    let link = p.0.join("slow-cc");
+    put(
+        &link,
+        "#!/bin/sh\nif [ ! -e linking ]; then touch linking; n=0; while [ ! -e go ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; fi\nexec cc \"$@\"\n",
+    );
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o755)).unwrap();
+    put(
+        &p.0.join(".cargo/config.toml"),
+        &format!("[target.'cfg(unix)']\nlinker = \"{}\"\n", link.display()),
+    );
+    put(&p.0.join("src/main.rs"), "fn main() { println!(\"old\") }\n");
+    let waiting = Cell::new(None);
+    let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
+        let b = waiting.take().unwrap_or_else(|| {
+            let mut b = p.build(&folder);
+            b.until(&["Blocking"]);
+            b
+        });
+        waiting.set(Some(b));
+    });
+    let mut one = waiting.take().unwrap();
+    let mark = p.0.join("linking");
+    while !mark.exists() && !folder.join("linking").exists() {
+        std::thread::yield_now();
+    }
+    put(&p.0.join("src/main.rs"), "fn main() { println!(\"new\") }\n");
+    let mut two = p.build(&folder);
+    let said = two.until(&["Blocking", "Compiling"]);
+    use std::io::Read;
+    if said.contains("Compiling") {
+        two.1.read_to_string(&mut two.2).unwrap();
+        two.0.wait().unwrap();
+    }
+    put(&p.0.join("go"), "");
+    one.1.read_to_string(&mut one.2).unwrap();
+    let s1 = one.0.wait().unwrap();
+    two.1.read_to_string(&mut two.2).unwrap();
+    let s2 = two.0.wait().unwrap();
+    let run = || {
+        std::process::Command::new(folder.join("debug/a"))
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let before = run();
+    let mut three = p.build(&folder);
+    three.1.read_to_string(&mut three.2).unwrap();
+    let s3 = three.0.wait().unwrap();
+    panic!(
+        "RESULT removal={done:?} said={said:?} one={s1} two={s2} program={before:?} third={s3} {:?} then={:?} ONE<<{}>> TWO<<{}>>",
+        three.2,
+        run(),
+        one.2,
+        two.2
+    );
 }
