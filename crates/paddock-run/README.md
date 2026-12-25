@@ -100,7 +100,7 @@ program can know what it means, so give a script its secrets in variables.
   ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)). Without one nothing sees a typed
   `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
-- `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
+- `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off; so does one that cannot be looked at.
 
 ### Installing and renewing it
 

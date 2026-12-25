@@ -153,6 +153,19 @@ fn the_history_goes_on_from_the_earlier_folder_without_loss_and_adds_nothing_twi
         std::fs::read_to_string(&file).unwrap(),
         format!("{before}1002\t7000\tlate\n")
     );
+    // One that is there and cannot be read is not known, and not nothing. The new line is kept, and who writes it hears of the other file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let before = own(&cfg);
+    let said = [
+        h.expected_secs("a").unwrap_err(),
+        h.len().unwrap_err(),
+        h.record(&"d".into(), 1.0, 1005).unwrap_err(),
+    ];
+    for why in said.map(|why| why.to_string()) {
+        assert!(why.contains(&file.display().to_string()), "{why}");
+    }
+    assert_eq!(own(&cfg), format!("{before}1005\t1000\td\n"));
     // Control: without the earlier folder a new one starts empty.
     cfg.root = rig.root().join("other");
     cfg.earlier.clear();

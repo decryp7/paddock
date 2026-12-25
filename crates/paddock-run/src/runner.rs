@@ -387,13 +387,22 @@ fn close(
     end
 }
 
-/// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
-fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
+/// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at. What is missing of it is a warning.
+fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) {
     let memory = room::learn(h, row.as_str(), peak);
     let (history, row, now) = (crate::history::History::of(&h.cfg), row.clone(), h.now());
     let time = h.on_disk(move || history.record(&row, secs, now));
-    // Each has its own file: both are written, and the first that failed is told.
-    memory.and(time)
+    // Each has its own file: both are written, and each says for itself what went wrong.
+    let not = |what: &str, of: std::io::Result<()>| of.err().map(|why| format!("{what}: {why}"));
+    let gaps = [not("its memory", memory), not("its time", time)];
+    let gaps: Vec<String> = gaps.into_iter().flatten().collect();
+    if !gaps.is_empty() {
+        h.log.warn(
+            "run.history",
+            "the history of what this step takes is not whole",
+            &[("Error", Field::from(h.own(&gaps.join("; "))))],
+        );
+    }
 }
 
 /// [`step`] with its log open, and its wait behind it.
@@ -421,18 +430,9 @@ fn run_into(
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
-        && let Err(e) = learn(
-            h,
-            row,
-            end.seconds - held.as_secs_f64(),
-            launched.and_then(|l| l.peak),
-        )
     {
-        h.log.warn(
-            "run.history",
-            "could not record the run time; the next run has no history for it",
-            &[("Error", Field::from(h.own(&e.to_string())))],
-        );
+        let secs = end.seconds - held.as_secs_f64();
+        learn(h, row, secs, launched.and_then(|l| l.peak));
     }
     let t3 = h.now();
     h.log.info(
@@ -813,7 +813,8 @@ mod tests {
         );
     }
 
-    /// The memory a step needs and the time it takes are two files: one that cannot be read does not cost the other its line.
+    /// The memory a step needs and the time it takes are two files: one that cannot be read does not cost the other its line, and the warning
+    /// names each that failed and no other.
     #[test]
     fn a_memory_history_that_cannot_be_read_does_not_cost_the_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -828,9 +829,25 @@ mod tests {
             Arc::new(log.waiting(paddock_testkit::HANG_GUARD)),
             Arc::new(|_: &str| {}),
         );
-        std::fs::create_dir(dir.path().join(crate::history::MEMORY_FILE)).unwrap();
-        assert!(learn(&h, &"a".into(), 3.0, Some(1 << 30)).is_err());
-        assert_eq!(crate::history::History::of(&h.cfg).len().unwrap(), 1);
+        let warned = || {
+            learn(&h, &"a".into(), 3.0, Some(1 << 30));
+            let last = h.log.lines().pop().unwrap_or_default();
+            let names = |what: &str| last.contains(what);
+            [
+                names("not whole"),
+                names("its memory: "),
+                names("its time: "),
+            ]
+        };
+        assert_eq!(warned(), [false; 3], "the control");
+        let file = |name: &str| dir.path().join(name);
+        std::fs::remove_file(file(crate::history::MEMORY_FILE)).unwrap();
+        std::fs::create_dir(file(crate::history::MEMORY_FILE)).unwrap();
+        assert_eq!(warned(), [true, true, false]);
+        assert_eq!(crate::history::History::of(&h.cfg).len().unwrap(), 2);
+        std::fs::remove_file(file(crate::history::FILE)).unwrap();
+        std::fs::create_dir(file(crate::history::FILE)).unwrap();
+        assert_eq!(warned(), [true; 3]);
     }
 
     /// Nobody waits for a line of the log that found no thread or no room, but the end of the run says that it is missing.

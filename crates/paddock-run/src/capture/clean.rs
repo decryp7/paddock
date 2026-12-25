@@ -91,6 +91,15 @@ fn clean_under(
 /// taken out of, or that nobody has changed for a day. Only names of a log's shape are
 /// touched, and never the log of a run that still lives. What cannot be read stays, and is named.
 pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
+    clean_by(runs, now, |log| log.symlink_metadata().map(drop))
+}
+
+/// [`clean`], where `ask_for_log` says whether the log of a record is there.
+fn clean_by(
+    runs: &Path,
+    now: SystemTime,
+    ask_for_log: fn(&Path) -> std::io::Result<()>,
+) -> Cleaned {
     let mut out = Cleaned::default();
     let (Some(before), Some(yesterday)) = (now.checked_sub(MAX_AGE), now.checked_sub(CLEAN_EVERY))
     else {
@@ -116,8 +125,8 @@ pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
             if record.extension().is_none_or(|e| e != "record") || !is_run_log(&name) {
                 continue;
             }
-            match there(log.symlink_metadata()) {
-                There::Yes(_) => {}
+            match there(ask_for_log(&log)) {
+                There::Yes(()) => {}
                 There::No => out.told(&record, std::fs::remove_dir_all(&record)),
                 There::NotKnown(why) => out.failed.push((log, why.to_string())),
             }
@@ -322,31 +331,33 @@ mod tests {
         assert_eq!(left, [true, true, false]);
     }
 
-    /// The folder names what is in it and lets nobody look at it: whether the log is gone is not known, so its record is not even tried.
-    #[cfg(unix)]
+    /// A record goes only when the system says that its log is not there, on every system: any other answer keeps it, and the log is named.
     #[test]
-    fn a_record_whose_log_cannot_be_asked_for_is_not_touched() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let folder = d.path().join("A");
-        let log = folder.join("20261101T000000.000Z-x.log");
-        std::fs::create_dir_all(record_of(&log).join("r-1")).unwrap();
-        let mode = |bits| {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap()
-        };
-        mode(0o444);
-        let looks = log.symlink_metadata().unwrap_err().kind();
-        // clock: data — the time of day the sweep is told
-        let said = clean(d.path(), SystemTime::now());
-        mode(0o755);
-        if looks == std::io::ErrorKind::NotFound {
-            paddock_testkit::not_measured!(
-                "this user may look into a folder of mode 0444, as root"
-            );
+    fn a_record_goes_only_when_its_log_is_known_to_be_gone() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, TimedOut};
+        type Look = fn(&Path) -> std::io::Result<()>;
+        let looks: [(&str, Look, bool, bool); 4] = [
+            ("there", |_| Ok(()), true, false),
+            (
+                "no permission",
+                |_| Err(PermissionDenied.into()),
+                true,
+                true,
+            ),
+            ("timed out", |_| Err(TimedOut.into()), true, true),
+            ("not found", |_| Err(NotFound.into()), false, false),
+        ];
+        for (what, look, stays, named) in looks {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("A").join("20261101T000000.000Z-x.log");
+            std::fs::create_dir_all(record_of(&log).join("r-1")).unwrap();
+            // clock: data — the time of day the sweep is told
+            let said = clean_by(d.path(), SystemTime::now(), look);
+            assert_eq!(record_of(&log).join("r-1").exists(), stays, "{what}");
+            let failed: Vec<&Path> = said.failed.iter().map(|(p, _)| p.as_path()).collect();
+            assert_eq!(failed == [log.as_path()], named, "{what}: {failed:?}");
+            assert_eq!(failed.is_empty(), !named, "{what}: {failed:?}");
         }
-        let named: Vec<&Path> = said.failed.iter().map(|(p, _)| p.as_path()).collect();
-        assert_eq!(named, [log.as_path()], "the log, and not its record");
-        assert!(record_of(&log).join("r-1").exists());
     }
 
     /// A clean-up that cannot even ask whether it is due looked like one that is not due, day after day.

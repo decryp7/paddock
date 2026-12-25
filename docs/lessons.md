@@ -6085,3 +6085,13 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
 - **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
   creation time and also sets file times.
+
+## "Could not look" was shown as "nothing" (2026-12-25, `feat/run-visible-errors`; ER-21, ER-33)
+
+- **What happened:** `Path::exists()` answers no when it may not look, or when a link leads nowhere. The clean-up of the run logs removed a record
+  on that answer while its log was there. The views of `run` left out what they could not read or showed 0, and a red job in the CI whose log
+  names no cause was shown without a word about it.
+- **Rule:** ask with `paddock_env::there`. It has three answers: there, not there (only `NotFound`) and not known, with the error. Nothing is
+  removed on "not known", and a view says `not measured: <what>: <why>`.
+- **Check:** each place has a test that is red when "not known" is read as "not there". The Clippy ban of `Path::exists`, `is_file`, `is_dir` and of
+  a dropped `Result` in `paddock-run` and `paddock-proc` follows (roadmap 1719).
