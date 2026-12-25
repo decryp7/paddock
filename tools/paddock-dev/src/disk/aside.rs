@@ -256,7 +256,7 @@ pub fn view(homes: &[PathBuf], show: Show) -> (Vec<Row>, String) {
         if !many.is_empty() {
             let bytes = many.iter().map(|r| r.bytes).sum();
             text.push_str(&format!(
-                "  {} test temp folder(s), {} (--all names them)\n",
+                "  {} test temp folder(s), {} (--all names them): in a terminal this number begins their week\n",
                 many.len(),
                 gib(bytes)
             ));
@@ -266,7 +266,7 @@ pub fn view(homes: &[PathBuf], show: Show) -> (Vec<Row>, String) {
         text.push_str(&format!("::warning::{why}\n"));
     }
     if rows.is_empty() {
-        text.push_str("Nothing is set aside.\n");
+        text.push_str(&format!("Nothing is set aside ({} set-aside folder(s) looked at).\n", homes.len()));
         return (rows, text);
     }
     text.push_str(&format!(
@@ -277,7 +277,8 @@ pub fn view(homes: &[PathBuf], show: Show) -> (Vec<Row>, String) {
     let unseen = rows.iter().filter(|r| r.until.is_none() && !r.from.is_empty()).count();
     if unseen > 0 {
         text.push_str(&format!(
-            "The week of {unseen} has not begun: it begins when you run `./dev disk aside` in a terminal and read the names.\n"
+            "The week of {unseen} has not begun: it begins when you run `./dev disk aside` in a terminal, which shows their names (of test \
+             temp folders only how many).\n"
         ));
     }
     (rows, text)
@@ -376,7 +377,13 @@ pub fn run(a: &AsideArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         paths: false,
         told: a.common.told,
     };
-    let (rows, text) = view(&resolve(&a.common, env)?, show);
+    let (rows, mut text) = view(&resolve(&a.common, env)?, show);
+    for away in a.common.roots.iter().filter(|r| !r.is_dir()) {
+        text.push_str(&format!(
+            "::warning::{} is not there, so what is set aside in it is not known.\n",
+            away.display()
+        ));
+    }
     Ok(Report::new(json!({"items": rows.iter().map(Row::json).collect::<Vec<_>>()}), text))
 }
 
@@ -426,7 +433,7 @@ pub fn back(a: &BackArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         format!(" Note: {}.", b.note)
     };
     if b.worktree {
-        note.push_str(" Its target and node_modules folders were deleted: `./dev worktree ready` makes what it needs again.");
+        note.push_str(" A target or node_modules folder it had was deleted: `./dev worktree ready` makes what it needs again.");
     }
     Ok(Report::new(
         json!({"id": a.id, "path": b.path.display().to_string(), "branch": b.branch, "note": b.note}),

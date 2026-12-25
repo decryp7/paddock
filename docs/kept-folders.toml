@@ -340,11 +340,11 @@ sites = ["tools/paddock-dev/src/env_health/mod.rs"]
 id = "set-aside"
 path = "<parent of what was removed>/.paddock-set-aside/<name>-<date and time>-<n>/ (the thing under its old name, note.toml beside it; `.going` while it is deleted): in the dev-targets folder, its containers (wt, gen-check, tt, scratch), the temp folder, and beside a worktree that stands elsewhere"
 shared_by = "every removal on the machine (`disk clean`, `disk temp`, `worktree drop` and `clean`, the health prune); beside the thing, so it is a rename on one disk"
-key = "the thing's own name, the time and a number, so no name is used twice; the note says where it stood, when it was set aside, when it was first shown in a terminal, how much it holds, and of a worktree its repository, branch and commit"
+key = "the thing's own name, the time and a number, so no name is used twice; the note says where it stood, when it was set aside, when it was first shown in a terminal (a test temp folder: counted there), how much it holds, and of a worktree its repository, branch and commit"
 lock = "`.lock` in the folder (paddock_proc::InstanceLock), held for a rename there, a rename back and the rename to `.going`, waited for at most 30 seconds"
 owner = "tools/paddock-dev/src/safe_remove/aside.rs; `./dev disk aside` names what is there, `./dev disk back <name or path>` brings one back"
 cap = "no size limit: only what may hold somebody's work waits here, never what cargo or npm makes again; ./dev health says how much waits, until when, and the biggest at 70% and 85% disk, and never shortens the week"
-eviction = "`./dev disk clean --apply` (the scheduled one too) and `./dev disk temp --apply` delete a thing 7 days after `./dev disk aside`, or a clean started by hand, first showed it in a terminal, when nothing in it was written for 7 days, no process uses it, and git says of a worktree that it is still at the noted commit with nothing changed; a delete that stopped goes on at the next clean"
+eviction = "`./dev disk clean --apply` (the scheduled one too) and `./dev disk temp --apply` delete a thing 7 days after `./dev disk aside`, or a clean started by hand, first showed it in a terminal (of test temp folders: their number), when nothing in it was written for 7 days, no process uses it, and git says of a worktree that it is still at the noted commit with nothing changed; a delete that stopped goes on at the next clean"
 sites = []
 
 [[entry]]

@@ -382,3 +382,23 @@ fn what_changed_since_it_was_looked_at_is_left_as_it_is() {
     assert!(matches!(&got, Finished::Kept(why) if why.contains("changed while")), "{got:?}");
     assert!(w.slot().join("REPORT.md").is_file());
 }
+
+/// Only "nothing is there" says that a thing is gone. Any other answer is not known, and then its note stays.
+#[cfg(unix)]
+#[test]
+fn a_thing_that_cannot_be_looked_at_is_not_gone() {
+    let w = World::new(Thing::Folder);
+    w.set_aside();
+    let note = w.items()[0].dir().join("note.toml");
+    let text = std::fs::read_to_string(&note).unwrap();
+    // The system refuses to look up a name of this length.
+    let long = w.base.join("x".repeat(300));
+    std::fs::write(&note, text.replace(w.path.to_str().unwrap(), long.to_str().unwrap())).unwrap();
+    let state = w.items().remove(0).state;
+    assert!(
+        matches!(&state, State::Unknown(why) if why.contains("cannot be looked at")),
+        "{state:?}"
+    );
+    assert_eq!(w.clean().len(), 1);
+    assert!(note.is_file());
+}

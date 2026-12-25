@@ -148,7 +148,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   `tools/paddock-dev/src/safe_remove/rules.rs` says what is asked; an unknown answer keeps. A linked worktree is asked the same by every
   command, whatever its record calls it. **Only what cargo and npm make again is deleted at once** (the closed list of
   `safe_remove/made_again.rs`); whatever else goes is renamed into `.paddock-set-aside` beside it, `./dev disk aside` names it, `./dev disk back
-  <name>` brings it back, and a clean deletes it 7 days after its name was shown in a terminal, when nobody changed it since. A worktree's lock, claim and commit are read again
+  <name>` brings it back, and a clean deletes it 7 days after its name was shown in a terminal (of test temp folders only their number), when nobody changed it since. A worktree's lock, claim and commit are read again
   after the walk, under the owner map's lock, which is held over the rename.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from

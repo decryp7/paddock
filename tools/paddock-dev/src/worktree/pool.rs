@@ -7,7 +7,7 @@ use super::note::{Note, now_secs};
 use super::ops::{self, Agent, Caller};
 use crate::git::GitError;
 use crate::kept_folders::lanes;
-use crate::safe_remove::step;
+use crate::safe_remove::{aside, step};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -117,12 +117,41 @@ pub(crate) fn rename(repo: &Repo, from: &Path, to: &Path) -> Result<(), String> 
     let why = format!("git would not move it: {}", e.stderr.trim());
     // Git renames first and writes its links after that.
     if to.symlink_metadata().is_ok() && from.symlink_metadata().is_err() {
-        return Err(match std::fs::rename(to, from) {
-            Ok(()) => why,
+        return Err(match std::fs::rename(to, from).map(|()| relink(repo, from)) {
+            Ok(Ok(())) => why,
+            Ok(Err(e)) => format!("{why}; {e}"),
             Err(e) => format!("{why}; it is at {} now and could not be put back ({e})", to.display()),
         });
     }
     Err(why)
+}
+
+fn lists(repo: &Repo, at: &Path) -> Result<bool, String> {
+    let list = every_worktree(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
+    Ok(list.iter().any(|w| key(Path::new(&w.path)) == key(at)))
+}
+
+/// Whether `at` is a worktree of `repo` that git was stopped while it moved: the folder is there, and git does not know that.
+pub(crate) fn half_moved(repo: &Repo, at: &Path) -> bool {
+    let of = || at.join(".git").is_file() && Repo::discover(at).is_ok_and(|r| r.common_dir == repo.common_dir);
+    of() && lists(repo, at) == Ok(false)
+}
+
+/// Finishes a [`rename`] that was stopped: git learns that the worktree stands at `at`. Nothing to do when it knows.
+pub(crate) fn relink(repo: &Repo, at: &Path) -> Result<(), String> {
+    if lists(repo, at)? {
+        return Ok(());
+    }
+    // It ends with an error for any other worktree too, so the list says whether this one is whole.
+    let said = repo.git().text(&["worktree", "repair", &key(at)]);
+    if lists(repo, at)? {
+        return Ok(());
+    }
+    let why = said.map_or_else(|e| format!(" ({})", e.stderr.trim()), |_| String::new());
+    Err(format!(
+        "git does not know that it stands at {0}: `git worktree repair {0}` did not help{why}",
+        at.display()
+    ))
 }
 
 /// The command that brings back what is set aside in `slot`. Git's lock of a worktree says it, so its entry is found wherever the worktree
@@ -230,17 +259,27 @@ pub(crate) fn entry_of(repo: &Repo, slot: &Path) -> Result<Option<WorktreeInfo>,
     Ok(list.into_iter().find(ours))
 }
 
-/// Git's entry of the worktree that was set aside in `slot` with the commit `head`, when nobody worked in it since: its files are at
-/// `at`. `None`: git lists it no more. Whatever is changed, or cannot be told, is an error.
-pub(crate) fn untouched(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<Option<WorktreeInfo>, String> {
+/// Git's entry of the worktree that was set aside in `slot` as `note` says, when nobody worked in it since: its files are at `at`. `None`:
+/// git lists it no more. Whatever is changed, or cannot be told, is an error, and so is a lock of somebody else. When `note` says that git
+/// was ending it, this was asked and answered before, and what is left of the entry can only say whether somebody committed.
+pub(crate) fn untouched(repo: &Repo, slot: &Path, at: &Path, note: &aside::Note) -> Result<Option<WorktreeInfo>, String> {
     let Some(entry) = entry_of(repo, slot)? else { return Ok(None) };
     let keep = |why: String| format!("{why}; {} brings it back", way_back(slot));
     if !is_under(&key(Path::new(&entry.path)), &key(slot)) {
         return Err(format!("git lists it at {}, so it was moved there", entry.path));
     }
-    if entry.head != head {
+    if note.ending && entry.head.bytes().all(|c| c == b'0') {
+        return Ok(Some(entry));
+    }
+    if entry.head != note.head {
         let on = entry.branch.map_or_else(String::new, |b| format!(", on the branch {b}"));
         return Err(keep(format!("somebody worked in it: it is at the commit {} now{on}", entry.head)));
+    }
+    if note.ending {
+        return Ok(Some(entry));
+    }
+    if let Some(why) = entry.locked.as_deref().filter(|why| !is_ours(why, slot)) {
+        return Err(keep(format!("it has a lock that is not ours ({why})")));
     }
     let state = WorkState::files_moved(at).map_err(|e| keep(format!("git could not say whether something in it is changed ({e})")))?;
     let changed = state.uncommitted();
@@ -250,34 +289,51 @@ pub(crate) fn untouched(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Resu
     Ok(Some(entry))
 }
 
+/// Why git's entry of a worktree did not go.
+pub(crate) enum Stays {
+    /// It is as it was.
+    Whole(String),
+    /// Git stopped while it took it away: the next clean goes on.
+    Begun(String),
+}
+
 /// THE end of a worktree: git lets go of the one that was set aside in `slot`, whose files are at `at` and go next. Every delete of one
-/// comes through here, and [`untouched`] is asked here. Without `--force`, so a lock of somebody else keeps it too. None is listed:
-/// nothing to do.
-pub(crate) fn forget(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<(), String> {
-    let gone = |why: String| match entry_of(repo, slot) {
-        // Somebody else ends it at the same time.
-        Ok(None) => Ok(()),
-        _ => Err(why),
-    };
-    let entry = match untouched(repo, slot, at, head) {
+/// comes through here, and [`untouched`] is asked here; `begin` writes down that it was, because git takes its entry away in many steps and
+/// the half of one cannot be asked. Without `--force`, so a lock of somebody else keeps it too. None is listed: nothing to do.
+pub(crate) fn forget(
+    repo: &Repo,
+    slot: &Path,
+    at: &Path,
+    note: &aside::Note,
+    begin: impl FnOnce() -> Result<(), String>,
+) -> Result<(), Stays> {
+    let entry = match untouched(repo, slot, at, note) {
         Ok(None) => return Ok(()),
         Ok(Some(entry)) => entry,
-        Err(why) => return gone(why),
+        // Somebody else ends it at the same time.
+        Err(_) if entry_of(repo, slot) == Ok(None) => return Ok(()),
+        Err(why) => return Err(Stays::Whole(why)),
     };
-    if entry.locked.as_deref().is_some_and(|why| !is_ours(why, slot)) {
-        return Err(format!("somebody locked it: {}", entry.locked.unwrap_or_default()));
-    }
+    begin().map_err(Stays::Whole)?;
+    step("begun");
     let _ = repo.git().text(&["worktree", "unlock", &entry.path]);
     step("git ends it");
     // conformance: scoped-cleanup — git's entry of one worktree this tool set aside, whose folder has another name by now.
-    match repo.git().text(&["worktree", "remove", &entry.path]) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            if let Some(why) = &entry.locked {
-                let _ = lock_anew(repo, Path::new(&entry.path), why);
-            }
-            gone(format!("git keeps its entry of the worktree: {}", e.stderr.trim()))
-        }
+    let Err(e) = repo.git().text(&["worktree", "remove", &entry.path]) else {
+        return Ok(());
+    };
+    if let Some(why) = &entry.locked {
+        let _ = lock_anew(repo, Path::new(&entry.path), why);
+    }
+    let why = format!("git keeps its entry of the worktree: {}", e.stderr.trim());
+    let asked_anew = aside::Note {
+        ending: false,
+        ..note.clone()
+    };
+    match untouched(repo, slot, at, &asked_anew) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(Stays::Whole(why)),
+        Err(_) => Err(Stays::Begun(why)),
     }
 }
 

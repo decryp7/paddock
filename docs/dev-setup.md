@@ -122,11 +122,12 @@ landing or its own agent names, does not wait.
 **Only what cargo and npm make again is deleted at once.** Everything else a clean, `worktree drop` or `disk temp` takes away is set aside:
 renamed into `.paddock-set-aside` beside it.
 
-- `./dev disk aside` names what waits there, where, with its size and its last day.
+- `./dev disk aside` names what waits there, where, with its size and its last day; of test temp folders it says how many (`--all` names them).
 - `./dev disk back <name>` brings one back; it takes the path of its folder too. A worktree comes with its files, its branch and a new lock
-  note, but without `target` and `node_modules`, which were deleted at once: `./dev worktree ready` makes what it needs. Any other folder
+  note, but without the `target` and `node_modules` that cargo and npm make again: `./dev worktree ready` makes what it needs. Any other folder
   comes back as it was. After that a worktree is left alone for a week; another folder for 48 hours, then the rules below hold for it again.
-- A clean deletes it 7 days after its name was shown in a terminal: by `./dev disk aside`, or by a clean started by hand there. With `--json`,
+- A clean deletes it 7 days after its name was shown in a terminal: by `./dev disk aside`, or by a clean started by hand there. For test
+  temp folders their number is enough, because they are leftovers of tests with a record. With `--json`,
   through a pipe, by an agent, in CI or by the clean that starts by itself nobody reads it, so no week begins. The first heavy step of a
   command says in one line how much waits that was not shown yet. A full disk does not shorten the week: `./dev health` names how much waits
   and the biggest, and you decide.
