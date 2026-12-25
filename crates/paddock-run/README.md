@@ -129,11 +129,15 @@ default branch of `origin`, never from a working tree, and its copy in the commo
 branch can change the rules and an old worktree has the new ones. `run front install <dir> --rules <checkout>` writes that copy.
 
 - **Two places ask the same rules.** The front of a tool asks them for the command it stands before, also when a script starts it; `git` has none
-  there. The hook asks them for the text of a shell line and the path of a file that is written, before anything runs.
+  there. The hook asks them for the text of a shell line and the path of a file that is written, before anything runs. Claude Code's
+  `Monitor` runs a shell line too: its name belongs in the hook's `matcher`. All rules hold for it but `no-unbounded-wait`, since waiting is
+  what it is for.
 - **Only an agent is judged,** known by `CLAUDE_CODE_CHILD_SESSION`. A person's terminal is never refused.
 - **A refusal** names the rule, the reason and what to do instead. The front ends with 77 and starts nothing.
-- **Not known is refused by the hook:** no copy, a damaged one, or a line that cannot be read. The front lets such a command run, because it
-  stands before a person's tools too, and says so in the troubleshooting log.
+- **Not known is refused by the hook:** no copy, a damaged one, a call without its command or path, or a line that cannot be read. A line
+  counts as not read when `sudo`, `timeout`, a shell or another program that starts one has an option that `src/rules/starters.rs` does not
+  list. Without a copy the front lets a command run, because it stands before a person's tools too, and says so in the
+  troubleshooting log.
 - A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
   `wrapped-by`. The file gives each its `instead`.
 

@@ -1158,7 +1158,11 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     in_force(&r, "damaged");
     let agent = [("DEVKIT_RECORD", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1")];
     let (code, out, err) = r.run(&["test"], &agent);
-    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.starts_with("run: no command rule judged this `cargo`: ") && err.lines().count() == 1,
+        "{err}"
+    );
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
     wait_until("the log says that no rule judged it", || {
@@ -1178,8 +1182,7 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
         base_env(&mut c, &r.w);
         c.env("CLAUDE_PROJECT_DIR", &r.proj).current_dir(r.w.root());
         c.args(["hook", "pre-tool-use"]);
-        let call =
-            serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command}});
+        let call = serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command, "file_path": "/x"}});
         let input = r.w.path("call.json");
         std::fs::write(&input, call.to_string()).unwrap();
         c.stdin(std::fs::File::open(&input).unwrap());

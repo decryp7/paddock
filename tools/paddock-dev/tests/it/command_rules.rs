@@ -10,8 +10,8 @@ use serde_json::json;
 const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
-/// How many different commands the tests of the seven old guards refused.
-const REFUSED_BEFORE: usize = 308;
+/// How many different commands the seven old guards refused: the cases of their tests, and a sample for each branch of their code.
+const REFUSED_BEFORE: usize = 935;
 
 struct Sample {
     now: &'static str,
@@ -117,7 +117,7 @@ fn samples() -> Vec<Sample> {
 /// The id of the rule that refuses the sample, `-` when none does.
 fn answer(s: &Sample, rules: &Rules) -> String {
     let field = match s.tool {
-        "Bash" => "command",
+        "Bash" | "Monitor" => "command",
         "NotebookEdit" => "notebook_path",
         _ => "file_path",
     };

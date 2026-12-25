@@ -1,7 +1,8 @@
 //! What a line starts, one step for each command, with what the line itself says about it: the folder it runs in, the variables that make
 //! up its words, the environment it gets, and where words that the line does not show come from.
 //!
-//! It follows `cd`, `pushd`, subshells, `NAME=value`, `export`, `alias`, `for` and `read`, and what a nested shell inherits. It does not run
+//! It follows `cd`, `pushd`, subshells, `NAME=value`, `export`, `alias`, `for` and `read`, and what a nested shell inherits. The body of a
+//! `for` whose values stand in the line has its steps once for each value. It does not run
 //! anything and does not choose a branch: a `cd` behind `if` or `&&` counts as done. What it cannot know stays open in the word
 //! ([`Word::open`]) or `None` in the folder; what an open word means for a rule, the rule says.
 
@@ -13,6 +14,10 @@ use std::rc::Rc;
 /// The most variables and aliases of one line, and the most text they may grow into: `a=$a$a` twenty times over is a million times `a`.
 const MAX_NAMES: usize = 500;
 const MAX_FILLED: usize = 4 * MAX_SOURCE;
+/// The most values of one `for`, and the most steps of a line, up to which a body is read once for each value; past them the variable is not
+/// known. Loops in loops multiply.
+const MAX_VALUES: usize = 100;
+const MAX_STEPS: usize = 10_000;
 
 /// One command that a line starts.
 #[derive(Debug, Clone, Default)]
@@ -193,6 +198,21 @@ impl Walker<'_> {
                             self.level(piece, below, true)?;
                         }
                     }
+                    if let Some((name, values, body)) = self.each(&step, behind + 1..range.end)
+                        && let Some((end, before)) = values.split_last()
+                    {
+                        let mut now = end.clone();
+                        for value in before {
+                            if self.steps.len() >= MAX_STEPS {
+                                now = open("$..", None);
+                                break;
+                            }
+                            self.set(&mut st, name.clone(), value.clone())?;
+                            st = self.level(body.clone(), st, inner)?;
+                        }
+                        // The last time it is read with the rest of the line; where not all fitted in, the value is not known.
+                        self.set(&mut st, name, now)?;
+                    }
                     at = behind;
                 }
                 Item::Sep(sep) => {
@@ -238,6 +258,32 @@ impl Walker<'_> {
         Ok(st)
     }
 
+    /// The variable, the values and the body of the `for` that `step` opens, when there are several values and the line has them all.
+    fn each(&self, step: &Step, behind: Range<usize>) -> Option<(String, Vec<Word>, Range<usize>)> {
+        let ("for", [name, within, values @ ..]) = (step.program(), step.args()) else {
+            return None;
+        };
+        let known = within.text == "in" && !values.iter().any(Word::open);
+        if !known || !(2..=MAX_VALUES).contains(&values.len()) || self.steps.len() >= MAX_STEPS {
+            return None;
+        }
+        let mut open = 0;
+        for at in behind.clone() {
+            let Item::Cmd(cmd) = &self.items[at] else {
+                continue;
+            };
+            if cmd.opens_for() || cmd.opens_condition() {
+                open += 1;
+            } else if cmd.command().first().is_some_and(|w| w.text == "done") {
+                if open == 0 {
+                    return Some((name.text.clone(), values.to_vec(), behind.start..at));
+                }
+                open -= 1;
+            }
+        }
+        None
+    }
+
     /// Adds the step of `cmd` and what it changes for those behind it. `from`: the steps of each of its substitutions.
     fn command(
         &mut self,
@@ -260,6 +306,7 @@ impl Walker<'_> {
         if let Some(meant) = line.words.get(front).and_then(|w| st.aliases.get(&w.text)) {
             line.words.splice(front..=front, meant.iter().cloned());
         }
+        self.readable(&line)?;
         let mut condition = false;
         for word in &line.words[..front] {
             match word.text.as_str() {
@@ -308,8 +355,16 @@ impl Walker<'_> {
         };
         self.effect(&mut step, st)?;
         self.steps.push(step.clone());
-        self.found(&step);
+        self.found(&step)?;
         Ok(step)
+    }
+
+    /// Whether the line says which program it starts.
+    fn readable(&self, line: &Simple) -> Result<(), LexError> {
+        match line.unknown_option(self.start.starters) {
+            Some(option) => Err(LexError::Option(option)),
+            None => Ok(()),
+        }
     }
 
     /// What `step` changes in the shell it runs in.
@@ -398,9 +453,9 @@ impl Walker<'_> {
     }
 
     /// `find ... -exec command {} \;` starts that command on what it finds.
-    fn found(&mut self, step: &Step) {
+    fn found(&mut self, step: &Step) -> Result<(), LexError> {
         if step.program() != "find" {
-            return;
+            return Ok(());
         }
         let mut rest = step.args();
         while let Some(k) = rest
@@ -416,6 +471,7 @@ impl Walker<'_> {
                 words: call.to_vec(),
                 ..Simple::default()
             };
+            self.readable(&found)?;
             self.steps.push(Step {
                 words: found.program(self.start.starters).to_vec(),
                 fed: Some(Vec::new()),
@@ -425,6 +481,7 @@ impl Walker<'_> {
             });
             rest = behind;
         }
+        Ok(())
     }
 
     fn set(&mut self, st: &mut State, name: String, value: Word) -> Result<(), LexError> {
@@ -607,6 +664,93 @@ mod tests {
     }
 
     #[test]
+    fn the_body_of_a_loop_is_read_once_for_each_value_that_the_line_shows() {
+        let seen = |line: &str| -> Vec<String> {
+            let all = steps(line);
+            let ours = all.iter().filter(|s| s.program() == "x");
+            ours.map(|s| format!("{} in {}", text(s), s.folder.as_deref().unwrap_or("?")))
+                .collect()
+        };
+        let many = |n: usize| (0..n).map(|k| format!(" v{k}")).collect::<String>();
+        for (line, wanted) in [
+            (
+                "for d in a b; do cd $d; x; done",
+                &["x in /w/a", "x in /w/a/b"][..],
+            ),
+            (
+                "for d in a b; do D=/k/$d; (cd $D && x); done; x $d",
+                &["x in /k/a", "x in /k/b", "x b in /w"],
+            ),
+            (
+                "for d in a b; do for e in 1 2; do x $d$e; done; done",
+                &["x a1 in /w", "x a2 in /w", "x b1 in /w", "x b2 in /w"],
+            ),
+            ("for d in a; do x $d; done", &["x a in /w"]),
+            ("for d in a $Y; do x $d; done", &["x $.. in /w"]),
+            (
+                &format!("for d in{}; do x $d; done", many(MAX_VALUES + 1)),
+                &["x $.. in /w"],
+            ),
+        ] {
+            assert_eq!(seen(line), wanted, "{line}");
+        }
+        // The reading has an end, and a value that no longer fitted in is not known.
+        let long = format!(
+            "for d in{}; do {}done; x $d",
+            many(MAX_VALUES),
+            "x; ".repeat(200)
+        );
+        let read = seen(&long);
+        assert!(
+            (MAX_STEPS..MAX_STEPS + 1_000).contains(&read.len()),
+            "{}",
+            read.len()
+        );
+        assert_eq!(read.last().unwrap(), "x $.. in /w");
+        let nested = format!(
+            "{}x{}",
+            format!("for d in{}; do ", many(MAX_VALUES)).repeat(5),
+            "; done".repeat(5)
+        );
+        assert!(seen(&nested).len() < MAX_STEPS + 1_000);
+    }
+
+    /// An option that the table of starters does not have may take a value or not, so the program behind it is not known.
+    #[test]
+    fn a_line_that_does_not_show_what_it_starts_is_not_read() {
+        let walked = |line: &str| {
+            let start = Start {
+                folder: Some("/w"),
+                starters: &["*/dev".into()],
+                var: &|_| None,
+            };
+            walk(&Script::parse(line).unwrap(), &start)
+                .map(|steps| steps.iter().map(text).collect::<Vec<_>>())
+        };
+        for (line, option) in [
+            ("timeout --frob 5 git push", "--frob"),
+            ("sudo --frob x git push", "--frob"),
+            ("bash --frob -c 'git push'", "--frob"),
+            ("O=--frob; timeout $O 5 git push", "--frob"),
+            ("find . -exec nice --frob git push \\;", "--frob"),
+        ] {
+            let why = walked(line).unwrap_err();
+            assert!(
+                matches!(&why, LexError::Option(o) if o.contains(option)),
+                "{line}: {why:?}"
+            );
+        }
+        for line in [
+            "timeout --signal=KILL 5 x",
+            "sudo -u me x",
+            "nice -n 5 x",
+            "ls --frob",
+        ] {
+            assert!(walked(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
     fn a_command_runs_where_the_line_has_gone_to() {
         for (line, folder) in [
             ("x", "/w"),
@@ -634,7 +778,7 @@ mod tests {
             "cd a* && x",
             "popd; x",
             "D=$(pwd); cd $D && x",
-            "for d in a b; do cd $d; x; done",
+            "for d in a $Y; do cd $d; x; done",
         ] {
             assert_eq!(step(line, "x").folder, None, "{line}");
         }

@@ -43,6 +43,13 @@ pub fn judge(
     asked.unwrap_or_else(|_| Err("the command rules failed on this command".into()))
 }
 
+/// What an agent reads when nobody could judge its `tool`, which runs all the same.
+pub fn unjudged(tool: &str, why: &str) -> String {
+    format!(
+        "run: no command rule judged this `{tool}`: {why}. It runs. Next: `run rules status` shows what is missing."
+    )
+}
+
 /// What an agent reads when `tool` was refused: the rule and the next step, then what did and did not run.
 pub fn refusal(tool: &str, denial: &Denial) -> String {
     format!(
@@ -99,5 +106,9 @@ mod tests {
         assert_eq!(ask(none.path(), &["cargo", "test"], &agent), Ok(None));
         let (_t, dir) = checkout("damaged");
         assert!(ask(&dir, &["cargo", "test"], &agent).is_err());
+        assert!(
+            ask(Path::new(""), &["cargo", "test"], &agent).is_err(),
+            "a working folder that is gone"
+        );
     }
 }

@@ -11,7 +11,7 @@
 //! train 2026-11-25-a). A clone without the driver set gets git's plain merge, which conflicts: loud, never a silent drop.
 
 use crate::check::c145;
-use paddock_cli::{CliError, Report};
+use paddock_cli::{CliError, Exit, Report};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -69,9 +69,11 @@ pub fn block_starts(base: &str, side: &str) -> BTreeSet<String> {
 /// Runs the driver over the three files git hands it.
 pub fn command(base: &Path, ours: &Path, theirs: &Path) -> Result<Report, CliError> {
     let fail = |why: String| {
-        CliError::failure(format!(
-            "::error::lessons-driver: {why}. Next step: merge docs/lessons.md by hand and keep both sides' sections."
-        ))
+        // Not 1: that is a conflict it leaves.
+        CliError::new(
+            Exit::NotMeasured,
+            format!("::error::lessons-driver: {why}. Next step: merge docs/lessons.md by hand and keep both sides' sections."),
+        )
     };
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| fail(format!("{} could not be read ({e})", p.display())));
     // The sides as git handed them, read before the union overwrites `ours`.

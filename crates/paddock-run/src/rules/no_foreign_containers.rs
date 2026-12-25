@@ -101,6 +101,21 @@ fn removal(ask: &Ask, step: &Step, action: &str, args: &[Word]) -> Option<String
     if args.iter().any(|w| w.text == "--help") {
         return None;
     }
+    // Before the names, or among them: docker takes options everywhere.
+    let all = |w: &&Word| {
+        let short = w.text.strip_prefix('-').filter(|t| !t.starts_with('-'));
+        w.text == "--all"
+            || short.is_some_and(|t| {
+                t.chars()
+                    .take_while(|c| !"st".contains(*c))
+                    .any(|c| c == 'a')
+            })
+    };
+    if args.iter().take_while(|w| w.text != "--").any(|w| all(&w)) {
+        return Some(format!(
+            "This `{action}` takes all there are, also what others made."
+        ));
+    }
     let mut targets = Vec::new();
     let mut rest = args;
     loop {
