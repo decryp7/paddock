@@ -124,12 +124,33 @@ pub fn read(file: &Path) -> Result<Option<InForce>, String> {
     Ok(Some(InForce { rules, commit }))
 }
 
-/// Puts the rules of the default branch of `origin` in force for the repository of `dir`. The copy, and what stands in it now.
+/// Rules that were read and understood, and are not in force yet.
+pub struct Next {
+    copy: PathBuf,
+    text: String,
+}
+
+impl Next {
+    /// Puts them in force. The copy, and what stands in it now.
+    ///
+    /// # Errors
+    ///
+    /// When the copy cannot be written or read again.
+    pub fn put(self) -> Result<(PathBuf, InForce), String> {
+        paddock_env::write_atomic(&self.copy, self.text.as_bytes(), false)
+            .map_err(|e| format!("cannot write {}: {e}", self.copy.display()))?;
+        let now =
+            read(&self.copy)?.ok_or_else(|| format!("{} is gone again", self.copy.display()))?;
+        Ok((self.copy, now))
+    }
+}
+
+/// The rules of the default branch of `origin`, for the repository of `dir`. Nothing is changed.
 ///
 /// # Errors
 ///
-/// When the branch or its file cannot be read, or this program does not understand the file in full: the old copy stays as it was.
-pub fn renew(dir: &Path) -> Result<(PathBuf, InForce), String> {
+/// When the branch or its file cannot be read, or this program does not understand the file in full.
+pub fn next(dir: &Path) -> Result<Next, String> {
     let here =
         Checkout::of(dir)?.ok_or_else(|| format!("{} is in no git checkout", dir.display()))?;
     let git = |args: &[&str]| -> Result<String, String> {
@@ -162,10 +183,7 @@ pub fn renew(dir: &Path) -> Result<(PathBuf, InForce), String> {
     let text = format!(
         "{FROM}{commit} of origin's default branch; a change here is lost with the next one.\n{text}"
     );
-    paddock_env::write_atomic(&copy, text.as_bytes(), false)
-        .map_err(|e| format!("cannot write {}: {e}", copy.display()))?;
-    let now = read(&copy)?.ok_or_else(|| format!("{} is gone again", copy.display()))?;
-    Ok((copy, now))
+    Ok(Next { copy, text })
 }
 
 #[cfg(test)]
@@ -212,7 +230,7 @@ mod tests {
         // What a branch says counts for nothing, committed or not.
         commit(&tree, &file("branch"));
         std::fs::write(here.join(SOURCE), "not a rules file").unwrap();
-        let (copy, first) = renew(&tree).unwrap();
+        let (copy, first) = next(&tree).unwrap().put().unwrap();
         assert_eq!(copy, seen(&here).copy());
         let text = std::fs::read_to_string(&copy).unwrap();
         assert!(text.contains("landed") && text.starts_with(FROM), "{text}");
@@ -221,7 +239,7 @@ mod tests {
         // A file this program does not understand is not taken: the old copy stays, and the error names the commit.
         commit(&server, &file("x").replace("built-in", "of-tomorrow"));
         git(&here, &["fetch", "-q"]);
-        let why = renew(&tree).err().unwrap();
+        let why = next(&tree).err().unwrap();
         assert!(why.contains("of-tomorrow") && why.contains(SOURCE), "{why}");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
     }

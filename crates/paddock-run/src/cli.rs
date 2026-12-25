@@ -18,7 +18,7 @@ pub enum Cli {
     FrontInstall {
         /// The folder of the front.
         dir: String,
-        /// The tools to put there; none: the usual ones.
+        /// The tools to put there; none: those that are there already, else the usual ones.
         names: Vec<String>,
         /// The repository, by one of its checkouts, whose command rules are put in force as well ([`crate::rules::copy`]).
         rules: Option<String>,

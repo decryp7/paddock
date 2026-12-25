@@ -28,3 +28,14 @@ pub(crate) mod settings;
 pub(crate) mod shim;
 
 pub(crate) use shim::{FRONTED, called_as, run};
+use std::path::{Path, PathBuf};
+
+/// The usual folder of the fronts, for the home folder `home`.
+pub fn in_home(home: &Path) -> PathBuf {
+    home.join(".devkit/front")
+}
+
+/// Whether `run front install` has put its files into `dir`.
+pub fn is_installed(dir: &Path) -> bool {
+    dir.join(settings::FILE).is_file()
+}

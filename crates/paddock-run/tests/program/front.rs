@@ -169,9 +169,9 @@ fn rules_that_cannot_be_read_stop_no_typed_command() {
     assert!(log.contains("no command rule judged"), "{log}");
 }
 
-/// The names and the rules are two things: what cannot be done for one is done for the other, and the exit code tells.
+/// Program and rules belong together: without the rules asked for, nothing is changed.
 #[test]
-fn rules_that_cannot_be_put_in_force_leave_the_names_there_and_say_why() {
+fn rules_that_cannot_be_read_leave_the_names_as_they_were_too() {
     let w = World::new();
     let (dir, nowhere) = (w.path("shims"), w.path("no-checkout"));
     std::fs::create_dir_all(&nowhere).unwrap();
@@ -179,13 +179,28 @@ fn rules_that_cannot_be_put_in_force_leave_the_names_there_and_say_why() {
     let (code, _, err) = run_out(&w, &["front", "install", dir_word, "--rules", nowhere], &[]);
     assert_ne!(code, 0);
     assert!(
-        err.contains("rules are as they were") && err.contains("no git checkout"),
+        err.contains("nothing was installed") && err.contains("no git checkout"),
         "{err}"
     );
-    for name in ["cargo", "run"] {
-        let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        assert!(file.exists(), "{name}");
-    }
+    assert!(!dir.exists());
+}
+
+/// Without names, an install renews what is there.
+#[test]
+fn an_install_without_names_keeps_to_those_that_are_there() {
+    let w = World::new();
+    let dir = w.path("shims");
+    let there = |name: &str| {
+        dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+            .exists()
+    };
+    let install = |names: &[&str]| {
+        let args = [&["front", "install", dir.to_str().unwrap()], names].concat();
+        assert_eq!(run_out(&w, &args, &[]).0, 0);
+    };
+    install(&["git"]);
+    install(&[]);
+    assert!(there("git") && there("run") && !there("cargo"));
 }
 
 #[test]

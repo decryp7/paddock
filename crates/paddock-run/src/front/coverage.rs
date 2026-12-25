@@ -2,7 +2,6 @@
 //! is not in it for one that never ran.
 
 use super::resolve::tool_in;
-use super::settings;
 use super::shim::{FRONTED, NO_CODE, NOT_RECORDED};
 use crate::config::Config;
 use serde_json::{Value, json};
@@ -126,7 +125,7 @@ impl Coverage {
 pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
     let mut dirs = std::env::split_paths(path);
     let first = dirs.find(|dir| tool_in(dir, tool).is_some())?;
-    Some(first.join(settings::FILE).is_file())
+    Some(super::is_installed(&first))
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.
@@ -205,7 +204,7 @@ mod tests {
         has("before", &["npm"]);
         has("front", &["cargo", "npm"]);
         has("after", &["cargo", "npm", "git"]);
-        std::fs::write(at("front").join(settings::FILE), "{}").unwrap();
+        std::fs::write(at("front").join(crate::front::settings::FILE), "{}").unwrap();
         let (mut cfg, _) = Config::from_env(&|_| None, &Host::none());
         cfg.root = at("state");
         let days = ["2026-12-25".to_string(), "2026-12-24".to_string()];

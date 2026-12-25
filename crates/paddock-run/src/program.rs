@@ -165,12 +165,27 @@ fn front_starts(copy: &Path) -> Result<(), String> {
 /// `front install <dir> [names] [--rules <checkout>]`: one line per name, and a non-zero exit when one was refused, no copy starts or the rules
 /// of the checkout's repository could not be put in force. The program lies there under its own name too: a hook starts it by that.
 fn front_install(dir: &str, names: &[String], rules: Option<&str>, around: &Around) -> i32 {
-    use crate::front::install::{DEFAULT_NAMES, Installed, install};
+    use crate::front::install::{DEFAULT_NAMES, Installed, install, names_in};
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .unwrap_or_default();
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
-    let given: Vec<&str> = names.iter().map(String::as_str).collect();
+    // Read before anything is changed: a new program beside rules that it does not understand would refuse every command of an agent.
+    let rules = match rules
+        .map(|checkout| crate::rules::copy::next(Path::new(checkout)))
+        .transpose()
+    {
+        Ok(rules) => rules,
+        Err(why) => {
+            eprintln!("run: nothing was installed, and the command rules are as they were: {why}");
+            return exit::REFUSED;
+        }
+    };
+    let there = names_in(&dir, &exe);
+    let given: Vec<&str> = match names.is_empty() {
+        true => there.iter().map(String::as_str).collect(),
+        false => names.iter().map(String::as_str).collect(),
+    };
     let names = if given.is_empty() {
         DEFAULT_NAMES
     } else {
@@ -202,7 +217,7 @@ fn front_install(dir: &str, names: &[String], rules: Option<&str>, around: &Arou
             }
         }
     }
-    match rules.map(|checkout| crate::rules::copy::renew(Path::new(checkout))) {
+    match rules.map(crate::rules::copy::Next::put) {
         None => {}
         Some(Ok((copy, now))) => println!(
             "{} command rules in force, from commit {}: {}",
@@ -230,7 +245,7 @@ fn repair(around: &Around) -> String {
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .unwrap_or_default();
     let dir = exe.parent().unwrap_or(&exe);
-    if dir.join(crate::front::settings::FILE).is_file() {
+    if crate::front::is_installed(dir) {
         format!("{} front install {} --rules", quoted(&exe), quoted(dir))
     } else {
         let called = &around.called;
