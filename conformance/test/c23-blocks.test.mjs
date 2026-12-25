@@ -17,13 +17,13 @@ test('C23 blocks bad: missing, unmarked, hand-edited, outdated and broken', asyn
   let agents = f['AGENTS.md'];
   agents = agents.replace('<!-- paddock:block style rev=' , '<!-- stripped style rev=').replace('<!-- /paddock:block style -->', '');
   agents = agents.replace('## Working practices', '## Working practices\n\nHand-added line.');
-  agents = agents.replace(/design-principles rev=[0-9a-f]{8}/, 'design-principles rev=00000000');
+  agents = agents.replace(/working-in-parallel rev=[0-9a-f]{8}/, 'working-in-parallel rev=00000000');
   agents = agents.replace('<!-- /paddock:block where-logic-lives -->', '');
   f['AGENTS.md'] = agents;
   delete f['docs/releasing.md'];
   const m = messages(await run(f));
   assert.match(m, /"working-practices" was edited by hand/);
-  assert.match(m, /"design-principles" is outdated/);
+  assert.match(m, /"working-in-parallel" is outdated/);
   assert.match(m, /"where-logic-lives" are unmatched|markers of the shared block "where-logic-lives" are unmatched/);
   assert.match(m, /"style" is not between paddock:block markers/);
 });
@@ -86,7 +86,7 @@ test('first-launch fills the app name; a whole-file block goes above a hand-writ
 
 test('sync --write adopts an app: unmarked sections get markers, own sections stay', async () => {
   const root = makeApp({
-    'AGENTS.md': '# Demo\n\n## Design principles\n\nold words\n\n## Own section\n\nmine\n\n## Style\n\nold style\n',
+    'AGENTS.md': '# Demo\n\n## Where logic lives\n\nold words\n\n## Own section\n\nmine\n\n## Style\n\nold style\n',
     'docs/suite-lessons.md': '# old\n',
   });
   const io = { log() {}, err() {} };

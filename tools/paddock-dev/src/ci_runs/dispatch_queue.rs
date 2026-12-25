@@ -15,8 +15,7 @@
 //! A trial under `trial/sync/` is an integrator's member trial (train work, decision 390 names builder trials): it is neither queued nor
 //! counted.
 //!
-//! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`TURN_BACKSTOP`] (ER-32, the shared
-//! backstop of the throttle queue, whose judgement is a queue that makes no progress, not its length) or when the CI server cannot be read.
+//! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`TURN_BACKSTOP`] (ER-32) or when the CI server cannot be read.
 //! `--max` counts from the admission: the runner-busy wait, the health hold and the search for the run all start their clock when the
 //! turn is given, as `./dev gen check` counts a generator's hang guard from its slot and not from its queue (212f0d293).
 //!

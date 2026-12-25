@@ -3,7 +3,7 @@
 A Cargo workspace for Rust code the apps share. Members: `paddock-jobs` (ADR 0008) and the app shell crates of ADR 0012
 (`paddock-commands`, `-dialogs`, `-download`, `-health`, `-menu`, `-settings`, `-startup`, `-updater`, `-window`, and
 `paddock-shell`, the Tauri plugin that wires them; plan [docs/plans/workbench.md](../docs/plans/workbench.md) S0-S17). Crates are extracted from the apps one
-at a time (a crate moves here when a second app needs it, rule of three for new abstractions, two for copied code).
+at a time (a crate moves here when a second app needs it).
 
 Rules for a crate here:
 

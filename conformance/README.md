@@ -183,7 +183,7 @@ Shows what differs from Paddock's `templates/repo` (the retired check C28's base
 between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the
 same heading is replaced the first time, text outside the markers is never touched. The `rules` block is derived from
 `docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its
-own sections ("Design principles in Pitcrew").
+own sections ("Where logic lives in Pitcrew").
 
 ## Third-party notices (X42)
 

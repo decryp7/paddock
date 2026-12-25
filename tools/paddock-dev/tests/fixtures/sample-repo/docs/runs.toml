@@ -7,7 +7,6 @@ tools = ["git"]
 [judge]
 mode = "report"
 step_silence_min = 10
-test_silence_min = 10
 spin_cpu_min = 10
 
 [kinds]

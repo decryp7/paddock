@@ -11,6 +11,7 @@ own checks). Where they disagree, the rules win, then this file, then the app's.
 
 The family's binding rules are [docs/rules.md](docs/rules.md), the one source (ADR 0014 §9: included here by link, not
 copied). Read them before any change; their reasons are in [docs/lessons.md](docs/lessons.md).
+The design principles are PRINCIPLES.md of the engineering playbook.
 
 ## Layout
 
@@ -196,7 +197,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 - **`./dev branches open` lists the finished work no train holds (user decision 423).** Every pushed branch that is neither in `origin/main` nor in an open train, with its head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (`--trials` also asks for a green trial). One `git for-each-ref` for all branches plus one per open train (`merge_check/branches_open.rs`, a budget test); it never fetches. `merge ready-check` prints the same list at its end: green ones as candidates, ones with no green record and a last commit 7+ days old with a keep-or-drop line. Look at it for your topic before starting a work package.
 - **`./dev merge ready-check` finds queued branches gone stale (user decision 259, 2026-12-04).** `./dev merge ready-check <branch>... [--list <file>] [--base origin/main]` test-merges each
   queued branch onto the base in a scratch worktree made and removed through the worktree tool (`merge_check/ready_check/scratch.rs`; a detached checkout, locked, owner `ready-check:<name>`, removed on success, failure and a panic of that branch), and, when
-  the merge is clean, runs the rows `merge sync-member` runs (the one table of `gate_rows.rs`, the one reader `static_rows::interpret`) on the merged tree in the normal lane of the queue, after making that tree ready the way sync-member does (`sync_member::prepare`: the eager prerequisites and the `needs` of the generators the branch's change makes due, from docs/prerequisites.toml; user decision 341, 2026-12-09: a scratch tree with no `ui/dist` made two branches `not measured` in train bd; a tree that cannot be made ready is `not measured: <cause>`, the preparation is a step before the rows, never inside one, ER-14). One line per branch, in the order given: `ok`,
+  the merge is clean, runs the rows `merge sync-member` runs (the one table of `gate_rows.rs`, the one reader `static_rows::interpret`) on the merged tree, after making that tree ready the way sync-member does (`sync_member::prepare`: the eager prerequisites and the `needs` of the generators the branch's change makes due, from docs/prerequisites.toml; user decision 341, 2026-12-09: a scratch tree with no `ui/dist` made two branches `not measured` in train bd; a tree that cannot be made ready is `not measured: <cause>`, the preparation is a step before the rows, never inside one, ER-14). One line per branch, in the order given: `ok`,
   `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives one object; exit 5 for a conflict or a red branch, 6 when one could not be measured (never a pass, ER-33). It pushes nothing and writes no ref, and never fetches: run `git fetch origin` first.
   **Decisions 386 and 387 (user, 2026-12-11):** a second ready-check that finds all four lanes held waits for one (`--max`, default 1h; the wait always ends), says once per minute whose lanes it is behind (`ready-check pid <pid> (branches: ...)`, the note each holder writes beside its lane lock) and then measures; each branch prints its result line as its lane ends and a heartbeat names the branches still in their rows. A branch whose head is origin's copy (never a stale local branch, decision 364) that reaches a release app and has no trial of that head at all gets its apps-on trial dispatched by ready-check itself through `trial_dispatch::start`, the function `sync-member` dispatches through (`--trial-max`, default 30m, for a busy runner) and reads `not measured: waiting: trial <id>`; a running, red or unreadable trial starts no second one (one dispatch per head). Phase 1 runs once per train on a fixed list at a cut-off, after the previous train's landing gates. Up to four branches run at once (`MAX_LANES`); the refs and the base are read once, each branch costs a fixed number of git starts (a budget test, rule 85). The land-train skill runs it on every queued member after a landing (step 15).
 - **A member's commit is origin's pushed head (user decision 364, 2026-12-10).** `merge member`, `merge sync-member` and `merge ready-check` read a
@@ -260,7 +261,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   a landing run or a rule 54 throwaway run (`goes_first`, read from the run's role) on any workflow, or the train's local reservation, holds every trial back; trials go in the order they came,
   and at most 2 builder trials run at once (the unfinished `trial/*` runs on the server plus the trials this machine admitted whose run is not listed yet;
   an integrator's `trial/sync/*` member trial is neither queued nor counted). A queued trial prints its place and what it waits behind, and **does not give up
-  while queued**: the wait ends only at the shared backstop (`WAIT_BACKSTOP`, ER-32) and `--max` counts from the dispatch, as `./dev gen check` counts a
+  while queued**: the wait ends only at its backstop (`TURN_BACKSTOP`, ER-32) and `--max` counts from the dispatch, as `./dev gen check` counts a
   generator's hang guard from its slot. Each trial holds one ticket file under `<lock root>/../ci-dispatch-queue` (`PADDOCK_CI_QUEUE_ROOT`) with a kernel
   lock for its whole life; a ticket whose lock is free belongs to a holder that ended and is removed by the next scan (ER-51). Do not dispatch a trial by a bare API call.
 - **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
@@ -340,7 +341,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (the ones `gate_rows.rs` marks `slow` or `scratch_skipped`: `member-audits` and the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-8); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
   **Measurement branches get the quick checks only (decision 939, 2026-12-23).** A branch used only for a measurement, which never lands, is named `measure/<name>`: its push runs the fast rows as a `sync/*` push does and leaves no pass record, and `./dev land`, `./dev merge check`, `./dev merge member` and the push hook's guard of main (`git push origin measure/x:main`) refuse it by name (`trailers::measurement_refusal`). A push to main by a bare sha or `HEAD` carries no branch name: it needs the full green run on that commit, as every push to main does. CI's secret scan stays.
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
-  names the paths its task owns. Shared integration points (`crates/*/src/lib.rs`, `crates/Cargo.toml`, `public-api.ts`,
+  names the paths its task owns, and nobody edits outside them. Shared integration points (every `lib.rs`, every workspace
+  `Cargo.toml`, the wire types and DTOs, `public-api.ts`,
   `_tokens.scss`, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
   only, or by adding a single declared line.
 - **Shared code (rules 39, 42, 43).** A shared change and its adoption by the apps land in one change; there is no
@@ -389,10 +391,11 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 - **Time limits are hang detectors only (user decisions 693, 699, 707, 2026-12-18; ER-12).** A test gets one guard, the same for every
   test: nextest reports it SLOW at 60 s (a note that fails nothing) and stops it at 15 minutes (`[profile.default]` of each
   `.config/nextest.toml`; no profile, class or override sets a number of its own, conformance C114). A step or an outside program (npm,
-  git, a compiler) has no wall clock: it is hung when nothing in its process tree moves for 5 minutes (no output, no CPU, no bytes read
-  or written; memory is not progress) and spinning when it uses CPU with no new output and no I/O for 15 minutes. One reading and one
-  detector do it: `paddock_proc::tree_progress` and `paddock_proc::hang::HangWatch`, used by `run --stall` and by
-  `paddock_proc::run_bounded` with `Limits::hang_guarded()`. The job's own timeout stays as the backstop.
+  git, a compiler) is hung when nothing in its process tree moves: no output, no CPU, no bytes read or written (memory is not progress).
+  A step of `./dev run` is ended after 30 such minutes (`step_silence_min` in [docs/runs.toml](docs/runs.toml); the long rows of a push after
+  10 or 15), a program that our code starts with `Limits::hang_guarded()` after 5. CPU for 15 minutes with no new output and no I/O is a
+  spin: it ends such a program, and of a step it is only reported. One reading and one detector do it: `paddock_proc::tree_progress` and
+  `paddock_proc::hang::HangWatch`. The job's own timeout stays as the backstop.
 - **A heavy step waits only while the machine is full (decisions 584 of 2026-12-17, 696 and 700 of 2026-12-18).** `./dev` has no queue, no slots and no limit on how many builds run. A run waits once, before its first compile or test step, while every processor is in use or less memory is free than the step needs; waiters start a few seconds apart, a landing's go first, and after 10 minutes the step starts with one thread and a warning ([crates/paddock-run/README.md](crates/paddock-run/README.md#the-short-wait)). Otherwise a step runs at normal priority with no job or thread number set (decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, and a variable you set yourself reaches the command as it is). `./dev run --look` says whether a heavy step would start now: ask it before you start another agent. Run every heavy step through `./dev`: the wait, the log and the hang detector come from it. The train's CI reservation and the trial queue are unchanged.
 - **No browser tests, no ESLint, few Angular specs (decision 938, 2026-12-23).** The apps move to GPUI. Every Playwright
   spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
@@ -514,32 +517,6 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 <!-- The sections below are docs/blocks (the engineering rules common to every app), copied verbatim;
      `tools/paddock-dev/tests/it/contracts.rs` fails when they drift. Change them in docs/blocks first. -->
 
-## Design principles
-
-Apply these deliberately. They are not decoration:
-
-- **Single responsibility.** One reason to change per module, type and component. Split a file when it starts doing
-  several jobs; keep request/response DTOs apart from the logic that produces them.
-- **Open/closed.** Extend by adding, not editing: a new kind of thing is a new implementation of an existing trait or a
-  new configuration entry, not a special case in shared code.
-- **Liskov.** Every implementation of a trait or interface honours its documented contract: same error semantics, no
-  surprising panics.
-- **Interface segregation.** Keep traits and TypeScript interfaces small and purpose-built.
-- **Dependency inversion / code against abstractions.** Tauri commands depend on traits (ports), never on a concrete
-  store, pipe or OS API. Angular components never call Tauri `invoke` directly: they go through the backend injected by
-  DI token (the real Tauri backend, or the mock for browser development and tests), and state lives in SignalStores.
-- **Pure core, thin edges.** Parsing, rules, formatting, geometry and state machines are pure functions with time and
-  I/O passed in; processes, files, network and the OS stay thin.
-- **Ports and adapters.** The core never depends on an adapter (Tauri, a database, an OS API).
-- **Parse, don't validate.** Convert untrusted input (file bytes, IPC JSON, config files, network replies) into typed
-  values once, at the edge, and work with the types afterwards.
-- **Make illegal states unrepresentable.** Prefer enums and newtypes over strings, flags and `Option` combinations that
-  can disagree.
-- **Command-query separation.** Queries have no side effects; only explicit commands mutate.
-- Also: separation of concerns, high cohesion and low coupling, KISS, YAGNI, DRY with the rule of three before
-  abstracting, composition over inheritance, Law of Demeter, least astonishment (sensible defaults, per-item overrides),
-  fail fast with a message that tells the user what to fix, and leave touched code better than you found it.
-
 ## Where logic lives
 
 - **The Rust core is the single source of truth** for data and behaviour: parsing, rules, state machines, configuration,
@@ -550,13 +527,13 @@ Apply these deliberately. They are not decoration:
   TypeScript. Small purely visual transforms are fine.
 - **The mock backend** exists for browser development and UI tests only. It mimics the contract with plausible data; it
   is never the reference for behaviour, and a feature is not "done" until it works against the real engine.
+- **Wire types stay apart from the logic** that produces them.
+- **Until the web part goes (roadmap 1706):** Angular components never call Tauri `invoke` directly; they go through the backend
+  injected by DI token (the real one, or the mock for browser development and tests), and state lives in SignalStores.
 - Validation that matters is done in Rust; the UI may validate early for convenience, but the engine re-validates.
 
 ## Working in parallel (agents)
 
-- Each task owns an explicit set of files; don't edit outside it. Shared integration points (`lib.rs` files, the
-  workspace `Cargo.toml`, the wire types and DTOs) are changed by the integrating agent only, or by adding a single
-  declared line.
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
 - Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
@@ -570,8 +547,7 @@ Apply these deliberately. They are not decoration:
 
 ## Style
 
-- Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
-  obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
+- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
 - UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
   and labels, sentence-case copy, verb plus object on buttons.
 - UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
@@ -588,7 +564,6 @@ Apply these deliberately. They are not decoration:
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
   reading whole files; it saves context and cost.
-- Share first (rule 42): check Paddock's crates and packages before writing anything an app copy would duplicate.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
 - Specs never wait a fixed number of event-loop turns and never leave a patch behind (rule 49): wait on the condition
@@ -599,9 +574,7 @@ Apply these deliberately. They are not decoration:
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
   dispatches `<app>-release.yml` with gates on and the bundle built, once per train or batch that touches the release path;
   passing tests alone is not enough.
-- One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
-  implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
+- One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.

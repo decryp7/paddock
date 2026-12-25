@@ -47,9 +47,6 @@ pub fn level(free: u64, s: &Settings) -> Level {
 // The readers of `df` live in `env_health::read`, the one reader of the machine (ER-22).
 pub use crate::env_health::read::{free_bytes, parse_df, parse_used_percent, used_percent};
 
-/// How full the disk may be (ER-24: disks stay under 70% full); `./dev disk clean --apply` says so when it leaves the disk above.
-pub const TARGET_USED_PERCENT: u8 = 70;
-
 fn largest(s: &Settings) -> Vec<String> {
     let Some(index) = s.index.as_deref() else {
         return vec![format!(

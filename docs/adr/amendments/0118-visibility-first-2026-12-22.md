@@ -1,12 +1,13 @@
 # Amendment to ADR 0118 (2026-12-22): one launcher records every program, and visibility comes first
 
 - Status: Proposed (decision 908 of 2026-12-22). Changed 2026-12-23, still Proposed: the contract of the record, the limits of ADR 0131, and one
-  branch with one landing (decisions 921, 928 and 929).
+  branch with one landing (decisions 921, 928 and 929). Changed 2026-12-26: what is built, and no test watcher (decision 1744 of 25 December
+  2026).
 - Amends: ADR [0118](../0118-one-record-per-ci-job-written-by-one-wrapper-and-read-by-one-accessor.md) sections 1, 2, 4 and 5 (storage, the wrapper's
   reach, local runs, `ci show`, `ci watch`, budgets); the log bundle and tee of ADR [0112](../0112-job-owns-its-processes.md) (WP-14, WP-15); section 7 and WP-13 of ADR
   [0119](../0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md), for a step that succeeds; and the salvage list of decision 440 in the
   [amendment of 2026-12-16](0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
-- Decisions it rests on: 833 (one generic launcher), 835 (visibility in steps), 836 (the test watcher), 891 (all of it), 902 (visibility first), 908 (one plan, in
+- Decisions it rests on: 833 (one generic launcher), 835 (visibility in steps), 836 (the test watcher; dropped by 1744), 891 (all of it), 902 (visibility first), 908 (one plan, in
   this ADR). From the `run` design of 2026-12-17: 586 (CLEF), 617 to 621 (what is kept, where, how long), 643 (one plan; its new ADR is replaced by 908).
 - Evidence heads (ADR 0091), read 2026-12-22: `origin/main` = `3897f769068481bf912d2174891c08f9cc612182`, `origin/feat/ci-host-sampler` = `36afb26894`,
   `origin/docs/adr-family-logging` = `a03173156d`, `origin/docs/adr-foundation-2` = `f6d627c6de`, and `feat/test-results-artifact` = `143585d7b7`
@@ -44,7 +45,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    `tools/paddock-dev/src/ci_server.rs`, where another repository names its own by the flag or the variable; a second copy in the settings would be a second
    source (ER-22). A service has the plain name its tool gives it, never an address.
 8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the limits (30 minutes of silence for a step,
-   15 for a test, 15 minutes of CPU for a spin), are ADR 0131's.
+   15 minutes of CPU for a spin), are ADR 0131's.
 9. **Recording is off by default, in the launcher and in throttle.** A developer's machine turns it on for its own commands with `record = true` in throttle's `config.toml`
    (decision 1677 of 2026-12-23: opt-in per machine); `DEVKIT_RECORD=1` or `=0` decides for one call, and throttle never records in CI. The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
    on a tag, in a release's call and in a job that holds a publishing or signing secret. A test holds this before the first `ci step` goes into a shared action.
@@ -157,7 +158,7 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 
 ## Steps
 
-| Step | Hours (estimate) | Enforcing test or check; none is built yet |
+| Step | Hours (estimate) | Enforcing test or check, as planned |
 |---|---|---|
 | This text | 3 | – |
 | 1. `runs why` | 11 | replays of 11687 with 11686 (slot explained) and without it ("not measured") |
@@ -173,26 +174,27 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 | 10. The other steps | 12 | the unwrapped-step check of 0118 section 6, id by `./dev check new-id --reserve` |
 | 11. The judge: reports in the trial runs, ends when it lands | 8 | a slow healthy program under load: 0 ended |
 | 12. Delete `pre_push/stall.rs` and `history.rs` | 4 | – |
-| 13. The test watcher (836) | 18 | its own plan |
+| 13. The test watcher (836): **not built** (decision 1744 of 25 December 2026) | 18, not spent | none; nextest's 15 minutes stand (C114) |
 | 14. C201 reads product code | 8 | C201, held on `feat/clock-verdict-check` |
 
 About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the independent review added 10. These hours replace WP-5, 6, 8, 9, 11 and 12 of 0118; WP-3, 7, 10,
 15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
 
 **One branch, one landing** (decisions 928, 929; the full version, 921). All steps were planned on `feat/ci-shim`. As built: steps 1 to 3 landed
-with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` ([the plan of the program
-`run`](../../plans/run-one-program.md); its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
+with it, steps 4 to 9 with `feat/ci-shim-2`. The program `run` landed as `d5ac22f513` ([its plan](../../plans/run-one-program.md)) with step 10, the sample repository of step 8 and the
+part of step 11 that reports. Open: ending a stuck step, with step 12 (roadmap 1742), and step 14 (with roadmap 1731). Not built: step 13 (decision 1744) and the register of known
+helpers (decision 1715). The order that was planned:
 
 | Order | Steps | What it proves before the next |
 |---|---|---|
 | The contract above | | types, samples and refusals |
 | `runs why`, seen before; launcher and recorder on three systems at once | 1, 5; 2, 6 | same results, exit codes and bytes as on main |
 | Facts and a sample repository; this Mac; the other CI steps with the check for unwrapped ones | 8; 3, 4, 7, 9; 10 | masking, jobs with credentials |
-| Product code read by C201; the register of known helpers (WP5 of 836) | 14; new | the compile cache server is measured too |
-| The judge and the test watcher, last, on a branch of their own; the old judges and fixed limits go | 11, 12; 13 | full runs with no healthy program judged hung, then ending is switched on before the landing |
+| Product code read by C201 | 14 | |
+| The judge, last, on a branch of its own; the old judges and fixed limits go | 11, 12 | full runs with no healthy program judged hung, then ending is switched on before the landing |
 
 So there is no week of report-only on main; trial runs on the branch take its place, and nothing waits for a run after the landing. If the judge does not prove itself, its branch
-stays out, `stall.rs` and `history.rs` stay, and the rest lands. With the register, the trials and the reviews the estimate is 149 to 171 hours.
+stays out, `stall.rs` and `history.rs` stay, and the rest lands. The estimate with the register, the test watcher, the trials and the reviews was 149 to 171 hours.
 
 ## What it takes from other texts
 
@@ -211,5 +213,6 @@ left out: one user, private code. Judging by CPU and I/O goes beyond them, becau
 
 ## Open
 
-- The limits of ADR 0131 (30 and 15 minutes) are Proposed. The recorder measures the longest silence of every step and test; they come down with that number.
+- The limits of ADR 0131 (30 and 15 minutes) are Proposed. The recorder measures the longest silence of every step; the limit of a step comes down with that number. A single test
+  has nextest's 15 minutes of time (decision 1744).
 - The CI bucket `ci-records` and its keys can be removed by the user; no code on main reads or writes it.

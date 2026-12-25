@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-/// The disk level at which health warns and names the biggest kept folders (ER-24: disks stay under 70% full).
+/// The disk level at which health warns and names the biggest kept folders (ER-24: a disk over 70% full is a warning, no goal).
 pub const DEFAULT_DISK_WARN_PERCENT: u8 = 70;
 /// The disk level at which health prunes the oldest build output.
 pub const DEFAULT_DISK_EMERGENCY_PERCENT: u8 = 85;

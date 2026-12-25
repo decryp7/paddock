@@ -1170,8 +1170,8 @@ of the amendment of 2026-12-20.
 
 ## Amendment (2026-12-24, Proposed): the release path runs the one implementation; no shell twin is left
 
-Proposed in the branch `feat/run-twins` (roadmap entry 1132, design part 11); it changes nothing until it is accepted by the person who accepts
-this ADR. It supersedes the sentence of the amendment of 2026-11-12 that lets an action keep its shell steps for release, rule 54 and tag
+Proposed (roadmap entry 1132, design part 11). The code is on main since `d5ac22f513`; the acceptance by the user is still open.
+It supersedes the sentence of the amendment of 2026-11-12 that lets an action keep its shell steps for release, rule 54 and tag
 runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that names `conformance/ci/kit.sh` as the switch.
 
 - **No second path.** `conformance/ci/kit.sh`, `build-jobs.sh`, `job-isolation.sh`, `build-folder.sh`, `host/sccache-stats.sh`, `host/stable-workspace.sh`,
