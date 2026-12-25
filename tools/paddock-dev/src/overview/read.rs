@@ -506,11 +506,14 @@ fn jobs_that_ran(p: &Place<'_>, run: u64) -> Known<usize> {
 fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> Known<Errors> {
     let red = p.known(p.ask(|c| log::red_jobs(c, run, &[], Some(earlier))))?;
     let job = |j: log::RedJob| {
-        let cause = match (&j.fault, &j.error) {
+        let whole = match (&j.error, &j.tests_cut) {
+            (Err(why), _) | (_, Some(why)) => Err(why),
+            (Ok(_), None) => Ok(()),
+        };
+        let cause = match (&j.fault, whole) {
             (Ok(fault), _) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
             (Err(why), _) | (Ok(Fault::Real), Err(why)) => Cause::NotKnown(p.safe(why)),
-            // says-none: the log was read, and `Classifier` knows the faults of machines
-            (Ok(Fault::Real), Ok(_)) => Cause::NotKnown("its log shows no fault of a machine".into()),
+            (Ok(Fault::Real), Ok(())) => Cause::NoFaultFound,
             (Ok(fault), _) => Cause::NotKnown(p.safe(&fault.to_string())),
         };
         RedJob {

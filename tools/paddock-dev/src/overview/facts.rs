@@ -299,7 +299,9 @@ pub struct RedJob {
 pub enum Cause {
     /// A fault of the machines, not of the code, as the log shows it.
     Machine(Safe),
-    /// Nobody knows it, and why.
+    /// The log was read whole and shows no fault of the machines. Nobody has said what the cause is.
+    NoFaultFound,
+    /// Whether it was the machines is not known, and why.
     NotKnown(Safe),
 }
 

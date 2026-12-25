@@ -11,6 +11,7 @@ use std::process::Stdio;
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
+const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
 const TOKEN: &str = "0123456789abcdef0123456789abcdef01234567";
 const HOUR: Micros = 3_600_000_000;
 
@@ -159,6 +160,8 @@ fn world() -> World {
     std::fs::create_dir_all(&files.landings).unwrap();
     let server = Shared::default();
     server.change(|f| {
+        let runner = json!({"id": 3, "name": "a", "status": "online"});
+        f.json(RUNNERS, json!({"runners": [runner]}));
         for end in ["failure", "success"] {
             f.json(
                 &format!("{API}/jobs?status={end}&limit=50&page=1"),
@@ -290,7 +293,7 @@ fn everything_is_read_from_its_own_source() {
     assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
     assert_eq!(job.failed, ["tides it::rises".into()]);
     assert!(job.seen_before.as_ref().unwrap().as_str().starts_with("seen before: "), "{job:?}");
-    assert!(matches!(&job.cause, Cause::NotKnown(_)), "{job:?}");
+    assert_eq!(job.cause, Cause::NoFaultFound);
     let m = &f.mentions[&9007];
     assert_eq!((m.entries.as_slice(), m.notes.as_slice()), (&[2][..], &["notes/2.md".into()][..]));
     assert_eq!(m.commits.len(), 1);
@@ -374,11 +377,7 @@ fn a_server_that_answers_half_gives_that_half() {
     assert_eq!(f.lengths[&9008], Err("HTTP 502".into()));
     assert!(f.lengths[&9007].is_ok());
     // What nobody could read shows no fault, and also not that there was none.
-    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
-    w.server.change(|f| {
-        f.forget_log(90070);
-        f.json(runners, json!({"runners": [{"id": 3, "name": "a", "status": "online"}]}));
-    });
+    w.server.change(|f| f.forget_log(90070));
     let without = w.facts().errors[&9007].clone().unwrap().jobs.remove(0);
     let why: Safe = "the server has no log of it".into();
     assert_eq!((without.error, without.cause), (Err(why.clone()), Cause::NotKnown(why)));
@@ -519,6 +518,31 @@ fn every_input_that_a_title_shows_changes_its_kind() {
     for input in SHOWN.iter().filter(|i| **i != DISPATCH_ID) {
         assert_ne!(RunKind::of(&[(input.to_string(), "1".into())]), RunKind::Full, "{input}");
     }
+}
+
+/// "No fault of the machines" is said only of a log that is there as a whole, and only when the machines could be asked for.
+#[test]
+fn a_cause_is_ruled_out_only_by_a_whole_log() {
+    let cause = |w: &World| w.facts().errors[&9007].clone().unwrap().jobs.remove(0).cause;
+    let world = |log: &[&str]| {
+        let w = world();
+        w.runs(&[run(9007, "feat/leap", 1, "failure")]);
+        w.red_job(9007, "crates", &log_of(log));
+        w
+    };
+    let fail = "        FAIL [   0.010s] (1/2) tides it::rises";
+    let end = "##[error]Process completed with exit code 100.";
+    let sum = "     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
+    let whole = world(&["    Starting 1 test across 1 binary", fail, sum, end]);
+    assert_eq!(cause(&whole), Cause::NoFaultFound);
+    let cut = cause(&world(&["    Starting 2 tests across 1 binary", fail, end]));
+    assert!(matches!(&cut, Cause::NotKnown(_)), "{cut:?}");
+    whole.server.change(|f| f.error(RUNNERS, "HTTP 403"));
+    let nobody = cause(&whole);
+    assert!(
+        matches!(&nobody, Cause::NotKnown(why) if why.as_str().contains("HTTP 403")),
+        "{nobody:?}"
+    );
 }
 
 /// A connection that is refused has waited for minutes already. Only the requests that were on their way wait.
