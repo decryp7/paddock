@@ -427,6 +427,10 @@ mod tests {
             Ok((folder != "/none").then_some(crate::rules::Place { root, main }))
         }
 
+        fn is_folder(&self, _: &str) -> bool {
+            false
+        }
+
         fn process(&self, pid: u32, _: &str) -> Result<(), String> {
             (pid == 42).then_some(()).ok_or("no process".into())
         }
@@ -439,6 +443,7 @@ mod tests {
             NoForeignKill.check(&Ask {
                 script: Some(&script),
                 steps: &steps,
+                edits: None,
                 sub,
                 see: &Mine,
             })

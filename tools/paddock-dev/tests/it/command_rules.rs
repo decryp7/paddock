@@ -9,9 +9,6 @@ use serde_json::json;
 const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
-/// The rules of the table that are not built yet; empty when this work is done.
-const NOT_BUILT: &[&str] = &["no-loose-scratch-files"];
-
 /// How many different commands the tests of the seven old guards refused.
 const REFUSED_BEFORE: usize = 308;
 
@@ -59,6 +56,11 @@ impl See for Machine {
             root: root.to_string(),
             main: *root == roots[0],
         }))
+    }
+
+    /// The folders that agents made for themselves.
+    fn is_folder(&self, path: &str) -> bool {
+        path.ends_with("/mine")
     }
 
     /// The agent's own processes: 4242 works in its worktree, 4343 in the main checkout.
@@ -129,8 +131,8 @@ fn answer(s: &Sample, rules: &Rules) -> String {
 fn every_sample_gets_its_answer() {
     let rules = Rules::parse(RULES).unwrap();
     let mut wrong = Vec::new();
-    for s in samples().iter().filter(|s| !NOT_BUILT.contains(&s.now)) {
-        let got = answer(s, &rules);
+    for s in samples() {
+        let got = answer(&s, &rules);
         if got != s.now {
             wrong.push(format!("{} instead of {} (before: {}): {:?}", got, s.now, s.before, s.text));
         }
@@ -165,10 +167,7 @@ fn without_any_one_rule_the_table_has_a_wrong_answer() {
             text += &format!("[[rule]]{rule}");
         }
         let less = Rules::parse(&text).unwrap();
-        let wrong = all
-            .iter()
-            .filter(|s| !NOT_BUILT.contains(&s.now))
-            .any(|s| answer(s, &less) != s.now);
+        let wrong = all.iter().any(|s| answer(s, &less) != s.now);
         assert!(wrong, "no sample needs this rule:{gone}");
     }
 }

@@ -59,6 +59,12 @@ kind = "built-in"
 instead = "Write `git commit ... && git push`, or `git commit ... || exit 1` before it."
 
 [[rule]]
+id = "no-loose-scratch-files"
+kind = "built-in"
+names = ["/private/tmp/claude-*/*/*/scratchpad", "/tmp/claude-*/*/*/scratchpad"]
+instead = "Use a folder of your own in it, <scratchpad>/<your name>/, for example the one that your brief names."
+
+[[rule]]
 id = "no-hook-bypass"
 kind = "built-in"
 instead = "Run it without that. If a hook fails, repair what it found; if you cannot, stop and say what it printed."

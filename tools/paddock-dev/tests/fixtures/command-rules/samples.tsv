@@ -842,3 +842,6 @@ no-foreign-containers	new	sub	{WT}	Bash	docker buildx prune
 no-engine-control	new	sub	{WT}	Bash	orb config set cpu 2
 -	new	sub	{WT}	Bash	open notes.html
 -	new	sub	{WT}	Bash	launchctl print gui/501/dev.orbstack
+-	new	main	/x	Bash	cp a.txt {SCRATCH}/mine
+no-loose-scratch-files	new	sub	/x	Bash	curl -sS -o {SCRATCH}/page.html https://x.example
+-	new	main	/x	Read	{SCRATCH}/notes.md

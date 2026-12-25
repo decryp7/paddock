@@ -71,6 +71,10 @@ impl See for Machine {
         Ok(Some(Place { root, main }))
     }
 
+    fn is_folder(&self, path: &str) -> bool {
+        Path::new(path).is_dir()
+    }
+
     fn process(&self, pid: u32, root: &str) -> Result<(), String> {
         let table = paddock_proc::snapshot();
         if table.is_empty() {

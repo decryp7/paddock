@@ -31,6 +31,7 @@ mod no_foreign_kill;
 mod no_hook_bypass;
 mod no_loose_cd;
 mod no_loose_push;
+mod no_loose_scratch_files;
 mod no_main_checkout_writes;
 mod no_pgrep_wait;
 pub mod no_plain_cargo_test;
@@ -61,6 +62,8 @@ pub(crate) struct Ask<'a> {
     pub script: Option<&'a Script>,
     /// The commands it starts.
     pub steps: &'a [Step],
+    /// The file that a file tool is about to change.
+    pub edits: Option<&'a str>,
     /// A subagent asks, not the main session.
     pub sub: bool,
     /// The machine it runs on.
@@ -97,6 +100,9 @@ pub trait See {
     /// Why it is not known.
     fn checkout(&self, folder: &str) -> Result<Option<Place>, String>;
 
+    /// Whether `path` is a folder now.
+    fn is_folder(&self, path: &str) -> bool;
+
     /// Whether the process `pid` belongs to the agent that asks: it runs, it was started from this session, and it works in the checkout
     /// `root`.
     ///
@@ -114,7 +120,7 @@ pub(crate) trait Rule {
 }
 
 /// The rules of this crate that take the project's own `names`.
-const NAMED: &[&str] = &["no-protected-config"];
+const NAMED: &[&str] = &["no-protected-config", "no-loose-scratch-files"];
 
 /// The rule of this crate called `id`, with the project's `names`.
 fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
@@ -125,6 +131,9 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
         "no-hook-bypass" => Box::new(no_hook_bypass::NoHookBypass),
         "no-loose-cd" => Box::new(no_loose_cd::NoLooseCd),
         "no-loose-push" => Box::new(no_loose_push::NoLoosePush),
+        "no-loose-scratch-files" => {
+            Box::new(no_loose_scratch_files::NoLooseScratchFiles::new(names))
+        }
         "no-main-checkout-writes" => Box::new(no_main_checkout_writes::NoMainCheckoutWrites),
         "no-pgrep-wait" => Box::new(no_pgrep_wait::NoPgrepWait),
         "no-plain-cargo-test" => Box::new(no_plain_cargo_test::NoPlainCargoTest),
@@ -135,6 +144,9 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
         _ => return None,
     })
 }
+
+/// The tools of Claude Code that change the file they name.
+const FILE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// The id of the refusal of a command that could not be read.
 pub const UNREADABLE: &str = "unreadable-command";
@@ -149,6 +161,10 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
             let ask = Ask {
                 script: None,
                 steps: &[],
+                edits: call
+                    .file_path
+                    .as_deref()
+                    .filter(|_| FILE_TOOLS.contains(&call.tool_name.as_str())),
                 sub,
                 see,
             };
@@ -160,6 +176,7 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
             .first(&Ask {
                 script: Some(&script),
                 steps: &steps,
+                edits: None,
                 sub,
                 see,
             })
@@ -193,6 +210,7 @@ pub fn decide_call(
     let said = rules.first(&Ask {
         script: None,
         steps: &[step],
+        edits: None,
         // The front does not know which of the two asks; a program that it stands for has no rule that would.
         sub: true,
         see,
@@ -233,6 +251,10 @@ pub(crate) mod try_out {
             Err("it cannot be read".into())
         }
 
+        fn is_folder(&self, _: &str) -> bool {
+            false
+        }
+
         fn process(&self, _: u32, _: &str) -> Result<(), String> {
             Err("it cannot be read".into())
         }
@@ -244,6 +266,7 @@ pub(crate) mod try_out {
         question(&Ask {
             script: Some(&script),
             steps: &steps,
+            edits: None,
             sub: true,
             see: &Nothing,
         })
