@@ -2098,14 +2098,20 @@ fn why_the_end_was_not_written_is_what_was_seen() {
 #[test]
 fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
     let dir = tempfile::tempdir().unwrap();
+    let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    test.set_nonblocking(true).unwrap();
+    let mut command = me("still");
+    command
+        .env(LETS_GO, test.local_addr().unwrap().to_string())
+        .env(PRINTS, "");
     let mut record = plain_record(dir.path(), "one");
     let over = Arc::new(AtomicBool::new(false));
     let lets_go = Arc::clone(&over);
-    // The key is asked for before the first look, on the way of the watcher.
-    let watcher = Arc::new(AtomicBool::new(false));
+    let asks = Arc::new(AtomicU32::new(0));
+    let asked = Arc::clone(&asks);
     record.listed = Arc::new(move |_| {
-        // The name as typed is asked for by the launcher, before the step runs.
-        if watcher.swap(true, Ordering::SeqCst) {
+        // The name as typed is asked for by the launcher, before the step runs; the next one by the watcher, for the program it saw.
+        if asks.fetch_add(1, Ordering::SeqCst) > 0 {
             paddock_testkit::wait::wait_until("the step is over", || {
                 lets_go.load(Ordering::SeqCst)
             });
@@ -2115,9 +2121,18 @@ fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
     let target = Arc::new(Errors::default());
     let step = Step {
         target: target.clone(),
-        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+        ..Step::new(command, "cc", title("build"), Work::Test)
     };
-    let ended = run(step, Some(record), &mut || None);
+    // The step lives until the watcher has seen it and asks for its name: one that ends at once is not seen on a fast machine.
+    let mut its = None;
+    let mut let_go = || {
+        its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
+        if asked.load(Ordering::SeqCst) > 1 {
+            its = None;
+        }
+        None
+    };
+    let ended = run(step, Some(record), &mut let_go);
     over.store(true, Ordering::SeqCst);
     let Ok(ended) = ended else {
         panic!("it did not run")
