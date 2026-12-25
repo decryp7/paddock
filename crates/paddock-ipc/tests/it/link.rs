@@ -46,9 +46,9 @@ fn the_discovery_file_is_private_and_removed_by_its_owner_only() {
     let other = sample(std::process::id() + 1);
     other.write(&path).unwrap();
     Discovery::remove_if_owned_by(&path, std::process::id());
-    assert!(path.exists(), "another process's file stays");
+    assert!(path.try_exists().unwrap(), "another process's file stays");
     Discovery::remove_if_owned_by(&path, other.pid);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
         Discovery {
             token: "zz".into(),
@@ -237,7 +237,10 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
     );
     // The companion goes away: the next wait is longer (two seconds: the link was not healthy for a minute).
     first.stop();
-    assert!(!path.exists(), "the server removed its discovery file");
+    assert!(
+        !path.try_exists().unwrap(),
+        "the server removed its discovery file"
+    );
     let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(s, LinkState::Retrying { attempt: 1, after, .. } if after == Duration::from_secs(2)),
@@ -276,7 +279,7 @@ fn a_stale_discovery_file_is_ignored_and_removed() {
         matches!(&s, LinkState::Retrying { reason, .. } if reason.contains("not running")),
         "{s:?}"
     );
-    assert!(!path.exists(), "the stale file was removed");
+    assert!(!path.try_exists().unwrap(), "the stale file was removed");
     assert!(client.peer().is_none());
 }
 
