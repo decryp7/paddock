@@ -73,21 +73,26 @@ impl ManualClock {
 
     /// Moves both clocks forward.
     pub fn advance(&self, by: Duration) {
-        if let Ok(mut s) = self.state.lock() {
-            s.0 += by.as_secs();
-            s.1 += by;
-        }
+        let mut s = self.now();
+        s.0 += by.as_secs();
+        s.1 += by;
+    }
+
+    /// The two times. A test that panicked while it held them has left them whole: each is one assignment.
+    fn now(&self) -> std::sync::MutexGuard<'_, (u64, Duration)> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 impl Clock for ManualClock {
     fn system_time(&self) -> SystemTime {
-        let secs = self.state.lock().map_or(0, |s| s.0);
-        UNIX_EPOCH + Duration::from_secs(secs)
+        UNIX_EPOCH + Duration::from_secs(self.now().0)
     }
 
     fn instant(&self) -> Instant {
-        self.base + self.state.lock().map_or(Duration::ZERO, |s| s.1)
+        self.base + self.now().1
     }
 }
 
@@ -123,5 +128,22 @@ mod tests {
     fn the_system_clock_is_after_2020_and_a_dyn_clock() {
         let c: &dyn Clock = &SystemClock;
         assert!(c.unix_secs() > 1_577_836_800);
+    }
+
+    /// A test that panicked while it read the clock does not stop it, or set it back to 1970.
+    #[test]
+    fn a_manual_clock_goes_on_after_a_panic() {
+        let c = ManualClock::at_utc(21, 8);
+        let (t0, i0) = (c.system_time(), c.instant());
+        std::thread::scope(|s| {
+            let panicked = s.spawn(|| {
+                let _held = c.now();
+                panic!("expected by the test");
+            });
+            assert!(panicked.join().is_err());
+        });
+        c.advance(Duration::from_secs(90));
+        assert_eq!(c.system_time(), t0 + Duration::from_secs(90));
+        assert_eq!(c.instant() - i0, Duration::from_secs(90));
     }
 }

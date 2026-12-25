@@ -150,9 +150,10 @@ fn link_root_and_note(exe: &Path) -> (Option<PathBuf>, Option<String>) {
     let Some(parent) = profile.parent() else {
         return (None, None);
     };
-    let tagged = std::iter::once(parent)
-        .chain(parent.parent())
-        .find(|dir| paddock_env::cachedir::is_tag(dir));
+    let tagged = std::iter::once(parent).chain(parent.parent()).find(|dir| {
+        paddock_env::cachedir::is_tag(dir)
+            .unwrap_or_else(|e| panic!("the tag of {} can't be read: {e}", dir.display()))
+    });
     match tagged {
         Some(target) => (Some(target.join("paddock-test-toolchain")), None),
         None => (None, Some(untagged_note(parent))),

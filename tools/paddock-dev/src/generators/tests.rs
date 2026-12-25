@@ -614,6 +614,16 @@ mod real {
         assert!(calls(&f).is_empty());
     }
 
+    #[test]
+    fn a_build_root_that_cannot_be_looked_at_is_refused() {
+        let f = fixture(Actions::new());
+        let mut e = env(&f);
+        e.insert("HOME".into(), f.dir.path().display().to_string());
+        e.insert("PADDOCK_DEV_TARGET_DIR".into(), "a\0b".into());
+        let why = runner(&f, &f.repo, e, Vec::new()).target_dir("crates").unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_build_root_reached_through_a_link_into_the_home_is_refused_too() {

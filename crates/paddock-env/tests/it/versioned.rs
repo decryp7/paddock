@@ -176,6 +176,72 @@ fn a_damaged_backup_does_not_stop_the_defaults() {
     ));
 }
 
+/// Why the backup did not help is in the answer, for each way it can fail; no backup at all is not one of them.
+#[test]
+fn a_backup_that_could_not_be_used_is_named_with_its_reason() {
+    let reason = |make: &dyn Fn(&Path)| {
+        let t = tempfile::tempdir().unwrap();
+        let f = file(t.path());
+        std::fs::write(f.path(), "garbage").unwrap();
+        make(&f.backup_path());
+        match f.load().problem {
+            Some(Problem::Damaged { reason, .. }) => reason,
+            other => panic!("{other:?}"),
+        }
+    };
+    let none = reason(&|_| {});
+    assert!(!none.contains("backup"), "{none}");
+    let damaged = reason(&|b| std::fs::write(b, "also garbage").unwrap());
+    assert!(
+        damaged.contains("its backup could not be used: not valid JSON"),
+        "{damaged}"
+    );
+    let folder = reason(&|b| std::fs::create_dir(b).unwrap());
+    assert!(
+        folder.contains("its backup could not be used: it is not a file"),
+        "{folder}"
+    );
+    let newer = reason(&|b| std::fs::write(b, r#"{"version":9}"#).unwrap());
+    assert!(newer.contains("newer version"), "{newer}");
+}
+
+/// What a save would replace can't be read: it is left alone, also when nobody loaded it before.
+#[test]
+fn a_save_does_not_replace_what_it_cannot_read() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir(t.path().join("state.json")).unwrap();
+    let e = file(t.path()).save(&state("a", 1)).unwrap_err();
+    assert!(
+        matches!(&e, EnvError::ReadOnly { reason, .. } if reason.contains("it is not a file")),
+        "{e:?}"
+    );
+    assert_eq!(names(t.path()), ["state.json"]);
+}
+
+/// Which names are taken can't be listed: the copy kept before is still not replaced.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_costs_no_kept_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let f = file(t.path());
+    for (text, mode) in [("bad 0", 0o700), ("bad 1", 0o300)] {
+        std::fs::write(f.path(), text).unwrap();
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let l = f.load();
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let Some(Problem::Damaged {
+            kept_as: Some(kept),
+            ..
+        }) = l.problem
+        else {
+            panic!("{text} was not kept");
+        };
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+    }
+    assert_eq!(names(t.path()).len(), 2);
+}
+
 #[test]
 fn a_damaged_file_never_replaces_a_good_backup() {
     let t = tempfile::tempdir().unwrap();

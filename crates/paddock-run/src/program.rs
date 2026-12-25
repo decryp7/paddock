@@ -729,20 +729,35 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         let cargo_home = env_get("CARGO_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|p| p.join(".cargo")));
-        dirs.extend(crate::guard::config_target_dirs(
-            &cwd,
-            cargo_home.as_deref(),
-        ));
-        if let Some(v) = crate::guard::violation(&dirs, home.as_deref(), &cwd) {
+        let found =
+            crate::guard::config_target_dirs(&cwd, cargo_home.as_deref()).and_then(|more| {
+                dirs.extend(more);
+                crate::guard::violation(&dirs, home.as_deref(), &cwd)
+            });
+        // What is said on the terminal, in the log and in the summary.
+        let refused = match found {
+            Ok(None) => None,
+            Ok(Some(v)) => Some((
+                format!("the build folder {v} is inside your home folder"),
+                "refused: build dir inside the home folder",
+                v,
+            )),
+            Err(why) => Some((
+                why.clone(),
+                "refused: where the build dir lies is not known",
+                why,
+            )),
+        };
+        if let Some((why, event, detail)) = refused {
             let hint = env_get("DEVKIT_RUN_BUILD_ROOT_HINT")
                 .unwrap_or_else(|| "a folder outside your home, e.g. on a work disk".into());
             eprintln!(
-                "run: the build folder {v} is inside your home folder, so the command was not started. Next: use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"
+                "run: {why}, so the command was not started. Next: use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"
             );
             h.log.warn(
                 "run.guard",
-                "refused: build dir inside the home folder",
-                &[("Dir", crate::log::Field::from(h.own(&v)))],
+                event,
+                &[("Dir", crate::log::Field::from(h.own(&detail)))],
             );
             announce(
                 h.cfg.ci,
@@ -750,7 +765,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
                 run_id,
                 h.log.file().map(PathBuf::as_path),
                 exit::REFUSED,
-                &format!("refused: the build folder {v} is inside the home folder"),
+                &format!("refused: {why}"),
                 &format!("use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
             );
             return exit::REFUSED;
