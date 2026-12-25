@@ -140,8 +140,7 @@ impl Place {
             "NOT MEASURED: not started: {cmd:?}\n{}",
             text(&o)
         );
-        let ended = paddock_testkit::wait::poll_until_within(Duration::from_secs(30), || programs_of(self.uid).is_empty());
-        assert!(ended, "NOT MEASURED: still running after 30 s: {:?}", programs_of(self.uid));
+        paddock_testkit::wait::wait_until("the account has no program left", || programs_of(self.uid).is_empty());
         o
     }
 
@@ -299,6 +298,12 @@ pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
         }
     });
     let red = red.into_inner().unwrap();
-    println!("FENCE as the account: {} of {} green", names.len() - red.len(), names.len());
-    assert!(red.is_empty(), "NOT MEASURED: not green as the account:\n{}", red.join("\n"));
+    assert!(
+        red.is_empty(),
+        "NOT MEASURED: {} of {} not green as the account:\n{}",
+        red.len(),
+        names.len(),
+        red.join("\n")
+    );
+    println!("FENCE as the account: all {} green", names.len());
 }
