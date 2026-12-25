@@ -3,15 +3,30 @@
 use super::Fixture;
 use super::aside::{all_args, as_if, command, disk, dropped, folder, id, only, pushed, s, said};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn named(item: &Value) -> bool {
-    let note = Path::new(item["at"].as_str().unwrap()).with_file_name("note.toml");
+fn note_of(item: &Value) -> PathBuf {
+    Path::new(item["at"].as_str().unwrap()).with_file_name("note.toml")
+}
+
+fn begun(note: &Path) -> bool {
     std::fs::read_to_string(note).unwrap().lines().any(|l| l.starts_with("named = "))
 }
 
+/// Drops a worktree and finds its note on the disk: no command is asked, because one that began the week would hide what the next one does.
+fn waiting(fx: &Fixture) -> PathBuf {
+    let w = pushed(fx);
+    let got = fx.dev(&["worktree", "drop", s(&w)]);
+    assert!(got.code == 0 && !w.exists(), "{} {}", got.json, got.err);
+    let slots = std::fs::read_dir(fx.wt.join(".paddock-set-aside")).unwrap().flatten();
+    let notes: Vec<PathBuf> = slots.map(|e| e.path().join("note.toml")).filter(|n| n.is_file()).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(!begun(&notes[0]), "a drop begins no week");
+    notes[0].clone()
+}
+
 /// Runs the tool with a terminal as its output (`script`), for the one case in which somebody reads it.
-fn in_a_terminal(fx: &Fixture, args: &[&str]) -> String {
+fn in_a_terminal(fx: &Fixture, args: &[&str], env: &[(&str, &str)]) -> String {
     let tool = env!("CARGO_BIN_EXE_paddock-dev").to_string();
     let words: Vec<String> = std::iter::once(tool).chain(all_args(fx, args, "0")).collect();
     let mut c = paddock_testkit::TestCommand::new("script");
@@ -27,32 +42,59 @@ fn in_a_terminal(fx: &Fixture, args: &[&str]) -> String {
         .env("PADDOCK_WORKTREE_ROOT", &fx.wt)
         .env("PADDOCK_SESSION_PID", "none")
         .env("TMPDIR", fx.root.join("os-tmp"))
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// One row for each command that could start it.
+/// How the output of a row is read.
+#[derive(Clone, Copy)]
+enum Read {
+    Piped,
+    Terminal(&'static [(&'static str, &'static str)]),
+}
+
+/// One row for each command that could start it, and for each reader that is no person.
 #[test]
 fn the_week_starts_only_when_a_person_saw_the_name() {
-    let rows: [(&str, &[&str], bool, bool); 7] = [
-        ("aside, piped", &["aside"], false, false),
-        ("aside --json", &["aside", "--json"], false, false),
-        ("aside --json in a terminal", &["aside", "--json"], true, false),
-        ("a clean, piped", &["clean", "--apply"], false, false),
-        ("a clean with --json", &["clean", "--apply", "--json"], false, false),
-        ("the clean that starts by itself", &["clean", "--apply", "--scheduled"], true, false),
-        ("aside in a terminal", &["aside"], true, true),
+    const PERSON: Read = Read::Terminal(&[]);
+    const CI: Read = Read::Terminal(&[("CI", "true")]);
+    const AGENT: Read = Read::Terminal(&[("PADDOCK_AGENT_ID", "agent-1")]);
+    let clean: &[&str] = &["clean", "--apply"];
+    let rows: [(&str, &[&str], Read, bool); 12] = [
+        ("aside, piped", &["aside"], Read::Piped, false),
+        ("aside --json", &["aside", "--json"], Read::Piped, false),
+        ("aside --json in a terminal", &["aside", "--json"], PERSON, false),
+        ("aside in a terminal", &["aside"], PERSON, true),
+        ("aside in a terminal of a CI job", &["aside"], CI, false),
+        ("aside in a terminal of an agent", &["aside"], AGENT, false),
+        ("a clean, piped", clean, Read::Piped, false),
+        ("a clean with --json", &["clean", "--apply", "--json"], Read::Piped, false),
+        (
+            "the clean that starts by itself",
+            &["clean", "--apply", "--scheduled"],
+            PERSON,
+            false,
+        ),
+        ("a clean by hand in a terminal", clean, PERSON, true),
+        ("a clean in a terminal of a CI job", clean, CI, false),
+        ("a clean in a terminal of an agent", clean, AGENT, false),
     ];
-    for (what, args, terminal, starts) in rows {
+    let mut wrong = Vec::new();
+    for (what, args, read, starts) in rows {
         let fx = Fixture::new();
-        let w = pushed(&fx);
-        let item = dropped(&fx, &w);
-        assert!(!named(&item), "{what}: a drop names nothing");
-        let got = if terminal { in_a_terminal(&fx, args) } else { said(&fx, args) };
-        assert_eq!(named(&item), starts, "{what}: {got}");
+        let note = waiting(&fx);
+        let got = match read {
+            Read::Piped => said(&fx, args),
+            Read::Terminal(env) => in_a_terminal(&fx, args, env),
+        };
+        if begun(&note) != starts {
+            wrong.push(format!("{what}: {got}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The first heavy step of a command says how much waits that nobody was shown, from the notes alone; nothing once it was shown.
@@ -61,16 +103,15 @@ fn a_heavy_step_names_what_nobody_was_shown_yet() {
     let fx = Fixture::new();
     let homes = [fx.wt.join(".paddock-set-aside")];
     assert_eq!(paddock_dev::disk::aside::unseen(&homes), None, "nothing is set aside");
-    let w = pushed(&fx);
-    let item = dropped(&fx, &w);
+    let note = waiting(&fx);
     let line = paddock_dev::disk::aside::unseen(&homes).unwrap_or_default();
     assert!(
         line.contains("1 thing(s)") && line.contains("1 of them not shown") && line.contains("./dev disk aside"),
         "{line}"
     );
     assert!(!line.contains("not measured"), "the drop wrote its size down: {line}");
-    in_a_terminal(&fx, &["aside"]);
-    assert!(named(&item));
+    in_a_terminal(&fx, &["aside"], &[]);
+    assert!(begun(&note));
     assert_eq!(paddock_dev::disk::aside::unseen(&homes), None);
 }
 
@@ -78,10 +119,9 @@ fn a_heavy_step_names_what_nobody_was_shown_yet() {
 #[test]
 fn the_temp_sweep_of_a_runner_starts_no_week() {
     let fx = Fixture::new();
-    let w = pushed(&fx);
-    let item = dropped(&fx, &w);
+    let note = waiting(&fx);
     let got = fx.dev(&["disk", "temp", "--apply", "--root", s(&fx.wt)]);
-    assert!(got.code == 0 && !named(&item), "{} {}", got.json, got.err);
+    assert!(got.code == 0 && !begun(&note), "{} {}", got.json, got.err);
 }
 
 /// Its week is over and it stays: the clean says why, and no list shows a last day that has passed.
@@ -99,7 +139,7 @@ fn what_stays_after_its_week_says_why() {
     let line = |text: &str| text.lines().find(|l| l.contains(id(&item))).unwrap_or_default().to_string();
     let clean = said(&fx, &["clean"]);
     assert!(line(&clean).contains("written in the last 7 days"), "{clean}");
-    std::fs::write(at.with_file_name("note.toml"), "no note").unwrap();
+    std::fs::write(note_of(&item), "no note").unwrap();
     let clean = said(&fx, &["clean"]);
     assert!(line(&clean).contains("its note cannot be read"), "{clean}");
 }
