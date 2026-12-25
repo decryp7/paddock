@@ -15,9 +15,9 @@ use super::record::Kind;
 use super::scan::{Sizes, discover, scan};
 use super::self_clean;
 use crate::kept_folders::TEST_TMP_CONTAINER;
-use crate::safe_remove::ProcessFolders;
 use crate::safe_remove::away::Gone;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
+use crate::safe_remove::{ProcessFolders, REMOVING};
 use crate::worktree::note::now_secs;
 use crate::worktree::procs;
 use clap::Args;
@@ -91,8 +91,13 @@ struct Tally<'a> {
     unknown: usize,
     looked: usize,
     young: usize,
+    /// What an earlier removal moved away and did not finish, too young for this clean: path and size.
+    unfinished: Vec<(String, Option<u64>)>,
     empty: usize,
 }
+
+/// The most unfinished removals the text names; the JSON has all.
+const NAMED: usize = 20;
 
 /// A size, or that it is not known.
 fn size(bytes: Option<u64>) -> String {
@@ -149,7 +154,12 @@ impl Tally<'_> {
                     .push(json!({"path": path.display().to_string(), "bytes": freed, "left": left, "kind": kind, "dry_run": !self.apply}));
                 return freed;
             }
-            Err(Stays::Young) => self.young += 1,
+            Err(Stays::Young) => {
+                self.young += 1;
+                if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(REMOVING)) {
+                    self.unfinished.push((path.display().to_string(), leftover::bytes_in(path)));
+                }
+            }
             Err(Stays::Empty) if recorded => self.empty += 1,
             Err(Stays::Empty) => self.keep(
                 path,
@@ -223,6 +233,20 @@ impl Tally<'_> {
         if self.unknown > 0 {
             self.text
                 .push_str(&format!("The size of {} of them is not known and not in the sums\n", self.unknown));
+        }
+        if !self.unfinished.is_empty() {
+            let of = &self.unfinished;
+            let known = of.iter().filter_map(|(_, b)| *b).sum();
+            let unknown = of.iter().filter(|(_, b)| b.is_none()).count();
+            let named: Vec<&str> = of.iter().take(NAMED).map(|(p, _)| p.as_str()).collect();
+            self.text.push_str(&format!(
+                "{} folder(s), {}{}, are left from earlier removals that did not finish. The clean tries again 7 days after the last try, and names what it cannot delete: {}{}\n",
+                of.len(),
+                gib(known),
+                if unknown > 0 { format!(" and {unknown} of a size that is not known") } else { String::new() },
+                named.join(", "),
+                if of.len() > NAMED { format!(" and {} more", of.len() - NAMED) } else { String::new() }
+            ));
         }
         if !self.unrecorded.is_empty() {
             self.text.push_str(&format!(
@@ -301,6 +325,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         unknown: 0,
         looked: 0,
         young: 0,
+        unfinished: Vec::new(),
         empty: 0,
     };
     for f in discover(&s) {
@@ -332,6 +357,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         }
     }
     let total = t.sums();
+    let unfinished: Vec<Value> = t.unfinished.iter().map(|(p, b)| json!({"path": p, "bytes": b})).collect();
     let Tally {
         mut text,
         removed,
@@ -378,7 +404,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "old_worktrees": old_worktrees, "without_record": unrecorded}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "old_worktrees": old_worktrees, "without_record": unrecorded, "unfinished": unfinished}),
         text,
     ))
 }
@@ -478,6 +504,33 @@ mod tests {
             "{logged:?}"
         );
         assert!(done().is_some());
+    }
+
+    /// The message of the clean that could not finish is gone the next day, and for a week the folder is only a young one.
+    #[test]
+    fn what_an_earlier_removal_left_is_named_while_it_is_young() {
+        let (_d, a) = setup();
+        let tt = a.common.roots[0].join("tt");
+        for i in 0..22 {
+            let at = tt.join(format!("{REMOVING}1-{i:02}"));
+            std::fs::create_dir_all(at.join("it")).unwrap();
+            std::fs::write(at.join("it/f"), vec![1u8; 10_000]).unwrap();
+            record::write(&at, &Record::new(Kind::Build, crate::kept_folders::TEST_TMP_OWNER)).unwrap();
+        }
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let line = r.text.lines().find(|l| l.contains("did not finish")).unwrap();
+        assert!(
+            line.starts_with("22 folder(s), 0.0 GiB, are left") && line.ends_with(" and 2 more"),
+            "{line}"
+        );
+        assert_eq!(line.matches(REMOVING).count(), 20, "{line}");
+        let all = r.data["unfinished"].as_array().unwrap();
+        assert!(
+            all.len() == 22 && all.iter().all(|f| f["bytes"].as_u64().unwrap() >= 10_000),
+            "{all:?}"
+        );
+        // The control: other young folders are only counted.
+        assert!(!r.text.contains("new-build"), "{}", r.text);
     }
 
     /// Its maker removes it, but one that was killed does not: the report says that it is there.

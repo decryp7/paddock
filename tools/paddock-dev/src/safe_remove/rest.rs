@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 const NAMED: usize = 20;
 
+/// How the name of an [`Away`] begins.
+pub const REMOVING: &str = "removing-";
+
 /// A folder below `tt` that a removal has just made for its parts. Only [`Away::new`] makes one, so the second pass is never given another.
 pub(super) struct Away(PathBuf);
 
@@ -23,7 +26,7 @@ impl Away {
     pub(super) fn new(tt: &Path) -> Result<Away, (PathBuf, std::io::Error)> {
         let now = std::time::SystemTime::now();
         let nanos = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let at = tt.join(format!("removing-{}-{nanos}", std::process::id()));
+        let at = tt.join(format!("{REMOVING}{}-{nanos}", std::process::id()));
         match std::fs::create_dir_all(tt).and_then(|()| std::fs::create_dir(&at)) {
             Ok(()) => Ok(Away(at)),
             Err(e) => Err((at, e)),
