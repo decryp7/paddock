@@ -285,18 +285,26 @@ fn remove_internal(dir: &Path, why: &str, io: &mut Sinks<'_>) -> Result<(), Stri
         _ => crate::safe_remove::delete_folder(dir),
     };
     match gone.and_then(|()| std::fs::remove_file(dir.with_extension("owner"))) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            let at = dir.display();
-            let look = crate::ci_tool::quote(&at.to_string());
-            Err(format!(
-                "cannot remove the internal job folder {at}: {e}. Something in it cannot be deleted. Next step: `ls -leAR {look}` on the runner shows the rights of each entry; a test that takes rights away has to give them back"
-            ))
-        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(stays(dir, &e)),
         _ => {
             io.say(format!("job-tmpdir: removed the internal job folder {}{why}", dir.display()));
             Ok(())
         }
     }
+}
+
+/// That `dir` stays because of `e`, and what to look for.
+fn stays(dir: &Path, e: &std::io::Error) -> String {
+    let at = dir.display();
+    let next = if e.kind() == std::io::ErrorKind::PermissionDenied {
+        "shows the rights of each entry; a test that takes rights away has to give them back"
+    } else {
+        "shows what is in it. The error is not about rights; a process of the job that still writes there would cause it, but that is not known"
+    };
+    format!(
+        "cannot remove the internal job folder {at}: {e}. Next step: `ls -leAR {}` on the runner {next}",
+        crate::ci_tool::quote(&at.to_string())
+    )
 }
 
 /// `remove`: the internal job folder and the socket folder (after the folder check), each also when the other one stays. A folder that
@@ -566,6 +574,7 @@ mod tests {
         assert_eq!(red.0, 1, "{}", red.2);
         let named = format!("job-tmpdir: cannot remove the internal job folder {}", mine.display());
         assert!(red.2.contains(&format!("::error::{named}")), "{}", red.2);
+        assert!(red.2.contains("has to give them back"), "{}", red.2);
         assert!(red.2.contains("this job holds no slot"), "the slot is still seen to: {}", red.2);
         assert_eq!(left, (true, true, false), "{}", red.2);
         assert_eq!(swept.0, 0, "{}", swept.2);
@@ -574,6 +583,16 @@ mod tests {
         let green = go(&c, &["release"]);
         assert_eq!(green.0, 0, "{}", green.2);
         assert!(!mine.exists() && !mine.with_extension("owner").exists() && !Path::new(&base).exists());
+    }
+
+    #[test]
+    fn the_advice_about_rights_is_given_only_for_an_error_about_rights() {
+        use std::io::ErrorKind::{DirectoryNotEmpty, PermissionDenied, ResourceBusy};
+        for (kind, rights) in [(PermissionDenied, true), (DirectoryNotEmpty, false), (ResourceBusy, false)] {
+            let text = stays(Path::new("folder"), &kind.into());
+            assert_eq!(text.contains("has to give them back"), rights, "{text}");
+            assert_eq!(text.contains("that is not known"), !rights, "{text}");
+        }
     }
 
     #[test]
