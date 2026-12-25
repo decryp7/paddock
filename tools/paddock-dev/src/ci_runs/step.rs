@@ -177,13 +177,17 @@ impl Recorder {
         let (title, work) = (step.title.as_str().to_string(), step.work);
         room.hand_on(&mut step.command);
         step.facts = room.facts();
-        let ended = recorded(step, record, stop).inspect_err(|e| {
-            // The step runs without a record: its reader is told so beside the records of the others.
-            if let NotRun::Unrecorded(_, why) = e
-                && let Err(why) = launch::not_recorded(&self.folder, &self.trace, &title, why, &secrets())
-            {
-                launch::say(&why);
+        let ended = recorded(step, record, stop).map_err(|e| match e {
+            // The step runs without a record: its reader is told so beside the records of the others. Where that fails too, the one
+            // line in the step's log says both.
+            NotRun::Unrecorded(step, why) => {
+                let said = match launch::not_recorded(&self.folder, &self.trace, &title, &why, &secrets()) {
+                    Ok(()) => why,
+                    Err(also) => format!("{why}; {also}"),
+                };
+                NotRun::Unrecorded(step, said)
             }
+            no_start => no_start,
         })?;
         self.learn(&title, work, &ended);
         Ok(ended)

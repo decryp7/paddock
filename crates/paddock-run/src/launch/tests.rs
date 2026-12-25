@@ -2690,6 +2690,7 @@ fn a_note_that_cannot_be_left_is_said() {
         parent: None,
         job: None,
         sample: HANG_GUARD,
+        judge: None,
         listed: Arc::new(|_| false),
         key: None,
         local: None,

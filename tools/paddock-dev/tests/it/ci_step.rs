@@ -312,7 +312,9 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     let job = Job::new();
     std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
     std::fs::write(job.records(), "a file where the folder should be").unwrap();
-    one_line(run(&job, &|_| {}), ".clef");
+    let said = run(&job, &|_| {});
+    assert!(said.contains("; nothing beside the records says so either: "), "{said}");
+    one_line(said, ".clef");
     // Switched off in the settings: nothing to say.
     let job = Job::new();
     std::fs::write(
