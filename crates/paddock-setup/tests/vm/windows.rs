@@ -330,7 +330,7 @@ fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
         &["check-dir", "--dir", &site.0.to_string_lossy()],
     );
     assert_eq!((code, out.starts_with("ok ")), (0, true), "{out}");
-    assert!(site.updates().is_dir());
+    assert!(paddock_testkit::path::is_dir(site.updates()));
     let log = site.log();
     assert!(log.contains("phase=check-dir folder accepted"), "{log}");
     assert!(
@@ -434,7 +434,9 @@ fn a_hostile_updates_folder_is_renamed_aside() {
         site.0.join("updates.refused-1").exists(),
         "the junction was renamed aside"
     );
-    assert!(site.updates().is_dir() && site.log().contains("folder accepted"));
+    assert!(
+        paddock_testkit::path::is_dir(site.updates()) && site.log().contains("folder accepted")
+    );
     assert_eq!(
         std::fs::read_dir(&target).unwrap().count(),
         0,
@@ -1187,7 +1189,9 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
     let run_dir = &runs[0];
     let record = run_dir.join("tmp").join("fake-installer.txt");
     // A wait on the file the child writes, not a fixed sleep: it ends when the file exists (bounded).
-    let _ = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || record.exists());
+    let _ = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+        record.try_exists().unwrap()
+    });
     let text = std::fs::read_to_string(&record)
         .unwrap_or_else(|e| panic!("the installer did not run: {e}\n{}", site.log()));
     let tmp = run_dir.join("tmp").to_string_lossy().to_lowercase();
@@ -1629,12 +1633,9 @@ fn a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run() 
         first,
         "the first run's folder is untouched, and the refused run left none"
     );
-    assert!(
-        site.updates()
-            .join(&first[0])
-            .join("update-9.9.9.exe")
-            .is_file()
-    );
+    assert!(paddock_testkit::path::is_file(
+        site.updates().join(&first[0]).join("update-9.9.9.exe")
+    ));
     // The first installer ends (its parent, the fake, exits): the lock and the signal go with it, then an update goes through.
     let mut third = (busy, String::new());
     let _ = paddock_testkit::retry_within(paddock_testkit::HANG_GUARD, RETRY_EVERY, || {

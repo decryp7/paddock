@@ -142,8 +142,10 @@ mod windows {
         }
     }
 
-    /// The folder of the running executable: `$INSTDIR`, where `paddock-setup.exe` is.
+    /// The folder of the running executable: `$INSTDIR`, where `paddock-setup.exe` is. `None`: Windows does not say, and then
+    /// [`handoff_for`](super::handoff_for) refuses with that reason and nothing is installed.
     pub fn install_dir() -> Option<PathBuf> {
+        // conformance: dropped-error — without the folder nothing is started with raised rights
         std::env::current_exe().ok()?.parent().map(PathBuf::from)
     }
 }
@@ -154,7 +156,7 @@ mod tests {
 
     #[test]
     fn every_apply_update_refusal_has_a_sentence_for_the_failed_state() {
-        for code in 20..=31 {
+        for code in 20..=32 {
             let s = SetupFacts
                 .sentence(code)
                 .unwrap_or_else(|| panic!("no sentence for exit {code}"));
