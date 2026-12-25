@@ -416,7 +416,7 @@ fn the_checkout_may_be_a_dot_and_the_age_is_said_at_once() {
     let said = from(&first);
     assert!(
         said.contains(&format!(
-            "the program from commit {first}: as on origin's default branch"
+            "the program from commit {first}: as on origin's default branch (as fetched last)"
         )),
         "{said}"
     );
@@ -445,8 +445,10 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     assert!(out.status.success(), "{}", all(&out));
     let shown = p.status();
     for line in [
-        &format!("the installed program from commit {commit}: as on origin's default branch"),
-        "the rules: as on origin's default branch",
+        &format!(
+            "the installed program from commit {commit}: as on origin's default branch (as fetched last)"
+        ),
+        "the rules: as on origin's default branch (as fetched last)",
     ] {
         assert!(shown.contains(line), "{shown}");
     }
@@ -454,7 +456,7 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     let shown = p.status();
     assert!(
         shown.contains(&format!(
-            "from commit {commit}: NOT as on origin's default branch: commits since then: 1. Next"
+            "from commit {commit}: NOT as on origin's default branch (as fetched last): commits since then: 1. Next"
         )),
         "{shown}"
     );
@@ -482,7 +484,7 @@ fn settings_that_cannot_be_read_are_said_and_not_taken_for_none() {
     let shown = p.status();
     assert!(
         shown.contains(
-            "the installed program: whether it is as on origin's default branch is not known"
+            "the installed program: whether it is as on origin's default branch (as fetched last) is not known"
         ) && shown.contains("devkit-front.json"),
         "{shown}"
     );
