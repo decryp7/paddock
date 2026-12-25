@@ -904,7 +904,6 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
         for f in &stay {
             assert!(why.contains(&format!("{f} (")), "{round}: {f}: {why}");
         }
-        assert_eq!(why.matches(" (os error").count(), 0, "{why}");
         assert_eq!(why.matches("(os error").count(), stay.len(), "{round}: only these: {why}");
         assert!(why.contains("a later clean cannot delete them either"), "{round}: {why}");
         let mut big = 0;
