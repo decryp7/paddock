@@ -51,10 +51,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "the shared check itself: the root-and-link guard (`remove_under`) of the CI host steps",
     ),
     (
-        "tools/paddock-dev/src/safe_remove/leftover.rs",
-        "the shared check itself: the removal of build output and test leftovers (remove_dir of folders it has emptied)",
-    ),
-    (
         "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
         "its own private scratch folder, made and removed by the same step (ci guardian-as-user)",
     ),
