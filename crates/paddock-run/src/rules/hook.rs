@@ -100,7 +100,15 @@ pub fn pre_tool_use<S: See>(
     };
     // Where the error output is closed there is nobody left to tell; the refusal stands, by the JSON or by the exit code.
     let _ = writeln!(err, "command rules: refused by {}", denial.rule);
-    let told = writeln!(out, "{}", denial.json()).and_then(|()| out.flush());
+    // Rust opens a closed standard output to nowhere before `main`, and writing there is no error.
+    #[cfg(unix)]
+    let nowhere = crate::front::as_left::was_closed(1);
+    #[cfg(not(unix))]
+    let nowhere = false;
+    let told = match nowhere {
+        true => Err(std::io::Error::other("it is closed")),
+        false => writeln!(out, "{}", denial.json()).and_then(|()| out.flush()),
+    };
     let Err(why) = told else { return 0 };
     let _ = writeln!(
         err,

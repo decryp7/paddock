@@ -263,7 +263,7 @@ impl Walker<'_> {
         let ("for", [name, within, values @ ..]) = (step.program(), step.args()) else {
             return None;
         };
-        let known = within.text == "in" && !values.iter().any(Word::open);
+        let known = within.text == "in" && !values.iter().any(|v| v.open() || v.braces());
         if !known || !(2..=MAX_VALUES).contains(&values.len()) || self.steps.len() >= MAX_STEPS {
             return None;
         }
@@ -412,7 +412,7 @@ impl Walker<'_> {
                 {
                     let from: Vec<_> = values.iter().filter_map(comes_from).flatten().collect();
                     let value = match values {
-                        [one] if !one.open() => one.clone(),
+                        [one] if !one.open() && !one.braces() => one.clone(),
                         _ if values.iter().any(|v| comes_from(v).is_some()) => listed(from),
                         _ => open("$..", None),
                     };
@@ -687,6 +687,16 @@ mod tests {
             ),
             ("for d in a; do x $d; done", &["x a in /w"]),
             ("for d in a $Y; do x $d; done", &["x $.. in /w"]),
+            ("for d in /k/{a,b}; do x $d; done", &["x $.. in /w"]),
+            ("for d in a {1..3}; do x $d; done", &["x $.. in /w"]),
+            (
+                "for d in a '{b,c}'; do x $d; done",
+                &["x a in /w", "x {b,c} in /w"],
+            ),
+            (
+                "for d in a b; do time for e in 1 2; do ls; done; x $d; done",
+                &["x a in /w", "x b in /w"],
+            ),
             (
                 &format!("for d in{}; do x $d; done", many(MAX_VALUES + 1)),
                 &["x $.. in /w"],

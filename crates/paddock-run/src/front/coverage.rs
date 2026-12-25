@@ -149,6 +149,7 @@ fn why_off(records: bool, off: Option<&str>) -> Option<String> {
 /// The lines [`NOT_RECORDED`] and [`NO_CODE`] of the troubleshooting log of `days`, newest first.
 fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
     let mut out = Gaps::default();
+    let missing = format!("\"SourceContext\":\"{NOT_RECORDED}\"");
     for day in days {
         let path = cfg.log_path(day);
         let text = match text_of(&path) {
@@ -166,7 +167,13 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
                 continue;
             }
             let Ok(line) = serde_json::from_str::<Value>(line) else {
-                out.damaged += 1;
+                if line.contains(&missing) {
+                    // Damaged: it spoke of a typed command, and what it said is gone.
+                    out.missing += 1;
+                    last = Some("a line of the log about it is damaged".to_string());
+                } else {
+                    out.damaged += 1;
+                }
                 continue;
             };
             if line["SourceContext"] == NOT_RECORDED {
@@ -303,14 +310,22 @@ mod tests {
                 .join("\n")
                 .contains("missing since yesterday: 2")
         );
-        // Two lines that a full disk cut: one of a missing command, one of nobody knows what. An empty line, as an older writer left it between
-        // two whole ones, is no damage.
-        let cut = format!("\n{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n{{\"@t\":\"2026-1\n");
+        // A line that was cut off spoke of a command as well.
+        let log = cfg.log_path(&days[0]);
+        let whole = std::fs::read_to_string(&log).unwrap();
+        let cut = format!("{whole}{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n");
+        std::fs::write(&log, cut).unwrap();
+        let gaps = of(&all, None, &cfg).gaps.unwrap();
+        assert_eq!(gaps.missing, 3);
+        assert!(gaps.last.unwrap().contains("is damaged"));
+        // Of what is cut before it says its kind nobody knows whether it is one more; an empty line, as an older writer left it between two whole
+        // ones, is no damage.
+        let cut = format!("\n{{\"@t\":\"2026-1\n{{\"SourceContext\":\"{NO_CODE}\",\"Er\n");
         let log = std::fs::read_to_string(cfg.log_path(&days[1])).unwrap();
         std::fs::write(cfg.log_path(&days[1]), log + &cut).unwrap();
         let found = of(&all, None, &cfg);
         let gaps = found.gaps.as_ref().unwrap();
-        assert_eq!((gaps.missing, gaps.damaged), (2, 2));
+        assert_eq!((gaps.missing, gaps.damaged), (3, 2));
         let said = found.text("x").join("\n");
         assert!(said.contains("not measured: 2 damaged lines"), "{said}");
         // A log that is there and cannot be read is no log without gaps.
