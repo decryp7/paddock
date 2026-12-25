@@ -702,6 +702,34 @@ fn what_could_not_be_read_on_this_machine_is_named() {
     assert!(unread.len() == 1 && unread[0].as_str().starts_with("the commits: "), "{unread:?}");
 }
 
+#[test]
+fn more_runs_than_one_page_wait_and_each_is_there() {
+    let w = world();
+    let waits: Vec<Value> = (0..60)
+        .map(|n| {
+            let mut r = run(9100 + n, "feat/leap", 1, "");
+            r["status"] = json!("queued");
+            r
+        })
+        .collect();
+    w.server.change(|f| {
+        for (n, page) in waits.chunks(50).enumerate() {
+            f.json(
+                &format!("{API}/runs?status=queued&limit=50&page={}", n + 1),
+                json!({"total_count": waits.len(), "workflow_runs": page}),
+            );
+        }
+        for n in 0..60 {
+            f.json(
+                &format!("{API}/runs/{}/jobs?limit=50&page=1", 9100 + n),
+                json!({"total_count": 0, "jobs": []}),
+            );
+        }
+    });
+    let going: Vec<u64> = w.facts().going.unwrap().iter().map(|g| g.id).collect();
+    assert_eq!(going, (9100..9160).collect::<Vec<u64>>());
+}
+
 /// A folder that is a link to itself cannot be read by anybody.
 #[cfg(unix)]
 #[test]

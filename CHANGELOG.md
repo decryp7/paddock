@@ -7,12 +7,16 @@ Conventional Commits; one semver tag for the whole repo.
 ### Developer tool: `./dev overview`, one page for a phone
 
 - It writes one HTML file that says what ran, which red CI runs are still open and why, what waits and how long the CI of the landings took. The file is `overview.html` in the repository's git folder, or `--out FILE`; another file is never written over.
-- It changes nothing: not the server, not the roadmap, not the logs. What can't be read stands there as "not known" with the reason, and the command prints it too. Secrets are masked.
+- It changes nothing: not the server, not the roadmap, not the logs. What can't be read stands there as "not known" with the reason, and the command prints it too. Secrets are masked. It waits 5 minutes for the server at most, plus the request that is under way.
 
 ### Developer tool: what couldn't be read is said
 
 - A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
 - `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
+- `./dev runs watch` shows every CI run that isn't over (before: the newest 50), and `runs log` every job of a run. A list that changes while it is read is read again, three times at most; then it is an error.
+- A landing writes one last line for each of its branches. So a branch that was already on main, or that was skipped, is no longer taken for one that was killed.
+- `./dev roadmap` says how old git's view of the server is by the last fetch of all branches, in whichever worktree. A fetch that failed, or that read one branch, doesn't count.
+- A git setting of the roadmap that git can't read is an error; before, it was taken as not set. A dispatch says when it can't see whether its runner is online. The note of the flaky tests says when its oldest entries were dropped.
 
 ### Test leftovers that nobody could delete (roadmap 1762)
 
