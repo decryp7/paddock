@@ -625,7 +625,7 @@ impl Lexer {
                 '\n' => {
                     self.i += 1;
                     self.toks.push(Tok::Sep(Sep::Newline));
-                    self.read_bodies();
+                    self.read_bodies()?;
                 }
                 ';' => {
                     while self.peek(0) == Some(';') {
@@ -762,7 +762,7 @@ impl Lexer {
     }
 
     /// Reads the bodies of the pending heredocs, which start at `self.i` (just after a line end).
-    fn read_bodies(&mut self) {
+    fn read_bodies(&mut self) -> Result<(), LexError> {
         for (delim, strip, slot, expand) in std::mem::take(&mut self.pending) {
             let mut body = String::new();
             while self.i < self.s.len() {
@@ -786,12 +786,13 @@ impl Lexer {
                 body.push('\n');
             }
             if expand && let Some(subs) = self.body_subs.get_mut(slot) {
-                *subs = Lexer::new(&body).substitutions_in_text();
+                *subs = Lexer::new(&body).substitutions_in_text()?;
             }
             if let Some(b) = self.bodies.get_mut(slot) {
                 *b = body;
             }
         }
+        Ok(())
     }
 
     fn word(&mut self) -> Result<Word, LexError> {
@@ -1104,33 +1105,26 @@ impl Lexer {
         Err(LexError::Unterminated("arithmetic"))
     }
 
-    /// The `$(...)` and backtick substitutions in the text of an unquoted heredoc body (an escaped `$` or backtick is text). An
-    /// unclosed one ends the scan: the body is data to every other reader.
-    fn substitutions_in_text(mut self) -> Vec<String> {
+    /// The `$(...)` and backtick substitutions in the text of an unquoted heredoc body (an escaped `$` or backtick is text).
+    fn substitutions_in_text(mut self) -> Result<Vec<String>, LexError> {
         let mut subs = Vec::new();
         while let Some(c) = self.peek(0) {
             match c {
                 '\\' => self.i += 2,
                 '$' if self.peek(1) == Some('(') && self.peek(2) == Some('(') => {
                     self.i += 3;
-                    match self.arith() {
-                        Ok(inner) => subs.extend(inner),
-                        Err(_) => break,
-                    }
+                    subs.extend(self.arith()?);
                 }
                 '$' if self.peek(1) == Some('(') => {
                     self.i += 2;
-                    match self.balanced("$(") {
-                        Ok(sub) => subs.push(sub),
-                        Err(_) => break,
-                    }
+                    subs.push(self.balanced("$(")?);
                 }
                 '`' => {
                     self.i += 1;
                     let mut text = String::new();
                     loop {
                         match self.peek(0) {
-                            None => return subs,
+                            None => return Err(LexError::Unterminated("backtick")),
                             Some('\\') if matches!(self.peek(1), Some('`' | '\\' | '$')) => {
                                 text.push(self.s[self.i + 1]);
                                 self.i += 2;
@@ -1150,7 +1144,7 @@ impl Lexer {
                 _ => self.i += 1,
             }
         }
-        subs
+        Ok(subs)
     }
 
     /// The text up to the `)` that closes a `$(` already consumed. Quotes, escapes, nested parentheses and heredoc bodies
@@ -1596,6 +1590,12 @@ mod tests {
             "cat <<EOF\n\\$(c d)\nEOF",
         ] {
             assert!(!has(src, &["c", "d"]), "{src}");
+        }
+        // One that cannot be read may start anything, so the line is not read either. In a quoted one it is text.
+        for sub in ["$(a", "`a", "$((1 + $(a", "$(a 'b)"] {
+            let line = format!("cat <<EOF\nx {sub}\nEOF");
+            assert!(Script::parse(&line).is_err(), "{line}");
+            assert!(Script::parse(&line.replace("<<EOF", "<<'EOF'")).is_ok());
         }
         // a heredoc fed to a shell is still run as a script
         assert!(has("bash <<EOF\nx y\nEOF", &["x", "y"]));

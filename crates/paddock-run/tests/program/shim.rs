@@ -1158,7 +1158,11 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     in_force(&r, "damaged");
     let agent = [("DEVKIT_RECORD", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1")];
     let (code, out, err) = r.run(&["test"], &agent);
-    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.starts_with("run: no command rule judged this `cargo`: ") && err.lines().count() == 1,
+        "{err}"
+    );
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
     wait_until("the log says that no rule judged it", || {

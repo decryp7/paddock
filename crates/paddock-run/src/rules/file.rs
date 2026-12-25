@@ -261,10 +261,14 @@ impl Rules {
             if f.is_true("runs_what_follows")? {
                 out.starters.extend(tool.commands.clone());
             }
+            if tools.iter().any(|t| t.name == tool.name) {
+                return f.err("the name is used twice");
+            }
             tools.push(tool);
         }
         let mut ids = HashSet::new();
         for t in tables(&root, "rule")? {
+            // What is missing or no text here is refused below, by the kind and by `Fields::of`.
             let text = |key| t.get(key).and_then(toml::Value::as_str).unwrap_or("");
             let (id, kind) = (text("id"), text("kind"));
             let keys: &[&str] = match kind {
@@ -290,10 +294,15 @@ impl Rules {
                 tool.ok_or_else(|| f.wrong(&format!("tool `{name}` is not declared")))
             };
             let call = || {
+                let (starts, any_case) = (f.lists("starts")?, f.is_true("any_case")?);
+                if any_case && starts.iter().flatten().any(|w| *w != w.to_lowercase()) {
+                    // It would never be met, and the rule would hold nothing.
+                    return f.err("with `any_case`, `starts` is written in small letters");
+                }
                 Ok(Call {
                     tool: tool()?,
-                    starts: f.lists("starts")?,
-                    any_case: f.is_true("any_case")?,
+                    starts,
+                    any_case,
                     unless: f.strings_or_none("unless")?,
                 })
             };
@@ -453,6 +462,16 @@ instead = "how"
             ("[[tool]]", "[[tools]]", "unknown key `tools`"),
             ("[[tool]]\nname = \"t\"", "[tool]\nname = \"t\"", ""),
             ("starts =", "start =", "unknown key `start`"),
+            (
+                "name = \"starter\"",
+                "name = \"t\"",
+                "the name is used twice",
+            ),
+            (
+                "starts = [[\"update\"]",
+                "any_case = true\nstarts = [[\"Update\"]",
+                "small letters",
+            ),
             (
                 "runs_what_follows = true",
                 "runs_what_follows = 1",

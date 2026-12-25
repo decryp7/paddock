@@ -2,7 +2,8 @@
 //!
 //! Which folders these are says the project's file (`names`, each part of the path a pattern). Refused is what writes or removes a file that
 //! lies directly in one: a file tool, a redirection, and the usual programs (`tee`, `cp`, `rm`, `curl -o`). Making and removing a folder there
-//! is fine.
+//! is fine. A path that is not known before the line runs (`> "$OUT"`) passes: the rule keeps files from mixing and protects nothing that
+//! would be lost, and most such paths lie elsewhere.
 
 use crate::rules::file::glob;
 use crate::rules::lex::Word;

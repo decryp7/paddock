@@ -150,9 +150,14 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         let lines = text.lines().filter(|l| l.contains(NOT_RECORDED));
-        let lines = lines.filter_map(|l| serde_json::from_str::<Value>(l).ok());
         let mut last = None;
         for line in lines {
+            let Ok(line) = serde_json::from_str::<Value>(line) else {
+                // Damaged: it spoke of a typed command, and what it said is gone.
+                out.missing += 1;
+                last = Some("a line of the log about it is damaged".to_string());
+                continue;
+            };
             if line["SourceContext"] == NOT_RECORDED {
                 out.missing += 1;
                 last = line["Error"].as_str().map(String::from);

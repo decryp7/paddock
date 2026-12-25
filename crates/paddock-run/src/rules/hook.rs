@@ -98,14 +98,15 @@ pub fn pre_tool_use<S: See>(
     let Some(denial) = denial else {
         return 0;
     };
+    // Where the error output is closed there is nobody left to tell; the refusal stands, by the JSON or by the exit code.
     let _ = writeln!(err, "command rules: refused by {}", denial.rule);
-    if writeln!(out, "{}", denial.json())
-        .and_then(|()| out.flush())
-        .is_ok()
-    {
-        return 0;
-    }
-    let _ = writeln!(err, "{}", denial.reason);
+    let told = writeln!(out, "{}", denial.json()).and_then(|()| out.flush());
+    let Err(why) = told else { return 0 };
+    let _ = writeln!(
+        err,
+        "{}\n(The refusal could not be written to standard output: {why}.)",
+        denial.reason
+    );
     REFUSED
 }
 
