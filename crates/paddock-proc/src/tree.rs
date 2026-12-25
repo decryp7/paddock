@@ -1997,6 +1997,45 @@ mod tests {
     use crate::Supervised;
     use crate::sys;
 
+    /// A shell that leads a group of its own, starts a helper in it that lives 50 s at most, says its number and runs `then`.
+    fn leader_and_helper(then: &str) -> (std::process::Child, ProcessId, ProcessId) {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let spawned = crate::recorded::Stamp::now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test holds and ends the child"
+        )]
+        let mut shell = crate::command("sh")
+            .args(["-c", &format!("sleep 50 & echo $!; {then}")])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Not collected before the test does it, so the number is its own all the time.
+        let leader = ProcessId::of(shell.id()).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let helper = crate::recorded::printed(line.trim().parse().unwrap(), spawned)
+            .expect_running("the helper");
+        assert_eq!(sys::group_of(helper.pid()), Some(leader.pid()));
+        (shell, leader, helper)
+    }
+
+    /// A leader that has ended and waits to be collected still says when it started, so its number is known to be its own.
+    #[test]
+    fn the_group_of_a_leader_that_ended_and_is_not_collected_is_ended() {
+        let (mut shell, leader, helper) = leader_and_helper("exit 0");
+        paddock_testkit::wait::wait_until("the leader has ended", || leader.has_ended());
+        assert_eq!(ProcessId::of(leader.pid()), Some(leader));
+        assert!(!helper.has_ended());
+        assert_eq!(kill_tree(leader).left(), Leftover::Nobody);
+        assert!(helper.has_ended());
+        shell.wait().unwrap();
+    }
+
     #[test]
     fn an_unreadable_process_table_is_not_a_process_that_was_gone() {
         let id = ProcessId::new(4242, StartTime::from_micros(1));
