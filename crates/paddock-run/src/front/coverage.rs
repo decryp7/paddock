@@ -161,7 +161,8 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
         for line in text.lines() {
             // Only a line about a typed command is read as a whole. Of the others it is enough that they begin and end as one.
             if !line.contains(NOT_RECORDED) {
-                out.damaged += usize::from(!(line.starts_with('{') && line.ends_with('}')));
+                let whole = line.starts_with('{') && line.ends_with('}');
+                out.damaged += usize::from(!whole && !line.is_empty());
                 continue;
             }
             let Ok(line) = serde_json::from_str::<Value>(line) else {
@@ -302,8 +303,9 @@ mod tests {
                 .join("\n")
                 .contains("missing since yesterday: 2")
         );
-        // Two lines that a full disk cut: one of a missing command, one of nobody knows what.
-        let cut = format!("{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n{{\"@t\":\"2026-1\n");
+        // Two lines that a full disk cut: one of a missing command, one of nobody knows what. An empty line, as an older writer left it between
+        // two whole ones, is no damage.
+        let cut = format!("\n{{\"SourceContext\":\"{NOT_RECORDED}\",\"Er\n{{\"@t\":\"2026-1\n");
         let log = std::fs::read_to_string(cfg.log_path(&days[1])).unwrap();
         std::fs::write(cfg.log_path(&days[1]), log + &cut).unwrap();
         let found = of(&all, None, &cfg);
