@@ -114,9 +114,12 @@ impl Beside {
         let why = match self.done.recv_timeout(limit) {
             Ok(Ok(())) => return,
             Ok(Err(why)) => why,
-            Err(RecvTimeoutError::Timeout) => "the disk of the run logs does not answer".into(),
+            Err(RecvTimeoutError::Timeout) => Gap::from(format!(
+                "it was not written {limit:?} after the command's end"
+            )),
             Err(RecvTimeoutError::Disconnected) => "the part that writes it failed".into(),
         };
+        // `gap` writes a line into a log. When that is late or fails, there is no other place to say it.
         let _ = on_its_thread(move || gap(&why)).recv_timeout(limit);
     }
 }
@@ -312,7 +315,10 @@ mod tests {
                 Ok(())
             }),
         );
-        assert_eq!(silent.unwrap(), "the disk of the run logs does not answer");
+        assert_eq!(
+            silent.unwrap(),
+            "it was not written 0ns after the command's end"
+        );
         drop(answer);
         // The control: a record that is made hears the end, and there is nothing to tell.
         let whole = gap(

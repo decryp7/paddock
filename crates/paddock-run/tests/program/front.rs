@@ -161,12 +161,21 @@ fn an_agent_is_refused_before_the_real_tool_starts_and_a_person_is_not() {
     assert_eq!(f.real.unwrap().calls().unwrap().len(), 4);
 }
 
-/// The hook of an agent refuses here; the front lets a command run that it cannot judge, and says so in the log.
+/// The hook of an agent refuses here; the front lets a command run that it cannot judge, and says so to the agent and in the log. Nobody else is
+/// told: a person is not judged.
 #[test]
 fn rules_that_cannot_be_read_stop_no_typed_command() {
     let f = front(Some(Actions::new().exit(7)));
     let dir = rules_in(&f, "damaged");
-    assert_eq!(typed(&f, &dir, &["test"], &[AGENT]), (7, String::new()));
+    assert_eq!(typed(&f, &dir, &["test"], &[]), (7, String::new()));
+    let (code, err) = typed(&f, &dir, &["test"], &[AGENT]);
+    assert_eq!(code, 7, "{err}");
+    assert!(
+        err.starts_with("run: no command rule judged this `cargo`: ")
+            && err.contains("`run rules status`")
+            && err.lines().count() == 1,
+        "{err}"
+    );
     // The line is written beside the command, which does not wait for it.
     paddock_testkit::wait::wait_until("the log says that nobody judged it", || {
         own_log(&f).contains("no command rule judged")

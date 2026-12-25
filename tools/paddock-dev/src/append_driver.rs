@@ -10,7 +10,7 @@
 //! place (the changelog's entries are, while a release is prepared) takes this one. A path with no rule in [`RULES`] is refused, loud
 //! and fail-closed: a driver that does not know the file's entry shape must not merge it.
 
-use paddock_cli::{CliError, Report};
+use paddock_cli::{CliError, Exit, Report};
 use std::path::Path;
 
 /// How one file is made of entries. A new append-only file is a new row (open/closed), never a branch in the code below.
@@ -116,9 +116,11 @@ fn push_both(out: &mut String, ours: &str, theirs: &str, rule: &Rule) {
 /// Runs the driver over the three files git hands it, and the path (`%P`).
 pub fn command(base: &Path, ours: &Path, theirs: &Path, path: &str) -> Result<Report, CliError> {
     let fail = |why: String| {
-        CliError::failure(format!(
-            "::error::append-driver: {why}. Next step: merge {path} by hand and keep both sides' entries."
-        ))
+        // Not 1: that is a conflict it leaves.
+        CliError::new(
+            Exit::NotMeasured,
+            format!("::error::append-driver: {why}. Next step: merge {path} by hand and keep both sides' entries."),
+        )
     };
     let rule = rule_for(path).ok_or_else(|| {
         fail(format!(

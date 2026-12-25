@@ -39,6 +39,10 @@ impl Checkout {
             std::fs::read_to_string(file)
                 .map_err(|e| format!("{} cannot be read: {e}", file.display()))
         };
+        // Of a part of a path, or of none, nobody could say which folders lie above it.
+        if !dir.has_root() {
+            return Err(format!("`{}` is no whole path of a folder", dir.display()));
+        }
         for root in dir.ancestors() {
             let git = root.join(".git");
             let kind = match std::fs::metadata(&git) {
@@ -60,7 +64,10 @@ impl Checkout {
             let own = root.join(own.trim());
             let shared = own.join("commondir");
             // A submodule has none: its git folder is all its own.
-            let (common, main) = if shared.exists() {
+            let submodule = !shared
+                .try_exists()
+                .map_err(|e| format!("{} cannot be read: {e}", shared.display()))?;
+            let (common, main) = if !submodule {
                 (plain(&own.join(read(&shared)?.trim())), false)
             } else {
                 (own, true)
@@ -314,8 +321,28 @@ mod tests {
         }
         std::fs::write(&copy, format!("{FROM}abc of x\n{}", file("x"))).unwrap();
         assert_eq!(read(&copy).unwrap().unwrap().commit, "abc");
-        // Neither is a `.git` that says nothing.
+        // Neither is a `.git` that says nothing, nor a folder that nobody knows.
         std::fs::write(t.path().join(".git"), "").unwrap();
         assert!(Checkout::of(t.path()).is_err());
+        assert!(Checkout::of(Path::new("")).is_err());
+    }
+
+    /// Taken for a repository of its own it would have no rules, and every command would run.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_whose_repository_cannot_be_read_is_an_error_and_no_repository_of_its_own() {
+        let t = tempfile::tempdir().unwrap();
+        let own = t.path().join("own");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(
+            t.path().join(".git"),
+            format!("gitdir: {}\n", own.display()),
+        )
+        .unwrap();
+        assert!(Checkout::of(t.path()).unwrap().unwrap().main, "a submodule");
+        // A link to itself cannot be followed, by root neither.
+        std::os::unix::fs::symlink("commondir", own.join("commondir")).unwrap();
+        let why = Checkout::of(t.path()).unwrap_err();
+        assert!(why.contains("commondir cannot be read"), "{why}");
     }
 }

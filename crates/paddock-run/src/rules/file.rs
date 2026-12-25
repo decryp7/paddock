@@ -16,11 +16,13 @@
 //! kind = "arguments"             # the tool is called with one of `starts`: its first word, then the others somewhere behind it
 //! tool = "installer"
 //! starts = [["update"], ["toolchain", "add"], ["default", "*"]]   # `[]`: any call
+//! any_case = true                # `starts`, in small letters, means the words in any case (optional)
+//! unless = ["--help"]            # not a call with one of these options (optional)
 //! reason = "Agents don't install toolchains."
 //! instead = "Stop and say what is missing."
 //! ```
 //!
-//! The other kinds: `pipe-into` (the output of the tool, called with one of `starts`, goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
+//! The other kinds: `pipe-into` (the output of the tool, called like this, goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
 //! `built-in`: a rule of this crate, by its id. That one says itself what it saw; `instead` is the project's next step and `reason`, when
 //! given, why it matters there. Some take `names`: what they protect in this project.
 
@@ -55,11 +57,19 @@ impl Tool {
     }
 }
 
+/// The calls of a tool that a rule means.
+struct Call {
+    tool: Tool,
+    starts: Vec<Vec<String>>,
+    any_case: bool,
+    unless: Vec<String>,
+}
+
 /// When a rule refuses.
 enum When {
-    PipeInto(Tool, Vec<Vec<String>>, Vec<String>),
+    PipeInto(Call, Vec<String>),
     WrappedBy(Tool, Vec<String>),
-    Arguments(Tool, Vec<Vec<String>>),
+    Arguments(Call),
     BuiltIn(Box<dyn Rule>),
 }
 
@@ -124,7 +134,7 @@ fn plain<'a>(call: &'a [Word], valued: &[String]) -> Vec<&'a str> {
 }
 
 /// Whether `call` begins with the first word of `start` and has the others behind it, in their order.
-fn begins(call: &[&str], start: &[String]) -> bool {
+fn begins(call: &[String], start: &[String]) -> bool {
     let Some((first, others)) = start.split_first() else {
         return true;
     };
@@ -132,21 +142,36 @@ fn begins(call: &[&str], start: &[String]) -> bool {
     call.next().is_some_and(|w| glob(first, w)) && others.iter().all(|o| call.any(|w| glob(o, w)))
 }
 
-/// Whether `words` call `tool` with one of `starts`.
-fn calls(words: &[Word], tool: &Tool, starts: &[Vec<String>]) -> bool {
-    words.split_first().is_some_and(|(program, args)| {
-        let call = plain(args, &tool.valued);
-        tool.is(program) && starts.iter().any(|s| begins(&call, s))
-    })
+impl Call {
+    /// Whether `words` are such a call.
+    fn is(&self, words: &[Word]) -> bool {
+        let Some((_, args)) = words.split_first().filter(|(p, _)| self.tool.is(p)) else {
+            return false;
+        };
+        // What stands behind `--` belongs to another program.
+        let mut own = args.iter().take_while(|w| w.text != "--");
+        if own.any(|w| self.unless.contains(&w.text)) {
+            return false;
+        }
+        let word = |w: &str| match self.any_case {
+            true => w.to_lowercase(),
+            false => w.to_string(),
+        };
+        let call: Vec<String> = plain(args, &self.tool.valued)
+            .into_iter()
+            .map(word)
+            .collect();
+        self.starts.iter().any(|s| begins(&call, s))
+    }
 }
 
-/// Whether a pipeline of `script` runs `tool` with one of `starts`, and one of `into` behind it.
-fn piped_into(script: &Script, tool: &Tool, starts: &[Vec<String>], into: &[String]) -> bool {
+/// Whether a pipeline of `script` has such a `call`, and one of `into` behind it.
+fn piped_into(script: &Script, call: &Call, into: &[String]) -> bool {
     let mut behind_it = false;
     script.items.iter().any(|item| match item {
         Item::Cmd(cmd) => {
             let hit = behind_it && any(cmd.command(), into);
-            behind_it |= calls(cmd.command(), tool, starts);
+            behind_it |= call.is(cmd.command());
             hit
         }
         Item::Sep(Sep::Pipe) | Item::Enter | Item::Leave => false,
@@ -171,13 +196,11 @@ impl Rules {
             let hit = |found: bool| found.then(String::new);
             let seen = match &r.when {
                 When::BuiltIn(rule) => rule.check(ask),
-                When::PipeInto(tool, starts, into) => hit(piped_into(script?, tool, starts, into)),
+                When::PipeInto(call, into) => hit(piped_into(script?, call, into)),
                 When::WrappedBy(tool, wrappers) => {
                     hit(script?.commands().any(|c| wrapped(c, tool, wrappers)))
                 }
-                When::Arguments(tool, starts) => {
-                    hit(ask.steps.iter().any(|s| calls(&s.words, tool, starts)))
-                }
+                When::Arguments(call) => hit(ask.steps.iter().any(|s| call.is(&s.words))),
             }?;
             let space = if seen.is_empty() { "" } else { " " };
             Some((r.id.clone(), format!("{seen}{space}{}", r.words)))
@@ -233,27 +256,25 @@ impl Rules {
             let tool = Tool {
                 name: f.name.clone(),
                 commands: f.strings("commands")?,
-                valued: if t.contains_key("valued") {
-                    f.strings("valued")?
-                } else {
-                    Vec::new()
-                },
+                valued: f.strings_or_none("valued")?,
             };
-            match t.get("runs_what_follows") {
-                None | Some(toml::Value::Boolean(false)) => {}
-                Some(toml::Value::Boolean(true)) => out.starters.extend(tool.commands.clone()),
-                Some(_) => return f.err("`runs_what_follows` is true or false"),
+            if f.is_true("runs_what_follows")? {
+                out.starters.extend(tool.commands.clone());
+            }
+            if tools.iter().any(|t| t.name == tool.name) {
+                return f.err("the name is used twice");
             }
             tools.push(tool);
         }
         let mut ids = HashSet::new();
         for t in tables(&root, "rule")? {
+            // What is missing or no text here is refused below, by the kind and by `Fields::of`.
             let text = |key| t.get(key).and_then(toml::Value::as_str).unwrap_or("");
             let (id, kind) = (text("id"), text("kind"));
             let keys: &[&str] = match kind {
-                "pipe-into" => &["tool", "starts", "into"],
+                "pipe-into" => &["tool", "starts", "any_case", "unless", "into"],
                 "wrapped-by" => &["tool", "wrappers"],
-                "arguments" => &["tool", "starts"],
+                "arguments" => &["tool", "starts", "any_case", "unless"],
                 "built-in" if NAMED.contains(&id) => &["names"],
                 "built-in" => &[],
                 _ => {
@@ -272,14 +293,27 @@ impl Rules {
                 let tool = tools.iter().find(|t| t.name == name).cloned();
                 tool.ok_or_else(|| f.wrong(&format!("tool `{name}` is not declared")))
             };
+            let call = || {
+                let (starts, any_case) = (f.lists("starts")?, f.is_true("any_case")?);
+                if any_case && starts.iter().flatten().any(|w| *w != w.to_lowercase()) {
+                    // It would never be met, and the rule would hold nothing.
+                    return f.err("with `any_case`, `starts` is written in small letters");
+                }
+                Ok(Call {
+                    tool: tool()?,
+                    starts,
+                    any_case,
+                    unless: f.strings_or_none("unless")?,
+                })
+            };
             let names = match NAMED.contains(&id) {
                 true => f.strings("names")?,
                 false => Vec::new(),
             };
             let when = match kind {
-                "pipe-into" => When::PipeInto(tool()?, f.lists("starts")?, f.strings("into")?),
+                "pipe-into" => When::PipeInto(call()?, f.strings("into")?),
                 "wrapped-by" => When::WrappedBy(tool()?, f.strings("wrappers")?),
-                "arguments" => When::Arguments(tool()?, f.lists("starts")?),
+                "arguments" => When::Arguments(call()?),
                 _ => match built_in(&f.name, &names) {
                     Some(rule) => When::BuiltIn(rule),
                     None => return f.err("there is no built-in rule of this name"),
@@ -367,6 +401,21 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| self.wrong(&format!("`{key}` is needed, as a list of texts")))
     }
 
+    fn strings_or_none(&self, key: &str) -> Result<Vec<String>, ConfigError> {
+        match self.table.contains_key(key) {
+            true => self.strings(key),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    fn is_true(&self, key: &str) -> Result<bool, ConfigError> {
+        match self.table.get(key) {
+            None => Ok(false),
+            Some(toml::Value::Boolean(yes)) => Ok(*yes),
+            Some(_) => self.err(&format!("`{key}` is true or false")),
+        }
+    }
+
     fn lists(&self, key: &str) -> Result<Vec<Vec<String>>, ConfigError> {
         let lists = self.table.get(key).and_then(toml::Value::as_array);
         let lists: Option<Vec<_>> = lists.and_then(|l| l.iter().map(texts).collect());
@@ -413,6 +462,16 @@ instead = "how"
             ("[[tool]]", "[[tools]]", "unknown key `tools`"),
             ("[[tool]]\nname = \"t\"", "[tool]\nname = \"t\"", ""),
             ("starts =", "start =", "unknown key `start`"),
+            (
+                "name = \"starter\"",
+                "name = \"t\"",
+                "the name is used twice",
+            ),
+            (
+                "starts = [[\"update\"]",
+                "any_case = true\nstarts = [[\"Update\"]",
+                "small letters",
+            ),
             (
                 "runs_what_follows = true",
                 "runs_what_follows = 1",

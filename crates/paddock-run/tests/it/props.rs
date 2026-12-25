@@ -1,6 +1,9 @@
 //! Parsing never panics, on any input; masking never leaks a following secret.
 
 use paddock_run::mask::Secrets;
+use paddock_run::rules::file::Rules;
+use paddock_run::rules::input::ToolCall;
+use paddock_run::rules::{Place, See, decide};
 use paddock_run::safe::Argv;
 use proptest::prelude::*;
 
@@ -67,5 +70,140 @@ proptest! {
         let cwd = std::path::Path::new("/");
         let _ = paddock_run::testing::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
         let _ = paddock_run::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
+    }
+
+    /// Whatever a line holds, a hook answers: it reads it or says that it cannot, without a panic and within the reader's own limits.
+    #[test]
+    fn a_shell_line_of_any_text_gets_an_answer(
+        line in "\\PC{0,200}|[a-z $`'\"(){}<>|&;\\\\\n=!#*~-]{0,200}",
+        words in proptest::collection::vec(proptest::sample::select(SHELL), 0..60),
+    ) {
+        let rules = rules();
+        for line in [line, words.concat()] {
+            let call = ToolCall {
+                tool_name: "Bash".into(),
+                command: Some(line),
+                file_path: None,
+                cwd: Some("/w".into()),
+                agent_id: None,
+                agent_type: None,
+            };
+            let _ = decide(&call, &rules, &NotHere);
+        }
+    }
+}
+
+/// Pieces that a shell line is made of, those that open something above all.
+const SHELL: &[&str] = &[
+    "git ",
+    "push ",
+    "-f ",
+    "-C ",
+    "x ",
+    "/w ",
+    "cd ",
+    "sudo ",
+    "timeout ",
+    "--frob ",
+    "xargs ",
+    "bash ",
+    "-c ",
+    "eval ",
+    "env ",
+    "kill ",
+    "$! ",
+    "$X",
+    "${X}",
+    "${X:-",
+    "X=",
+    "P=$!",
+    "$(",
+    "`",
+    "<(",
+    ")",
+    "(",
+    "{ ",
+    "} ",
+    "'",
+    "\"",
+    "$'",
+    "\\",
+    "\n",
+    "; ",
+    " && ",
+    " || ",
+    " | ",
+    " & ",
+    "> ",
+    "<<E\n",
+    "<<'E'\n",
+    "E\n",
+    "<<< ",
+    "for a in x y; do ",
+    "while ",
+    "until ",
+    "do ",
+    "done ",
+    "if ",
+    "then ",
+    "fi ",
+    "case x in ",
+    "esac ",
+    "#",
+    "find . -exec ",
+    "{} ",
+    "\\; ",
+    "*",
+    "\0",
+    "\u{e9}",
+];
+
+/// Every rule that is code, and one that is words.
+fn rules() -> Rules {
+    let mut text = String::from(
+        "[[tool]]\nname = \"x\"\ncommands = [\"x\"]\nruns_what_follows = true\n\
+         [[rule]]\nid = \"words\"\nkind = \"arguments\"\ntool = \"x\"\nstarts = [[\"x\", \"*\"]]\nreason = \"r\"\ninstead = \"i\"\n",
+    );
+    for id in CODED {
+        text += &format!("[[rule]]\nid = \"{id}\"\nkind = \"built-in\"\ninstead = \"i\"\n");
+        if matches!(*id, "no-protected-config" | "no-loose-scratch-files") {
+            text += "names = [\"a\"]\n";
+        }
+    }
+    Rules::parse(&text).unwrap()
+}
+
+const CODED: &[&str] = &[
+    "no-force-push",
+    "no-foreign-containers",
+    "no-foreign-kill",
+    "no-hook-bypass",
+    "no-loose-cd",
+    "no-loose-push",
+    "no-loose-scratch-files",
+    "no-main-checkout-writes",
+    "no-pgrep-wait",
+    "no-plain-cargo-test",
+    "no-protected-config",
+    "no-remote-delete",
+    "no-unbounded-wait",
+    "no-worktree-prune",
+];
+
+/// A machine on which nothing can be looked up.
+struct NotHere;
+
+impl See for NotHere {
+    fn var(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn checkout(&self, _: &str) -> Result<Option<Place>, String> {
+        Err("not here".into())
+    }
+    fn is_folder(&self, _: &str) -> bool {
+        false
+    }
+    fn process(&self, _: u32, _: &str) -> Result<(), String> {
+        Err("not here".into())
     }
 }
