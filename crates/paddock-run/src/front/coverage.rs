@@ -58,7 +58,7 @@ impl Coverage {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let days = [now_secs, now_secs.saturating_sub(24 * 60 * 60)].map(crate::timefmt::day_text);
         let here = std::env::current_dir().unwrap_or_default();
-        let off = super::shim::switched_off(&here, get, &|p| p.exists());
+        let off = super::shim::switched_off(&here, get, &|p| p.metadata().map(drop));
         Coverage::of(&path, why_off(crate::boot::records(get), off), cfg, &days)
     }
 
@@ -153,13 +153,13 @@ pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.
-fn why_off(records: bool, off: Option<&str>) -> Option<String> {
+fn why_off(records: bool, off: Option<String>) -> Option<String> {
     if !records {
         return Some(
             "recording is off on this machine. Next: `record = true` in its config.toml".into(),
         );
     }
-    off.map(|why| format!("the front is switched off here ({why}). Next: take that away"))
+    off.map(|why| format!("the front is switched off here: {why}"))
 }
 
 /// The lines [`NOT_RECORDED`] and [`NO_CODE`] of the troubleshooting log of `days`, newest first.
@@ -276,14 +276,22 @@ mod tests {
         assert!(blind(found) && !blind(of(&["after"], None, &cfg)));
         // Off on this machine, by the variable, or by the file in the project: the front records nothing, and the view says that and why.
         let project = at("project");
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
         for (records, variable, file, why) in [
-            (false, None, false, "recording is off on this machine"),
-            (true, Some("off"), false, "DEVKIT_FRONT"),
-            (true, None, true, ".devkit-front-off"),
+            (
+                false,
+                None,
+                Err(NotFound),
+                "recording is off on this machine",
+            ),
+            (true, Some("off"), Err(NotFound), "DEVKIT_FRONT"),
+            (true, None, Ok(()), "a file .devkit-front-off is in"),
+            (true, None, Err(PermissionDenied), "is not known: "),
         ] {
             let off =
                 super::super::shim::switched_off(&project, &|_| variable.map(String::from), &|p| {
-                    file && p == project.join(".devkit-front-off")
+                    let asked = p == project.join(".devkit-front-off");
+                    file.map_err(|why| if asked { why } else { NotFound }.into())
                 });
             let found = of(&all, why_off(records, off), &cfg);
             assert!(found.fronted.is_empty(), "{why}");

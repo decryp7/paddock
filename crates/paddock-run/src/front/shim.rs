@@ -72,8 +72,8 @@ fn explicit_dir(argv0: &OsStr) -> Option<PathBuf> {
 pub(super) fn switched_off(
     cwd: &Path,
     get: &dyn Fn(&str) -> Option<String>,
-    exists: &dyn Fn(&Path) -> bool,
-) -> Option<&'static str> {
+    look: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Option<String> {
     let off = get("DEVKIT_FRONT").is_some_and(|v| {
         matches!(
             v.to_ascii_lowercase().as_str(),
@@ -81,9 +81,18 @@ pub(super) fn switched_off(
         )
     });
     if off {
-        return Some("DEVKIT_FRONT is set to off");
+        return Some("DEVKIT_FRONT is set to off. Next: take that away".into());
     }
-    project::opted_out(cwd, exists).then_some("a file .devkit-front-off is in this project")
+    match project::opted_out(cwd, look) {
+        Ok(false) => None,
+        Ok(true) => {
+            Some("a file .devkit-front-off is in this project. Next: take that away".into())
+        }
+        // Somebody may have switched it off: what they typed is not written down then.
+        Err(why) => Some(format!(
+            "whether a file .devkit-front-off is in this project is not known: {why}. Next: make that readable"
+        )),
+    }
 }
 
 /// What the run does about the shim itself.
@@ -152,7 +161,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     }
     let mut real = real_command(&real, argv0, args, &own);
     let plan = plan(
-        switched_off(&cwd, &env_get, &|p| p.exists()).is_some(),
+        switched_off(&cwd, &env_get, &|p| p.metadata().map(drop)).is_some(),
         part_of(&env_get).is_some(),
         records(tool) && boot::records(&env_get),
     );
@@ -404,7 +413,10 @@ mod tests {
     #[test]
     fn the_switch_reads_off_in_any_case() {
         let off = |value: Option<&str>| {
-            switched_off(Path::new("p"), &|_| value.map(String::from), &|_| false).is_some()
+            switched_off(Path::new("p"), &|_| value.map(String::from), &|_| {
+                Err(std::io::ErrorKind::NotFound.into())
+            })
+            .is_some()
         };
         assert!(off(Some("OFF")));
         assert!(!off(Some("on")));
