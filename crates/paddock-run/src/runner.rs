@@ -812,6 +812,61 @@ mod tests {
 
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
+    /// The memory a step needs and the time it takes are two files: one that cannot be read does not cost the other its line.
+    #[test]
+    fn a_memory_history_that_cannot_be_read_does_not_cost_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let log = crate::log::Logger::new("r-1".into(), 1, Arc::clone(&clock), None, false);
+        let h = Session::new(
+            cfg,
+            clock,
+            Arc::new(crate::machine::FakeLoad::new(1.0)),
+            Arc::new(log.waiting(paddock_testkit::HANG_GUARD)),
+            Arc::new(|_: &str| {}),
+        );
+        std::fs::create_dir(dir.path().join(crate::history::MEMORY_FILE)).unwrap();
+        assert!(learn(&h, &"a".into(), 3.0, Some(1 << 30)).is_err());
+        assert_eq!(crate::history::History::of(&h.cfg).len().unwrap(), 1);
+    }
+
+    /// Nobody waits for a line of the log that found no thread or no room, but the end of the run says that it is missing.
+    #[test]
+    fn a_line_of_the_log_that_was_left_out_is_said_at_the_end() {
+        use crate::disk::Undone;
+        for (why, words) in [
+            (
+                Undone::NoThread,
+                "the system gives no thread to write it. The command itself is not affected",
+            ),
+            (Undone::Full, "lines were left out, too many waited"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut cfg, _) =
+                crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+            cfg.root = dir.path().to_path_buf();
+            let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+            let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let told = Arc::clone(&said);
+            let file = Some(dir.path().join("log.clef"));
+            let log = crate::log::Logger::new("r-1".into(), 1, Arc::clone(&clock), file, false);
+            let h = Session::new(
+                cfg,
+                clock,
+                Arc::new(crate::machine::FakeLoad::new(1.0)),
+                Arc::new(log.stuck(why)),
+                Arc::new(move |line: &str| told.lock().unwrap().push(line.to_string())),
+            );
+            let args = Argv::new(["true"]);
+            assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
+            let said = said.lock().unwrap().join("\n");
+            assert_eq!(said.matches("is not whole: ").count(), 1, "{said}");
+            assert!(said.contains(words), "{said}");
+        }
+    }
+
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// A disk that takes nothing until it is let go, and everything from then on.

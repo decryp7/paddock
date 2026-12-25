@@ -5,7 +5,7 @@
 //! nobody waits, until it has answered again. What was asked for meanwhile is still done, in its order.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -15,6 +15,19 @@ const MOMENT: Duration = Duration::from_secs(2);
 const MOST: usize = 1000;
 
 type Work = Box<dyn FnOnce() + Send>;
+
+/// Why there is no answer to a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Undone {
+    /// It is not done yet: the disk does not answer.
+    Late,
+    /// It broke off with a panic.
+    Broken,
+    /// It is left out: the system gives no thread to do it.
+    NoThread,
+    /// It is left out: [`MOST`] others waited for the disk already.
+    Full,
+}
 
 #[derive(Debug, Default)]
 struct State {
@@ -45,8 +58,15 @@ impl Disk {
         }
     }
 
-    /// Does `work` on the disk's thread, and what it answers; `None` when that is not known: it is left out, or not done yet.
-    pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    /// Does `work` on the disk's thread, and what it answers.
+    ///
+    /// # Errors
+    ///
+    /// Why that is not known: `work` is left out, or not done yet.
+    pub fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Undone> {
         self.run_within(self.moment, work)
     }
 
@@ -54,10 +74,10 @@ impl Disk {
         &self,
         limit: Duration,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, Undone> {
         let state = &self.state;
         if state.waiting.load(Ordering::SeqCst) >= MOST {
-            return None;
+            return Err(Undone::Full);
         }
         let (say, answer) = channel();
         let work = Box::new(move || drop(say.send(work())));
@@ -65,16 +85,34 @@ impl Disk {
         if !self.way().is_some_and(|way| way.send(work).is_ok()) {
             // The system gives no thread. It is not done here instead: nothing would end the wait for a disk that does not answer.
             state.waiting.fetch_sub(1, Ordering::SeqCst);
-            return None;
+            return Err(Undone::NoThread);
         }
         if self.is_silent() {
-            return answer.try_recv().ok();
+            return answer.try_recv().map_err(|why| match why {
+                TryRecvError::Empty => Undone::Late,
+                TryRecvError::Disconnected => Undone::Broken,
+            });
         }
-        let answer = answer.recv_timeout(limit).ok();
-        if answer.is_none() {
+        let answer = answer.recv_timeout(limit).map_err(|why| match why {
+            RecvTimeoutError::Timeout => Undone::Late,
+            RecvTimeoutError::Disconnected => Undone::Broken,
+        });
+        if matches!(answer, Err(Undone::Late)) {
             state.silent.store(true, Ordering::SeqCst);
         }
         answer
+    }
+
+    /// A way on which every write is left out, for that reason.
+    #[cfg(test)]
+    pub fn stuck(why: Undone) -> Disk {
+        let disk = Disk::waiting(paddock_testkit::HANG_GUARD);
+        match why {
+            // A way that leads nowhere, as one whose thread is gone.
+            Undone::NoThread => *disk.way.lock().unwrap() = Some(channel().0),
+            _ => disk.state.waiting.store(MOST, Ordering::SeqCst),
+        }
+        disk
     }
 
     /// Whether it did not answer the last time somebody waited, and has not since.
@@ -118,7 +156,7 @@ mod tests {
         // clock: expires — the disk does not answer
         let moment = Duration::from_millis(20);
         let first = disk.run_within(moment, move || wait.recv().is_err());
-        assert_eq!(first, None);
+        assert_eq!(first, Err(Undone::Late));
         // Who waits for the writes that follow gets their answer: the disk answers then.
         let (asked, all) = channel();
         let answers = std::thread::spawn(move || {
@@ -131,7 +169,7 @@ mod tests {
             let more = disk.run_within(paddock_testkit::HANG_GUARD, move || {
                 done.lock().unwrap().push(n)
             });
-            assert_eq!(more, None);
+            assert_eq!(more, Err(Undone::Late));
         }
         asked.send(()).unwrap();
         answers.join().unwrap();
@@ -139,20 +177,22 @@ mod tests {
             done.lock().unwrap().len() == 3 && !disk.state.silent.load(Ordering::SeqCst)
         });
         assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
-        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Some(7));
+        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Ok(7));
     }
 
     /// Without a thread each write that was left out still counted as one that waits, so that in the end every later one was left out too.
     #[test]
     fn a_write_that_found_no_thread_is_not_one_that_waits() {
-        let disk = Disk::waiting(paddock_testkit::HANG_GUARD);
-        // A way that leads nowhere, as one whose thread is gone.
-        *disk.way.lock().unwrap() = Some(channel().0);
+        let disk = Disk::stuck(Undone::NoThread);
         for _ in 0..MOST + 5 {
-            assert_eq!(disk.run(|| ()), None);
+            assert_eq!(disk.run(|| ()), Err(Undone::NoThread));
         }
         *disk.way.lock().unwrap() = None;
-        assert_eq!(disk.run(|| 7), Some(7), "there are threads again");
+        assert_eq!(disk.run(|| 7), Ok(7), "there are threads again");
+        // A panic of one write is that one's alone.
+        let broken: Result<(), Undone> = disk.run(|| panic!("expected by this test"));
+        assert_eq!(broken, Err(Undone::Broken));
+        assert_eq!((disk.is_silent(), disk.run(|| 7)), (false, Ok(7)));
     }
 
     #[test]
@@ -161,11 +201,12 @@ mod tests {
         let (go, wait) = channel::<()>();
         // clock: expires — the disk does not answer
         let moment = Duration::from_millis(1);
-        disk.run_within(moment, move || wait.recv().is_err());
+        let _ = disk.run_within(moment, move || wait.recv().is_err());
         for _ in 0..MOST + 5 {
-            disk.run_within(moment, || ());
+            let _ = disk.run_within(moment, || ());
         }
         assert_eq!(disk.state.waiting.load(Ordering::SeqCst), MOST);
+        assert_eq!(disk.run_within(moment, || ()), Err(Undone::Full));
         drop(go);
     }
 }
