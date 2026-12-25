@@ -50,7 +50,11 @@ fn a_lock_of_gits_perl_against_another_copy_of_git() {
             BufReader::new(holder.stdout.take().unwrap()).read_line(&mut held).unwrap();
             let ask = |root: &Path| {
                 let o = perl(root, &file, mandatory, false).output().unwrap();
-                format!("{}{}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )
             };
             let (same, other) = (ask(&copy), ask(&installed));
             holder.stdin.take().unwrap().write_all(b"\n").unwrap();
@@ -64,7 +68,10 @@ fn a_lock_of_gits_perl_against_another_copy_of_git() {
     }
     let t = Instant::now();
     for _ in 0..5 {
-        paddock_proc::command("powershell").args(["-NoProfile", "-Command", "exit 0"]).output().unwrap();
+        paddock_proc::command("powershell")
+            .args(["-NoProfile", "-Command", "exit 0"])
+            .output()
+            .unwrap();
     }
     panic!("report\n{report}MEASURED powershell start {} ms\n", t.elapsed().as_millis() / 5);
 }
@@ -82,7 +89,11 @@ fn counters() -> String {
         ])
         .output()
         .unwrap();
-    format!("{}{}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout).trim(),
+        String::from_utf8_lossy(&o.stderr).trim()
+    )
 }
 
 fn storm(program: &Path, args: &[&str], threads: usize) -> String {
@@ -140,7 +151,15 @@ fn what_a_start_costs_alone_and_beside_others() {
                 s.spawn(|| {
                     while start.elapsed() < Duration::from_secs(6) {
                         let at = d.path().join(next.fetch_add(1, Ordering::Relaxed).to_string());
-                        assert!(paddock_proc::command(&git).args(["init", "-q"]).arg(&at).output().unwrap().status.success());
+                        assert!(
+                            paddock_proc::command(&git)
+                                .args(["init", "-q"])
+                                .arg(&at)
+                                .output()
+                                .unwrap()
+                                .status
+                                .success()
+                        );
                         n.fetch_add(1, Ordering::Relaxed);
                     }
                 });
