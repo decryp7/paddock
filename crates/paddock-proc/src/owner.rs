@@ -157,37 +157,41 @@ impl Unit {
     }
 }
 
-/// The rows of `table` that belong to `unit`, each once, with the first reason that holds. No process is signalled.
+/// What [`members`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The unit's processes, each once, with the first reason that holds.
+    pub members: Vec<Member>,
+    /// The leaders of groups in which somebody runs, and it isn't known whether the group is still the unit's: who has the leader's number
+    /// now can't be read. Nobody is in `members` for being in one of them (rule 53). "Everything has ended" can't be said then.
+    pub not_known: Vec<ProcessId>,
+}
+
+/// The rows of `table` that belong to `unit`. No process is signalled.
 ///
-/// A table leaves out whoever can't be read, so a leader that isn't in it is asked for again (`number_now`). While it isn't known who has its
-/// number, nobody is chosen for being in that group, and a warning says so (rule 53).
-pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
+/// A table leaves out whoever can't be read, so a leader that isn't in it is asked for again (`number_now`).
+pub fn members(table: &[Seen], unit: &Unit) -> Found {
     chosen(table, unit, |leader| number_now(leader).0)
 }
 
 /// [`members`] with `number` for whose the number of a leader is that isn't in `table`.
-fn chosen(table: &[Seen], unit: &Unit, number: impl Fn(ProcessId) -> Number) -> Vec<Member> {
+fn chosen(table: &[Seen], unit: &Unit, number: impl Fn(ProcessId) -> Number) -> Found {
     let has_members = |group: u32| table.iter().any(|r| r.group == Some(group));
-    let is_its = |leader: ProcessId| match table.iter().find(|r| r.id.pid() == leader.pid()) {
-        Some(r) => r.id == leader,
-        None => match number(leader) {
-            Number::Its => true,
-            Number::Others => false,
-            Number::NotKnown => {
-                log::warn!(
-                    "Nobody is ended for being in the process group {}: who has the number of its leader now can't be read",
-                    leader.pid()
-                );
-                false
+    let (mut groups, mut not_known) = (BTreeSet::new(), Vec::new());
+    for leader in unit.groups.iter().filter(|l| has_members(l.pid())) {
+        let whose = match table.iter().find(|r| r.id.pid() == leader.pid()) {
+            Some(r) if r.id == *leader => Number::Its,
+            Some(_) => Number::Others,
+            None => number(*leader),
+        };
+        match whose {
+            Number::Its => {
+                groups.insert(leader.pid());
             }
-        },
-    };
-    let groups: BTreeSet<u32> = unit
-        .groups
-        .iter()
-        .filter(|leader| has_members(leader.pid()) && is_its(**leader))
-        .map(|leader| leader.pid())
-        .collect();
+            Number::Others => {}
+            Number::NotKnown => not_known.push(*leader),
+        }
+    }
     let mut out = Vec::new();
     for row in table
         .iter()
@@ -215,7 +219,10 @@ fn chosen(table: &[Seen], unit: &Unit, number: impl Fn(ProcessId) -> Number) -> 
             out.push(Member { id: row.id, why });
         }
     }
-    out
+    Found {
+        members: out,
+        not_known,
+    }
 }
 
 #[cfg(test)]
@@ -244,13 +251,14 @@ mod tests {
     fn a_group_whose_number_somebody_unknown_has_is_not_the_units() {
         let leader = ProcessId::new(10, StartTime::from_micros(2_000));
         let (unit, member) = a_group_without_its_leader(leader);
-        for (whose, ours) in [
-            (Number::Its, true),
-            (Number::Others, false),
-            (Number::NotKnown, false),
+        for (whose, ours, not_known) in [
+            (Number::Its, true, vec![]),
+            (Number::Others, false, vec![]),
+            (Number::NotKnown, false, vec![leader]),
         ] {
             let found = chosen(std::slice::from_ref(&member), &unit, |_| whose);
-            assert_eq!(!found.is_empty(), ours, "{whose:?}: {found:?}");
+            assert_eq!(!found.members.is_empty(), ours, "{whose:?}: {found:?}");
+            assert_eq!(found.not_known, not_known, "{whose:?}");
         }
     }
 
@@ -259,7 +267,7 @@ mod tests {
     fn a_leader_that_the_table_leaves_out_is_looked_for() {
         let leader = ProcessId::new(std::process::id(), StartTime::from_micros(2_000));
         let (unit, member) = a_group_without_its_leader(leader);
-        assert_eq!(members(&[member], &unit), []);
+        assert_eq!(members(&[member], &unit), Found::default());
     }
 
     /// The same for somebody whose start can't be read: Windows' system process ("not known", never "nobody").
@@ -275,7 +283,8 @@ mod tests {
         }
         let leader = ProcessId::new(SYSTEM, StartTime::from_micros(2_000));
         let (unit, member) = a_group_without_its_leader(leader);
-        assert_eq!(members(&[member], &unit), []);
+        let found = members(&[member], &unit);
+        assert_eq!((found.members, found.not_known), (vec![], vec![leader]));
     }
 
     /// A leader that has ended and isn't collected still has its number, and its start can be read: its group stays the unit's, or what it
@@ -294,7 +303,7 @@ mod tests {
             crate::own::has_ended(leader).then_some(())
         });
         let (unit, member) = a_group_without_its_leader(leader);
-        let found = members(&[member], &unit);
+        let found = members(&[member], &unit).members;
         child.wait().unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
     }

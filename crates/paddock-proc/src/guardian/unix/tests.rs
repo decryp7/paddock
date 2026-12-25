@@ -1263,6 +1263,7 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     let mut unit = crate::own::Unit::new(since, std::process::id());
     unit.set_marker(GATE_MARK, &token);
     let left: Vec<ProcessId> = crate::own::members(&unit.look(), &unit)
+        .members
         .iter()
         .map(|m| m.id)
         .collect();
@@ -1360,6 +1361,7 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     unit.set_marker(GATE_MARK, &token);
     let marked = || -> Vec<ProcessId> {
         crate::own::members(&unit.look(), &unit)
+            .members
             .iter()
             .map(|m| m.id)
             .collect()
