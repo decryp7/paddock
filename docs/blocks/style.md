@@ -1,7 +1,6 @@
 ## Style
 
-- Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
-  obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
+- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
 - UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
   and labels, sentence-case copy, verb plus object on buttons.
 - UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)

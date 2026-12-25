@@ -1,9 +1,9 @@
 // Shared doc blocks (plan X43, check C23 second part). A block is a section of Markdown that Paddock owns and an app
 // copies between two markers:
 //
-//   <!-- paddock:block design-principles rev=1a2b3c4d -->
-//   ## Design principles ...
-//   <!-- /paddock:block design-principles -->
+//   <!-- paddock:block where-logic-lives rev=1a2b3c4d -->
+//   ## Where logic lives ...
+//   <!-- /paddock:block where-logic-lives -->
 //
 // `rev` is the first 8 hex digits of the SHA-256 of the source, so an outdated copy and a hand edit are told apart. The
 // app keeps its own sections outside the markers. Pure functions over text; the check and `sync` do the file work.

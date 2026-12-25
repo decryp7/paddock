@@ -23,7 +23,7 @@ test('sync --write in a monorepo app folder rewrites only the outdated block, no
     for (const d of [join('.gitea'), join('tools', 'paddock-dev')]) mkdirSync(join(mono, d), { recursive: true });
     const root = join(mono, 'apps', 'demo');
     const files = blockFiles('demo');
-    files['AGENTS.md'] = files['AGENTS.md'].replace(/design-principles rev=[0-9a-f]{8}/, 'design-principles rev=00000000');
+    files['AGENTS.md'] = files['AGENTS.md'].replace(/where-logic-lives rev=[0-9a-f]{8}/, 'where-logic-lives rev=00000000');
     files['cliff.toml'] = '# the app keeps its own cliff.toml\n';
     files['Cargo.toml'] = '[workspace]\nmembers = []\n';
     write(root, files);
@@ -36,7 +36,7 @@ test('sync --write in a monorepo app folder rewrites only the outdated block, no
     assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort(), 'no file was created');
     const changed = [...after].filter(([p, t]) => before.get(p) !== t).map(([p]) => p);
     assert.deepEqual(changed, ['AGENTS.md']);
-    assert.match(after.get('AGENTS.md'), /design-principles rev=(?!00000000)[0-9a-f]{8}/);
+    assert.match(after.get('AGENTS.md'), /where-logic-lives rev=(?!00000000)[0-9a-f]{8}/);
   } finally {
     rmSync(mono, { recursive: true, force: true });
   }

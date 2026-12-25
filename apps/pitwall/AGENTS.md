@@ -920,34 +920,6 @@ This is the user's explicit requirement and overrides every other consideration 
   content is kept for the inspector only when the user turns it on, on this machine.
 - A change that adds any outbound connection needs an ADR and the user's approval. When in doubt, don't.
 
-<!-- paddock:block design-principles rev=7910d082 -->
-## Design principles
-
-Apply these deliberately. They are not decoration:
-
-- **Single responsibility.** One reason to change per module, type and component. Split a file when it starts doing
-  several jobs; keep request/response DTOs apart from the logic that produces them.
-- **Open/closed.** Extend by adding, not editing: a new kind of thing is a new implementation of an existing trait or a
-  new configuration entry, not a special case in shared code.
-- **Liskov.** Every implementation of a trait or interface honours its documented contract: same error semantics, no
-  surprising panics.
-- **Interface segregation.** Keep traits and TypeScript interfaces small and purpose-built.
-- **Dependency inversion / code against abstractions.** Tauri commands depend on traits (ports), never on a concrete
-  store, pipe or OS API. Angular components never call Tauri `invoke` directly: they go through the backend injected by
-  DI token (the real Tauri backend, or the mock for browser development and tests), and state lives in SignalStores.
-- **Pure core, thin edges.** Parsing, rules, formatting, geometry and state machines are pure functions with time and
-  I/O passed in; processes, files, network and the OS stay thin.
-- **Ports and adapters.** The core never depends on an adapter (Tauri, a database, an OS API).
-- **Parse, don't validate.** Convert untrusted input (file bytes, IPC JSON, config files, network replies) into typed
-  values once, at the edge, and work with the types afterwards.
-- **Make illegal states unrepresentable.** Prefer enums and newtypes over strings, flags and `Option` combinations that
-  can disagree.
-- **Command-query separation.** Queries have no side effects; only explicit commands mutate.
-- Also: separation of concerns, high cohesion and low coupling, KISS, YAGNI, DRY with the rule of three before
-  abstracting, composition over inheritance, Law of Demeter, least astonishment (sensible defaults, per-item overrides),
-  fail fast with a message that tells the user what to fix, and leave touched code better than you found it.
-<!-- /paddock:block design-principles -->
-
 ## Security and robustness
 
 Pitwall runs native engines on untrusted model files and answers requests from other programs:
@@ -981,7 +953,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - `unsafe` is denied workspace-wide. An OS integration that needs FFI gets one small module with
   `#![allow(unsafe_code)]` and a comment on every `unsafe` block, and tests on that platform's CI runner.
 
-<!-- paddock:block where-logic-lives rev=aceff590 -->
+<!-- paddock:block where-logic-lives rev=97246f3b -->
 ## Where logic lives
 
 - **The Rust core is the single source of truth** for data and behaviour: parsing, rules, state machines, configuration,
@@ -992,6 +964,9 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   TypeScript. Small purely visual transforms are fine.
 - **The mock backend** exists for browser development and UI tests only. It mimics the contract with plausible data; it
   is never the reference for behaviour, and a feature is not "done" until it works against the real engine.
+- **Wire types stay apart from the logic** that produces them.
+- **Until the web part goes (roadmap 1706):** Angular components never call Tauri `invoke` directly; they go through the backend
+  injected by DI token (the real one, or the mock for browser development and tests), and state lives in SignalStores.
 - Validation that matters is done in Rust; the UI may validate early for convenience, but the engine re-validates.
 <!-- /paddock:block where-logic-lives -->
 
@@ -1010,12 +985,9 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - **Every robustness behaviour has a test that triggers the failure** (crashing or hanging engines, corrupt model or
   archive, checksum mismatch, failed self-test and roll back, damaged settings, full queue).
 
-<!-- paddock:block working-in-parallel rev=516dcb44 -->
+<!-- paddock:block working-in-parallel rev=1df6cba9 -->
 ## Working in parallel (agents)
 
-- Each task owns an explicit set of files; don't edit outside it. Shared integration points (`lib.rs` files, the
-  workspace `Cargo.toml`, the wire types and DTOs) are changed by the integrating agent only, or by adding a single
-  declared line.
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
 - Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
@@ -1072,11 +1044,10 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Record significant architecture decisions as ADRs in `docs/adr/` (numbered, with status, context, decision,
   consequences).
 
-<!-- paddock:block style rev=5fb623b8 -->
+<!-- paddock:block style rev=be7329eb -->
 ## Style
 
-- Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
-  obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
+- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
 - UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
   and labels, sentence-case copy, verb plus object on buttons.
 - UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
@@ -1086,7 +1057,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=2478d902 -->
+<!-- paddock:block working-practices rev=56eb9436 -->
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
@@ -1095,7 +1066,6 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
   reading whole files; it saves context and cost.
-- Share first (rule 42): check Paddock's crates and packages before writing anything an app copy would duplicate.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
 - Specs never wait a fixed number of event-loop turns and never leave a patch behind (rule 49): wait on the condition
@@ -1106,9 +1076,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
   dispatches `<app>-release.yml` with gates on and the bundle built, once per train or batch that touches the release path;
   passing tests alone is not enough.
-- One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
-  implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
+- One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.
