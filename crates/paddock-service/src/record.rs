@@ -623,7 +623,7 @@ mod tests {
         let path = d.path().join("service-net.a.b.json");
         let r = RecordFile::new(d.path(), "net.a.b");
         assert_eq!(r.peek(), (Recorded::default(), false));
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(r.peek(), (Recorded::default(), true));
         assert_eq!(

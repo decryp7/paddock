@@ -220,11 +220,11 @@ mod tests {
 
         std::fs::write(&file, "mine").unwrap();
         assert_eq!(DEMO.remove(dir.path()).unwrap(), LegacyPlist::Foreign);
-        assert!(file.exists());
+        assert!(file.try_exists().unwrap());
 
         std::fs::write(&file, plugin_plist("Demo", &[EXE, "--hidden"], "")).unwrap();
         assert_eq!(DEMO.remove(dir.path()).unwrap(), LegacyPlist::Removed);
-        assert!(!file.exists());
+        assert!(!file.try_exists().unwrap());
     }
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
         let big = plugin_plist("Demo", &[EXE], &" ".repeat(17 * 1024));
         std::fs::write(&file, big).unwrap();
         assert_eq!(DEMO.remove(dir.path()).unwrap(), LegacyPlist::Foreign);
-        assert!(file.exists());
+        assert!(file.try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -245,7 +245,7 @@ mod tests {
         std::fs::write(&target, plugin_plist("Demo", &[EXE], "")).unwrap();
         std::os::unix::fs::symlink(&target, dir.path().join("Demo.plist")).unwrap();
         assert_eq!(DEMO.remove(dir.path()).unwrap(), LegacyPlist::Foreign);
-        assert!(target.exists());
+        assert!(target.try_exists().unwrap());
 
         let other = tempfile::tempdir().unwrap();
         std::fs::create_dir(other.path().join("Demo.plist")).unwrap();

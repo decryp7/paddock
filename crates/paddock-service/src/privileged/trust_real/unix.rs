@@ -178,7 +178,7 @@ fn spawn_path_for(file: &std::fs::File, resolved: &str, proc_fd_dir: &str) -> io
         ));
     }
     let via_fd = format!("{proc_fd_dir}/{}", file.as_raw_fd());
-    if std::path::Path::new(&via_fd).exists() {
+    if std::path::Path::new(&via_fd).try_exists().unwrap() {
         Ok(via_fd)
     } else {
         log::warn!(Program = resolved; "HeldImage: /proc/self/fd is not available; running the checked path instead (the protected folder chain is what prevents a swap)");
@@ -255,14 +255,14 @@ mod unix_tests {
         symlink(outside.join("keep.txt"), tree.join("filelink")).unwrap();
         let mut port = RealTrust;
         port.remove_tree(&text(&tree)).unwrap();
-        assert!(!tree.exists());
+        assert!(!tree.try_exists().unwrap());
         assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
         // A root that is itself a link goes as the link it is.
         let root_link = dir.path().join("root-link");
         symlink(&outside, &root_link).unwrap();
         port.remove_tree(&text(&root_link)).unwrap();
         assert!(std::fs::symlink_metadata(&root_link).is_err());
-        assert!(outside.join("keep.txt").exists());
+        assert!(outside.join("keep.txt").try_exists().unwrap());
         port.remove_tree(&text(&dir.path().join("missing")))
             .unwrap();
     }
@@ -279,7 +279,7 @@ mod unix_tests {
         let mut port = RealTrust;
         port.remove_tree(&text(&planted)).unwrap();
         port.remove_tree(&text(&link)).unwrap();
-        assert!(!planted.exists() && std::fs::symlink_metadata(&link).is_err());
+        assert!(!planted.try_exists().unwrap() && std::fs::symlink_metadata(&link).is_err());
         assert_eq!(std::fs::read(&keep).unwrap(), b"keep");
     }
 
@@ -357,7 +357,7 @@ mod unix_tests {
                 .file_type()
                 .is_symlink()
         );
-        assert!(outside.exists());
+        assert!(outside.try_exists().unwrap());
     }
 
     #[test]

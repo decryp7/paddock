@@ -293,7 +293,7 @@ pub(super) mod tests {
             "Dyno.untrusted-3-0",
         ] {
             assert!(
-                parent.join(kept).exists(),
+                parent.join(kept).try_exists().unwrap(),
                 "{kept} is not the helper's and stays"
             );
         }
@@ -327,7 +327,7 @@ pub(super) mod tests {
             std::fs::symlink_metadata(parent.join("Dyno.untrusted-1-0")).is_ok(),
             "the link stays"
         );
-        assert!(outside.join("keep.txt").exists());
+        assert!(outside.join("keep.txt").try_exists().unwrap());
         // Owned by the user running the test (not root): not the helper's, so not touched.
         if unsafe { libc::getuid() } != 0 {
             std::fs::create_dir(parent.join("Dyno.untrusted-4-0")).unwrap();
@@ -337,7 +337,7 @@ pub(super) mod tests {
                     .unwrap()
                     .is_empty()
             );
-            assert!(parent.join("Dyno.untrusted-4-0").exists());
+            assert!(parent.join("Dyno.untrusted-4-0").try_exists().unwrap());
         }
     }
 }
