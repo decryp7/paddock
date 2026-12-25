@@ -142,7 +142,7 @@ functions in v1; P0.1 records the amendment there.
 
 ### 2.2 Crates, ports and adapters
 
-The core depends on ports it owns; adapters are thin and replaceable (AGENTS.md "Design principles"; proposal §14). Names
+The core depends on ports it owns; adapters are thin and replaceable (PRINCIPLES.md of the engineering playbook; proposal §14). Names
 follow proposal §14 under `apps/pacenotes/crates/`.
 
 | Crate | Pure core | Ports it defines (adapters elsewhere) | Uses (shared) |

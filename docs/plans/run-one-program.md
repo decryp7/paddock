@@ -1,6 +1,6 @@
 # One program `run`: plan for the branch after feat/ci-shim-2
 
-**State on 26 December 2026:** `run` is on main (`d5ac22f513`) with parts 1 to 8, 6b and 11. The judge only reports. **Not in it:** part 9 (the old judges go, a stuck step is ended: roadmap 1742) and part 12 (C201 reads product code: with roadmap 1731). **Part 10, the test watcher, is not built** (decision 1744 of 25 December 2026). The text below is the plan as it was written before the landing, without the watcher.
+**State on 26 December 2026:** `run` is on main (`d5ac22f513`) with parts 1 to 8, 6b and 11. The judge only reports. `classify` in `quiet.rs` stays, against the row of part 8: it names the kind of command in the record. **Not in it:** part 9 (the old judges go, a stuck step is ended: roadmap 1742) and part 12 (C201 reads product code: with roadmap 1731). **Part 10, the test watcher, is not built** (decision 1744 of 25 December 2026). The text below is the plan as it was written before the landing, without the watcher.
 
 24 December 2026, fifth version. It answers `review-run-one-program-2026-12-23.md` (4 P1, 7 P2, 2 P3) and the four points of its second look.
 Status: Proposed. This file was the plan of the branch `feat/run` (base `origin/main` 401337b061). The documents it names without a link are working papers of the review folder and not in git.
@@ -252,7 +252,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 ## 8. The test watcher (part 10): not built
 
-Dropped by decision 1744 of 25 December 2026, with its design. Each test keeps nextest's guard: a note at 60 seconds, ended after 15 minutes (C114). That limit is there for a test that hangs. A healthy test that comes near it is made faster. The counts and the reasons are in [ADR 0131](../adr/0131-hangs-are-found-by-progress-no-wall-clock-decides-a-result.md), Alternatives.
+Dropped by decision 1744 of 25 December 2026, with its design. Each test keeps nextest's guard: a note at 60 seconds, ended after 15 minutes (C114; benchmarks: 30). That limit is there for a test that hangs. A healthy test that comes near it is made faster. The counts and the reasons are in [ADR 0131](../adr/0131-hangs-are-found-by-progress-no-wall-clock-decides-a-result.md), Alternatives.
 
 ## 9. Common practice
 

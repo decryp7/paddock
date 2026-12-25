@@ -45,7 +45,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    `tools/paddock-dev/src/ci_server.rs`, where another repository names its own by the flag or the variable; a second copy in the settings would be a second
    source (ER-22). A service has the plain name its tool gives it, never an address.
 8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the limits (30 minutes of silence for a step,
-   15 for a test, 15 minutes of CPU for a spin), are ADR 0131's.
+   15 minutes of CPU for a spin), are ADR 0131's.
 9. **Recording is off by default, in the launcher and in throttle.** A developer's machine turns it on for its own commands with `record = true` in throttle's `config.toml`
    (decision 1677 of 2026-12-23: opt-in per machine); `DEVKIT_RECORD=1` or `=0` decides for one call, and throttle never records in CI. The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
    on a tag, in a release's call and in a job that holds a publishing or signing secret. A test holds this before the first `ci step` goes into a shared action.

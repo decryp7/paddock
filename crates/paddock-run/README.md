@@ -75,8 +75,8 @@ known token shapes, and passwords in addresses and options are `***`.
 ## The hang detector
 
 A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
-and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
-(`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
+and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either it is
+`step_silence_min` of the repository's settings, 30 minutes. A paused program is not hung.
 
 Known gap: when our own watch over a step fails (a line says so), the step goes on with its time limit, a stop and the judge. Until its end it
 has no limit for silence, and time in which its output waited for us counts for the time limit.

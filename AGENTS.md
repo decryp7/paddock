@@ -11,6 +11,7 @@ own checks). Where they disagree, the rules win, then this file, then the app's.
 
 The family's binding rules are [docs/rules.md](docs/rules.md), the one source (ADR 0014 §9: included here by link, not
 copied). Read them before any change; their reasons are in [docs/lessons.md](docs/lessons.md).
+The design principles are PRINCIPLES.md of the engineering playbook.
 
 ## Layout
 

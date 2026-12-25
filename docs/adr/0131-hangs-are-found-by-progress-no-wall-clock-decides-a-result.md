@@ -1,4 +1,4 @@
-# 0131. Hangs are found by progress; no wall clock decides a result
+# 0131. Hangs are found by progress; no other wall clock decides a result
 
 - Status: Proposed (decisions 693, 699, 700, 707, 711, 742 and 743 of 2026-12-18, and the clock split of the TOML plan review in 748;
   written for decision 760 (a)). 711 replaces 707 (a). The silence limits of decision 3 are new here (2026-12-23) and Proposed with it:
@@ -6,7 +6,8 @@
   Changed by decision 1744 of 25 December 2026: the watcher around each test is not built. A single test keeps the 15 minutes of time of
   707 (a), which 711 had replaced.
 - Enforcing checks (ER-6):
-  - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own), landed
+  - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own; benchmarks
+    have 30 minutes in the profile `bench`), landed
     with `ci/fair-share` as `8396815f15`. That is the 15-minute wall clock of 707 (a), and it stays (decision 1744);
   - on main (3b-1, `test/one-wait-value`, landed as `d81b630e1b`; C71 runs in CI's conformance line and its errors block): the one in-test
     wait value `HANG_GUARD` (defined once in `paddock-env`) and C71's
