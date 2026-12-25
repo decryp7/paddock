@@ -2,7 +2,7 @@
 //!
 //! Which folders these are says the project's file (`names`, each part of the path a pattern). Refused is what writes or removes a file that
 //! lies directly in one: a file tool, a redirection, and the usual programs (`tee`, `cp`, `rm`, `curl -o`). Making and removing a folder there
-//! is fine. With a pattern for a name (`rm *.log`) the folder in front of it decides. A path that is not known before the line runs
+//! is fine. Removing the shared folder itself, or what a pattern or `find` finds in it, takes the work of every agent and is refused. With a pattern for a name (`rm *.log`) the folder in front of it decides. A path that is not known before the line runs
 //! (`> "$OUT"`) passes, as most such paths lie elsewhere.
 
 use crate::rules::file::glob;
@@ -34,28 +34,18 @@ impl NoLooseScratchFiles {
                 && parts.zip(folders).all(|(p, f)| glob(p, f))
         })
     }
+
+    /// Whether more than one agent loses something when `path` is removed with all that is in it: a shared folder, or a pattern in one.
+    fn takes_all(&self, path: &str) -> bool {
+        self.loose(&format!("{path}/.")) || (path.contains(['*', '?', '[']) && self.loose(path))
+    }
 }
 
 impl Rule for NoLooseScratchFiles {
     fn check(&self, ask: &Ask) -> Option<String> {
         let edited = ask.edits.map(str::to_string);
         let written = ask.steps.iter().flat_map(|step| {
-            let var = |name: &str| ask.see.var(name);
-            let known = |w: &Word| resolve(step.folder.as_deref(), w, &var);
-            // The folder is known also when the name behind it is a pattern.
-            let path = |w: &Word| {
-                known(w).or_else(|| {
-                    let name = w.text.rfind('/').map_or(0, |slash| slash + 1);
-                    let folder = match name {
-                        0 => step.folder.clone(),
-                        _ => known(&w.part(0..name)),
-                    };
-                    let open = w.part(name..w.text.len()).open();
-                    folder
-                        .filter(|_| !open)
-                        .map(|f| format!("{f}/{}", &w.text[name..]))
-                })
-            };
+            let path = |w: &Word| place(step, w, ask);
             let (files, target) = changes(step);
             // What is copied to a folder goes into it.
             let into = target.filter(|w| !w.text.ends_with('/')).and_then(path);
@@ -66,11 +56,49 @@ impl Rule for NoLooseScratchFiles {
                 .chain(into.filter(|t| !ask.see.is_folder(t)))
                 .collect::<Vec<_>>()
         });
+        let option = |w: &&Word| w.text.starts_with('-');
+        for step in ask.steps.iter().filter(|s| clears(s)) {
+            let words = step.args().iter().skip_while(option);
+            let mut paths = words
+                .take_while(|w| !option(w))
+                .filter_map(|w| place(step, w, ask));
+            if let Some(path) = paths.find(|p| self.takes_all(p)) {
+                return Some(format!(
+                    "Removing {path} takes the work of every agent of this session: they share this folder."
+                ));
+            }
+        }
         let path = edited.into_iter().chain(written).find(|p| self.loose(p))?;
         Some(format!(
             "{path} lies directly in the folder that all agents of this session share, where their files mix."
         ))
     }
+}
+
+/// The path `word` of `step`. Its folder is known also when the name behind it is a pattern.
+fn place(step: &Step, word: &Word, ask: &Ask) -> Option<String> {
+    let known = |w: &Word| resolve(step.folder.as_deref(), w, &|name| ask.see.var(name));
+    known(word).or_else(|| {
+        let end = word.text.trim_end_matches('/').len();
+        let name = word.text[..end].rfind('/').map_or(0, |slash| slash + 1);
+        let folder = match name {
+            0 => step.folder.clone(),
+            _ => known(&word.part(0..name)),
+        };
+        let open = word.part(name..end).open();
+        folder
+            .filter(|_| !open)
+            .map(|f| format!("{f}/{}", &word.text[name..end]))
+    })
+}
+
+/// Whether `step` removes whole folders: `rm -r`, and a `find` that deletes what it finds.
+fn clears(step: &Step) -> bool {
+    step.args().iter().any(|w| match step.program() {
+        "rm" => removes_folders(w),
+        "find" => matches!(w.text.as_str(), "-delete" | "rm" | "/bin/rm"),
+        _ => false,
+    })
 }
 
 /// The files that `step` writes or removes, and the file or folder that it copies to.
@@ -153,6 +181,17 @@ mod tests {
             ("cd /pad && rm -f a?", true),
             ("rm -f /pad/mine/*.log", false),
             ("rm -f *.log", false),
+            ("rm -rf /pad", true),
+            ("rm -rf /pad/", true),
+            ("rm -rf /pad/*/", true),
+            ("rm -rf /pad/a*", true),
+            ("cd /pad && find mine -name '*.log' -delete", false),
+            ("rm -rf /pad/mine/*", false),
+            ("rm -rf /pa*", false),
+            ("find -L /pad -name a -delete", true),
+            ("find /pad -exec rm {} +", true),
+            ("find /pad/mine -delete", false),
+            ("find /pad -name a", false),
         ] {
             let said = crate::rules::try_out::verdict(&rule, line);
             assert_eq!(said.is_some(), refused, "{line}: {said:?}");
