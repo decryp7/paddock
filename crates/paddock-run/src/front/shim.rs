@@ -95,8 +95,9 @@ enum Plan {
     Record,
 }
 
-fn plan(switched_off: bool, nested: bool, records: bool) -> Plan {
-    if switched_off || nested || !records {
+/// `records` is asked last, and only where the answer counts: it can have something to say.
+fn plan(switched_off: bool, nested: bool, records: &dyn Fn() -> bool) -> Plan {
+    if switched_off || nested || !records() {
         Plan::Straight
     } else {
         Plan::Record
@@ -153,6 +154,12 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     let mut real = real_command(&real, argv0, args, &own);
     let recorded_here = || {
         boot::records(&env_get).unwrap_or_else(|why| {
+            eprintln!(
+                "{}",
+                hidden(&format!(
+                    "front: `{tool}` runs and is not recorded: {why}. Next: put that file right"
+                ))
+            );
             aside(move || note("a typed command is not recorded", &[("Error", &why)]));
             false
         })
@@ -160,7 +167,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     let plan = plan(
         switched_off(&cwd, &env_get, &|p| p.exists()).is_some(),
         part_of(&env_get).is_some(),
-        records(tool) && recorded_here(),
+        &|| records(tool) && recorded_here(),
     );
     if plan == Plan::Straight {
         return straight(real);
@@ -384,10 +391,10 @@ mod tests {
 
     #[test]
     fn the_plan_passes_straight_through_when_off_opted_out_nested_or_without_records() {
-        assert_eq!(plan(false, false, true), Plan::Record);
-        assert_eq!(plan(true, false, true), Plan::Straight);
-        assert_eq!(plan(false, true, true), Plan::Straight);
-        assert_eq!(plan(false, false, false), Plan::Straight);
+        assert_eq!(plan(false, false, &|| true), Plan::Record);
+        assert_eq!(plan(true, false, &|| true), Plan::Straight);
+        assert_eq!(plan(false, true, &|| true), Plan::Straight);
+        assert_eq!(plan(false, false, &|| false), Plan::Straight);
     }
 
     /// A test has several threads, and such a process gets no helper.

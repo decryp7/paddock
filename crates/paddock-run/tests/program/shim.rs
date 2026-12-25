@@ -975,6 +975,39 @@ fn git_runs_through_the_front_and_holds_nothing() {
     );
 }
 
+/// Settings that cannot be read: nobody knows whether to record. That is said once, by the command that a person typed, and not where the
+/// answer changes nothing.
+#[test]
+fn settings_that_cannot_be_read_are_said_once_by_the_outermost_command() {
+    let r = rig();
+    for place in ["Library/Application Support", ".config"] {
+        let file = r.w.path("home").join(place).join("devkit-run/config.toml");
+        std::fs::create_dir_all(file).unwrap();
+    }
+    let said = |env: &[(&str, &str)]| {
+        let (code, out, err) = r.run(&["build"], env);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("real-cargo build"), "{out}");
+        err
+    };
+    let one = said(&[]);
+    assert!(
+        one.lines().count() == 1 && one.contains("config.toml") && one.contains("not recorded"),
+        "{one}"
+    );
+    let own = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let held = format!("run-1:{}-{}", own.pid(), own.started().as_micros());
+    let off = [
+        ("DEVKIT_FRONT", "off"),
+        ("DEVKIT_RECORD", "0"),
+        ("CI", "1"),
+        ("DEVKIT_RUN_HELD", &held),
+    ];
+    for env in off {
+        assert_eq!(said(&[env]), "", "{env:?}");
+    }
+}
+
 /// Nothing but what the install wrote was in the folder, so the folder goes too.
 #[test]
 fn a_remove_takes_the_front_out_again() {

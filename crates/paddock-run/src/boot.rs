@@ -70,6 +70,10 @@ fn settings(
 ///
 /// When its settings cannot be read, so that nobody knows.
 pub fn records(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, String> {
+    // Without the file, where it changes nothing.
+    if let Some(known) = said_by(get) {
+        return Ok(known);
+    }
     let file = settings(get, &Host::real(&Around::default()))?;
     Ok(records_here(get, file.as_deref()))
 }
@@ -78,14 +82,16 @@ pub fn records(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, String> {
 /// and for one call where [`crate::programs::RECORD_VAR`] is `1`, or not where it is `0`. In CI the launcher of the step records them, without
 /// the command line and without the names of other programs.
 fn records_here(get: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> bool {
+    said_by(get).unwrap_or_else(|| file.is_some_and(places::record_from_config))
+}
+
+/// The answer of the environment alone; `None` leaves it to the settings.
+fn said_by(get: &dyn Fn(&str) -> Option<String>) -> Option<bool> {
     if get("CI").is_some() {
-        return false;
+        return Some(false);
     }
-    match get(crate::programs::RECORD_VAR).as_deref() {
-        Some("1") => true,
-        Some(v) if !v.is_empty() => false,
-        _ => file.is_some_and(places::record_from_config),
-    }
+    let said = get(crate::programs::RECORD_VAR).filter(|v| !v.is_empty())?;
+    Some(said == "1")
 }
 
 /// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one, which no other run of this process
