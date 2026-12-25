@@ -38,8 +38,8 @@
 # status: read-only; where each lane's plist is, which launchd domain runs it, its state, pid, process user and last
 # registration line.
 #
-# The daemon's environment names no throttle lock folder: throttle decides its own (the per-user state folder of the daemon's UserName, found
-# through the user database; docs/dev-setup.md), so CI's `throttle mark` and the agents' heavy steps meet in one queue (ADR 0102).
+# The daemon's environment names no state folder: `./dev run` finds its own (the per-user folder of the daemon's UserName, through the user
+# database; crates/paddock-run/README.md).
 #
 # The runner's program is signed with the Mac CI identity (tools/mac-ci-signing.sh, identifier net.decryptology.gitea-runner) as
 # the user, after the old runner stopped and before the daemon starts, so a Full Disk Access grant given once to that identity

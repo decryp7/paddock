@@ -257,9 +257,9 @@ impl Sight for Eyes {
             self.machine.repo.primary.clone(),
             std::time::Duration::from_secs(crate::git::TIMEOUT_SECS),
             logs.path().to_path_buf(),
-            String::new(),
-            String::new(),
+            (String::new(), String::new()),
             tool,
+            None,
         )
         .quietly()
         .merges_cleared(&at, head, &main, branch)

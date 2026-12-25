@@ -9,10 +9,10 @@ use super::landing_events::{self, LandingSpan};
 use super::log::stamped;
 use super::model::Micros;
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
-use super::settings::Settings;
 use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
 use crate::looked::Looked;
+use crate::run_settings::Settings;
 use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
 use regex::Regex;
@@ -994,12 +994,11 @@ pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, wit
         let these = w.unknown.iter().filter(|(r, _)| of(**r));
         these.map(|(r, why)| format!("run {r}: {why}")).collect()
     };
-    let others = Looked::at(w.jobs.len(), "job of that time", "jobs of that time").without(unread(&|r| r != run));
+    let others = Looked::at(&w.jobs, "job of that time", "jobs of that time").without(unread(&|r| r != run));
     let before = match landing.is_some() {
-        true => {
-            Looked::at(1, "landing whose earlier runs were compared", "landings").without(unread(&|r| earlier.iter().any(|(e, _)| *e == r)))
-        }
-        false => Looked::at(0, "landing", "landings").without([no_file(files)]),
+        true => Looked::at(&landing, "landing whose earlier runs were compared", "landings")
+            .without(unread(&|r| earlier.iter().any(|(e, _)| *e == r))),
+        false => Looked::at(&landing, "landing", "landings").without([no_file(files)]),
     };
     let planned = |i: &usize| !w.about[*i].id.is_empty() && !w.jobs[*i].needs.is_empty();
     let repeated = w.of_run(run).filter(planned).filter_map(|i| {

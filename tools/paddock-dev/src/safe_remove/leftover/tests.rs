@@ -463,6 +463,35 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
     }
 }
 
+/// Where `run` keeps what it knows, its logs and the state of the versions before it, asked of `run`'s own settings and not of the list: each
+/// stays, also when it holds nothing but old build output. The same content under another name may go, so it is the name that keeps it. This
+/// only asks and deletes nothing.
+#[test]
+fn the_folders_of_run_stay_whatever_is_in_them() {
+    let d = tempfile::tempdir().unwrap();
+    let root = winpath::real(d.path()).unwrap().join("dev-targets");
+    let env = std::collections::HashMap::from([(crate::places::DEV_TARGETS_ENV.to_string(), root.display().to_string())]);
+    let around = crate::run_step::around(d.path(), &env);
+    let look = Look {
+        now: crate::worktree::note::now_secs(),
+        open: &|| Ok(Vec::new()),
+        step: &|_| {},
+    };
+    let asked = |at: &Path| {
+        cargo_output(at);
+        age(at, 8);
+        check(What::Build, at, std::slice::from_ref(&root), &look)
+    };
+    assert!(asked(&root.join("somebodys")).is_ok());
+    let own: Vec<PathBuf> = around.state.into_iter().chain(around.runs).chain(around.earlier).collect();
+    assert_eq!(own.len(), 3, "{own:?}");
+    for at in own {
+        assert_eq!(at.parent(), Some(root.as_path()));
+        let got = asked(&at);
+        assert!(matches!(&got, Err(Stays::NotOurs(_))), "{}: {got:?}", at.display());
+    }
+}
+
 /// The place and the name decide too: each folder holds old build output, and is somebody's or a machine's.
 #[test]
 fn a_build_folder_in_another_place_or_with_a_protected_name_stays() {

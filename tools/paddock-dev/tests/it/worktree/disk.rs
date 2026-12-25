@@ -162,7 +162,7 @@ fn age_all(dir: &Path) {
 }
 
 /// The night of 24 December 2026: a program that a test started cleaned folders of the machine, which the environment had named to it (`./dev
-/// throttle` names the real ones to every command). Here the folder outside the temp folder is made up and holds one old build folder, so
+/// run` names the real ones to every command). Here the folder outside the temp folder is made up and holds one old build folder, so
 /// nothing real could go even without the guard.
 #[cfg(unix)]
 #[test]

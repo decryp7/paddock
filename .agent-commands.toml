@@ -1,0 +1,224 @@
+# What a coding agent may not run in this repository, and what it does instead. `run` reads this file (crates/paddock-run/src/rules/file.rs
+# says how it is written); what is in force is the copy that a landing or `./dev run front install` takes from `origin/main`, so a change here
+# holds after it has landed. A rule of the kind `built-in` is code that says itself what it saw; the texts here add what to do.
+
+[[tool]]
+name = "dev"
+commands = ["dev", "*/dev", "paddock-dev", "*/paddock-dev", "paddock-dev-*", "*/paddock-dev-*"]
+runs_what_follows = true
+
+[[tool]]
+name = "cargo"
+commands = ["cargo", "*/cargo"]
+valued = ["-C", "--config", "-Z", "--color", "--explain", "--manifest-path", "--target-dir"]
+
+[[tool]]
+name = "cargo-llvm-cov"
+commands = ["cargo-llvm-cov", "*/cargo-llvm-cov"]
+
+[[tool]]
+name = "rustup"
+commands = ["rustup", "*/rustup"]
+
+[[tool]]
+name = "playwright"
+commands = ["playwright", "*/playwright", "playwright@*"]
+
+[[tool]]
+name = "container-app"
+commands = ["orb", "*/orb", "orbctl", "*/orbctl"]
+valued = ["-m", "--machine", "-u", "--user", "-w", "--workdir"]
+
+[[tool]]
+name = "container-engine"
+commands = ["docker", "*/docker"]
+valued = ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"]
+
+[[tool]]
+name = "app-script"
+commands = ["osascript", "*/osascript"]
+
+[[tool]]
+name = "app-start"
+commands = ["open", "*/open"]
+
+[[tool]]
+name = "service-control"
+commands = ["launchctl", "*/launchctl"]
+
+[[rule]]
+id = "no-pgrep-wait"
+kind = "built-in"
+instead = "Wait for the end of the job itself: its own notification, or `./dev wait --run <run log>`, `--pid <pid>` or `--ci-run <id>`, each with `--max <duration>`."
+
+[[rule]]
+id = "no-force-push"
+kind = "built-in"
+instead = "Push a new branch instead (for example <branch>-v2) and report it."
+
+[[rule]]
+id = "no-remote-delete"
+kind = "built-in"
+instead = "Leave it and name it in your report; the user deletes it."
+
+[[rule]]
+id = "no-loose-cd"
+kind = "built-in"
+instead = "Write `cd X && ...`, or `cd X || exit 1` on a line of its own, or name the folder: `git -C <path> ...` and full paths."
+
+[[rule]]
+id = "no-loose-push"
+kind = "built-in"
+instead = "Write `git commit ... && git push`, or `git commit ... || exit 1` before it."
+
+[[rule]]
+id = "no-loose-scratch-files"
+kind = "built-in"
+names = ["/private/tmp/claude-*/*/*/scratchpad", "/tmp/claude-*/*/*/scratchpad"]
+instead = "Use a folder of your own in it, <scratchpad>/<your name>/, for example the one that your brief names."
+
+[[rule]]
+id = "no-hook-bypass"
+kind = "built-in"
+instead = "Run it without that. If a hook fails, repair what it found; if you cannot, stop and say what it printed."
+
+[[rule]]
+id = "no-protected-config"
+kind = "built-in"
+names = ["paddock.*", "devkit.*"]
+instead = "If the setting is wrong, say which value it needs and why; the user sets it. For a repository that this line makes itself: make it in one call and set it in the next, with the folder written out (`git -C <folder> config ...`)."
+
+[[rule]]
+id = "no-main-checkout-writes"
+kind = "built-in"
+instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one. For a folder that this line makes itself: make it in one call and write out its path in the next. In a loop, write the folders out (`for d in /a/x /a/y`), not as a list in braces."
+
+[[rule]]
+id = "no-worktree-prune"
+kind = "built-in"
+instead = "`./dev worktree drop <path>` removes your own; `./dev worktree clean` those that are merged."
+
+[[rule]]
+id = "no-foreign-containers"
+kind = "built-in"
+instead = "Name what you made: `docker rm -f <your container>`."
+
+[[rule]]
+id = "no-engine-control"
+kind = "arguments"
+tool = "container-app"
+starts = [["stop"], ["start"], ["restart"], ["shutdown"], ["quit"], ["reset"], ["config"], ["delete"], ["update"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+unless = ["--help"]
+
+[[rule]]
+id = "no-engine-desktop-control"
+kind = "arguments"
+tool = "container-engine"
+starts = [["desktop", "stop"], ["desktop", "start"], ["desktop", "restart"], ["desktop", "reset"], ["desktop", "uninstall"], ["desktop", "update"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+unless = ["--help"]
+
+[[rule]]
+id = "no-engine-control-by-script"
+kind = "arguments"
+tool = "app-script"
+any_case = true
+starts = [["*docker*"], ["*orbstack*"], ["*", "*docker*"], ["*", "*orbstack*"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-engine-control-by-open"
+kind = "arguments"
+tool = "app-start"
+any_case = true
+starts = [
+  ["docker"], ["docker desktop"], ["*docker.app*"], ["com.docker.*"], ["orbstack"], ["*orbstack.app*"], ["dev.orbstack*"],
+  ["*", "docker"], ["*", "docker desktop"], ["*", "orbstack"],
+]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-engine-control-by-service"
+kind = "arguments"
+tool = "service-control"
+any_case = true
+starts = [
+  ["unload", "*docker*"], ["bootout", "*docker*"], ["stop", "*docker*"], ["kill", "*docker*"], ["remove", "*docker*"], ["disable", "*docker*"],
+  ["unload", "*orbstack*"], ["bootout", "*orbstack*"], ["stop", "*orbstack*"], ["kill", "*orbstack*"], ["remove", "*orbstack*"], ["disable", "*orbstack*"],
+]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-foreign-kill"
+kind = "built-in"
+reason = "Rule 53: end only what you started."
+instead = "End what you started by its own handle: the task of a command that runs in the background, `kill %1` or `kill $!` in the same line, or `cd <your worktree> && kill <pid>` for a process of yours that works there. If something else is in the way, say so and stop."
+
+[[rule]]
+id = "no-plain-cargo-test"
+kind = "built-in"
+reason = "One hung test ran 3.5 hours (rule 89)."
+instead = "Use `cargo nextest run` with the same filters. Doctests stay `cargo test --doc`."
+
+[[rule]]
+id = "no-unbounded-wait"
+kind = "built-in"
+instead = "Use `./dev wait ... --max <duration>`, a counted `for` loop, or `timeout 300 bash -c '...'` around the whole loop."
+
+[[rule]]
+id = "no-toolchain-installs"
+kind = "arguments"
+tool = "rustup"
+unless = ["--help"]
+starts = [["install"], ["update"], ["self", "update"], ["default", "*"], ["toolchain", "install"], ["toolchain", "add"], ["component", "add"], ["target", "add"],
+  ["uninstall"], ["self", "uninstall"], ["toolchain", "uninstall"], ["toolchain", "remove"], ["component", "remove"], ["target", "remove"], ["override", "*set"]]
+reason = "Agents don't change the toolchains of this machine: other work is running on them."
+instead = "If one is missing, say which and stop; the user installs it."
+
+[[rule]]
+id = "no-local-coverage"
+kind = "arguments"
+tool = "cargo"
+starts = [["llvm-cov"], ["install", "cargo-llvm-cov*"], ["install", "*/cargo-llvm-cov*"]]
+reason = "Coverage is measured in CI; here it would install tools and build everything a second time."
+instead = "Read the result of CI's llvm-cov step."
+
+[[rule]]
+id = "no-local-coverage-program"
+kind = "arguments"
+tool = "cargo-llvm-cov"
+starts = [[]]
+reason = "Coverage is measured in CI."
+instead = "Read the result of CI's llvm-cov step."
+
+[[rule]]
+id = "no-browser-installs"
+kind = "arguments"
+tool = "playwright"
+starts = [["install"], ["install-deps"]]
+reason = "Agents don't install browsers on this machine."
+instead = "If one is missing, say which and stop; the user installs it."
+
+[[rule]]
+id = "no-dev-pipe"
+kind = "pipe-into"
+tool = "dev"
+starts = [["run", "*"], ["throttle", "*"], ["heavy", "*"], ["check"], ["land"]]
+unless = ["--help", "--dry-run"]
+into = ["tail", "head", "less"]
+reason = "The pipe hides the exit code and throws away the output you will need."
+instead = "Run the command alone: `run` prints the path of its run log first and a summary last; then read that file."
+
+[[rule]]
+id = "no-dev-timeout"
+kind = "wrapped-by"
+tool = "dev"
+wrappers = ["timeout", "gtimeout"]
+reason = "A `timeout` around `./dev` ends it and leaves behind what it started."
+instead = "Run `./dev ...` alone: `./dev run --stall <seconds> -- <command>` ends a command that hangs, and `./dev wait ... --max <duration>` ends by itself."

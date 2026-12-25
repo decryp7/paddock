@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests of `ci run-test`'s reader, over the fake Gitea
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
-use crate::ci_runs::testutil::Fake;
+use crate::ci_runs::testutil::{Fake, zip_of};
 use serde_json::json;
 
 fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
@@ -12,6 +12,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
         stress: Some(stress),
+        rehearsal: false,
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -38,10 +39,42 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("os", "windows"),
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
-            ("stress", "3")
+            ("stress", "3"),
+            ("rehearsal", "false")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+#[test]
+fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused() {
+    let mut a = ok_args();
+    a.rehearsal = true;
+    let req = parse(&a).unwrap();
+    assert!(req.inputs().contains(&("rehearsal".to_string(), "true".to_string())));
+    let read = |wf: &'static str| {
+        move |p: &str| {
+            let text = match p {
+                ".gitea/workflows/run-test.yml" => wf,
+                "tools/paddock-dev/Cargo.toml" => "[workspace]\n",
+                _ => "[profile.ci]\n",
+            };
+            Ok(Some(text.to_string()))
+        }
+    };
+    let new = "on:\n  workflow_dispatch:\n    inputs:\n      rehearsal:\n        type: boolean\n";
+    assert_eq!(check_tree(&read(new), &req), Ok(()));
+    // An input the workflow does not declare is not seen by it: the run would be an ordinary one and read as a rehearsal (ER-33).
+    for old in [
+        "on:\n  workflow_dispatch:\n    inputs:\n      os:\n",
+        "# rehearsal\non: {}\n",
+        "a: [\n",
+    ] {
+        let e = check_tree(&read(old), &req).unwrap_err();
+        assert!(e.contains("--rehearsal"), "{e}");
+    }
+    // Without the flag such a branch still runs.
+    assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(()));
 }
 
 #[test]
@@ -384,6 +417,79 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
     assert!(r.text().contains("artifact run-test-results is missing"), "{}", r.text());
 }
 
+/// A rehearsal is green only with its proof in the log. The log also holds the step's own text, and a test may print the words (ER-33).
+#[test]
+fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
+    let text = "2026-12-24T13:39:39.62Z echo \"::notice::release path taken on $RUNNER_OS: ./dev is $tool\"\n";
+    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-source/ab/paddock-dev\n";
+    let printed_by_a_test = format!("    {}", &notice[25..]);
+    let rehearsed = |log: &str| {
+        let mut f = served(log, "success", false);
+        read_rehearsal(&mut client(&mut f), 7, 2).unwrap()
+    };
+    let proven = rehearsed(&format!("{text}{notice}{GREEN}"));
+    assert_eq!(proven.verdict, Verdict::Green);
+    assert!(
+        proven.text().contains("release path taken on macOS: ./dev is /t/bin-source"),
+        "{}",
+        proven.text()
+    );
+    for log in [GREEN.to_string(), format!("{text}{GREEN}"), format!("{GREEN}{printed_by_a_test}")] {
+        let r = rehearsed(&log);
+        assert!(
+            matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("release path")),
+            "{:?}\n{log}",
+            r.verdict
+        );
+    }
+    // A failed test stays red, and an ordinary run needs no proof.
+    let mut f = served(RED, "failure", false);
+    assert_eq!(read_rehearsal(&mut client(&mut f), 7, 3).unwrap().verdict, Verdict::Red);
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(read(&mut client(&mut f), 7, 2).unwrap().verdict, Verdict::Green);
+}
+
+/// A test that prints a lot fills the job log, which the server cuts off before nextest's summary (runs 11869 and 11870). The results
+/// file still has every case of every iteration.
+#[test]
+fn a_cut_log_is_green_when_the_job_passed_and_the_results_file_has_every_iteration() {
+    let cut: String = GREEN.lines().filter(|l| !l.contains("Summary")).map(|l| format!("{l}\n")).collect();
+    let case = r#"<testcase classname="stressdemo" name="tests::flips" time="0.008"/>"#;
+    let verdict = |conclusion: &str, cases: usize, artifact: bool| {
+        let mut f = served(&cut, conclusion, artifact);
+        let xml = format!(
+            r#"<testsuites><testsuite name="stressdemo">{}</testsuite></testsuites>"#,
+            case.repeat(cases)
+        );
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of("junit.xml", xml.as_bytes(), true),
+        );
+        read(&mut client(&mut f), 7, 2).unwrap().verdict
+    };
+    assert_eq!(verdict("success", 2, true), Verdict::Green);
+    // Never on less (ER-33): a failed job, an iteration without a result, or no results file at all.
+    assert!(matches!(verdict("failure", 2, true), Verdict::NotMeasured(_)));
+    assert!(matches!(verdict("success", 1, true), Verdict::NotMeasured(_)));
+    assert!(matches!(verdict("success", 2, false), Verdict::NotMeasured(_)));
+}
+
+/// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).
+#[test]
+fn a_job_whose_conclusion_is_neither_passed_nor_failed_is_not_measured() {
+    for conclusion in ["neutral", "skipped", ""] {
+        let mut f = served(GREEN, conclusion, false);
+        let verdict = read(&mut client(&mut f), 7, 2).unwrap().verdict;
+        assert!(matches!(verdict, Verdict::NotMeasured(_)), "{conclusion:?}: {verdict:?}");
+    }
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(
+        read(&mut client(&mut f), 7, 2).unwrap().verdict,
+        Verdict::Green,
+        "the control: that log is green"
+    );
+}
+
 #[test]
 fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
@@ -545,6 +651,35 @@ fn a_test_the_log_shows_and_the_file_lacks_is_named_and_a_green_read_is_not_meas
     assert_eq!(s.tests[&bid("t::only_in_log")].passed, 1, "the log's count stays");
     let why = counts_gap(&s, 1, &found.missing_from_file, "the results file").expect("a gap");
     assert!(why.contains("t::only_in_log"), "{why}");
+}
+
+/// The runner writes `***` for its secrets, also inside a test's name (run 12108 was not measured for it). The results file has the name.
+#[test]
+fn a_test_whose_name_the_log_masks_is_the_one_test_of_the_file_that_fits() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let masked = "        PASS [   0.1s] [ 1/1] ( 1/1) bin t::only_the_***_registry_and_***_passes";
+    let real = "bin t::only_the_acme_registry_and_acme_passes";
+    let read = |rows: &[(&str, crate::ci_runs::results::Outcome)]| {
+        let mut s = log_of(&[PASS_A, masked]);
+        let found = reconcile(&mut s, &file(rows));
+        let gap = counts_gap(&s, 1, &found.missing_from_file, "the results file");
+        (s, found, gap)
+    };
+    let (s, found, gap) = read(&[("bin t::a", Passed), (real, Passed)]);
+    assert_eq!((gap, s.tests.len()), (None, 2), "{:?}", found.differences);
+    assert!(found.differences[0].contains("the log masks"), "{:?}", found.differences);
+    let (s, ..) = read(&[("bin t::a", Passed), (real, Failed)]);
+    assert_eq!(judge(&s, 1, true, None), Verdict::Red, "the file's failure counts");
+    // It cannot be told: two tests fit, or none does.
+    let other = "bin t::only_the_acme_registry_and_other_passes";
+    for rows in [
+        vec![("bin t::a", Passed), (real, Passed), (other, Passed)],
+        vec![("bin t::a", Passed), ("bin t::only_the__registry_and__passes", Passed)],
+        vec![("bin t::a", Passed), ("two t::only_the_acme_registry_and_acme_passes", Passed)],
+    ] {
+        let (_, _, gap) = read(&rows);
+        assert!(gap.is_some_and(|why| why.contains("***")), "{rows:?}");
+    }
 }
 
 #[test]

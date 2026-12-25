@@ -11,10 +11,12 @@
 //!    and the `failed (exit N): <command>` wrapper that `./dev` prints after a command;
 //! 2. the last rustc `error[E....]:` line;
 //! 3. the `failed (exit N): <command>` wrapper;
-//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code;
+//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
+//!    (of a PowerShell error its words, not the place below them);
 //! 5. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
 
 use crate::log_text::plain;
+use crate::nextest_log::without_passing_output;
 
 /// One step of a job, as the jobs API lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +49,8 @@ fn second(s: &str) -> Option<&str> {
     shaped.then(|| &s[..19])
 }
 
-/// The lines of `log` stamped within `step`'s start and end, without stamps and colours. A line without a stamp (a continuation)
-/// belongs to the stamped line before it. `None` when the step has no usable times or the log holds no line in its range.
+/// The lines of `log` stamped within `step`'s start and end, without stamps, colours and what passed tests printed. A line without a stamp
+/// (a continuation) belongs to the stamped line before it. `None` when the step has no usable times or the log holds no line in its range.
 pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
     let start = second(step.started.as_deref()?)?;
     let end = second(step.completed.as_deref()?)?;
@@ -62,6 +64,10 @@ pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
             out.push(plain(raw));
         }
     }
+    // Behind the exit line stand lines of the next step.
+    let after = out.split_off(exit_line(&out).unwrap_or(out.len()));
+    let mut out = without_passing_output(out);
+    out.extend(after);
     (!out.is_empty()).then_some(out)
 }
 
@@ -87,9 +93,23 @@ fn clip(s: &str) -> String {
         .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
+/// Where the runner says that a script of the step left with a code.
+pub fn exit_line(lines: &[String]) -> Option<usize> {
+    lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
+}
+
+/// The last thing a step said. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the words are taken.
+fn last_said(body: &[String]) -> Option<&String> {
+    let last = body.iter().rposition(|l| !l.trim().is_empty())?;
+    let powershell = body[last].trim_start().starts_with("+ FullyQualifiedErrorId");
+    let place = powershell.then(|| body[..last].iter().rposition(|l| l.starts_with("At ") && l.contains(" char:")));
+    let words = place.flatten().and_then(|at| at.checked_sub(1));
+    Some(&body[words.unwrap_or(last)])
+}
+
 /// The error of one step from its own lines, or `None` when they hold none.
 fn error_in(step: &str, lines: &[String]) -> Option<String> {
-    let exit = lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)));
+    let exit = exit_line(lines);
     let body = &lines[..exit.unwrap_or(lines.len())];
     let own = |wrapper: bool| {
         body.iter()
@@ -112,7 +132,7 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
         .strip_prefix(RUNNER_EXIT)?
         .trim_end_matches('.')
         .to_string();
-    Some(match body.iter().rev().find(|l| !l.trim().is_empty()) {
+    Some(match last_said(body) {
         Some(last) => format!("{} (step {step:?} exited with code {code})", clip(last)),
         None => format!("step {step:?} exited with code {code} and printed nothing"),
     })
@@ -184,6 +204,60 @@ mod tests {
                    2026-12-09T01:00:03.0Z ::error::failed (exit 101): cargo clippy\n\
                    2026-12-09T01:00:04.0Z ##[error]Process completed with exit code 1.\n";
         assert_eq!(first_error(Some(own), Some(&s)), "icons: the pin is 1.2.3. Fix: rebuild the image");
+    }
+
+    /// Run 12214: the runner takes the indent from an `::error::`, so what a passed test printed is known by nextest's next line.
+    #[test]
+    fn what_a_passed_test_printed_is_no_error_of_the_step_and_what_the_step_says_after_the_tests_is() {
+        let s = step("Tests", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let shown = |lines: &[&str]| {
+            let log: String = lines.iter().map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let pass = "        PASS [   0.010s] (1/2) shop::it cart::refuses";
+        let control = ["  stderr ───", "::error::a control", "    more of it", ""];
+        let summary = "     Summary [   0.100s] 1 test run: 1 passed, 0 skipped";
+        let (own, exit) = ("::error::the folder is gone", "##[error]Process completed with exit code 1.");
+        let block = [&[pass][..], &control].concat();
+        let red = "error: test run failed (step \"Tests\" exited with code 1)";
+        assert_eq!(shown(&[&block[..], &[summary, "error: test run failed", exit]].concat()), red);
+        // The step's own words: after the sum, after a run that was cut, and between two runs.
+        for after in [
+            &[summary, own][..],
+            &[own],
+            &[own, "    Starting 1 test across 1 binary", pass, summary],
+        ] {
+            assert_eq!(shown(&[&block[..], after, &[exit]].concat()), "the folder is gone", "{after:?}");
+        }
+        // What a failed test printed stays.
+        let failed = pass.replace("PASS", "FAIL");
+        assert_eq!(shown(&[&failed, "::error::why", summary, exit]), "why");
+    }
+
+    /// Run 11862: PowerShell puts the place and its own words for it below the error, and the last of them says nothing of the cause.
+    #[test]
+    fn the_words_of_a_powershell_error_are_shown_and_not_the_place_below_them() {
+        let s = step("measure", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let error = [
+            "---- A1/A2: side by side",
+            "bash.exe : /usr/bin/bash: line 1: cygpath: command not found",
+            "At line:34 char:47",
+            "+ ... ion Ask($bash, $t, $cmd) { WithTmp $t { (& $bash -c $cmd 2>&1) -join  ...",
+            "+                                              ~~~~~~~~~~~~~~~~~~~~",
+            "    + CategoryInfo          : NotSpecified: (/usr/bin/bash: ...mmand not found:String) [], RemoteException",
+            "    + FullyQualifiedErrorId : NativeCommandError",
+            " ",
+            "##[error]Process completed with exit code 1.",
+        ];
+        let log = |lines: &[&str]| -> String { lines.iter().map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect() };
+        let shown = |lines: &[&str]| first_error(Some(&log(lines)), Some(&s));
+        assert_eq!(
+            shown(&error),
+            "bash.exe : /usr/bin/bash: line 1: cygpath: command not found (step \"measure\" exited with code 1)"
+        );
+        // Without the place nobody knows which line has the words; and a shell that prints its commands begins them with a `+` too.
+        assert!(shown(&error[4..]).starts_with("+ FullyQualifiedErrorId : NativeCommandError"));
+        assert!(shown(&["a", "+ cargo build", "##[error]Process completed with exit code 1."]).starts_with("+ cargo build"));
     }
 
     #[test]

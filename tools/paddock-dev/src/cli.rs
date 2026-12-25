@@ -58,6 +58,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         out: &mut *out,
         err: &mut *err,
         json,
+        args,
     });
     match flow {
         Flow::Exit(code) => code,

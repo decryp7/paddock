@@ -32,14 +32,12 @@ fn stand_in(d: &Path, env_ok: bool) -> (RealExec, paddock_testkit::Installed) {
         ]),
         logs: d.join("logs"),
         stop: Arc::new(AtomicBool::new(false)),
-        built_throttle: Default::default(),
-        live_slot: Default::default(),
-        priority: false,
         wrapper: crate::local_sccache::Lazy::off(),
         watchdog: Arc::new(crate::pre_push::watchdog::Never),
-        row_cap: crate::throttle::ROW_CAP,
+        row_cap: crate::run_step::ROW_CAP,
         state: d.join("state"),
-        test_tmp: None,
+        open_log: |log| std::fs::File::create(log),
+        around: crate::run_step::around_in(d),
     };
     (ex, cargo)
 }
@@ -60,7 +58,7 @@ fn windows_clippy() -> Gate {
         progress: crate::pre_push::progress::Progress::Lines,
         build_dir: None,
         ci_env: false,
-        children_queue: false,
+        child_builds: false,
         reads_not_measured: false,
         flaky: None,
         remote: None,

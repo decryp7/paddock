@@ -202,7 +202,7 @@ files = ["docs/gate-rows.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
-# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/runs/settings.rs,
+# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/run_settings.rs,
 # its one reader).
 name = "runs-settings"
 files = ["docs/runs.toml"]
@@ -220,11 +220,11 @@ name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
 
-# The register of test time limits (user decision 392): ui/vitest-preset.mts and a conformance test read it.
+# The register of test time limits (user decision 392): ui/vitest-preset.mts reads it.
 [[input]]
 name = "test-time-limits"
 files = ["docs/test-time-limits.json"]
-reaches = ["project:conformance", "project:ui"]
+reaches = ["project:ui"]
 
 [[input]]
 name = "design-docs"
@@ -330,7 +330,7 @@ adds = true
 # Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
 # conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
 # list from the test sources (`repo_root()` or a test file's own `repo()` helper, joined with a literal) and plans each file (a committed traced
-# script, `conformance/ci/*.sh`, is declared here: files mode refuses it, build_jobs.rs reads build-jobs.sh as data); `adds`: the files keep their owner (conformance, crates).
+# script, `conformance/ci/*.sh`, is declared here: files mode refuses it, a paddock-dev test reads dev-tool-publish.sh as data); `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
 files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh", "apps/dyno/scripts/check-bundle.sh"]
 reaches = ["project:paddock-dev"]
@@ -472,7 +472,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the
@@ -481,7 +481,7 @@ plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/
 [ci.jobs]
 plan = ["everything"]            # the plan job runs on every change
 gitleaks = ["conformance"]       # the secret scan runs for `conformance` by choice
-quick = ["conformance"]          # the short checks run on every change; their C99 and heavy tool steps are derived (c99, tools)
+quick = ["conformance"]          # the short checks run on every change; their C99 step is derived (c99)
 test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace's test cache
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 

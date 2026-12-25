@@ -9,6 +9,9 @@
 # not run. <saved> is yes | no | pending | n/a: `pending` is a save in actions/cache's post step at the end of the job (its result cannot be
 # known here; `ci cache-audit` reads whether the key ever got saved), `n/a` is a cache that is never saved by this job.
 #   cache-report.sh save <name> <key> <outcome>                a save step's own result (success or not): outcome=save, saved yes | no
+#                                                              An empty <key>: the cache was not asked, and that is said, never left
+#                                                              out and never a miss (ER-33).
+#   cache-report.sh note <name> <outcome> <saved> <key>        only the `cache-report:` line, for a step that words its own summary
 # The `cache-report:` line is the fixed format `ci cache-audit` (tools/paddock-dev) reads from a job log: change both together.
 set -euo pipefail
 
@@ -19,11 +22,27 @@ outcome() {
   else echo miss; fi
 }
 
+# The one writer of the `cache-report:` line: to the log, and kept for the job's record.
+note() {
+  local line="cache-report: name=$1 outcome=$2 saved=$3 key=$4"
+  echo "$line"
+  # For the job's record, which `./dev runs log --program` shows; a record without it is still right.
+  if [ "${DEVKIT_RECORD:-}" = 1 ] && [ -n "${RUNNER_TEMP:-}" ]; then
+    { mkdir -p "$RUNNER_TEMP/job-record" && echo "$line" >> "$RUNNER_TEMP/job-record/cache-reports.txt"; } || echo "cache-report: not kept for the job's record"
+  fi
+}
+
 case "${1:-}" in
   outcome) shift; outcome "$@" ;;
+  note) shift; note "${1:?name}" "${2:?outcome}" "${3:?saved}" "${4:-none}" ;;
   line)
     shift
     name="${1:?name}" key="${2:-}" hit="${3:-}" matched="${4:-}" saved="${5:-n/a}"
+    if [ -z "$key" ]; then
+      echo "- $name cache: skipped (the Actions cache service did not answer, or the step did not run)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      note "$name" skipped n/a none
+      exit 0
+    fi
     o="$(outcome "$hit" "$matched")"
     case "$o" in
       exact) what="restored: exact hit" ;;
@@ -37,15 +56,15 @@ case "${1:-}" in
       *) sv="saved: not by this job" ;;
     esac
     echo "- $name cache \`$key\`: $what; $sv" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-    echo "cache-report: name=$name outcome=$o saved=$saved key=$key"
+    note "$name" "$o" "$saved" "$key"
     ;;
   save)
     shift
     name="${1:?name}" key="${2:-}" result="${3:-}"
     if [ "$result" = success ]; then sv=yes; sw="saved: yes"; else sv=no; sw="saved: NO (the save step ended '${result:-not run}')"; fi
     echo "- $name cache \`$key\`: $sw" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-    echo "cache-report: name=$name outcome=save saved=$sv key=$key"
+    note "$name" save "$sv" "$key"
     [ "$sv" = yes ] || echo "::warning::cache-report: the save of cache \`$key\` did not succeed. Next step: read the save step's log (cache server, size limit)."
     ;;
-  *) echo "usage: cache-report.sh outcome <hit> <matched> | line <name> <key> <hit> <matched> <saved> | save <name> <key> <outcome>" >&2; exit 2 ;;
+  *) echo "usage: cache-report.sh outcome <hit> <matched> | note <name> <outcome> <saved> <key> | line <name> <key> <hit> <matched> <saved> | save <name> <key> <outcome>" >&2; exit 2 ;;
 esac

@@ -63,440 +63,128 @@ job	conformance			"$root/dev" ci test-results write --discover "$root" ${args[@]
 job	conformance			"${DEVCMD[@]}" start-check --needs "own-network"
 job	conformance			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
-job	conformance			*) continue
-job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	conformance			*) printf '%d' $((v / 1048576
-job	conformance			*[!0-9]*
-job	conformance			*[!0-9]*) TOTAL=40
 job	conformance			./dev check test-features
 job	conformance			./dev conformance --app paddock --root . --only $RUST_ONLY
 job	conformance			./dev gates check
-job	conformance			BACKEND=local
-job	conformance			BASES=""
-job	conformance			BASES="${BASES:+$BASES$SEP}$P"
-job	conformance			BIN=sccache
-job	conformance			BIN=sccache.exe
-job	conformance			CAUSE=no-answer-after-start
-job	conformance			CAUSE=start-failed-twice
-job	conformance			CONF="$(cygpath -w "$CONF")"
-job	conformance			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
-job	conformance			CORES="$(nproc || echo unknown)"
-job	conformance			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	conformance			DEVCMD=("$PADDOCK_DEV"
 job	conformance			DEVCMD=(bash "dev"
-job	conformance			DIR="$(bash "$iso" path sccache)"
-job	conformance			DIR="$(cygpath -w "$DIR")"
-job	conformance			DIR="$MOUNT/sccache-$LANE"
-job	conformance			DIR="${RUNNER_TEMP:-/tmp}/sccache"
-job	conformance			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
-job	conformance			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
-job	conformance			EXT=tar.gz
-job	conformance			EXT=zip
-job	conformance			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	conformance			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	conformance			LANE=""
-job	conformance			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
-job	conformance			LANE="${PADDOCK_CI_SLOT:-}"
-job	conformance			LANES=64
-job	conformance			LANE_ERR="$(mktemp)"
-job	conformance			LIMIT="$(cg memory.max)"
-job	conformance			MEM="cgroup memory.max $LIMIT MB"
-job	conformance			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
-job	conformance			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
-job	conformance			NAME="sccache-v$VERSION-$T"
-job	conformance			OUTER="$((value / 1024)) MB"
-job	conformance			OUTER=unknown
-job	conformance			P="$(cygpath -m "$P")"
-job	conformance			P="${P%/}"
-job	conformance			PATH="$PINNED:$PATH"
-job	conformance			PER=$((TOTAL / SLOTS
-job	conformance			PER=2
-job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
-job	conformance			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
-job	conformance			SEP=":"
-job	conformance			SEP=";"
-job	conformance			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
-job	conformance			SETTINGS+=("SCCACHE_CONF=$CONF"
-job	conformance			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	conformance			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
-job	conformance			SETTINGS=(
-job	conformance			SIZE="${PER}G"
-job	conformance			SIZE=10G
-job	conformance			SIZE=20G
-job	conformance			SLOTS="$(bash "$iso" slots)"
-job	conformance			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	conformance			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
-job	conformance			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
-job	conformance			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
-job	conformance			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
-job	conformance			T=aarch64-apple-darwin
-job	conformance			T=aarch64-unknown-linux-musl
-job	conformance			T=x86_64-pc-windows-msvc
-job	conformance			T=x86_64-unknown-linux-musl
 job	conformance			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	conformance			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	conformance			TOOLCHAIN=${TOOLCHAIN:-stable
-job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	conformance			UP=""
-job	conformance			UP=1
-job	conformance			USED="$(cg memory.current)"
-job	conformance			VERSION=0.22.0
 job	conformance			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	conformance			args=(
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" key
-job	conformance			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" probe
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" summary "not run" "‹steps.verify.outputs.save›" "‹steps.confirm.outputs.cache-hit›" "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	conformance			bash "conformance/ci/kit.sh" build-jobs
-job	conformance			bash "conformance/ci/kit.sh" host sccache-stats
+job	conformance			bash "dev" ci build-jobs
+job	conformance			bash "dev" ci sccache-stats
 job	conformance			bash "dev" ci setup-rust --help >/dev/null
 job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	conformance			break
 job	conformance			cargo --version
 job	conformance			cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
-job	conformance			case "$P" in */) [ "${#P}" -gt 1 ]
-job	conformance			case "$P" in /*
-job	conformance			case "$P" in [A-Za-z]:/*
-job	conformance			case "$RUNNER_OS-$(uname -m)" in
-job	conformance			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
-job	conformance			case "$TOTAL" in ''
-job	conformance			case "$v" in ''
-job	conformance			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
-job	conformance			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
-job	conformance			chmod +x "$DEST/$BIN.part.$$"
 job	conformance			continue
-job	conformance			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	conformance			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
-job	conformance			dl=$(mktemp -d
 job	conformance			do
-job	conformance			done < /proc/meminfo
-job	conformance			echo "$DEST" >> "$GITHUB_PATH"
-job	conformance			echo "$ENDPOINT"
-job	conformance			echo "$kv"
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	conformance			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	conformance			echo "- sccache: OFF ($CAUSE); this job built without the compile cache" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	conformance			echo "::error::could not record the lane $LANE in GITHUB_ENV"
 job	conformance			echo "::error::rustup is not installed on this runner"
-job	conformance			echo "::error::sccache $VERSION checksum mismatch for $T (got $GOT)"
 job	conformance			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
-job	conformance			echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"
-job	conformance			echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
-job	conformance			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	conformance			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
-job	conformance			echo "::warning::no /sccache mount in this container; the compile cache lives and dies with the job."
-job	conformance			echo "::warning::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-job	conformance			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
-job	conformance			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
-job	conformance			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	conformance			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
-job	conformance			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
 job	conformance			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	conformance			echo "::warning::the sccache server did not start ($CAUSE); the build runs without the compile cache."
-job	conformance			echo "CARGO_INCREMENTAL=0"
-job	conformance			echo "CARGO_TERM_COLOR=always"
-job	conformance			echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"
-job	conformance			echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"
-job	conformance			echo "PADDOCK_CI_SLOT=$LANE"
 job	conformance			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
-job	conformance			echo "PADDOCK_SCCACHE_STATE=off:$CAUSE" >> "$GITHUB_ENV"
-job	conformance			echo "RUSTC_WRAPPER=sccache"
 job	conformance			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	conformance			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
-job	conformance			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	conformance			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
-job	conformance			echo "kit=$kit" >> "$GITHUB_OUTPUT"
-job	conformance			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
-job	conformance			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
-job	conformance			echo "sccache: base directories $BASES"
-job	conformance			echo "sccache: local disk $DIR"
-job	conformance			echo "sccache: shared backend  db ${REDIS_DB:-5}"
-job	conformance			echo "sccache: the server did not start; stopping it and starting it once more."
-job	conformance			echo "sccache: this job has no lane ($SEEN)"
-job	conformance			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
-job	conformance			echo "setup-rust: compile cache through the $kit implementation"
 job	conformance			else
-job	conformance			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	conformance			exit 0
 job	conformance			exit 1
-job	conformance			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
-job	conformance			export PADDOCK_DEV_DOWNLOAD=0
-job	conformance			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-job	conformance			export SCCACHE_CONF="$CONF"
-job	conformance			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	conformance			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	conformance			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
-job	conformance			for attempt in 1 2
 job	conformance			for c in 
-job	conformance			for kv in "${SETTINGS[@]}"
-job	conformance			for n in 1 2 3 4
 job	conformance			for name in "" stable
 job	conformance			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
-job	conformance			iso="conformance/ci/job-isolation.sh"
-job	conformance			kit="$(bash "conformance/ci/kit.sh" which)"
-job	conformance			local
 job	conformance			missing=0
 job	conformance			missing=1
-job	conformance			mkdir -p "$DEST"
-job	conformance			mkdir -p "$DIR"
-job	conformance			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	conformance			node conformance/bin/paddock-conformance.mjs --app paddock --root . --only $ONLY --strict C36
 job	conformance			npm ci --ignore-scripts -w conformance
-job	conformance			ok=0
-job	conformance			ok=1
 job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	conformance			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-job	conformance			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
-job	conformance			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	conformance			read -r key value _
-job	conformance			redis
-job	conformance			rm -f "$LANE_ERR"
-job	conformance			rm -f "$dl/$NAME.$EXT"
-job	conformance			rm -rf "$dl"
 job	conformance			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	conformance			rustc --version
 job	conformance			rustup default ""
-job	conformance			sccache --show-stats >/dev/null 2>&1
-job	conformance			sccache --stop-server >/dev/null 2>&1
-job	conformance			sccache --version
 job	conformance			settle ""
 job	conformance			settle "$name"
 job	conformance			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	conformance			sleep "$n"
-job	conformance			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	conformance			then
 job	conformance			toolchains=$(rustup toolchain list 2>/dev/null || true
-job	conformance			unzip -q "$dl/$NAME.$EXT" -d "$dl"
-job	conformance			{
-job	conformance			} >> "$GITHUB_ENV"
 job	conformance		conformance	npm test
 job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	crates			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	crates			"${DEVCMD[@]}" start-check --needs "own-network"
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
-job	crates			*) continue
-job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	crates			*) printf '%d' $((v / 1048576
-job	crates			*[!0-9]*
-job	crates			*[!0-9]*) TOTAL=40
 job	crates			./dev locks guard
-job	crates			BACKEND=local
-job	crates			BASES=""
-job	crates			BASES="${BASES:+$BASES$SEP}$P"
-job	crates			BIN=sccache
-job	crates			BIN=sccache.exe
-job	crates			CAUSE=no-answer-after-start
-job	crates			CAUSE=start-failed-twice
-job	crates			CONF="$(cygpath -w "$CONF")"
-job	crates			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
-job	crates			CORES="$(nproc || echo unknown)"
-job	crates			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	crates			DEVCMD=("$PADDOCK_DEV"
 job	crates			DEVCMD=(bash "dev"
-job	crates			DIR="$(bash "$iso" path sccache)"
-job	crates			DIR="$(cygpath -w "$DIR")"
-job	crates			DIR="$MOUNT/sccache-$LANE"
-job	crates			DIR="${RUNNER_TEMP:-/tmp}/sccache"
-job	crates			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
-job	crates			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
-job	crates			EXT=tar.gz
-job	crates			EXT=zip
-job	crates			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	crates			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	crates			LANE=""
-job	crates			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
-job	crates			LANE="${PADDOCK_CI_SLOT:-}"
-job	crates			LANES=64
-job	crates			LANE_ERR="$(mktemp)"
-job	crates			LIMIT="$(cg memory.max)"
-job	crates			MEM="cgroup memory.max $LIMIT MB"
-job	crates			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
-job	crates			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
-job	crates			NAME="sccache-v$VERSION-$T"
-job	crates			OUTER="$((value / 1024)) MB"
-job	crates			OUTER=unknown
-job	crates			P="$(cygpath -m "$P")"
-job	crates			P="${P%/}"
-job	crates			PATH="$PINNED:$PATH"
-job	crates			PER=$((TOTAL / SLOTS
-job	crates			PER=2
-job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
-job	crates			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
-job	crates			SEP=":"
-job	crates			SEP=";"
-job	crates			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
-job	crates			SETTINGS+=("SCCACHE_CONF=$CONF"
-job	crates			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	crates			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
-job	crates			SETTINGS=(
-job	crates			SIZE="${PER}G"
-job	crates			SIZE=10G
-job	crates			SIZE=20G
-job	crates			SLOTS="$(bash "$iso" slots)"
-job	crates			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	crates			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
-job	crates			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
-job	crates			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
-job	crates			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
-job	crates			T=aarch64-apple-darwin
-job	crates			T=aarch64-unknown-linux-musl
-job	crates			T=x86_64-pc-windows-msvc
-job	crates			T=x86_64-unknown-linux-musl
 job	crates			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	crates			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	crates			TOOLCHAIN=${TOOLCHAIN:-stable
-job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	crates			UP=""
-job	crates			UP=1
-job	crates			USED="$(cg memory.current)"
-job	crates			VERSION=0.22.0
 job	crates			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	crates			args=(
 job	crates			base="${RUNNER_TEMP:-$("$dev" worktree build-dir crates)}"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
-job	crates			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	crates			bash "conformance/ci/dev-tool-cache.sh" probe
 job	crates			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" summary "not run" "‹steps.verify.outputs.save›" "‹steps.confirm.outputs.cache-hit›" "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	crates			bash "conformance/ci/kit.sh" build-jobs
-job	crates			bash "conformance/ci/kit.sh" host sccache-stats
+job	crates			bash "dev" ci build-jobs
+job	crates			bash "dev" ci sccache-stats
 job	crates			bash "dev" ci setup-rust --help >/dev/null
 job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	crates			break
 job	crates			cargo --version
 job	crates			cargo hakari remove-deps --yes
 job	crates			cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7
-job	crates			case "$P" in */) [ "${#P}" -gt 1 ]
-job	crates			case "$P" in /*
-job	crates			case "$P" in [A-Za-z]:/*
-job	crates			case "$RUNNER_OS-$(uname -m)" in
-job	crates			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
-job	crates			case "$TOTAL" in ''
-job	crates			case "$v" in ''
-job	crates			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
-job	crates			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
-job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
 job	crates			copy="$(mktemp -d "$base/packaged-crates.XXXXXX")"
-job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	crates			cp -R "${CARGO_HOME:-$HOME/.cargo}/registry/cache" "${CARGO_HOME:-$HOME/.cargo}/registry/index" "$copy/cargo-home/registry/"
-job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	crates			dev="${PADDOCK_DEV:-./dev}"
-job	crates			dl=$(mktemp -d
 job	crates			do
-job	crates			done < /proc/meminfo
-job	crates			echo "$DEST" >> "$GITHUB_PATH"
-job	crates			echo "$ENDPOINT"
-job	crates			echo "$kv"
 job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	crates			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	crates			echo "- sccache: OFF ($CAUSE); this job built without the compile cache" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	crates			echo "::error::could not record the lane $LANE in GITHUB_ENV"
 job	crates			echo "::error::rustup is not installed on this runner"
-job	crates			echo "::error::sccache $VERSION checksum mismatch for $T (got $GOT)"
 job	crates			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
-job	crates			echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"
-job	crates			echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
-job	crates			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	crates			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
-job	crates			echo "::warning::no /sccache mount in this container; the compile cache lives and dies with the job."
-job	crates			echo "::warning::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-job	crates			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
-job	crates			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
-job	crates			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	crates			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
-job	crates			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
 job	crates			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	crates			echo "::warning::the sccache server did not start ($CAUSE); the build runs without the compile cache."
-job	crates			echo "CARGO_INCREMENTAL=0"
-job	crates			echo "CARGO_TERM_COLOR=always"
-job	crates			echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"
-job	crates			echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"
-job	crates			echo "PADDOCK_CI_SLOT=$LANE"
 job	crates			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
-job	crates			echo "PADDOCK_SCCACHE_STATE=off:$CAUSE" >> "$GITHUB_ENV"
-job	crates			echo "RUSTC_WRAPPER=sccache"
 job	crates			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	crates			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
-job	crates			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	crates			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
-job	crates			echo "kit=$kit" >> "$GITHUB_OUTPUT"
-job	crates			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
-job	crates			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
-job	crates			echo "sccache: base directories $BASES"
-job	crates			echo "sccache: local disk $DIR"
-job	crates			echo "sccache: shared backend  db ${REDIS_DB:-5}"
-job	crates			echo "sccache: the server did not start; stopping it and starting it once more."
-job	crates			echo "sccache: this job has no lane ($SEEN)"
-job	crates			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
-job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
-job	crates			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	crates			exit 0
 job	crates			exit 1
-job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	crates			export CARGO_HOME="$copy/cargo-home"
-job	crates			export PADDOCK_DEV_DOWNLOAD=0
-job	crates			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-job	crates			export SCCACHE_CONF="$CONF"
-job	crates			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	crates			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	crates			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
-job	crates			for attempt in 1 2
 job	crates			for c in 
-job	crates			for kv in "${SETTINGS[@]}"
-job	crates			for n in 1 2 3 4
 job	crates			for name in "" stable
 job	crates			git archive HEAD .cargo crates rust-toolchain.toml
 job	crates			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
-job	crates			iso="conformance/ci/job-isolation.sh"
-job	crates			kit="$(bash "conformance/ci/kit.sh" which)"
-job	crates			local
 job	crates			missing=0
 job	crates			missing=1
-job	crates			mkdir -p "$DEST"
-job	crates			mkdir -p "$DIR"
 job	crates			mkdir -p "$base"
 job	crates			mkdir -p "$copy/cargo-home/registry"
-job	crates			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
-job	crates			ok=0
-job	crates			ok=1
 job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-job	crates			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
-job	crates			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	crates			read -r key value _
-job	crates			redis
-job	crates			rm -f "$LANE_ERR"
-job	crates			rm -f "$dl/$NAME.$EXT"
-job	crates			rm -rf "$dl"
 job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	crates			rustc --version
 job	crates			rustup default ""
-job	crates			sccache --show-stats >/dev/null 2>&1
-job	crates			sccache --stop-server >/dev/null 2>&1
-job	crates			sccache --version
 job	crates			settle ""
 job	crates			settle "$name"
 job	crates			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	crates			sleep "$n"
 job	crates			tar -x -C "$copy"
-job	crates			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	crates			trap 'rm -rf "$copy"' EXIT
-job	crates			unzip -q "$dl/$NAME.$EXT" -d "$dl"
-job	crates			{
-job	crates			} >> "$GITHUB_ENV"
 job	crates		crates	../dev coverage-gate lcov.info 90
-job	crates		crates	bash ../conformance/ci/kit.sh host guardian-as-user
+job	crates		crates	bash ../dev ci guardian-as-user
 job	crates		crates	cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags
 job	crates		crates	cargo fmt --all --check
 job	crates		crates	cargo hakari generate --diff
@@ -509,451 +197,138 @@ job	tools			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${ar
 job	tools			"${DEVCMD[@]}" start-check --needs "own-network"
 job	tools			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
-job	tools			*) continue
-job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	tools			*) printf '%d' $((v / 1048576
-job	tools			*[!0-9]*
-job	tools			*[!0-9]*) TOTAL=40
 job	tools			./dev svg-drift
-job	tools			BACKEND=local
-job	tools			BASES=""
-job	tools			BASES="${BASES:+$BASES$SEP}$P"
-job	tools			BIN=sccache
-job	tools			BIN=sccache.exe
-job	tools			CAUSE=no-answer-after-start
-job	tools			CAUSE=start-failed-twice
-job	tools			CONF="$(cygpath -w "$CONF")"
-job	tools			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
-job	tools			CORES="$(nproc || echo unknown)"
-job	tools			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	tools			DEVCMD=("$PADDOCK_DEV"
 job	tools			DEVCMD=(bash "dev"
-job	tools			DIR="$(bash "$iso" path sccache)"
-job	tools			DIR="$(cygpath -w "$DIR")"
-job	tools			DIR="$MOUNT/sccache-$LANE"
-job	tools			DIR="${RUNNER_TEMP:-/tmp}/sccache"
-job	tools			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
-job	tools			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
-job	tools			EXT=tar.gz
-job	tools			EXT=zip
-job	tools			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	tools			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	tools			LANE=""
-job	tools			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
-job	tools			LANE="${PADDOCK_CI_SLOT:-}"
-job	tools			LANES=64
-job	tools			LANE_ERR="$(mktemp)"
-job	tools			LIMIT="$(cg memory.max)"
-job	tools			MEM="cgroup memory.max $LIMIT MB"
-job	tools			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
-job	tools			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
-job	tools			NAME="sccache-v$VERSION-$T"
-job	tools			OUTER="$((value / 1024)) MB"
-job	tools			OUTER=unknown
-job	tools			P="$(cygpath -m "$P")"
-job	tools			P="${P%/}"
-job	tools			PATH="$PINNED:$PATH"
-job	tools			PER=$((TOTAL / SLOTS
-job	tools			PER=2
-job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
-job	tools			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
-job	tools			SEP=":"
-job	tools			SEP=";"
-job	tools			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
-job	tools			SETTINGS+=("SCCACHE_CONF=$CONF"
-job	tools			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	tools			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
-job	tools			SETTINGS=(
-job	tools			SIZE="${PER}G"
-job	tools			SIZE=10G
-job	tools			SIZE=20G
-job	tools			SLOTS="$(bash "$iso" slots)"
-job	tools			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	tools			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
-job	tools			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
-job	tools			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
-job	tools			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
-job	tools			T=aarch64-apple-darwin
-job	tools			T=aarch64-unknown-linux-musl
-job	tools			T=x86_64-pc-windows-msvc
-job	tools			T=x86_64-unknown-linux-musl
 job	tools			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	tools			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	tools			TOOLCHAIN=${TOOLCHAIN:-stable
-job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	tools			UP=""
-job	tools			UP=1
-job	tools			USED="$(cg memory.current)"
-job	tools			VERSION=0.22.0
 job	tools			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	tools			args=(
 job	tools			bash "conformance/ci/dev-tool-cache.sh" key
-job	tools			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	tools			bash "conformance/ci/dev-tool-cache.sh" probe
 job	tools			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
 job	tools			bash "conformance/ci/dev-tool-cache.sh" summary "not run" "‹steps.verify.outputs.save›" "‹steps.confirm.outputs.cache-hit›" "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
 job	tools			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	tools			bash "conformance/ci/kit.sh" build-jobs
-job	tools			bash "conformance/ci/kit.sh" host sccache-stats
+job	tools			bash "dev" ci build-jobs
+job	tools			bash "dev" ci sccache-stats
 job	tools			bash "dev" ci setup-rust --help >/dev/null
 job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	tools			bash .claude/hooks/run-tests.sh
 job	tools			bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb"
-job	tools			break
 job	tools			cargo --version
-job	tools			case "$P" in */) [ "${#P}" -gt 1 ]
-job	tools			case "$P" in /*
-job	tools			case "$P" in [A-Za-z]:/*
-job	tools			case "$RUNNER_OS-$(uname -m)" in
-job	tools			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
-job	tools			case "$TOTAL" in ''
-job	tools			case "$v" in ''
-job	tools			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
-job	tools			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
-job	tools			chmod +x "$DEST/$BIN.part.$$"
 job	tools			continue
-job	tools			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	tools			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
-job	tools			dl=$(mktemp -d
 job	tools			do
-job	tools			done < /proc/meminfo
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
-job	tools			echo "$DEST" >> "$GITHUB_PATH"
-job	tools			echo "$ENDPOINT"
-job	tools			echo "$kv"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	tools			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	tools			echo "- sccache: OFF ($CAUSE); this job built without the compile cache" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."
-job	tools			echo "::error::could not record the lane $LANE in GITHUB_ENV"
 job	tools			echo "::error::rustup is not installed on this runner"
-job	tools			echo "::error::sccache $VERSION checksum mismatch for $T (got $GOT)"
 job	tools			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
-job	tools			echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"
 job	tools			echo "::error::unpacking draw.io $v failed. Fix: run dpkg-deb -x on the same file in the paddock-ci image to see why."
-job	tools			echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	tools			echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
-job	tools			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	tools			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
-job	tools			echo "::warning::no /sccache mount in this container; the compile cache lives and dies with the job."
-job	tools			echo "::warning::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-job	tools			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
-job	tools			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
-job	tools			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	tools			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
-job	tools			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
 job	tools			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	tools			echo "::warning::the sccache server did not start ($CAUSE); the build runs without the compile cache."
-job	tools			echo "CARGO_INCREMENTAL=0"
-job	tools			echo "CARGO_TERM_COLOR=always"
 job	tools			echo "DRAWIO=$RUNNER_TEMP/drawio/opt/drawio/drawio" >> "$GITHUB_ENV"
-job	tools			echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"
-job	tools			echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"
-job	tools			echo "PADDOCK_CI_SLOT=$LANE"
 job	tools			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
-job	tools			echo "PADDOCK_SCCACHE_STATE=off:$CAUSE" >> "$GITHUB_ENV"
-job	tools			echo "RUSTC_WRAPPER=sccache"
 job	tools			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	tools			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
-job	tools			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	tools			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
-job	tools			echo "kit=$kit" >> "$GITHUB_OUTPUT"
-job	tools			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
-job	tools			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
-job	tools			echo "sccache: base directories $BASES"
-job	tools			echo "sccache: local disk $DIR"
-job	tools			echo "sccache: shared backend  db ${REDIS_DB:-5}"
-job	tools			echo "sccache: the server did not start; stopping it and starting it once more."
-job	tools			echo "sccache: this job has no lane ($SEEN)"
-job	tools			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
-job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
-job	tools			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	tools			exit 0
 job	tools			exit 1
-job	tools			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
-job	tools			export PADDOCK_DEV_DOWNLOAD=0
-job	tools			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-job	tools			export SCCACHE_CONF="$CONF"
-job	tools			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	tools			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	tools			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
-job	tools			for attempt in 1 2
 job	tools			for c in 
-job	tools			for kv in "${SETTINGS[@]}"
-job	tools			for n in 1 2 3 4
 job	tools			for name in "" stable
 job	tools			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	tools			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
-job	tools			iso="conformance/ci/job-isolation.sh"
-job	tools			kit="$(bash "conformance/ci/kit.sh" which)"
-job	tools			local
 job	tools			missing=0
 job	tools			missing=1
-job	tools			mkdir -p "$DEST"
-job	tools			mkdir -p "$DIR"
-job	tools			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	tools			node --test scripts/new-app.test.mjs scripts/shell-demo/*.test.mjs
 job	tools			node --test tools/test/*.test.mjs
-job	tools			ok=0
-job	tools			ok=1
 job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-job	tools			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
-job	tools			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	tools			read -r key value _
-job	tools			redis
-job	tools			rm -f "$LANE_ERR"
-job	tools			rm -f "$dl/$NAME.$EXT"
-job	tools			rm -rf "$dl"
 job	tools			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	tools			rustc --version
 job	tools			rustup default ""
-job	tools			sccache --show-stats >/dev/null 2>&1
-job	tools			sccache --stop-server >/dev/null 2>&1
-job	tools			sccache --version
 job	tools			settle ""
 job	tools			settle "$name"
 job	tools			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	tools			sleep "$n"
 job	tools			sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile
 job	tools			sum=${sum%%$'\n'*
-job	tools			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	tools			then
 job	tools			toolchains=$(rustup toolchain list 2>/dev/null || true
-job	tools			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	tools			v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile
 job	tools			v=${v%%$'\n'*
-job	tools			{
-job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	ui			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, kept specs, library build, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	ui			"${DEVCMD[@]}" start-check --needs "own-network"
 job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, kept specs, library build, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
-job	ui			*) continue
-job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	ui			*) printf '%d' $((v / 1048576
-job	ui			*[!0-9]*
-job	ui			*[!0-9]*) TOTAL=40
-job	ui			BACKEND=local
-job	ui			BASES=""
-job	ui			BASES="${BASES:+$BASES$SEP}$P"
-job	ui			BIN=sccache
-job	ui			BIN=sccache.exe
-job	ui			CAUSE=no-answer-after-start
-job	ui			CAUSE=start-failed-twice
-job	ui			CONF="$(cygpath -w "$CONF")"
-job	ui			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
-job	ui			CORES="$(nproc || echo unknown)"
-job	ui			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	ui			DEVCMD=("$PADDOCK_DEV"
 job	ui			DEVCMD=(bash "dev"
-job	ui			DIR="$(bash "$iso" path sccache)"
-job	ui			DIR="$(cygpath -w "$DIR")"
-job	ui			DIR="$MOUNT/sccache-$LANE"
-job	ui			DIR="${RUNNER_TEMP:-/tmp}/sccache"
-job	ui			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
-job	ui			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
-job	ui			EXT=tar.gz
-job	ui			EXT=zip
-job	ui			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	ui			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	ui			LANE=""
-job	ui			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
-job	ui			LANE="${PADDOCK_CI_SLOT:-}"
-job	ui			LANES=64
-job	ui			LANE_ERR="$(mktemp)"
-job	ui			LIMIT="$(cg memory.max)"
-job	ui			MEM="cgroup memory.max $LIMIT MB"
-job	ui			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
-job	ui			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
-job	ui			NAME="sccache-v$VERSION-$T"
-job	ui			OUTER="$((value / 1024)) MB"
-job	ui			OUTER=unknown
-job	ui			P="$(cygpath -m "$P")"
-job	ui			P="${P%/}"
-job	ui			PATH="$PINNED:$PATH"
-job	ui			PER=$((TOTAL / SLOTS
-job	ui			PER=2
-job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
-job	ui			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
-job	ui			SEP=":"
-job	ui			SEP=";"
-job	ui			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
-job	ui			SETTINGS+=("SCCACHE_CONF=$CONF"
-job	ui			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	ui			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
-job	ui			SETTINGS=(
-job	ui			SIZE="${PER}G"
-job	ui			SIZE=10G
-job	ui			SIZE=20G
-job	ui			SLOTS="$(bash "$iso" slots)"
-job	ui			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	ui			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
-job	ui			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
-job	ui			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
-job	ui			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
-job	ui			T=aarch64-apple-darwin
-job	ui			T=aarch64-unknown-linux-musl
-job	ui			T=x86_64-pc-windows-msvc
-job	ui			T=x86_64-unknown-linux-musl
 job	ui			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	ui			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	ui			TOOLCHAIN=${TOOLCHAIN:-stable
-job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	ui			UP=""
-job	ui			UP=1
-job	ui			USED="$(cg memory.current)"
-job	ui			VERSION=0.22.0
 job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
-job	ui			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	ui			bash "conformance/ci/dev-tool-cache.sh" probe
 job	ui			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
 job	ui			bash "conformance/ci/dev-tool-cache.sh" summary "not run" "‹steps.verify.outputs.save›" "‹steps.confirm.outputs.cache-hit›" "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
 job	ui			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	ui			bash "conformance/ci/kit.sh" build-jobs
-job	ui			bash "conformance/ci/kit.sh" host node-caches "ui" "${{ github.job }}"
-job	ui			bash "conformance/ci/kit.sh" host sccache-stats
+job	ui			bash "dev" ci build-jobs
+job	ui			bash "dev" ci node-caches --angular-dir "ui" --name "${{ github.job }}"
+job	ui			bash "dev" ci sccache-stats
 job	ui			bash "dev" ci setup-rust --help >/dev/null
 job	ui			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			break
 job	ui			cargo --version
-job	ui			case "$P" in */) [ "${#P}" -gt 1 ]
-job	ui			case "$P" in /*
-job	ui			case "$P" in [A-Za-z]:/*
-job	ui			case "$RUNNER_OS-$(uname -m)" in
-job	ui			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
-job	ui			case "$TOTAL" in ''
-job	ui			case "$v" in ''
-job	ui			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
 job	ui			case "refs/heads/main" in
 job	ui			case "refs/heads/topic" in
 job	ui			case "refs/tags/vx" in
-job	ui			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
-job	ui			chmod +x "$DEST/$BIN.part.$$"
 job	ui			continue
-job	ui			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	ui			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
-job	ui			dl=$(mktemp -d
 job	ui			do
-job	ui			done < /proc/meminfo
-job	ui			echo "$DEST" >> "$GITHUB_PATH"
-job	ui			echo "$ENDPOINT"
-job	ui			echo "$kv"
-job	ui			echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)"
-job	ui			echo "- npm cache: not measured (the step did not run)"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	ui			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	ui			echo "- sccache: OFF ($CAUSE); this job built without the compile cache" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	ui			echo "::error::could not record the lane $LANE in GITHUB_ENV"
 job	ui			echo "::error::rustup is not installed on this runner"
-job	ui			echo "::error::sccache $VERSION checksum mismatch for $T (got $GOT)"
 job	ui			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
-job	ui			echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"
-job	ui			echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
-job	ui			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	ui			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
-job	ui			echo "::warning::no /sccache mount in this container; the compile cache lives and dies with the job."
-job	ui			echo "::warning::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-job	ui			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
-job	ui			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
-job	ui			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	ui			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
-job	ui			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
 job	ui			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	ui			echo "::warning::the sccache server did not start ($CAUSE); the build runs without the compile cache."
-job	ui			echo "CARGO_INCREMENTAL=0"
-job	ui			echo "CARGO_TERM_COLOR=always"
-job	ui			echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"
-job	ui			echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"
-job	ui			echo "PADDOCK_CI_SLOT=$LANE"
 job	ui			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
-job	ui			echo "PADDOCK_SCCACHE_STATE=off:$CAUSE" >> "$GITHUB_ENV"
-job	ui			echo "RUSTC_WRAPPER=sccache"
 job	ui			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	ui			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
-job	ui			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	ui			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
-job	ui			echo "kit=$kit" >> "$GITHUB_OUTPUT"
-job	ui			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
 job	ui			echo "node-caches: tag refs/heads/main: the Actions cache is neither restored nor saved (rule 78)"
 job	ui			echo "node-caches: tag refs/heads/topic: the Actions cache is neither restored nor saved (rule 78)"
 job	ui			echo "node-caches: tag refs/tags/vx: the Actions cache is neither restored nor saved (rule 78)"
-job	ui			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
-job	ui			echo "sccache: base directories $BASES"
-job	ui			echo "sccache: local disk $DIR"
-job	ui			echo "sccache: shared backend  db ${REDIS_DB:-5}"
-job	ui			echo "sccache: the server did not start; stopping it and starting it once more."
-job	ui			echo "sccache: this job has no lane ($SEEN)"
-job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
-job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "tag=false" >> "$GITHUB_OUTPUT"
 job	ui			echo "tag=true" >> "$GITHUB_OUTPUT"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
-job	ui			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	ui			exit 0
 job	ui			exit 1
-job	ui			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
-job	ui			export PADDOCK_DEV_DOWNLOAD=0
-job	ui			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-job	ui			export SCCACHE_CONF="$CONF"
-job	ui			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	ui			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	ui			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
-job	ui			for attempt in 1 2
 job	ui			for c in 
-job	ui			for kv in "${SETTINGS[@]}"
-job	ui			for n in 1 2 3 4
 job	ui			for name in "" stable
 job	ui			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	ui			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
-job	ui			iso="conformance/ci/job-isolation.sh"
-job	ui			kit="$(bash "conformance/ci/kit.sh" which)"
-job	ui			local
 job	ui			missing=0
 job	ui			missing=1
-job	ui			mkdir -p "$DEST"
-job	ui			mkdir -p "$DIR"
-job	ui			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	ui			node icons/tools/install.mjs --check
 job	ui			npm ci
-job	ui			ok=0
-job	ui			ok=1
 job	ui			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	ui			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-job	ui			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
-job	ui			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	ui			r="conformance/ci/cache-report.sh"
-job	ui			read -r key value _
-job	ui			redis
-job	ui			rm -f "$LANE_ERR"
-job	ui			rm -f "$dl/$NAME.$EXT"
-job	ui			rm -rf "$dl"
 job	ui			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	ui			rustc --version
 job	ui			rustup default ""
-job	ui			sccache --show-stats >/dev/null 2>&1
-job	ui			sccache --stop-server >/dev/null 2>&1
-job	ui			sccache --version
 job	ui			settle ""
 job	ui			settle "$name"
 job	ui			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	ui			sleep "$n"
-job	ui			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	ui			tee -a "$GITHUB_STEP_SUMMARY"
 job	ui			then
 job	ui			toolchains=$(rustup toolchain list 2>/dev/null || true
-job	ui			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	ui			{
-job	ui			} >> "$GITHUB_ENV"
 job	ui		icons	npm test
 job	ui		ui	npm run build
 job	ui		ui	npm run test:scripts

@@ -51,12 +51,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "the push gate's own throw-away worktree of the pushed commit; it asks",
     ),
     (
-        "hook/rules/no_unscoped_cleanup.rs",
-        WORKTREE,
-        1,
-        "the rule matches the words of a command; it deletes nothing",
-    ),
-    (
         "worktree/inventory.rs",
         BRANCH,
         1,
@@ -176,7 +170,7 @@ fn the_audit_sees_a_planted_delete_of_each_kind() {
         "git(&[\"branch\", \"-d\", b])",
         "git(&[\"branch\", \"-D\", b])",
     ];
-    let new = "tools/throttle/src/new.rs".to_string();
+    let new = "tools/paddock-dev/src/new.rs".to_string();
     for text in planted {
         assert_eq!(unlisted(&[(new.clone(), text.to_string())]).len(), 1, "{text}");
         assert!(

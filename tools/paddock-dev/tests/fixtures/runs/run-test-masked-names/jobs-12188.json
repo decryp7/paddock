@@ -1,0 +1,188 @@
+{
+  "jobs": [
+    {
+      "id": 89150,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/89150",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/12188/jobs/89150",
+      "run_id": 12188,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/12188",
+      "name": "run-test (ubuntu-latest)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "0879fde97a971272e53cb8827125ec9cd0597868",
+      "head_branch": "feat/run-land",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:20:17Z",
+          "completed_at": "2026-12-25T09:20:43Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:20:43Z",
+          "completed_at": "2026-12-25T09:20:43Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:20:43Z",
+          "completed_at": "2026-12-25T09:20:43Z"
+        },
+        {
+          "name": "Check the inputs",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:20:43Z",
+          "completed_at": "2026-12-25T09:20:43Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:20:43Z",
+          "completed_at": "2026-12-25T09:21:00Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:21:00Z",
+          "completed_at": "2026-12-25T09:21:00Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:21:00Z",
+          "completed_at": "2026-12-25T09:21:00Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:21:00Z",
+          "completed_at": "2026-12-25T09:21:01Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:21:01Z",
+          "completed_at": "2026-12-25T09:21:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:21:03Z",
+          "completed_at": "2026-12-25T09:21:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-env",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:21:03Z",
+          "completed_at": "2026-12-25T09:21:03Z"
+        },
+        {
+          "name": "The release path was taken",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:21:03Z",
+          "completed_at": "2026-12-25T09:21:03Z"
+        },
+        {
+          "name": "Tests (stress)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:21:03Z",
+          "completed_at": "2026-12-25T09:22:08Z"
+        },
+        {
+          "name": "Collect the results",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:22:08Z",
+          "completed_at": "2026-12-25T09:22:08Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:22:08Z",
+          "completed_at": "2026-12-25T09:22:10Z"
+        },
+        {
+          "name": "Run echo \"::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run.\"",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:22:10Z",
+          "completed_at": "2026-12-25T09:22:10Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:22:10Z",
+          "completed_at": "2026-12-25T09:22:10Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-cleanup",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-25T09:22:10Z",
+          "completed_at": "2026-12-25T09:22:10Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:22:10Z",
+          "completed_at": "2026-12-25T09:22:10Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-25T09:22:10Z",
+          "completed_at": "2026-12-25T09:22:12Z"
+        }
+      ],
+      "created_at": "2026-12-25T09:18:59Z",
+      "started_at": "2026-12-25T09:20:14Z",
+      "completed_at": "2026-12-25T09:22:13Z"
+    }
+  ],
+  "total_count": 1
+}

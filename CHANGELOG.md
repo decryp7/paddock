@@ -13,6 +13,91 @@ Conventional Commits; one semver tag for the whole repo.
 - On the Mac runner a job whose temp or socket folder stays is red, and the message names the folder. Until 25 December nothing said so, then a
   warning. An earlier job's folder is still a warning.
 
+### `paddock-proc`: who runs below a program can be "not known" (breaking)
+
+- `descendants` and `descendants_of` now return `Option<Vec<ProcessId>>`, as `descendants_of_all` already did. `None` means "not known": the list of processes could not be read, or a program names the asked one's number as its parent and who has that number now can't be read. Before, such a program counted as a child, and `kill_tree` ended it, although it may be a stranger's. This matters most on Windows, where a program keeps the number of a parent that has ended.
+- `kill_tree` leaves such a program alone, and its answer says "not known" with the reason. A child that this process started and hasn't collected keeps its tree: nobody else can have its number.
+- `own::members` asks again for the leader of a group that the list doesn't show. A group whose leader's number somebody unknown has isn't taken for the unit's.
+- `own::members` returns `Found`: the unit's processes, and the groups of which it isn't known whether they are the unit's. The end of a `Scope` names them in `Summary::not_known` and the log. The clean-up of a test prints them, and its wait doesn't say "gone" while there is one. Before, only a log line said so, and tests have no log.
+- The apps work as before. Only a test in Pitcrew had to take the new answer.
+
+### `paddock-proc`: on Windows a program that has ended keeps its number until its run returns
+
+- `run_bounded` and its variants keep the ended program open until they return. While a helper still held its output, Windows could give its number to another program before; the end at the time limit could then have ended that program's children. On macOS and Linux nothing changes.
+- A run whose waiting thread is lost is still an error, now with a test.
+
+### `paddock-proc`: on Windows a program of a step that can't be looked at is said
+
+- Who is left of a step on Windows is asked of its job. A program of the job that the system lets nobody look at was left out, as if it had ended. Now the answer names its number and says that it is not known of it. One that has left the job by the second look is not counted.
+
+### `paddock-run`: the record says that it is not known of others too
+
+- The `leftover` line of a step that was ended says how many of its programs surely run. New: `OthersUnknown` is true when it isn't known of others, so the number is "at least". Before, only the person at the screen was told that.
+
+### `paddock-run`: a command rule refuses also when nobody reads the errors
+
+- When whoever read the errors of the front of a tool was gone, its own line ended it with code 101. Now a refusal is code 77 there too, a missing tool 127, and a command that no rule could judge runs.
+
+### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
+
+- `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
+- `Supervised::left_behind` answers "not known" in the same case and names nobody of that group: a launcher ends whom it names.
+- Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
+- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change for that. But in Pitcrew and Spotter nobody hears that a group was left alone: Pitcrew doesn't ask `kill_tree` for it, and Spotter hands it to a log that it doesn't have. No signal goes to a stranger there either.
+
+### `paddock-env`: the warning about an unreadable variable no longer ends the program
+
+- `vars` warns of a variable that is not valid Unicode. When nobody reads the errors any more, that ended the program with code 101, also while it saw to a running step.
+
+### `paddock-proc`: who still runs is said together with who could not be looked at
+
+- `Leftover::Programs` has a second part: why it is not known of others, or `None`. Before, one program that surely ran hid all those of whom it is not known. Two reasons why something is not known are both kept.
+
+### `paddock-run`: a fault in the recording never stops a typed command
+
+- On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
+- The tool also finds a closed input or output, an ignored closed pipe and the name it was typed by as the caller left them. A search by the words of a command (`pkill -f server.js`) finds the tool alone and no longer the helper beside it. A search by name (`pkill node`) still finds both.
+- The record is made beside the tool, by a small process of its own (a thread on Windows): a crash there, a full disk or one that does not answer costs the record and nothing else. A command that is not on record leaves a line in the troubleshooting log.
+- `front install` without names no longer puts `git` in the folder: its front costs each call about 7 ms, over the limit of 5. `front install <dir> git` still does.
+- A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
+- Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
+- `run` goes on when nobody reads its errors any more (`run … 2>&1 | head`): a line of its own ended it there with code 101.
+- After a stop, one look for the programs below the command that failed is said at the end, also when the next look worked.
+- The memory a look has read counts for the peak, also when a part of that look could not be read.
+- A step whose record stalls or fails once the command runs is no longer ended by it. After the command, all its disks together hold the end for about 20 s at most: the first silent one costs 10 s, each further one 2 s. A CI step that measures what it made can take up to 65 s more. A log on a slow disk that still takes something is waited for, as before. The troubleshooting log and the history had no limit until now, and the record 70 s.
+- When output of a stopped run is missing in its log, the screen and the troubleshooting log say that nobody could wait for the disk; on Windows they could say that the disk had taken nothing for 10 s.
+- A state folder whose disk does not answer is said on the screen, once at the end.
+- One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
+- A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
+- The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
+
+### Command rules for coding agents, in one program (1554; nothing is switched on yet)
+
+- `.agent-commands.toml` holds the rules, 22 of them, for the main session and every subagent alike. What holds is a copy in the common git folder, taken from `origin`'s default branch: a branch cannot change it, and an old worktree has the new rules.
+- `run hook pre-tool-use` judges a shell line or a file that is written before it runs, in about 5 ms on a Mac, in the place of seven Python guards that take about 95 ms together. They stay until the user has changed the settings.
+- The fronts of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` and `rustup` refuse an agent's command by the same rules with exit code 77, also when a script starts it. `rustup` has a front now.
+- git's own pre-push hook refuses an agent's push that is no fast-forward and the delete of a remote branch or tag, also from a script. If the old commit is not known here it says so and asks for `git fetch`.
+- `run rules status` says which rules hold, whether they and the program are those of the default branch, whether the settings call the hook, whether the fronts stand first on `PATH`, and what nobody sees. It ends with 1 when something is not in place.
+- Program and rules are installed together or not at all: the new pair is tried first, and the old one holds again when a step fails. One line, the same in every message, repairs a program or rules that are missing or damaged, from any folder.
+- `./dev land` renews both after every landing, and a renewal that failed is the last thing it says. `front install` without names renews the fronts that are there; an agent's shell cannot change the usual folder.
+
+### `./dev roadmap`: a push does not wait for a server that says nothing
+
+- A push that moves has no time limit any more, however slow the machine is (it was 30 s). A server that takes the connection and then sends nothing is given up after 60 s. One that does not even answer the TLS greeting holds it for 5 minutes: that is the limit of git's http library, and git has no setting for it.
+
+### `./dev`: build folders that go with their worktree, and typed commands that nobody records
+
+- `./dev land` says when a landing changed `run`. What is installed in `~/.devkit/front` is a copy, and the landing renews it; for another folder it names the command.
+- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), how many since yesterday should be and are not, and how many are there without their exit code (every one on Linux before 6.15). Where the front is switched off it says that none is, and why.
+- `./dev worktree build-dir <workspace> --windows-lint` prints the folder of the Windows lint (`cargo xwin clippy`), the one the push check uses.
+- A build folder that `./dev run -- cargo ...` names by hand gets an owner record when it has none, so it goes with its worktree. Only a folder directly in the dev-targets folder that is new or that cargo made.
+
+### `paddock-run`: a stop gives the programs below the command the command's time
+
+- After a stop, `run` waits for the programs below the command as long as for the command (10 s at most), looks for programs started meanwhile (every 50 ms: one whose parent ends before the next look is not found), and then ends what still runs. Before, a program below was ended as soon as the command was.
+- A stop that waits a second says what it waits for and until when, and a stop signal after that ends the wait at once. One that comes before it is taken for the first one, which a parent may pass on as well.
+- `paddock_proc::descendants_of_all`: every process below any of several roots, from one look at the process table.
+
 ### The disk cleans itself once a day, and never a worktree (roadmap 1116, 1683, 1734, 1735)
 
 - `./dev disk clean` deletes only build output and test leftovers with nothing written for 7 days and nobody using them: our build folders,
@@ -24,7 +109,7 @@ Conventional Commits; one semver tag for the whole repo.
   meanwhile waits, and cargo's lock files stay, so two builds never write into the folder at once. A clean that was stopped is finished by a
   later one. The report says for each folder what went, what is left and why, and names the folders without an owner record.
 - The first heavy `./dev` step of the day starts it, in place of 7 days or a disk above 70 %, and only main's tool does; the prune at 85 % asks
-  that too. A test run, also under `./dev throttle`, deletes no folder, worktree or local branch outside the temp folder: every such delete in the
+  that too. A test run, also under `./dev run`, deletes no folder, worktree or local branch outside the temp folder: every such delete in the
   Rust code of `tools/` asks this itself, but for the few that the audit `safe_remove_lint.rs` lists with their reason; the audit refuses
   a new one, and its text names what it does not see. `./dev health` says when the last clean finished. The hidden flag `--gen-check-cap` is gone.
 - A push that is checked in a throw-away worktree takes that worktree's build folder in `gen-check` with it (2.5 to 27 GiB a push stayed
@@ -51,7 +136,7 @@ Conventional Commits; one semver tag for the whole repo.
   Whatever goes wrong with the record, the step runs. `./dev ci step --name <n> --kind <k> -- <command>` and each line of `./dev ci run` use it;
   they record only with `DEVKIT_RECORD=1`. `job-record` uploads the record with the job's result.
 - `paddock_proc::Supervised`: `looker` (the whole tree with its processor time and memory), `peek`, `left_behind` and `let_go`.
-- `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
+- `docs/runs.toml` with its one reader `run_settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
   (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
 
 ### `paddock-dev`: no quiet window for landings

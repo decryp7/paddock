@@ -24,6 +24,8 @@ pub struct TreeRow {
     pub sample: Option<CpuSample>,
     /// The memory it holds ([`crate::process_memory`]).
     pub memory: Option<u64>,
+    /// Its threads, waiting ones too.
+    pub threads: Option<u32>,
 }
 
 /// What a tree has used, as the system itself counts it: on Windows all its processes, the ended ones included; on Unix the program and
@@ -62,13 +64,15 @@ pub fn tree_rows(source: &impl ProcessSource, roots: &[ProcessId]) -> Vec<TreeRo
 }
 
 fn row(source: &impl ProcessSource, id: ProcessId, parent: Option<ProcessId>) -> TreeRow {
+    let sample = source
+        .cpu_sample(id.pid())
+        .filter(|s| s.started.is_none_or(|t| t == id.started()));
     TreeRow {
         id,
         parent,
-        sample: source
-            .cpu_sample(id.pid())
-            .filter(|s| s.started.is_none_or(|t| t == id.started())),
+        sample,
         memory: source.memory(id.pid()),
+        threads: sample.and_then(|s| s.threads),
     }
 }
 
@@ -113,7 +117,8 @@ impl Looker {
         let source = OsSource::default();
         #[cfg(windows)]
         if let Some(members) = self.job.as_ref().and_then(|j| j.members()) {
-            return job_rows(&source, members, crate::sys::process_list().as_deref());
+            // One that can't be looked at has no row: nothing of it is known. The end of the step asks the job again, and says so.
+            return job_rows(&source, members.ids, crate::sys::process_list().as_deref());
         }
         let mut roots = vec![self.root];
         roots.extend(known.iter().filter(|k| **k != self.root));
@@ -141,6 +146,7 @@ impl Looker {
 pub(crate) struct Listed {
     pub(crate) pid: u32,
     pub(crate) parent: u32,
+    pub(crate) threads: u32,
     /// Whether it is Windows' console host. The system starts one beside a console program that gets no window, in the same job, and ends
     /// it with that program: no tool asked for it, so it is no program of a tree and no helper that was left behind.
     pub(crate) console_host: bool,
@@ -155,7 +161,11 @@ pub(crate) fn is_console_host(name: &[u16]) -> bool {
 
 /// The members of a job that are programs, by a listing taken after them: one it does not name has ended since. All of them without one.
 #[cfg(any(windows, test))]
-pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Vec<ProcessId> {
+pub(crate) fn programs<T>(
+    members: Vec<T>,
+    pid: impl Fn(&T) -> u32,
+    listed: Option<&[Listed]>,
+) -> Vec<T> {
     let Some(listed) = listed else {
         return members;
     };
@@ -166,7 +176,7 @@ pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Ve
         .collect();
     members
         .into_iter()
-        .filter(|m| named.contains(&m.pid()))
+        .filter(|m| named.contains(&pid(m)))
         .collect()
 }
 
@@ -177,11 +187,11 @@ fn job_rows(
     members: Vec<ProcessId>,
     listed: Option<&[Listed]>,
 ) -> Vec<TreeRow> {
-    let members = programs(members, listed);
-    let of: std::collections::HashMap<u32, u32> = listed
+    let members = programs(members, |m| m.pid(), listed);
+    let of: std::collections::HashMap<u32, Listed> = listed
         .unwrap_or_default()
         .iter()
-        .map(|l| (l.pid, l.parent))
+        .map(|l| (l.pid, *l))
         .collect();
     let by_pid: std::collections::HashMap<u32, ProcessId> =
         members.iter().map(|m| (m.pid(), *m)).collect();
@@ -190,12 +200,15 @@ fn job_rows(
         .take(MAX_TREE)
         .map(|m| {
             // A parent pid may have been handed on: only an older member can have started this one.
-            let parent = of
-                .get(&m.pid())
-                .and_then(|p| by_pid.get(p))
+            let own = of.get(&m.pid());
+            let parent = own
+                .and_then(|l| by_pid.get(&l.parent))
                 .filter(|p| **p != *m && p.started() <= m.started())
                 .copied();
-            row(source, *m, parent)
+            TreeRow {
+                threads: own.map(|l| l.threads),
+                ..row(source, *m, parent)
+            }
         })
         .collect()
 }
@@ -250,6 +263,7 @@ mod tests {
                 stopped: None,
                 waited_micros: None,
                 io: None,
+                threads: Some(pid * 2),
             })
         }
         fn table(&self) -> Table {
@@ -290,8 +304,8 @@ mod tests {
         );
         let four = rows.iter().find(|r| r.id.pid() == 4).unwrap();
         assert_eq!(
-            (four.sample, four.memory),
-            (None, Some(400)),
+            (four.sample, four.memory, four.threads),
+            (None, Some(400), None),
             "a stranger's reading"
         );
         assert!(
@@ -313,6 +327,7 @@ mod tests {
             .map(|&(pid, parent, console_host)| Listed {
                 pid,
                 parent,
+                threads: pid + 1,
                 console_host,
             })
             .collect()
@@ -325,6 +340,8 @@ mod tests {
         let listed = listing(&[(2, 1, false), (3, 2, false), (4, 2, false)]);
         let rows = job_rows(&src, all, Some(&listed));
         assert_eq!(pairs(&rows), [(2, None), (3, Some(2)), (4, None)]);
+        let threads: Vec<_> = rows.iter().map(|r| r.threads).collect();
+        assert_eq!(threads, [Some(3), Some(4), Some(5)], "the listing's");
         assert_eq!(
             pairs(&job_rows(&src, vec![id(3, 20)], None)),
             [(3, None)],
@@ -339,7 +356,7 @@ mod tests {
         // 3 is the host of 2; 5 is not listed any more.
         let listed = listing(&[(2, 1, false), (3, 2, true), (4, 2, false)]);
         assert_eq!(
-            programs(all.clone(), Some(&listed)),
+            programs(all.clone(), |m| m.pid(), Some(&listed)),
             [id(2, 10), id(4, 30)],
             "what is left behind"
         );

@@ -1,18 +1,17 @@
-# The five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
+# The four open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
 # `holds`: what each can publish or write with, names only. The places and these lines never grow.
 holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY
 holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-holds app-release.yml release: RELEASE_TOKEN
 holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 holds publish.yml publish: DOCKER_PASSWORD
 holds publish.yml publish: releases write
 # Their problems. A new or changed line is added here.
-app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-env
-app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME
-app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host health
-app-release.yml bundle: ./.gitea/actions/build-jobs > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-jobs $SPLIT
+app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-env
+app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-folder $WORKSPACE $NAME
+app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../dev health check
+app-release.yml bundle: ./.gitea/actions/build-jobs > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-jobs $SPLIT
 app-release.yml bundle: ./.gitea/actions/cache-report > foreign code beside the credential: bash $r line $NAME $KEY $HIT $MATCHED $SAVED
 app-release.yml bundle: ./.gitea/actions/cache-report > foreign code beside the credential: bash $r save $NAME $KEY $SAVE_OUTCOME
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/restore@PINNED
@@ -24,55 +23,32 @@ app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside th
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
 app-release.yml bundle: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
-app-release.yml bundle: ./.gitea/actions/host-cleanup > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host host-cleanup ${args[@]}
-app-release.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
+app-release.yml bundle: ./.gitea/actions/host-cleanup > foreign code beside the credential: bash ACTION_PATH/../../../dev ci host-cleanup ${args[@]}
+app-release.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../dev ci isolation $MODE
 app-release.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
-app-release.yml bundle: ./.gitea/actions/kept-clone > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host kept-clone $NAME $PROFILE $FRESH
+app-release.yml bundle: ./.gitea/actions/kept-clone > foreign code beside the credential: bash ACTION_PATH/../../../dev ci kept-clone ${args[@]}
 app-release.yml bundle: ./.gitea/actions/macos-verify > foreign code beside the credential: bash ACTION_PATH/../../../conformance/release/macos-verify-bundle.sh ${args[@]+"${args[@]}"}
 app-release.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
-app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host node-caches $ANGULAR_DIR $NAME
+app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../dev ci node-caches --angular-dir $ANGULAR_DIR --name $NAME
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: node --version
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: tee -a $GITHUB_STEP_SUMMARY
-app-release.yml bundle: ./.gitea/actions/prune-build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host prune-build-folder $MAX_GB $DROP_BUNDLES
+app-release.yml bundle: ./.gitea/actions/prune-build-folder > foreign code beside the credential: bash ACTION_PATH/../../../dev ci prune-build-folder ${args[@]}
 app-release.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: ${DEVCMD[@]} ci slot check --slot $PADDOCK_CI_SLOT --root $PADDOCK_CI_LANE_ROOT ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"}
-app-release.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host sccache-stats
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
+app-release.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: bash ACTION_PATH/../../../dev ci sccache-stats
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci slot acquire --max $LANES --owner $RUNNER_TEMP --root $MOUNT/lanes
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf cmake
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get update
+app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: awk {print $2}
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: awk NR == 1 { print $1 }
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso path sccache
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso port sccache
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso slots
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh no-download
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-jobs
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh release-path
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh which
+app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-jobs
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --help
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: nproc
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup component list --installed
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: shasum -a 256 $dl/$NAME.$EXT
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: stat -c %d:%i $MOUNT/lanes/slots/$LANE.lock
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: tar -xzf $dl/$NAME.$EXT -C $dl
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: unzip -q $dl/$NAME.$EXT -d $dl
-app-release.yml bundle: ./.gitea/actions/setup-rust > sets GITHUB_PATH, which decides what a later command starts
-app-release.yml bundle: ./.gitea/actions/setup-rust > sets PATH, which decides what a later command starts
 app-release.yml bundle: ./.gitea/actions/tauri-bundle > an action this test does not know: actions/cache@PINNED
 app-release.yml bundle: ./.gitea/actions/tauri-bundle > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/tauri-bundle.sh $BUNDLES ${args[@]}
 app-release.yml bundle: foreign code beside the credential: bash $CHECK $PADDOCK_BUILD_FOLDER/dist/bundle
@@ -83,59 +59,15 @@ app-release.yml bundle: foreign code beside the credential: node --version
 app-release.yml bundle: foreign code beside the credential: node -p require('./$CONF').version
 app-release.yml bundle: sets GITHUB_PATH, which decides what a later command starts
 app-release.yml bundle: sets PATH, which decides what a later command starts
-app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/restore@PINNED
-app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/save@PINNED
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh key
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh probe
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh store-restore EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh summary EXPRESSION EXPRESSION EXPRESSION EXPRESSION EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci slot acquire --max $LANES --owner $RUNNER_TEMP --root $MOUNT/lanes
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf cmake
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get update
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: awk {print $2}
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: awk NR == 1 { print $1 }
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash $iso path sccache
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash $iso port sccache
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash $iso slots
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh no-download
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-jobs
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh release-path
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh which
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --help
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: nproc
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup component list --installed
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: shasum -a 256 $dl/$NAME.$EXT
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: stat -c %d:%i $MOUNT/lanes/slots/$LANE.lock
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: tar -xzf $dl/$NAME.$EXT -C $dl
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: unzip -q $dl/$NAME.$EXT -d $dl
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > sets GITHUB_PATH, which decides what a later command starts
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > sets PATH, which decides what a later command starts
-app-release.yml release: foreign code beside the credential: cargo install git-cliff --locked
 ci.yml dev-tool-prebuild: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
 ci.yml dev-tool-prebuild: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev --print-binary
 ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev ci role
-ci.yml dev-tool-prebuild: foreign code beside the credential: bash conformance/ci/kit.sh build-jobs 1
+ci.yml dev-tool-prebuild: foreign code beside the credential: bash dev ci build-jobs 1
 ci.yml dev-tool-prebuild: foreign code beside the credential: trap rm -f "$blog" "$elog EXIT
-debrief.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME
-debrief.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host health
-debrief.yml bundle: ./.gitea/actions/build-jobs > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-jobs $SPLIT
+debrief.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-folder $WORKSPACE $NAME
+debrief.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../dev health check
+debrief.yml bundle: ./.gitea/actions/build-jobs > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-jobs $SPLIT
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/restore@PINNED
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/save@PINNED
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh key
@@ -145,57 +77,34 @@ debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the cr
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
 debrief.yml bundle: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
-debrief.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
+debrief.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../dev ci isolation $MODE
 debrief.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 debrief.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
-debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host node-caches $ANGULAR_DIR $NAME
+debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../dev ci node-caches --angular-dir $ANGULAR_DIR --name $NAME
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: node --version
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: tee -a $GITHUB_STEP_SUMMARY
 debrief.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: ${DEVCMD[@]} ci slot check --slot $PADDOCK_CI_SLOT --root $PADDOCK_CI_LANE_ROOT ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"}
-debrief.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host sccache-stats
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
+debrief.yml bundle: ./.gitea/actions/sccache-stats > foreign code beside the credential: bash ACTION_PATH/../../../dev ci sccache-stats
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci slot acquire --max $LANES --owner $RUNNER_TEMP --root $MOUNT/lanes
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf cmake
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: $SUDO apt-get update
+debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: awk {print $2}
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: awk NR == 1 { print $1 }
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso path sccache
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso port sccache
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash $iso slots
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh no-download
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-jobs
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh release-path
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh which
+debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-jobs
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --help
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: nproc
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup component list --installed
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: shasum -a 256 $dl/$NAME.$EXT
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: stat -c %d:%i $MOUNT/lanes/slots/$LANE.lock
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: tar -xzf $dl/$NAME.$EXT -C $dl
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: unzip -q $dl/$NAME.$EXT -d $dl
-debrief.yml bundle: ./.gitea/actions/setup-rust > sets GITHUB_PATH, which decides what a later command starts
-debrief.yml bundle: ./.gitea/actions/setup-rust > sets PATH, which decides what a later command starts
-debrief.yml bundle: ./.gitea/actions/stable-workspace > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host stable-workspace $NAME
+debrief.yml bundle: ./.gitea/actions/stable-workspace > foreign code beside the credential: bash ACTION_PATH/../../../dev ci stable-workspace --name $NAME
 debrief.yml bundle: foreign code beside the credential: awk /cmd LC_RPATH/ { getline; getline; print $2 }
 debrief.yml bundle: foreign code beside the credential: bash apps/debrief/scripts/ci/windows-node-modules.sh link
 debrief.yml bundle: foreign code beside the credential: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
-debrief.yml bundle: foreign code beside the credential: bash conformance/ci/kit.sh isolation path npm
 debrief.yml bundle: foreign code beside the credential: bash conformance/ci/tag-node-caches.sh apps/debrief/app
+debrief.yml bundle: foreign code beside the credential: bash dev ci isolation path npm
 debrief.yml bundle: foreign code beside the credential: bash scripts/ci/libduckdb-env.sh
 debrief.yml bundle: foreign code beside the credential: bash scripts/ci/macos-verify-bundle.sh
 debrief.yml bundle: foreign code beside the credential: dpkg-deb -x $deb $tree
@@ -207,8 +116,8 @@ debrief.yml bundle: foreign code beside the credential: node ../../../conformanc
 debrief.yml bundle: foreign code beside the credential: node conformance/release/windows-crt-imports.mjs --src-tauri apps/debrief/app/src-tauri --bin-dir $dir/dist --config apps/debrief/app/src-tauri/tauri.sidecars.conf.json
 debrief.yml bundle: foreign code beside the credential: npm ci
 debrief.yml bundle: foreign code beside the credential: npm run build -w ui
-debrief.yml bundle: foreign code beside the credential: otool -l $bin
 debrief.yml bundle: foreign code beside the credential: otool -L $bin
+debrief.yml bundle: foreign code beside the credential: otool -l $bin
 debrief.yml bundle: foreign code beside the credential: paste -sd: -
 debrief.yml bundle: foreign code beside the credential: readelf -d $bin
 debrief.yml bundle: foreign code beside the credential: source ../../../conformance/ci/updater-key.sh

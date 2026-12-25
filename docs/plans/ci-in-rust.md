@@ -289,6 +289,8 @@ and certificate variables), where the shell passed everything on, tokens include
 
 ## 8a. WP-1: the kit switch and build-jobs (built)
 
+**Superseded (2026-12-24, Proposed; ADR 0022 amendment of that date):** `kit.sh`, the shell scripts it chose and the shell copy of the compile-cache steps of setup-rust are deleted. The actions run `./dev ci <step>`, the `dev` script does the kit's setup, and `release_run()` in `paddock-ci-config` is the one definition of a release run. The text below is what WP-1 built.
+
 `./dev ci build-jobs` replaces `conformance/ci/build-jobs.sh` and `./dev ci isolation` replaces `conformance/ci/job-isolation.sh` in
 the actions and workflows. One shim, `conformance/ci/kit.sh`, picks the implementation by setup-rust's rule (a tag run, or
 `PADDOCK_DEV_DOWNLOAD=0`, or a checkout without the tool, or no `rustc`, or `PADDOCK_CI_KIT=shell`, the fallback switch: the shell script; one `kit:` line on stderr says which and why) and does the isolation bootstrap

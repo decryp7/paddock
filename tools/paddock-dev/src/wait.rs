@@ -4,14 +4,12 @@
 //! Agents kept writing `while pgrep -f "<cmd>"; do sleep 5; done`: the loop's own command line contains `<cmd>`, so it matches
 //! itself and never ends (14 stuck loops in one day); or a `grep` for a line that never comes. This command replaces both:
 //!
-//! - `--plock <name>`: until the shared build queue (`plock`) logs `<name> done` (a line appended after the wait began; with
-//!   `--include-past` also one already in the log);
 //! - `--pid <pid>`: until that process exits, identified by pid and start time (rule 53, [`ProcessId`]), so a recycled pid does not
 //!   keep the wait alive;
 //! - `--file <path> --line <regex>`: until a line (appended after the wait began, or any with `--include-past`) matches;
-//! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record throttle writes as the last
-//!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
-//!   (`paddock_throttle::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
+//! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record `run` writes as the last
+//!   line of the log (exit code, seconds, ran or hung; user decision 422), read through `run`'s own reader
+//!   (`paddock_run::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
 //! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
 //! - `--until <RFC 3339 time>`: until that clock time (a time given in advance), read through the clock port
 //!   ([`Clock::now_unix`], user decision 358); a clock that cannot say the time is NOT MEASURED, never a pass.
@@ -507,41 +505,8 @@ pub fn fmt_duration(d: Duration) -> String {
     }
 }
 
-/// Reads `500ms`, `90s`, `5m`, `2h`, `1h30m`; a bare number is seconds.
-pub fn parse_duration(text: &str) -> Result<Duration, String> {
-    let t = text.trim();
-    let bad = || format!("\"{text}\" is not a duration: write 90s, 5m, 2h or 1h30m");
-    if t.is_empty() {
-        return Err(bad());
-    }
-    if let Ok(n) = t.parse::<u64>() {
-        return Ok(Duration::from_secs(n));
-    }
-    let mut total = Duration::ZERO;
-    let mut rest = t;
-    while !rest.is_empty() {
-        let digits = rest.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?;
-        if digits == 0 {
-            return Err(bad());
-        }
-        let n: u64 = rest[..digits].parse().map_err(|_| bad())?;
-        rest = &rest[digits..];
-        let (unit, len) = if rest.starts_with("ms") {
-            (Duration::from_millis(n), 2)
-        } else if rest.starts_with('s') {
-            (Duration::from_secs(n), 1)
-        } else if rest.starts_with('m') {
-            (Duration::from_secs(n.saturating_mul(60)), 1)
-        } else if rest.starts_with('h') {
-            (Duration::from_secs(n.saturating_mul(3600)), 1)
-        } else {
-            return Err(bad());
-        };
-        total = total.saturating_add(unit);
-        rest = &rest[len..];
-    }
-    Ok(total)
-}
+/// The one reader of a time on a command line, `run`'s too.
+pub use paddock_env::parse_duration;
 
 // ---- the files a probe reads ----
 
@@ -574,7 +539,7 @@ impl Files for DiskFiles {
     }
 }
 
-/// Waits for a line that matches, in what is appended to a file. This is also what `--plock` is.
+/// Waits for a line that matches, in what is appended to a file.
 pub struct LineProbe<'a> {
     files: &'a dyn Files,
     path: PathBuf,
@@ -710,28 +675,16 @@ fn read_start(files: &dyn Files, path: &Path, pattern: &Regex, include_past: boo
     Ok(Start { offset: base, past })
 }
 
-/// The probe of a `--file` or `--plock` wait, made when the command starts: the file, the pattern and the start position come from this
+/// The probe of a `--file` wait, made when the command starts: the file, the pattern and the start position come from this
 /// one look, and the probe is the one the wait uses (looking in every pause of the queue for the worktree's lock, and after it). A line
 /// already there is named once and does not count. `None` for another kind of wait.
-fn line_probe<'a>(
-    args: &WaitArgs,
-    files: &'a dyn Files,
-    plock_path: Option<&Path>,
-    log: &mut dyn Write,
-) -> Result<Option<LineProbe<'a>>, CliError> {
-    let (path, pattern, what) = if let (Some(name), Some(path)) = (&args.plock, plock_path) {
-        (
-            path.to_path_buf(),
-            plock_done_pattern(name).map_err(usage)?,
-            format!("plock job `{name}` to be done"),
-        )
-    } else if let Some(path) = &args.file {
-        let text = args.line.as_deref().unwrap_or_default();
-        let pattern = Regex::new(text).map_err(|e| usage(format!("--line is not a valid regular expression: {e}")))?;
-        (path.clone(), pattern, format!("a line matching /{text}/"))
-    } else {
+fn line_probe<'a>(args: &WaitArgs, files: &'a dyn Files, log: &mut dyn Write) -> Result<Option<LineProbe<'a>>, CliError> {
+    let Some(path) = args.file.clone() else {
         return Ok(None);
     };
+    let text = args.line.as_deref().unwrap_or_default();
+    let pattern = Regex::new(text).map_err(|e| usage(format!("--line is not a valid regular expression: {e}")))?;
+    let what = format!("a line matching /{text}/");
     let start = read_start(files, &path, &pattern, args.include_past).map_err(CliError::failure)?;
     if let Some(line) = &start.past {
         let _ = writeln!(
@@ -812,8 +765,8 @@ impl Probe for LineProbe<'_> {
     }
 }
 
-/// Waits for the final record of a throttle run log ([`paddock_throttle::capture::RunEnd`], user decision 422). It reads only the end of
-/// the log, through throttle's own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
+/// Waits for the final record of a run log ([`paddock_run::capture::RunEnd`], user decision 422). It reads only the end of
+/// the log, through `run`'s own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
 /// lines, a nested run's record) never end it. A record already in the log counts (it is the run's last word).
 pub struct RunEndProbe<'a> {
     files: &'a dyn Files,
@@ -843,26 +796,26 @@ impl Probe for RunEndProbe<'_> {
         let Some(len) = len else {
             return Ok(Poll::Pending(format!("{} does not exist yet", self.path.display())));
         };
-        // A log an older throttle wrote has no header and never gets a record: stop at once with the way out (fail fast).
+        // A log an older `run` wrote has no header and never gets a record: stop at once with the way out (fail fast).
         let head = self
             .files
             .read_from(&self.path, 0, 256.min(len))
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
-        if paddock_throttle::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
+        if paddock_run::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
             return Ok(Poll::Failed(format!(
                 "this log has no run record ({} was written by a throttle that writes none): use --file --line",
                 self.path.display()
             )));
         }
-        let from = len.saturating_sub(paddock_throttle::capture::END_TAIL_BYTES);
+        let from = len.saturating_sub(paddock_run::capture::END_TAIL_BYTES);
         let bytes = self
             .files
             .read_from(&self.path, from, len - from)
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
         let tail = String::from_utf8_lossy(&bytes);
-        // The record names the log by the absolute path throttle printed; a relative spelling is tried in its absolute form too.
-        let end = paddock_throttle::capture::read_end(&tail, &self.path)
-            .or_else(|| paddock_throttle::capture::read_end(&tail, Path::new(&absolute(&self.path))));
+        // The record names the log by the absolute path `run` printed; a relative spelling is tried in its absolute form too.
+        let end = paddock_run::capture::read_end(&tail, &self.path)
+            .or_else(|| paddock_run::capture::read_end(&tail, Path::new(&absolute(&self.path))));
         Ok(match end {
             Some(e) => Poll::Done(format!(
                 "the throttled command ended: exit {}, {:.1} s, {}",
@@ -893,54 +846,6 @@ fn truncate(s: &str, max: usize) -> String {
     } else {
         format!("{}...", s.chars().take(max).map(clean).collect::<String>())
     }
-}
-
-/// The folder of plock's activity log before throttle resolved its own (the legacy default, used when no throttle can be asked).
-pub const LEGACY_PLOCK_DIR: &str = "/private/tmp/claude-501";
-
-/// `throttle`'s activity log: `<root>/pitcrew-lock-activity.log`, the root being the one throttle resolves itself (`throttle dir`:
-/// its variables, then its config file, then its per-user state folder; [`throttle_dir_from_tool`]), else the legacy folder when no
-/// throttle can be asked.
-pub fn plock_log_path(throttle_dir: Option<PathBuf>) -> PathBuf {
-    throttle_dir
-        .unwrap_or_else(|| PathBuf::from(LEGACY_PLOCK_DIR))
-        .join("pitcrew-lock-activity.log")
-}
-
-/// The lock folder throttle resolves for this environment, asked of the tool itself (`throttle dir`) so there is one definition of it
-/// (ER-22): the binary is found as the push gate finds it ([`crate::heavy_tool::throttle_command_for`]). `None` when no throttle
-/// can be found or it does not answer with an absolute folder (a bounded call: it never holds a wait up).
-pub fn throttle_dir_from_tool() -> Option<PathBuf> {
-    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-    let here = std::env::current_dir().ok()?;
-    let root = crate::worktree::git::git_at(&here)
-        .text(&["rev-parse", "--show-toplevel"])
-        .map(|t| PathBuf::from(t.trim()))
-        .unwrap_or(here);
-    throttle_dir_of(&root, &env)
-}
-
-/// [`throttle_dir_from_tool`] for a given tree and environment (`PADDOCK_THROTTLE` names the tool in a test).
-fn throttle_dir_of(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
-    let built = std::sync::OnceLock::new();
-    let prefix = crate::heavy_tool::throttle_command_for(
-        root,
-        env,
-        &|p| crate::pathfind::on_path(env, p),
-        &built,
-        crate::heavy_tool::BUILD_LIMIT,
-    )
-    .ok()?;
-    let mut cmd = paddock_proc::command(prefix.first()?);
-    cmd.arg("dir");
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(20)).max_output(1 << 12)).ok()?;
-    let dir = PathBuf::from(out.stdout_text().lines().map(str::trim).rfind(|l| !l.is_empty())?);
-    out.success().then_some(dir).filter(|d| d.is_absolute())
-}
-
-/// The pattern for the line plock writes when `name` finishes: `<date> <time> <name> done rc=N, ...`.
-pub fn plock_done_pattern(name: &str) -> Result<Regex, String> {
-    Regex::new(&format!(r"^\S+ \S+ {} done\b", regex::escape(name))).map_err(|e| e.to_string())
 }
 
 // ---- --pid ----
@@ -1458,8 +1363,8 @@ impl Http for CurlHttp {
 #[derive(Args)]
 #[command(group(ArgGroup::new("what").required(true).args(["plock", "pid", "file", "run", "ci_run", "until"])))]
 pub struct WaitArgs {
-    /// Until the shared build queue reports `<name> done`.
-    #[arg(long, value_name = "NAME")]
+    /// Gone with the queue: refused with the name of `--run`.
+    #[arg(long, hide = true, value_name = "NAME")]
     plock: Option<String>,
     /// Until this process exits (checked by pid and start time).
     #[arg(long, value_name = "PID")]
@@ -1470,7 +1375,7 @@ pub struct WaitArgs {
     /// The regular expression a line of --file must match.
     #[arg(long, value_name = "REGEX", requires = "file")]
     line: Option<String>,
-    /// Until the throttled command with this run log has ended (throttle's final record of the log: exit code, seconds, ran or hung).
+    /// Until the throttled command with this run log has ended (`run`'s final record of the log: exit code, seconds, ran or hung).
     #[arg(long, value_name = "LOG")]
     run: Option<PathBuf>,
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
@@ -1488,9 +1393,6 @@ pub struct WaitArgs {
     /// Also accept a matching line that is already in the file (default: only lines written after the wait began).
     #[arg(long)]
     include_past: bool,
-    /// plock's activity log (default: PLOCK_DIR or /private/tmp/claude-501, `pitcrew-lock-activity.log`).
-    #[arg(long, value_name = "PATH", requires = "plock")]
-    plock_log: Option<PathBuf>,
     /// The Gitea server for --ci-run.
     #[arg(long, default_value = crate::ci_server::REAL, requires = "ci_run")]
     server: String,
@@ -1503,8 +1405,6 @@ pub struct WaitArgs {
 pub struct Env<'a> {
     /// Environment variables.
     pub var: &'a dyn Fn(&str) -> Option<String>,
-    /// The lock folder throttle resolves ([`throttle_dir_from_tool`]), asked only by a `--plock` wait that names no log.
-    pub throttle_dir: &'a dyn Fn() -> Option<PathBuf>,
     /// Files.
     pub files: &'a dyn Files,
     /// HTTP.
@@ -1534,7 +1434,6 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
     let services = wait_services(&args.server, &vars);
     let env = Env {
         var: &var,
-        throttle_dir: &throttle_dir_from_tool,
         files: &DiskFiles,
         http: &mut http,
         alive: Box::new(ProcessId::presence),
@@ -1611,6 +1510,11 @@ fn describe_holder(h: &crate::wait_lock::Holder, now_unix: u64) -> String {
 
 /// The command with its outside world passed in.
 pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<Report, CliError> {
+    if args.plock.is_some() {
+        return Err(usage(
+            "--plock is gone with the queue it waited for: give --run <log>, the path `./dev throttle` prints first.".into(),
+        ));
+    }
     let max = parse_duration(&args.max).map_err(usage)?;
     if max.is_zero() || max > MAX_LIMIT {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", args.max)));
@@ -1627,16 +1531,9 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     .max(MIN_INTERVAL);
 
     // One waiter per target (ER-32): a second one exits at once with the first one's pid.
-    // The plock log is resolved once: the target, the start position and the probe all use this one path.
-    let plock_path = args
-        .plock
-        .as_ref()
-        .map(|_| args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)())));
     // `--include-past` is part of the key: a wait that counts old lines is another wait than one that does not.
     let past = if args.include_past { " include-past" } else { "" };
-    let target = if let (Some(n), Some(path)) = (&args.plock, &plock_path) {
-        format!("plock:{n}@{}{past}", absolute(path))
-    } else if let Some(p) = args.pid {
+    let target = if let Some(p) = args.pid {
         format!("pid:{p}")
     } else if let Some(f) = &args.file {
         // The canonical absolute path and the regex: another worktree's file, or another line of the same file, is another wait.
@@ -1652,7 +1549,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     };
     // What the wait looks at is fixed once, when the command starts, before it may queue for the lock below: the file, its start position
     // and the probe for a line wait, the process for a pid wait. A line written, or a pid reused, while it queued must not change it.
-    let mut early: Option<Box<dyn Probe + '_>> = line_probe(args, env.files, plock_path.as_deref(), log)?.map(|p| Box::new(p) as _);
+    let mut early: Option<Box<dyn Probe + '_>> = line_probe(args, env.files, log)?.map(|p| Box::new(p) as _);
     if let Some(pid) = args.pid {
         match (env.process)(pid) {
             Some(id) => early = Some(Box::new(PidProbe::new(id, env.alive))),
@@ -1798,23 +1695,13 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     let kind;
     // Where the line wait saw its event, for the waits that joined it.
     let mut matched_end: Option<u64> = None;
-    let outcome = if args.plock.is_some() {
-        kind = "plock";
-        let Some(mut probe) = early.take() else {
-            return Err(CliError::failure(
-                "the plock probe was not made at the start (a bug of this command).",
-            ));
-        };
-        let o = run_probe(&mut *probe, &mut health, clock, max, interval, log);
-        matched_end = probe.matched_end();
-        o
-    } else if args.pid.is_some() {
+    let outcome = if args.pid.is_some() {
         kind = "pid";
         let Some(mut probe) = early.take() else {
             // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
             let pid = args.pid.unwrap_or_default();
             let why = format!(
-                "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a plock job, a CI run)"
+                "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a CI run)"
             );
             let _ = writeln!(log, "::error::wait: {why}");
             return Err(CliError::failure(format!("{why}.")));
@@ -1857,7 +1744,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         wait_until(&mut probe, until, clock, max, interval, log)
     } else {
         return Err(usage(
-            "say what to wait for: --plock, --pid, --file with --line, --run, --ci-run, or --until.".into(),
+            "say what to wait for: --pid, --file with --line, --run, --ci-run, or --until.".into(),
         ));
     };
     let (outcome, next) = outcome?;
@@ -1901,9 +1788,7 @@ fn run_probe(
 
 /// What a wait waits for, as the report names it (`kind`): the same for every way it ends.
 fn kind_of(args: &WaitArgs) -> &'static str {
-    if args.plock.is_some() {
-        "plock"
-    } else if args.pid.is_some() {
+    if args.pid.is_some() {
         "pid"
     } else if args.file.is_some() {
         "file"
@@ -2110,14 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn durations_parse_and_print() {
-        assert_eq!(parse_duration("90s").unwrap(), Duration::from_secs(90));
-        assert_eq!(parse_duration("1h30m").unwrap(), Duration::from_secs(5400));
-        assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
-        assert_eq!(parse_duration("45").unwrap(), Duration::from_secs(45));
-        for bad in ["", "m", "5x", "1h-", "s5"] {
-            assert!(parse_duration(bad).unwrap_err().contains("not a duration"), "{bad}");
-        }
+    fn durations_print() {
         assert_eq!(fmt_duration(Duration::from_secs(5430)), "1h30m30s");
         assert_eq!(fmt_duration(Duration::from_secs(120)), "2m");
         assert_eq!(fmt_duration(Duration::from_millis(40)), "40ms");
@@ -2220,70 +2098,6 @@ mod tests {
         assert!(matches!(p.poll().unwrap(), Poll::Pending(_)));
         files.put("/log", "go\n"); // shorter than the offset: rotated
         assert!(matches!(p.poll().unwrap(), Poll::Done(_)));
-    }
-
-    #[test]
-    fn plock_done_means_this_name_only_and_only_new_lines() {
-        let files = FakeFiles::default();
-        files.put("/log", "2026-11-03 22:00:00 redesign-small done rc=0, ran 3s\n");
-        let re = plock_done_pattern("redesign-small").unwrap();
-        let mut p = LineProbe::new(&files, PathBuf::from("/log"), re, "plock".into(), false).unwrap();
-        files.append("/log", "2026-11-03 22:01:00 redesign-small2 done rc=0, ran 3s\n");
-        files.append("/log", "2026-11-03 22:01:01 other waiting 5s: redesign-small done\n");
-        files.append(
-            "/log",
-            "2026-11-03 22:01:02 redesign-small took the lock after 1s: cargo test redesign-small done\n",
-        );
-        assert!(matches!(p.poll().unwrap(), Poll::Pending(_)));
-        files.append("/log", "2026-11-03 22:02:00 redesign-small done rc=101, ran 3s\n");
-        assert!(matches!(p.poll().unwrap(), Poll::Done(_)));
-        assert!(plock_done_pattern("a.b").unwrap().is_match("d t a.b done rc=0"));
-        assert!(
-            !plock_done_pattern("a.b").unwrap().is_match("d t axb done rc=0"),
-            "the name is escaped"
-        );
-    }
-
-    #[test]
-    fn the_plock_log_follows_the_folder_throttle_resolves() {
-        // The folder is throttle's own answer, never a variable ./dev reads (one definition, ER-22).
-        assert_eq!(
-            plock_log_path(Some(paddock_testkit::path::abs(["h"]))),
-            paddock_testkit::path::abs(["h"]).join("pitcrew-lock-activity.log")
-        );
-        assert_eq!(
-            plock_log_path(None),
-            Path::new(LEGACY_PLOCK_DIR).join("pitcrew-lock-activity.log"),
-            "no throttle to ask: the legacy folder"
-        );
-    }
-
-    /// `./dev wait --plock` asks the tool for the folder (`throttle dir`), so ./dev and throttle name one folder; a tool that fails or answers
-    /// with something that is no absolute folder gives none (the legacy folder), never a guess.
-    #[cfg(unix)]
-    #[test]
-    fn the_lock_folder_is_what_the_throttle_tool_prints() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = |name: &str, body: &str| {
-            let p = dir.path().join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::collections::HashMap::from([("PADDOCK_THROTTLE".to_string(), p.display().to_string())])
-        };
-        // Only `throttle dir` is asked: any other first argument fails, so the call is exactly `<tool> dir`.
-        let ok = tool("ok", "[ \"$1\" = dir ] && echo /state/throttle");
-        assert_eq!(throttle_dir_of(dir.path(), &ok), Some(PathBuf::from("/state/throttle")));
-        assert_eq!(
-            throttle_dir_of(dir.path(), &tool("rel", "echo relative")),
-            None,
-            "not an absolute folder"
-        );
-        assert_eq!(
-            throttle_dir_of(dir.path(), &tool("bad", "echo /x; exit 3")),
-            None,
-            "a failing tool gives none"
-        );
     }
 
     #[test]
@@ -3004,12 +2818,9 @@ mod tests {
         look: &dyn Fn(u32) -> Presence,
     ) -> (Result<Report, CliError>, String) {
         let var = move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-        // The tool's answer, faked: the folder the test names as THROTTLE_DIR.
-        let tool = move || vars.iter().find(|(n, _)| *n == "THROTTLE_DIR").map(|(_, v)| PathBuf::from(v));
         let process = |pid: u32| (pid == 1).then(|| ProcessId::of(std::process::id()).unwrap());
         let env = Env {
             var: &var,
-            throttle_dir: &tool,
             files,
             http,
             alive: Box::new(|_| Presence::Running),
@@ -3036,7 +2847,6 @@ mod tests {
         };
         let env = Env {
             var: &|_| None,
-            throttle_dir: &|| None,
             files: &files,
             http: &mut http,
             alive: Box::new(|_| Presence::Running),
@@ -3123,7 +2933,6 @@ mod tests {
         let files = FakeFiles::default();
         let env = Env {
             var: &var,
-            throttle_dir: &|| None,
             files: &files,
             http,
             alive: Box::new(|_| Presence::Running),
@@ -3236,7 +3045,6 @@ mod tests {
             let files = FakeFiles::default();
             let env = Env {
                 var: &var,
-                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
@@ -3262,6 +3070,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_for_the_queue_that_is_gone_names_what_to_use() {
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let (r, _) = run(&args(&["--plock", "job", "--max", "5s"]), &FakeFiles::default(), &mut http, &[]);
+        let said = r.unwrap_err().text();
+        assert!(said.contains("--run <log>"), "{said}");
+    }
+
+    #[test]
     fn the_command_requires_a_limit_and_exactly_one_condition() {
         use clap::Parser;
         #[derive(Parser)]
@@ -3272,14 +3091,14 @@ mod tests {
         for bad in [
             &["wait", "--pid", "5"][..],
             &["wait", "--max", "5s"],
-            &["wait", "--pid", "5", "--plock", "x", "--max", "5s"],
+            &["wait", "--pid", "5", "--run", "x", "--max", "5s"],
             &["wait", "--file", "/f", "--max", "5s"],
         ] {
             assert!(W::try_parse_from(bad.iter().copied()).is_err(), "{bad:?}");
         }
     }
 
-    /// User decision 422: `--run` ends only on throttle's final record, never on queue lines that look like an ending.
+    /// User decision 422: `--run` ends only on `run`'s final record, never on queue lines that look like an ending.
     #[test]
     fn a_run_wait_ends_on_the_final_record_and_never_on_queue_lines_that_look_like_one() {
         let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
@@ -3288,7 +3107,7 @@ mod tests {
             "{}\nthrottle: pre-push waiting 62s: waiting behind train work\n\
              throttle: pre-push summary: exit 0, 20.9 s, ran; log {text}\n\
              throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n",
-            paddock_throttle::capture::LOG_HEADER
+            paddock_run::capture::LOG_HEADER
         );
         let mut http = FakeHttp {
             answers: vec![],
@@ -3302,12 +3121,13 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 5s"), "{}", e.message);
         // Positive control: the same log with the record as its last line ends the wait, and says how the command ended.
-        let end = paddock_throttle::capture::RunEnd {
+        let end = paddock_run::capture::RunEnd {
             exit: 7,
             seconds: 3.2,
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         files.put(&text, &format!("{chatter}{}\n", end.record(&log_path)));
         let (r, _) = run(&a, &files, &mut http, &[]);
@@ -3323,7 +3143,7 @@ mod tests {
         assert!(r.unwrap_err().message.contains("does not exist yet"));
     }
 
-    /// A log an older throttle wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
+    /// A log an older `run` wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
     /// that is still empty (just created) is only pending.
     #[test]
     fn a_run_wait_on_a_log_without_the_header_stops_at_once_and_an_empty_log_is_pending() {
@@ -3343,7 +3163,7 @@ mod tests {
         );
         assert!(!log.contains("gave up after"), "it must not run to --max: {log}");
         // Control: the same log with the header (and no record yet) goes on to its limit; an empty log too.
-        files.put("/old.log", &format!("{}\nstill running\n", paddock_throttle::capture::LOG_HEADER));
+        files.put("/old.log", &format!("{}\nstill running\n", paddock_run::capture::LOG_HEADER));
         let (r, _) = run(&a, &files, &mut http, &[]);
         assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
         files.put("/old.log", "");
@@ -3428,22 +3248,6 @@ mod tests {
     }
 
     #[test]
-    fn plock_through_the_command_uses_the_log_of_the_folder_throttle_resolves() {
-        let files = FakeFiles::default();
-        files.put(&Path::new("/p").join("pitcrew-lock-activity.log").to_string_lossy(), "");
-        let mut http = FakeHttp {
-            answers: vec![],
-            urls: vec![],
-        };
-        let a = args(&["--plock", "job1", "--max", "5s", "--interval", "1s"]);
-        let (r, log) = run(&a, &files, &mut http, &[("THROTTLE_DIR", "/p")]);
-        assert!(r.is_err());
-        // The log names the path as the OS spells it: `/p\pitcrew-lock-activity.log` on Windows.
-        let expected = Path::new("/p").join("pitcrew-lock-activity.log");
-        assert!(log.contains(&expected.display().to_string()), "{log}");
-    }
-
-    #[test]
     fn a_second_waiter_on_the_same_target_exits_with_the_first_ones_pid_and_the_lock_is_released_on_exit() {
         use crate::wait_lock::{Locks, acquire};
         use paddock_proc::StartTime;
@@ -3470,7 +3274,6 @@ mod tests {
             };
             let env = Env {
                 var: &var,
-                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
@@ -3537,7 +3340,6 @@ mod tests {
             };
             let env = Env {
                 var: &var,
-                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
@@ -3612,14 +3414,13 @@ mod tests {
             pid,
             owner,
             clock,
-            &|| None,
             Presence::Running,
             &|_| None,
             Box::new(|_| Presence::Running),
         )
     }
 
-    /// [`run_clocked`] with the lock folder throttle resolves (`throttle_dir`) and the look at a pid (`look`) given.
+    /// [`run_clocked`] with the lock folder `run` resolves (`throttle_dir`) and the look at a pid (`look`) given.
     #[allow(clippy::too_many_arguments)]
     fn run_world(
         argv: &[&str],
@@ -3629,7 +3430,6 @@ mod tests {
         pid: u32,
         owner: &str,
         clock: &mut dyn Clock,
-        throttle_dir: &dyn Fn() -> Option<PathBuf>,
         look: Presence,
         process: &dyn Fn(u32) -> Option<ProcessId>,
         alive: Box<dyn Fn(ProcessId) -> Presence>,
@@ -3645,7 +3445,6 @@ mod tests {
         };
         let env = Env {
             var: &var,
-            throttle_dir,
             files,
             http: &mut http,
             alive,
@@ -3801,7 +3600,6 @@ mod tests {
         };
         let env = Env {
             var: &var,
-            throttle_dir: &|| None,
             files: &files,
             http: &mut http,
             alive: Box::new(move |_| if gone.replace(true) { Presence::Gone } else { Presence::Running }),
@@ -3822,63 +3620,6 @@ mod tests {
         let r = run_with(&a, env, &mut clock, &mut log);
         assert!(r.is_ok(), "{r:?}\n{}", String::from_utf8_lossy(&log));
         assert_eq!(asked.get(), 1, "the identity was read once");
-    }
-
-    /// The plock log is asked for once: when the second ask would fail, the start position is still the one of the first (P1 of the
-    /// review: a start of 0 let an old "done" line end the wait). Also with `--plock-log`.
-    #[test]
-    fn a_plock_wait_asks_for_the_log_once_and_an_old_done_line_never_ends_it() {
-        for named in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let one = dir.path().join("one").display().to_string();
-            let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
-            let files = FakeFiles::default();
-            let log_path = if named {
-                "pl".to_string()
-            } else {
-                "throttle/pitcrew-lock-activity.log".to_string()
-            };
-            files.put(&log_path, "2026-12-20 10:00:00 job done\n");
-            let asks = std::cell::Cell::new(0);
-            let throttle = || {
-                asks.set(asks.get() + 1);
-                (asks.get() == 1).then(|| PathBuf::from("throttle"))
-            };
-            let mut looks = 0;
-            let mut on_sleep = || {
-                looks += 1;
-                if looks == 2 {
-                    first.borrow_mut().take();
-                }
-            };
-            let mut clock = HookClock {
-                inner: FakeClock::default(),
-                on_sleep: &mut on_sleep,
-            };
-            let mut argv = vec!["--plock", "job", "--max", "30s"];
-            if named {
-                argv.extend(["--plock-log", "pl"]);
-            }
-            let (r, log) = run_world(
-                &argv,
-                &files,
-                dir.path(),
-                &one,
-                5,
-                "agent-second",
-                &mut clock,
-                &throttle,
-                Presence::Running,
-                &|_| None,
-                Box::new(|_| Presence::Running),
-            );
-            assert!(
-                r.unwrap_err().message.contains("gave up"),
-                "named={named}: an old line must not end it: {log}"
-            );
-            assert!(log.contains("already in"), "{log}");
-            assert!(asks.get() <= 1, "asked {} times", asks.get());
-        }
     }
 
     /// The signal comes while the wait queues and the holder never ends: the wait ends as done at the next look of the queue.
@@ -3957,7 +3698,6 @@ mod tests {
             5,
             "agent-second",
             &mut clock,
-            &|| None,
             Presence::Gone,
             &|_| None,
             Box::new(|_| Presence::Running),
@@ -3997,7 +3737,6 @@ mod tests {
             5,
             "agent-second",
             &mut clock,
-            &|| None,
             Presence::Running,
             &|_| Some(ProcessId::new(77, StartTime::from_micros(3))),
             Box::new(move |_| if flag.get() { Presence::Gone } else { Presence::Running }),
@@ -4015,13 +3754,14 @@ mod tests {
         let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
         let text = log_path.to_string_lossy().into_owned();
         let files = FakeFiles::default();
-        files.put(&text, &format!("{}\n", paddock_throttle::capture::LOG_HEADER));
-        let end = paddock_throttle::capture::RunEnd {
+        files.put(&text, &format!("{}\n", paddock_run::capture::LOG_HEADER));
+        let end = paddock_run::capture::RunEnd {
             exit: 0,
             seconds: 1.0,
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         let mut looks = 0;
         let mut on_sleep = || {

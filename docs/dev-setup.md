@@ -42,6 +42,7 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |
 | `cargo-hakari`, `cargo-machete` | one feature set per dependency, unused dependencies | `cargo install --locked cargo-hakari cargo-machete` (or the prebuilt release binaries) | same | same |
+| gitleaks, the version of `.gitea/actions/gitleaks` | the push check searches the commits for secrets (`./dev check secrets`); without it the push is not measured | the release archive, its SHA-256 checked, unpacked by hand into `<dev-targets>/tools-local/gitleaks-<version>/`, or on `PATH` | same | same |
 | Docker (or OrbStack) | run the Linux CI image locally before pushing | Docker Desktop or OrbStack | docker | Docker Desktop |
 | Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
 
@@ -66,7 +67,7 @@ and links here.
 
 | Name | What is there | How the tools find it |
 | --- | --- | --- |
-| `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the throttle's run logs (`runs/<agent>/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
+| `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the run logs of `./dev run` (`runs/<name>/`) and its state (`run/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
 | `<dev disk>` | the folder that holds `<dev-targets>` | the parent of `<dev-targets>` |
 | `<trial folder>` | the tool's own clone and askpass program for `trial/*` and `sync/*` refs (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
 | `<dev disk>/vm-data` | the Tart images `tart-from-home` of the service smoke | `PADDOCK_VM_DATA`, else derived |
@@ -139,7 +140,7 @@ npm cache, so its line says "at most".
 `./dev mutants`) is not looked at, as before: delete what a killed run left there by hand.
 
 **When it runs.** The first heavy `./dev` step of a process (every gate row, build and test run goes through
-`heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`, table `meta`). When the last
+`run_step::run`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`, table `meta`). When the last
 clean finished a day ago or more, it starts `./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the
 clean and never fails the step. Only main's tool starts it; the tool of a branch says that one is due. It never runs in a CI job (`CI`,
 `GITHUB_ACTIONS` or `GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`); a test run that starts one by
@@ -219,7 +220,7 @@ Agents' builds use one local sccache 0.22.0 (the CI pin and checksums, `tools/pa
 tools and never by your shell profile (user decision 2026-11-16; docs/research/sccache-basedirs-2026-11-16.md):
 
 - **The switch from 0.20.1 to 0.22.0 (decision 826 of 2026-12-20).** The running server keeps its release until `./dev sccache restart`.
-  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/launch`, a copy of the tool that pins the
+  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/<key>/launch`, a copy of the tool that pins the
   release), the file `launcher` and the shared configuration (`<worktree root>/.cargo/config.toml`) on the pinned release, so a compile
   that arrives while the server is down starts the pinned release and not the one the main checkout pins. It asks and stops the running
   server with the program it runs (a 0.22.0 client cannot read a 0.20.1 server's `--show-adv-stats`: exit 2), waits for compiles in flight,
@@ -234,8 +235,14 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
 - `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.22.0/` (never
   `~/.cargo`), starts the one server on the default port 4226, and prints `export RUSTC_WRAPPER=...` lines for that shell. Run it
   once per machine to install; the push gates and `./dev gen check` then use the installed copy by themselves and never download.
+- **A branch never changes what the others use.** Each text of the shim has a folder of its own, `<tools>/sccache/<version>/<key>/`, named
+  after the hash of that text. The gates of a worktree use the shim of their own tool. What all worktrees share (the configuration below and
+  the file `launcher`) stays as long as the shim or program it names is there, whoever runs `./dev sccache env`; only `./dev sccache
+  restart` in the main checkout moves it. In another worktree the same command restarts the server and leaves these files as they are.
+  So run it once from the main checkout after a change of the shim has landed, and also after a change of the code that starts the
+  server: the program `launch` beside the shim is a copy of the tool, and only this command replaces it.
 - **Always on, in any shell.** Agents' Bash tool starts a fresh shell for every command, so an `eval` per shell never held (2026-11-26:
-  the live server had 0 compile requests in three hours of builds). `./dev sccache env` therefore also writes
+  the live server had 0 compile requests in three hours of builds). `./dev sccache env` therefore also writes, when there is none that works,
   `<worktree root>/.cargo/config.toml` (first line marks it as this tool's; a file of somebody else's is never touched) with
   `[build] rustc-wrapper = "<shim>"`. Cargo reads the `.cargo/config.toml` of every folder above where it runs, so every cargo in every
   worktree, `./dev`'s own build included, compiles through the shim in any shell; the environment's `RUSTC_WRAPPER` still wins (cargo's
@@ -270,10 +277,13 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   start, or a server on the port uses another cache. The server runs in its own short folder (`<tool cache>/sccache-run`, also its `TMPDIR`, working folder and error log
   `sccache.log`; short because macOS caps socket paths at 104 bytes), never in a job's or an agent's scratch folder, which a job deletes. It
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
-  with one that has the build's environment. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
+  with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
+  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
+  every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
+  starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off
   and names the log in the warning. It is off without a warning in CI (`CI`, `GITHUB_ACTIONS`), with
-  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` is already set.
+  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` names a wrapper that is not ours.
 - The build folder goes in as `--config build.target-dir=...` in every tool (see AGENTS.md, "Build folders").
 - **One setting picks the backend, `PADDOCK_SCCACHE_BACKEND`:** `auto` (the default, user decision 2026-11-21: the local disk first
   with the shared RustFS store behind it, as CI's `s3` backend, when `~/.config/paddock/sccache-s3.env` (below) is there and the store
@@ -370,10 +380,8 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
   checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
   later step only the local disk. **A release or tag run never reads the shared store** (any branch could have written to
-  it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a tag ref, a tag rehearsal and `PADDOCK_CI_RELEASE=true` (setup-rust sets it from
-  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release
-  workflows set on a tag (a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383); the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
-  `::notice::` that names the trigger, and the action's shell path takes `s3` as `local`; tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
+  it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a release run (`release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`, the one definition: a tag ref, a tag rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag; a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383; a job without a read token is no release run) with a
+  `::notice::` that names the trigger, and a release run keeps its compile cache in the job's own folder, takes no lane and links no cargo downloads to the shared mount (ADR 0085); tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
   `the_release_paths_shell_steps_never_use_s3`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
   is cut by the **timeout guard** (`paddock_net::stall_guard`, a localhost proxy `setup-rust` starts in front of the store: a request with no
@@ -451,7 +459,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
 - **The sccache shim (ER-47).** cc-rs puts `RUSTC_WRAPPER` in front of the C compiler when its file name is `sccache`, cargo hands that
   variable to every build script, and sccache 0.19 cannot probe `clang-cl` (it reads `/Users/...` as `/U` options), so every
   `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.11 has no switch for one target, so `./dev sccache env` (and the
-  gates, `./dev gen check`, the throttle's build) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/shim/sccache`, a shell
+  gates, `./dev gen check`) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/<key>/shim/sccache`, a shell
   program named `sccache` that runs `clang-cl`/`cl` (or a compiler with `--target=...-windows-msvc`) directly and everything else
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`
   only (a gate with no shim turns the wrapper off and says so). Policy: `local_sccache::shim_text`; measured: docs/benchmarks.md.
@@ -463,30 +471,21 @@ owner record, `./dev disk record <dir> --kind <build|scratch|...> --link <worktr
 lands), so a cleanup knows whose it is. Callers: engineering-playbook `scripts/heavy.sh` records `CARGO_TARGET_DIR` (so every
 `cargo`, `cargo xwin` and `llvm-cov` run through it is covered; the xwin target folder is whatever `CARGO_TARGET_DIR` names,
 no script here makes one). The scratch folder an agent's brief names is made by the brief's
-author: that call belongs there. The Rust `throttle` tool (`tools/throttle`) makes no folder.
+author: that call belongs there.
 
-### Cutover from `heavy` to `throttle` (user decision 2026-11-26; no dual-lock shim before v1)
+### `./dev run` (part of `./dev` since 2026-12-23)
 
-The slot locks are kernel file locks now and the tool is `throttle` (`tools/throttle/README.md`). A `heavy` and a `throttle` do not exclude each
-other (different lock files), so the move is made once, at a quiet moment, as its own train:
+Every build and test step goes through `./dev run -- <command...>`; nothing is installed for it. Its state (`<dev-targets>/run`: the history of
+how long steps took, the marks of running steps, a troubleshooting log) and its run logs (`<dev-targets>/runs`) follow `paddock.worktreeRoot`;
+`./dev run dir` prints the state folder. A machine that wants another one says so with `dir` in its `config.toml`
+([where it is on each system](../crates/paddock-run/README.md#where-things-are)). The history of `<dev-targets>/throttle` goes on by itself; that
+folder and a `throttle` settings folder are read by older worktrees only and can go once none is left.
 
-1. The coordinator pauses every builder and lands the train.
-2. The first `./dev` call of each agent rebuilds `./dev` and the throttle on the new hash (the cached `heavy-<hash>` binaries are no longer
-   used); builders resume after that.
-3. CI jobs build the throttle from their own tree, so only jobs already running at the landing use the old lock: a window of minutes.
-4. The throttle decides its own lock folder (user decision 2026-11-26): `./dev` and `tools/mac-runner-move.sh` no longer pass one.
-   Precedence: `THROTTLE_DIR` (aliases `HEAVY_DIR`, `PLOCK_DIR`, `PLOCK_ROOT`), then `dir` in `<user config folder>/throttle/config.toml`, then
-   the per-user state folder (macOS `~/Library/Application Support/throttle`, Linux `$XDG_STATE_HOME/throttle` or `~/.local/state/throttle`,
-   Windows `%LOCALAPPDATA%\throttle`); `throttle dir` prints it, and a process with no `HOME` finds it through the user database. The
-   Mac daemon runs as the CI user, so its folder is that user's: the same one the agents' `./dev` resolves when they run as that user.
-   The user re-runs the runner install (`tools/mac-runner-move.sh`) whenever convenient: a reinstall drops the `THROTTLE_DIR` or `HEAVY_DIR`
-   the old plist sets (an old plist keeps working: the variable still wins until then, so keep it equal to the new default or reinstall
-   before the first run on the new binary, else the daemon and the agents queue in two folders).
-5. What carries over: the history. The first run that finds the new folder without a `heavy-history.tsv` reads the old folder's
-   (`<dev-targets>/throttle`, else `/private/tmp/claude-501`, else `THROTTLE_MOVED_FROM`) and copies it over once, so quick rows stay quick.
-   The `pitcrew-*` ticket and marker files and `pitcrew-lock-activity.log` (which `./dev wait --plock` reads through `throttle dir`) start fresh in the
-   new folder, so no run is queued across the move: do it at the quiet moment of step 1. The old `<dev-targets>/throttle` and the
-   `pitcrew-heavy-v2.lock*` folders are ignored and safe to delete after the first run. `./dev heavy` and `./dev heavy-install` still work and print a deprecation line.
+**How many at a time.** As many as the machine has room for. A run waits once, before its first compile or test step, while every processor is
+in use or too little memory is free, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
+says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 15m` waits for a yes): ask it before starting
+another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
+a folder that all its jobs share, else each job looks for itself.
 
 ## Tests
 
@@ -499,9 +498,9 @@ other (different lock files), so the move is made once, at a quiet moment, as it
   - libduckdb: the version `crates/debrief-store-duck/scripts/fetch-libduckdb.sh` pins (the script CI runs, with its pinned SHA-256 per
     platform), into `<build folder>/libduckdb/<version>/<asset>/`; a verified copy whose header says the pinned version is used as it
     is (no network), another version or an unfinished fetch is fetched again;
-  - `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `./dev throttle`'s heavy slot, into the
+  - `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `run`, into the
     worktree's recorded build folder (`./dev worktree build-dir debrief`, so `worktree drop` removes it with the worktree; no new kept
-    folder). A build that cannot have anything to do is not queued for the heavy slot (a queue measured 1293 s for a no-op build): a
+    folder). A build that cannot have anything to do is not started: a
     stamp in the build folder, dated just before the last good build started, lets it be skipped only while both binaries exist, the
     stamp names the same library and packages, and no file of `apps/debrief`, `crates/`, `Cargo.lock` or `rust-toolchain.toml` is newer
     (cargo's own mtime test); no stamp, an unreadable input or any doubt builds;
@@ -538,8 +537,8 @@ other (different lock files), so the move is made once, at a quiet moment, as it
 
 - One git worktree per task (`git worktree add -b <branch> ~/.<app>-wt-<task> origin/<base>`); the main checkout stays on
   `main`. Never `git stash` (it is shared by all worktrees).
-- Own `CARGO_TARGET_DIR` per worktree (`~/.<app>-target-<task>`). Seed a new one as a copy-on-write clone of a recent one
-  to skip the first build: `cp -c -R ~/.<app>-target-<old> ~/.<app>-target-<new>` (APFS; no extra disk until it changes).
+- Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
+  to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
 - Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
   browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
@@ -637,7 +636,7 @@ developer's Mac and the tests never sign, even with the identity in place.
 On 2026-12-14 the runner lost its access to `/Volumes/vault-dev` in the middle of a job: `Operation not permitted`, even in the
 runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (Removable Volumes), not code. The first step of every
 macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
-home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
+home (`ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
 for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
 it (Removable Volumes, and Full Disk Access for the runner), rerun the job.
 

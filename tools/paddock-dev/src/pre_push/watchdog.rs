@@ -1,5 +1,5 @@
 //! The per-step watchdog of the push gate: what ends a step that has stopped making progress (the hang detector), apart from the
-//! gate's one row cap ([`crate::throttle::ROW_CAP`]), which is only the last resort.
+//! gate's one row cap ([`crate::run_step::ROW_CAP`]), which is only the last resort.
 //!
 //! This file is the plumbing; the detection rule is a separate design and plugs in here. A [`Watchdog`] is asked once per step
 //! whether it wants to watch it ([`Watchdog::watch`]); the [`StepWatch`] it returns is then shown an [`Observation`] of the running
@@ -7,8 +7,7 @@
 //! process tree through `paddock_proc` (identity: pid and start time, rule 53), reports the row as `not measured: stuck` and names the
 //! guard in the summary. Pure: no process and no clock is read here, so every rule is tested with an observation in hand.
 //!
-//! Time queued for the machine-wide heavy slot is never watched (ER-43: the waiter takes no slot and a queue is not a hang): the
-//! executor shows a step to its watch only from the moment the slot is taken (or from the start, for a step that needs none).
+//! Time spent waiting for a build folder that another run holds is never watched: a step is shown to its watch from its own start.
 
 use super::progress::Progress;
 use paddock_proc::ProcessId;
@@ -22,7 +21,7 @@ pub const WATCH_POLL: Duration = Duration::from_secs(1);
 pub struct StepInfo<'a> {
     /// The row id (`doctest crates`, `clippy-windows apps/dyno`).
     pub id: &'a str,
-    /// Whether it goes through the heavy slot.
+    /// Whether it goes through `run`.
     pub heavy: bool,
     /// How its output is read for progress ([`super::progress`]).
     pub progress: Progress,

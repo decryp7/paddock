@@ -6,11 +6,11 @@ import shellscan
 
 NAME = "no-pgrep-wait"
 DENY = ("Blocked: don't wait with pgrep -f (it matches its own command line). Wait on the job's own completion notification, "
-        "plock's '<name> done' line in that job's output, or `./dev wait --pid/--plock/--file/--ci-run ... --max <duration>`.")
+        "the log of its run (`./dev wait --run <log>`), or `./dev wait --pid/--file/--ci-run ... --max <duration>`.")
 # The guard before the scanner, kept for a command too large to scan (shellscan.TooBig).
 OLD = re.compile(r"(while|until)[^;]*pgrep[ \t\n]+(-[A-Za-z0-9]*[ \t\n]+)*-[A-Za-z0-9]*f")
 GREPS = {"grep", "egrep", "fgrep", "zgrep", "rg"}
-TARGETS = ("--file", "--pid", "--ci-run", "--plock", "--run")
+TARGETS = ("--file", "--pid", "--ci-run", "--run")
 PS_TIMEOUT = 3
 
 

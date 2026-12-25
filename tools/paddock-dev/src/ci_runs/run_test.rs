@@ -41,7 +41,7 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 4] = ["os", "workspace", "filter", "stress"];
+pub const INPUTS: [&str; 5] = ["os", "workspace", "filter", "stress", "rehearsal"];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
 pub const ARTIFACT: &str = "run-test-results";
@@ -96,6 +96,10 @@ pub struct RunTestArgs {
     /// Required, except with `--new`: default 20 with --new (decision 848).
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
+    /// Take the path of a release tag without a tag: `./dev` is built from source, no shared cache is read, and the run fails when that did not
+    /// happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
+    #[arg(long, conflicts_with = "new")]
+    pub rehearsal: bool,
     /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the
     /// pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
@@ -131,6 +135,8 @@ pub struct Request {
     pub filter: String,
     /// The iterations.
     pub stress: u32,
+    /// Whether the run takes the path of a release tag.
+    pub rehearsal: bool,
     /// The branch, without `refs/heads/`.
     pub git_ref: String,
     /// The longest the command takes.
@@ -145,6 +151,7 @@ impl Request {
             self.workspace.clone(),
             self.filter.clone(),
             self.stress.to_string(),
+            self.rehearsal.to_string(),
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
     }
@@ -226,6 +233,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         workspace: workspace(&given(&a.workspace))?,
         filter: filter(&given(&a.filter))?,
         stress,
+        rehearsal: a.rehearsal,
         git_ref: branch(&a.git_ref)?,
         max,
     })
@@ -234,13 +242,27 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
 /// Reads a file of the ref's tree: `Ok(None)` when the tree has no such file.
 pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
+/// Whether the workflow file declares the `rehearsal` input.
+fn declares_rehearsal(workflow: &str) -> bool {
+    yaml_rust2::YamlLoader::load_from_str(workflow).is_ok_and(|docs| {
+        docs.iter()
+            .any(|d| !d["on"]["workflow_dispatch"]["inputs"]["rehearsal"].is_badvalue())
+    })
+}
+
 /// Whether the ref's tree can run the request: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
 /// configuration has the `ci` profile (the hang guard the workflow runs under). `Err` names what is missing and the next step.
 pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
     let wf = format!(".gitea/workflows/{WORKFLOW}");
-    if read(&wf)?.is_none() {
+    let Some(workflow) = read(&wf)? else {
         return Err(format!(
             "{wf} is not on {}: merge origin/main into the branch (the workflow landed there) and push it",
+            req.git_ref
+        ));
+    };
+    if req.rehearsal && !declares_rehearsal(&workflow) {
+        return Err(format!(
+            "{wf} on {} has no input `rehearsal`, so --rehearsal would run the ordinary path: merge origin/main into the branch and push it",
             req.git_ref
         ));
     }
@@ -336,9 +358,9 @@ fn re(p: &str) -> Regex {
 /// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
 /// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    use crate::nextest_log::{ITERATION, POSITION};
+    use crate::nextest_log::{ITERATION, POSITION, TOOK};
     re(&format!(
-        r"^\s*({})\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
+        r"^\s*({})\s+{TOOK}\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
         *crate::nextest_log::STATUS_WORDS
     ))
 });
@@ -443,25 +465,6 @@ fn first_failure(stress: &StressLog) -> Option<String> {
     ))
 }
 
-/// `log` without what passing tests printed: nextest indents a test's output by four spaces below its status line.
-fn without_passing_output(log: &str) -> String {
-    let mut passed = false;
-    let mut out = String::new();
-    for raw in log.lines() {
-        let line = plain(raw);
-        if let Some(c) = STATUS.captures(&line) {
-            passed = crate::nextest_log::passed(&c[1]);
-        } else if BOUNDARY.is_match(&line) {
-            passed = false;
-        } else if passed && line.starts_with("    ") {
-            continue;
-        }
-        out.push_str(raw);
-        out.push('\n');
-    }
-    out
-}
-
 // ---- the report ----
 
 /// The verdict of one run.
@@ -512,6 +515,8 @@ pub struct RunReport {
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
+    /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
+    pub release_path: Option<String>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -536,6 +541,31 @@ pub struct Reconciled {
     pub missing_from_file: Vec<TestId>,
 }
 
+/// What the runner writes in the log in the place of each of its secrets, also inside a test's name.
+const MASK: &str = "***";
+
+/// Gives the tests whose names the log masks the names they have in the results file, and says so. One that fits several tests of the file, or
+/// none, keeps its masked name: which test it was cannot be told.
+fn unmask(stress: &mut StressLog, file: &BTreeMap<TestId, (u32, u32)>) -> Vec<String> {
+    let name = |(bin, test): &TestId| format!("{bin} {test}");
+    let masked: Vec<TestId> = stress.tests.keys().filter(|id| name(id).contains(MASK)).cloned().collect();
+    let mut notes = Vec::new();
+    for id in masked {
+        let parts: Vec<String> = name(&id).split(MASK).map(regex::escape).collect();
+        let Ok(fits) = regex::Regex::new(&format!("^{}$", parts.join(r"\S+"))) else {
+            continue;
+        };
+        let free = |real: &&TestId| !stress.tests.contains_key(*real) && fits.is_match(&name(real));
+        let fitting: Vec<&TestId> = file.keys().filter(free).collect();
+        let [real] = fitting[..] else { continue };
+        if let Some(t) = stress.tests.remove(&id) {
+            notes.push(format!("{}: the log masks a part of this name", name(real)));
+            stress.tests.insert(real.clone(), t);
+        }
+    }
+    notes
+}
+
 /// Puts the counts of the results file into `stress` and says where the job log differed. A test the log shows and the file lacks keeps
 /// the log's count and is named in `missing_from_file`.
 pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Reconciled {
@@ -550,7 +580,10 @@ pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Out
             O::Skipped => {}
         }
     }
-    let mut out = Reconciled::default();
+    let mut out = Reconciled {
+        differences: unmask(stress, &file),
+        ..Reconciled::default()
+    };
     let notes = &mut out.differences;
     for ((bin, test), (passed, failed)) in &file {
         let t = stress.tests.entry((bin.clone(), test.clone())).or_default();
@@ -616,6 +649,11 @@ pub fn judge(stress: &StressLog, asked: u32, job_failed: bool, job_error: Option
     })
 }
 
+/// Whether a test was selected and each has a passed result for every iteration asked.
+fn every_one_passed(stress: &StressLog, asked: u32) -> bool {
+    !stress.tests.is_empty() && stress.tests.values().all(|t| t.passed == asked && t.failed() == 0)
+}
+
 /// The run's one test job: the job that ran (a matrix of one OS has exactly one).
 fn test_job(jobs: &[TimedJob]) -> Option<&TimedJob> {
     jobs.iter().find(|j| !matches!(j.outcome, JobOutcome::Skipped) && !j.is_caller())
@@ -637,6 +675,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has not finished".to_string()),
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
+            release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -661,6 +700,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has no job that ran".to_string()),
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
+            release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -679,18 +719,27 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[], "the job log")),
     };
     let ran = results.map(|r| ran_names(&r));
-    // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.
-    let job_error = job_failed.then(|| {
-        first_failure(&stress).unwrap_or_else(|| {
-            let log = log.as_deref().map(without_passing_output);
-            super::step_log::first_error(log.as_deref(), job.failed_spans.first())
-        })
-    });
+    // A test's failure is the error, else what the step said.
+    let job_error = job_failed
+        .then(|| first_failure(&stress).unwrap_or_else(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first())));
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
+        // Skipped, unfinished or a word this reader does not know: no pass, whatever the log says (ER-33).
+        (_, o) if !matches!(o, JobOutcome::Passed | JobOutcome::Failed) => {
+            Verdict::NotMeasured(format!("job {:?} ended neither as passed nor as failed ({o:?})", job.name))
+        }
         _ => match (judge(&stress, asked, job_failed, job_error.as_deref()), gap) {
             (Verdict::Green, Some(why)) => Verdict::NotMeasured(why),
+            // A log cut off before nextest's summary (a test that prints much): the job passed and the results file has every iteration.
+            (Verdict::NotMeasured(_), None)
+                if job.outcome == JobOutcome::Passed
+                    && matches!(counts, Counts::Results)
+                    && stress.summary.is_none()
+                    && every_one_passed(&stress, asked) =>
+            {
+                Verdict::Green
+            }
             (v, _) => v,
         },
     };
@@ -706,8 +755,31 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         counts,
         differences,
         ran,
+        release_path: log.as_deref().and_then(release_path),
         verdict,
     })
+}
+
+/// What the step `The release path was taken` of run-test.yml printed. The runner writes the step's own text into the log too (`echo "::notice::...`),
+/// and a test's output is indented: only a line that starts with the notice is the proof.
+fn release_path(log: &str) -> Option<String> {
+    let of = |raw: &str| {
+        plain(raw)
+            .strip_prefix("::notice::release path taken on ")
+            .map(|t| t.trim_end().to_string())
+    };
+    log.lines().find_map(of)
+}
+
+/// [`read`] for a rehearsal of the release path: without its proof in the log a green run is not measured (ER-33).
+pub fn read_rehearsal(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, String> {
+    let mut report = read(client, run, asked)?;
+    if report.verdict == Verdict::Green && report.release_path.is_none() {
+        let why =
+            "the tests passed, but the log has no line \"release path taken on\", so nothing shows that the job took the path of a release";
+        report.verdict = Verdict::NotMeasured(why.to_string());
+    }
+    Ok(report)
 }
 
 /// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
@@ -803,6 +875,9 @@ impl RunReport {
             )),
             None => t.push_str(&format!("iterations: no summary in the log (asked {})\n", self.asked)),
         }
+        if let Some(p) = &self.release_path {
+            t.push_str(&format!("release path taken on {p}\n"));
+        }
         if let Some(e) = &self.job_error {
             t.push_str(&format!("job failed: {e}\n"));
         }
@@ -843,6 +918,7 @@ impl RunReport {
             "job_error": self.job_error,
             "asked": self.asked,
             "head": self.head,
+            "release_path": self.release_path,
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
@@ -890,7 +966,8 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         })?;
     check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // ER-27: one start and one end line, sharing the request as their key.
-    let key = format!("{} {} on {} x{}", req.os.input(), req.what(), req.git_ref, req.stress);
+    let path = if req.rehearsal { " (release rehearsal)" } else { "" };
+    let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
     let end = |outcome: &str| {
         eprintln!(
@@ -993,6 +1070,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
                 .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
         }
     }
+    let read = if req.rehearsal { read_rehearsal } else { read };
     let report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
         end("not measured");
         CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")
@@ -1007,7 +1085,8 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     let mut data = report.data();
     data["request"] = json!({
-        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress, "ref": req.git_ref,
+        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
+        "rehearsal": req.rehearsal, "ref": req.git_ref,
     });
     Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))
 }

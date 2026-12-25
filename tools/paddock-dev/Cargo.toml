@@ -63,7 +63,7 @@ paddock-net = { path = "../../crates/paddock-net", default-features = false }
 paddock-repo-graph = { path = "../../crates/paddock-repo-graph", features = ["git-history", "cargo-metadata", "content"] }
 paddock-slots = { path = "../../crates/paddock-slots" }
 # pre_push: the queue status channel a row's `./dev` child writes when it queues for a slot (`status`, one definition for writer and reader, ER-22).
-paddock-throttle = { path = "../../crates/paddock-throttle" }
+paddock-run = { path = "../../crates/paddock-run" }
 yaml-rust2 = "0.13"
 # svg-drift: its scratch export folder, removed on every exit
 tempfile = "3"
@@ -78,16 +78,18 @@ tree-sitter-yaml = "=0.7.2"
 [target.'cfg(unix)'.dependencies]
 # fds.rs: the holder closes the descriptors it inherited.
 libc = "0.2"
-# pre_push: SIGINT and SIGTERM set a flag that ends the running gates' process trees (as tools/throttle does).
+# pre_push: SIGINT and SIGTERM set a flag that ends the running gates' process trees (as paddock-run does).
 signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# pre_push: Ctrl+C sets the flag that ends the running gates (as tools/throttle does).
+# pre_push: Ctrl+C sets the flag that ends the running gates (as paddock-run does).
 ctrlc = "3"
 # fds.rs: every handle is made non-inheritable before the holder starts (Threading: the handle count); release_isolation: the file index.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# So that the `dev` a test starts waits for its small writes as long as the test asks for (paddock-run's src/disk.rs).
+paddock-run = { path = "../../crates/paddock-run", features = ["test-support"] }
 paddock-testkit = { path = "../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../crates/paddock-testkit-start" }
 

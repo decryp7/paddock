@@ -6,7 +6,7 @@
 #  Warned: `pgrep -f` in a loop body that neither sleeps nor loops forever (a lookup per line of a `while read`).
 #  Warned (never blocks, ER-36: a hook that judges text only warns), through additionalContext:
 #  - a `while ! grep ...; do sleep ...` (or `until grep`) polling loop: no maximum duration; `./dev wait --file --line --max` is;
-#  - two `./dev wait` for the same --file, --pid, --ci-run or --plock in one command;
+#  - two `./dev wait` for the same --file, --pid, --ci-run or --run in one command;
 #  - a `./dev wait` for a target a running `dev wait` already waits on (read from `ps`). The hook cannot tell which agent
 #    started that process, so the warning says so; it is quiet when the table cannot be read.
 # Never fails closed: a parse problem allows the command and warns on stderr. NO_PGREP_WAIT_PS_FILE replaces `ps` (tests).

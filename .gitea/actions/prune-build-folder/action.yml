@@ -1,5 +1,5 @@
 name: prune-build-folder
-description: "Drops the installers of this job's kept build folder (the build-folder action's $PADDOCK_BUILD_FOLDER on a host runner) once they are uploaded as artifacts (`./dev ci prune-build-folder`, through conformance/ci/kit.sh). It no longer caps the folder's size by default: that is `./dev health`'s disk levels (decision 805), which keep a folder's incremental data until the disk is at its emergency level. It touches only that one folder, after the job's builds and uploads are done: run it with if: always(), on host runners only. Never fails the job."
+description: "Drops the installers of this job's kept build folder (the build-folder action's $PADDOCK_BUILD_FOLDER on a host runner) once they are uploaded as artifacts (`./dev ci prune-build-folder`). It no longer caps the folder's size by default: that is `./dev health`'s disk levels (decision 805), which keep a folder's incremental data until the disk is at its emergency level. It touches only that one folder, after the job's builds and uploads are done: run it with if: always(), on host runners only. Never fails the job."
 inputs:
   max-gb:
     description: "A size cap in whole gigabytes, or none (the default): the folder's size is `./dev health`'s to judge."
@@ -16,4 +16,9 @@ runs:
         ACTIONS_RUNTIME_TOKEN: ''
         MAX_GB: ${{ inputs.max-gb }}
         DROP_BUNDLES: ${{ inputs.drop-bundles }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+      run: |
+        # `none`: no size cap; ./dev health judges the folder's size (decision 805), the bundles still go.
+        args=(--max-gb "${MAX_GB:-20}")
+        if [ "${MAX_GB:-20}" = none ]; then args=(--no-cap); fi
+        if [ "$DROP_BUNDLES" = true ]; then args+=(--drop-bundles); fi
+        bash "${{ github.action_path }}/../../../dev" ci prune-build-folder "${args[@]}" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."

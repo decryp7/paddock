@@ -112,7 +112,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
     };
-    let stamp = paddock_throttle::timefmt::rfc3339_micros(now_us());
+    let stamp = paddock_run::timefmt::rfc3339_micros(now_us());
     let id = format!(
         "land-{}-{}",
         stamp.chars().filter(char::is_ascii_digit).take(14).collect::<String>(),
@@ -140,30 +140,26 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
     let hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
     unlisted.iter().for_each(|l| ev.note(l));
-    let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
+    let front = std::env::home_dir().map(|home| paddock_run::front::in_home(&home));
+    let mut ports = land::real::Real::new(root, max, folder.clone(), (a.server.clone(), a.repo.clone()), tool, front);
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
-    let mut r = report(&ended, &a.branches, &id, &folder);
     // This landing is over: the roadmap's question "does a landing run?" must not see it.
     drop(hold);
+    let mut after = Vec::new();
     if let Some(here) = roadmap.filter(|_| !a.dry_run) {
-        let lines = here.after_land(&ended).unwrap_or_else(|e| {
+        after = here.after_land(&ended).unwrap_or_else(|e| {
             vec![format!(
                 "::warning::roadmap: the landing is over, but the roadmap was not written: {}",
                 e.text()
             )]
         });
-        for l in lines {
-            r.text.push('\n');
-            r.text.push_str(&l);
-        }
     }
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
-    r.text.push('\n');
-    r.text.push_str(&crate::env_health::summary_line(&crate::env_health::check_here(
+    after.push(crate::env_health::summary_line(&crate::env_health::check_here(
         &s, false, false, None,
     )));
-    Ok(r)
+    Ok(report(&ended, &a.branches, &id, &folder, after))
 }
 
 /// The heads the branches land at (a branch and its cleared commit) and a line for each branch without an entry: the roadmap's cleared
@@ -229,9 +225,11 @@ fn landing_hold(taken: crate::land_hold::Taken, note: &mut dyn FnMut(&str)) -> R
     }
 }
 
-/// The answer: one block per branch, the ones not started, and the exit.
-fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path) -> Report {
+/// The answer: one block per branch, the ones not started, the lines `after` the landing, and the exit. What a landing warned of is said once
+/// more at the very end, where a person looks.
+fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path, after: Vec<String>) -> Report {
     let mut text = Vec::new();
+    let mut warnings = Vec::new();
     let mut exit = Exit::Ok;
     let mut data = Vec::new();
     let mut skipped = Vec::new();
@@ -250,6 +248,7 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
                     if *merged { ", main merged in" } else { "" }
                 ));
                 text.extend(notes.iter().map(|n| format!("  {n}")));
+                warnings.extend(notes.iter().filter(|n| n.starts_with("::warning::")).cloned());
                 if !leftovers.is_empty() {
                     text.push("  remote refs left for your delete script (nothing was deleted):".into());
                     text.extend(leftovers.iter().map(|r| format!("    {r}")));
@@ -306,6 +305,8 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
         ));
     }
     text.push(format!("run {id}: events and step logs in {}", folder.display()));
+    text.extend(after);
+    text.extend(warnings);
     Report::new(
         serde_json::json!({"run": id, "branches": data, "notStarted": not_started, "folder": folder.display().to_string()}),
         text.join("\n"),
@@ -431,7 +432,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
         for (kind, code) in [(StopKind::Red, 5), (StopKind::Refused, 5), (StopKind::NotMeasured, 6)] {
-            let r = report(&[stopped(kind)], &asked, "id", folder);
+            let r = report(&[stopped(kind)], &asked, "id", folder, vec![]);
             assert_eq!(r.exit.code(), code);
             assert!(r.text.contains("not started: b") && r.text.contains("Next step: n"), "{}", r.text);
         }
@@ -451,7 +452,7 @@ mod tests {
         };
         let asked = ["a".to_string(), "b".to_string()];
         let dir = tempfile::tempdir().unwrap();
-        let r = report(&[skipped.clone(), landed], &asked, "id", dir.path());
+        let r = report(&[skipped.clone(), landed], &asked, "id", dir.path(), vec![]);
         assert_eq!(r.exit.code(), 4);
         let tail = r.text.lines().rev().nth(1).unwrap_or_default().to_string();
         assert!(tail.contains("a: merge origin/main in its own worktree"), "{}", r.text);
@@ -462,7 +463,23 @@ mod tests {
             why: "w".into(),
             next: "n".into(),
         };
-        assert_eq!(report(&[skipped, red], &asked, "id", dir.path()).exit.code(), 5);
+        assert_eq!(report(&[skipped, red], &asked, "id", dir.path(), vec![]).exit.code(), 5);
+    }
+
+    /// A renewal of the installed `run` that failed changes nothing about the landing, so it must not go under in the lines about it.
+    #[test]
+    fn what_a_landing_warned_of_is_its_last_word() {
+        let failed = "::warning::the installed `run` was NOT renewed".to_string();
+        let landed = Ended::Landed {
+            branch: "a".into(),
+            sha: "x".into(),
+            run: 7,
+            merged: false,
+            notes: vec![failed.clone(), "worktrees: none".into()],
+            leftovers: vec![],
+        };
+        let r = report(&[landed], &["a".into()], "id", std::path::Path::new("x"), vec!["health".into()]);
+        assert_eq!((r.exit.code(), r.text.lines().last()), (0, Some(failed.as_str())));
     }
 
     #[test]

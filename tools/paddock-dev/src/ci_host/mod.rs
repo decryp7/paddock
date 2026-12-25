@@ -1,6 +1,5 @@
-//! `dev ci <host step>`: the host-runner steps of the CI kit, the Rust port of the actions `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, the script `conformance/ci/build-folder.sh`, the prune scripts (`tools/prune-build-folders.sh`,
-//! `tools/prune-ci-build-folder.sh`, `tools/prune-build-folders.ps1`) and `tools/host-cleanup.sh` (docs/plans/ci-in-rust.md, WP-4).
+//! `dev ci <host step>`: the host-runner steps of the CI kit, what the shared actions `stable-workspace`, `node-caches`,
+//! `host-tools`, `sccache-stats`, `build-folder`, `prune-build-folder` and `host-cleanup` run (docs/plans/ci-in-rust.md, WP-4).
 //!
 //! ```text
 //! dev ci stable-workspace --name <name>          move the checkout to the job slot's kept folder, leave a link
@@ -56,28 +55,27 @@ pub enum HostStep {
     NodeCaches(node_caches::Args),
     /// The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action).
     HostTools,
-    /// Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE (the port of conformance/ci/kept-clone.sh).
+    /// Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE.
     /// Never fails the job for lack of a clone.
     KeptClone(kept_clone::Args),
-    /// Runs the orphan guardian's acting tests as a non-root user (Linux crates job; the port of conformance/ci/guardian-as-user.sh).
+    /// Runs the orphan guardian's acting tests as a non-root user (Linux crates job).
     GuardianAsUser(guardian_as_user::Args),
     /// Prints sccache's statistics and stops the job's own server (the port of the sccache-stats action).
     SccacheStats,
     /// Is a folder on an external volume (macOS), and the boot volume's temp folder for programs that are their own responsible process
     /// (the port of conformance/ci/boot-volume.sh).
     BootVolume(boot_volume::Args),
-    /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the port of conformance/ci/build-folder.sh).
+    /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone).
     BuildFolder(build_folder::Args),
     /// Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of
-    /// prune-folder (the port of tools/prune-ci-build-folder.sh). Always exits 0.
+    /// prune-folder. Always exits 0.
     PruneBuildFolder(prune::CiArgs),
-    /// Caps one folder: over the cap the incremental caches go, still over the folder goes (the port of tools/prune-build-folders.sh).
+    /// Caps one folder: over the cap the incremental caches go, still over the folder goes.
     PruneFolder(prune::FolderArgs),
     /// Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of
     /// tools/prune-build-folders.ps1).
     PruneAgentBuilds(prune::AgentArgs),
-    /// Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs (the port of
-    /// tools/host-cleanup.sh). Always exits 0 once the arguments are valid.
+    /// Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs. Always exits 0 once the arguments are valid.
     HostCleanup(cleanup::Args),
 }
 
@@ -151,11 +149,7 @@ impl Step<'_> {
     }
 }
 
-/// Appends `line` and a newline to the file at `path`, creating it.
-pub fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-    writeln!(f, "{line}")
-}
+pub use paddock_env::append_line;
 
 /// `dev ci isolation <args>` in process: its standard output without the last newline, or its error text.
 pub fn isolation(env: &HashMap<String, String>, windows: bool, args: &[&str]) -> Result<String, String> {

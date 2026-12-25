@@ -1121,7 +1121,7 @@ mod tests {
     /// reader rightly said not measured. A job that writes test results and runs the `ci` profile more than once keeps each run's report
     /// (`./dev ci test-results keep --label <l>`) before the next run writes over it: one keep for every run but the last.
     #[test]
-    fn tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report() {
+    fn a_job_that_runs_nextest_more_than_once_keeps_each_runs_report() {
         let mut checked = 0;
         for (file, job, body) in workflow_jobs().iter().filter(|(_, _, b)| b.contains("actions/job-record")) {
             let code = body.lines().filter(|l| !l.trim_start().starts_with('#'));

@@ -4,7 +4,7 @@ use super::budget::Timing;
 use super::exec::{Done, Exec, Kind, Limits, Row, RunOpts, run_all_timed, run_all_with, test_subject};
 use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, Rule54Fact, audit_dev_filter, plan_gates, windows_skip_reason};
 use super::{accept_not_measured, parse_refs, render, render_timed};
-use crate::throttle::QUEUE_STALL;
+use crate::run_step::QUEUE_STALL;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -53,7 +53,6 @@ fn facts() -> Facts {
         reached: Default::default(),
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
-        priority: Default::default(),
         rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),
     }
@@ -223,9 +222,7 @@ struct Fake {
     /// What every gate that ran reports as its queue and run time (as `heavy`'s timing line would).
     timing: Option<Timing>,
     /// Gates that never got a slot: `how` is heavy's queue-limit text.
-    no_slot: Vec<String>,
-    /// Gates whose queue stalled: heavy's log of the step (with the line that names the holder) is this file.
-    stalled: Option<(Vec<String>, String)>,
+    never_ran: Vec<String>,
     ran: Mutex<Vec<String>>,
     /// The stand-in for this program that the rows `./dev` runs itself start (None: the real answer, a test program is refused).
     dev_program: Option<String>,
@@ -288,26 +285,14 @@ impl Exec for Fake {
                 ending: crate::pre_push::exec::Ending::RowCap,
             });
         }
-        if let Some((ids, log)) = &self.stalled
-            && ids.contains(&g.id)
-        {
+        if self.never_ran.contains(&g.id) {
             return Ok(Done {
                 success: false,
-                how: "no progress of the queue for 1800 s".into(),
-                tail: String::new(),
-                log: Some(log.clone()),
-                timing: Some(Timing { queued: 1801.2, ran: 0.0 }),
-                ending: crate::pre_push::exec::Ending::QueueLimit,
-            });
-        }
-        if self.no_slot.contains(&g.id) {
-            return Ok(Done {
-                success: false,
-                how: "queue limit: no slot within 30 s".into(),
+                how: "its build folder is in use by another run of this checkout".into(),
                 tail: String::new(),
                 log: Some("/logs/q.log".into()),
                 timing: Some(Timing { queued: 31.0, ran: 0.0 }),
-                ending: crate::pre_push::exec::Ending::QueueLimit,
+                ending: crate::pre_push::exec::Ending::FolderInUse,
             });
         }
         let fail = self.fail.iter().any(|f| f == &g.id);
@@ -563,7 +548,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         progress: crate::pre_push::progress::Progress::Lines,
         build_dir: None,
         ci_env: false,
-        children_queue: false,
+        child_builds: false,
         reads_not_measured: false,
         flaky: None,
         remote: None,

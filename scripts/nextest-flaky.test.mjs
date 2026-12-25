@@ -46,5 +46,5 @@ test('every nextest ci profile allows one retry and fails the run when it was ne
     assert.match(profile, /^flaky-result\s*=\s*"fail"\s*$/m, `${rel}: [profile.ci] needs flaky-result = "fail" (a retry must not turn the run green, ER-12)`);
     for (const r of ciOverrideRetries(toml)) assert.equal(r, '1', `${rel}: a ci override sets retries = ${r}; ER-12 allows one`);
   }
-  assert.ok(checked >= 9, `only ${checked} nextest ci profiles found`);
+  assert.ok(checked >= 8, `only ${checked} nextest ci profiles found`);
 });

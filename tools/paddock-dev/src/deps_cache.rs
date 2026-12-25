@@ -33,7 +33,7 @@ use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
-use paddock_throttle::programs::MissReason;
+use paddock_run::programs::MissReason;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -516,7 +516,7 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
         // The entry's name ends with the hash of its inputs.
         if let Some((kind, key)) = name.rsplit_once('-') {
             let answer = if how == Fetched::Hit { Ok(None) } else { Err(MissReason::NoRecord) };
-            paddock_throttle::programs::tell(crate::facts::reuse(kind, key, answer));
+            crate::facts::tell(crate::facts::reuse(kind, key, answer));
         }
         lines.push(format!("{what}: {said} ({name})"));
         data.insert(what.to_string(), json!({"name": name, "hit": how == Fetched::Hit}));

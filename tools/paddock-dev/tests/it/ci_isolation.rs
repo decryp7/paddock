@@ -1,12 +1,10 @@
-//! `dev ci isolation` (the Rust port of the CI kit's job-isolation.sh, RT-1) as a real process, over the real slot holder: acquire,
-//! a kept folder, release, and the sweep, plus the layouts of the ADR 0025 amendment of 2026-11-10 (`{src}` and retired layouts),
-//! which the shell script does not know. The parity cases against the script live in conformance/test/job-isolation.test.mjs
-//! (`ISOLATION_CMD=<this binary>`). Unix only, like isolation.rs: the Windows host jobs run the real thing on every run.
+//! `dev ci isolation` (RT-1) as a real process, over the real slot holder: acquire,
+//! a kept folder, release, and the sweep, plus the layouts of the ADR 0025 amendment of 2026-11-10 (`{src}` and retired layouts).
+//! The cases of the contract live in conformance/test/job-isolation.test.mjs (`ISOLATION_CMD=<this binary>`). Unix only, like isolation.rs: the Windows host jobs run the real thing on every run.
 // windows-twin: ci_isolation_windows.rs
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, StandIn};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -176,58 +174,6 @@ fn a_test_run_deletes_no_job_folder_outside_the_temp_folder() {
         assert_eq!(said.matches("is outside the temp folder").count(), 2, "{command}: {said}");
         assert!(!said.contains("removed"), "{command}: {said}");
     }
-}
-
-/// A stand-in for `heavy` that records its arguments (a stand-in, never a real queue).
-fn fake_heavy(root: &Path, exit: i32) -> (PathBuf, PathBuf) {
-    let log = root.join("heavy-calls");
-    let heavy = StandIn::new(root, "fake-heavy")
-        .answers(
-            Actions::new()
-                .appends_with(&log.display().to_string(), "{args}\n")
-                .stderr("fake heavy says no")
-                .exit(exit),
-        )
-        .install()
-        .unwrap();
-    let bin = heavy.program().to_path_buf();
-    (bin, log)
-}
-
-#[test]
-fn a_host_job_announces_itself_to_the_agents_heavy_queue_for_as_long_as_it_holds_its_slot() {
-    let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), "tools tools shared\n");
-    let (bin, calls) = fake_heavy(d.path(), 0);
-    let envs = [("PADDOCK_THROTTLE_BIN", bin.to_str().unwrap())];
-    let acq = h.run(&["acquire"], &envs, false);
-    assert!(acq.status.success(), "{}", text(&acq.stderr));
-    let holder = std::fs::read_to_string(h.ci.join("slots/s1.owner")).unwrap();
-    let pid = holder.lines().find_map(|l| l.strip_prefix("pid=")).unwrap().to_string();
-    assert_eq!(std::fs::read_to_string(&calls).unwrap().trim(), format!("mark ci-s1 --pid {pid}"));
-    assert!(text(&acq.stderr).contains("announced ci-s1"), "{}", text(&acq.stderr));
-    let rel = h.run(&["release"], &envs, true);
-    assert!(rel.status.success(), "{}", text(&rel.stderr));
-    let all = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(all.lines().last().unwrap(), format!("mark --remove ci-s1 --pid {pid}"), "{all}");
-}
-
-#[test]
-fn a_heavy_that_fails_or_is_missing_is_said_and_never_stops_the_job() {
-    let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), "tools tools shared\n");
-    let (bin, _) = fake_heavy(d.path(), 75);
-    let failing = h.run(&["acquire"], &[("PADDOCK_THROTTLE_BIN", bin.to_str().unwrap())], false);
-    assert!(failing.status.success(), "{}", text(&failing.stderr));
-    let err = text(&failing.stderr);
-    assert!(
-        err.contains("::warning::job-isolation: `throttle mark ci-s1") && err.contains("fake heavy says no"),
-        "{err}"
-    );
-    assert!(h.run(&["release"], &[], true).status.success());
-    let none = h.run(&["acquire"], &[("PADDOCK_THROTTLE_BIN", "/nonexistent/throttle")], false);
-    assert!(none.status.success());
-    assert!(text(&none.stderr).contains("could not be started"), "{}", text(&none.stderr));
 }
 
 #[test]

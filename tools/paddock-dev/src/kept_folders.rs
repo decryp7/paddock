@@ -53,6 +53,10 @@ pub fn worktree_key(root: &Path) -> String {
     format!("{name}-{:08x}", hash & 0xffff_ffff)
 }
 
+/// The folder of the Windows lint inside a build folder: one of its own, so that it doesn't wait for the lock of the other builds. The push
+/// check and `build-dir` read the name here.
+pub const WINDOWS_LINT: &str = "xwin";
+
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {
@@ -95,7 +99,7 @@ fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
-/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI and for a worktree
+/// The folder a test run started by `./dev run` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI and for a worktree
 /// that is itself inside such a folder (both keep their own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
 /// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
 /// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).

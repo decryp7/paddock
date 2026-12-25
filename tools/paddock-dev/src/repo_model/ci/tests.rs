@@ -285,8 +285,9 @@ exec bash "$root/dev" ci run ui specs
 }
 
 #[test]
-fn on_the_real_tree_kit_sh_dispatches_to_build_folder_sh_and_a_shared_action_reaches_every_app() {
-    // From --compare: conformance/ci/build-folder.sh (run by kit.sh's `build-folder)` branch) reached no app.
+fn on_the_real_tree_a_shared_action_that_runs_dev_ci_reaches_every_app() {
+    // From --compare: conformance/ci/build-folder.sh (run by kit.sh's `build-folder)` branch) reached no app. kit.sh is gone (670): the
+    // action runs `./dev ci build-folder` itself, and the action file is what an app's gates read.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files: Vec<String> =
         paddock_repo_graph::History::tracked_files(&paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(60)))
@@ -297,9 +298,7 @@ fn on_the_real_tree_kit_sh_dispatches_to_build_folder_sh_and_a_shared_action_rea
     let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
     let b = build(&files, &read, &adapters);
     assert!(b.errors.is_empty(), "{:?}", b.errors);
-    let kit = b.model.targets("script:conformance/ci/kit.sh", EdgeKind::ReadsScript);
-    assert!(kit.contains(&"script:conformance/ci/build-folder.sh"), "{kit:?}");
-    let r = projects(&b.model, "conformance/ci/build-folder.sh");
+    let r = projects(&b.model, ".gitea/actions/build-folder/action.yml");
     // An input of an app's gates in full, release where a release job runs it (build-folder is not declared setup-only).
     assert!(r.get("app:debrief").is_some_and(|k| k.contains(&Reach::Code)), "{r:?}");
     assert!(

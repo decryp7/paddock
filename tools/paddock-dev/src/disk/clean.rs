@@ -259,7 +259,7 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
     run_locked(a, env, note)
 }
 
-/// Under a test run a real clean works only in folders below the temp folder, whatever named them: `./dev throttle` names the machine's real
+/// Under a test run a real clean works only in folders below the temp folder, whatever named them: `./dev run` names the machine's real
 /// ones to every command. The removals ask this too; here the clean also writes no index and takes no lock beside a real one.
 pub(super) fn only_a_tests_folders(s: &Settings) -> Result<(), CliError> {
     for p in s.roots.iter().chain(&s.index) {

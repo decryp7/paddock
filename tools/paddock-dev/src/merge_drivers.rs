@@ -46,6 +46,18 @@ pub fn config_args(exe: &str) -> Vec<String> {
     drivers_args(exe, &DRIVERS.iter().collect::<Vec<_>>())
 }
 
+/// The same drivers as variables, for a program that starts git itself.
+pub fn config_env(exe: &str) -> Vec<(String, String)> {
+    let set = config_args(exe).into_iter().filter(|a| a != "-c");
+    let pairs: Vec<(String, String)> = set.filter_map(|a| a.split_once('=').map(|(k, v)| (k.into(), v.into()))).collect();
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (n, (key, value)) in pairs.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{n}"), key));
+        env.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+    }
+    env
+}
+
 fn drivers_args(exe: &str, drivers: &[&Driver]) -> Vec<String> {
     let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
     drivers

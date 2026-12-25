@@ -15,12 +15,12 @@ use std::process::Child;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-/// Why a child that did not end and did not answer is not waited for any longer.
+/// Why a child that did not end and did not answer is not waited for any longer, or why its answer cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered {
     /// What was started ("The slot holder").
     pub what: String,
-    /// The judge's sentence: spinning, doing nothing, or not observable.
+    /// The judge's sentence (spinning, doing nothing, or not observable) with the next step, or the error of the read.
     pub why: String,
     /// The last sign of life the probe saw.
     pub last_sign: String,
@@ -30,7 +30,7 @@ impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} did not answer and is stuck: {} Last sign of life: {}. It was stopped; run it by hand to see why.",
+            "{} gave no answer that can be used: {} Last sign of life: {}.",
             self.what, self.why, self.last_sign
         )
     }
@@ -40,8 +40,8 @@ impl std::error::Error for Unanswered {}
 
 /// What the wait reads from the child it waits for.
 pub trait AnswerProbe: StartProbe {
-    /// The line the child wrote (empty when it ended without one), once it is known.
-    fn take_line(&mut self) -> Option<String>;
+    /// The line the child wrote (empty when it ended without one), once it is known, or why it cannot be read.
+    fn take_line(&mut self) -> Option<std::io::Result<String>>;
     /// The last sign of life seen, in words, for the error.
     fn last_sign(&self) -> String {
         "none seen".to_string()
@@ -51,8 +51,8 @@ pub trait AnswerProbe: StartProbe {
 /// The real child: its handle, and the thread that reads its one line.
 pub struct ChildAnswer<'a> {
     child: &'a mut Child,
-    lines: Receiver<String>,
-    line: Option<String>,
+    lines: Receiver<std::io::Result<String>>,
+    line: Option<std::io::Result<String>>,
     id: Option<ProcessId>,
     cpu: Option<Duration>,
 }
@@ -64,8 +64,8 @@ impl<'a> ChildAnswer<'a> {
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut line = String::new();
-            let _ = BufReader::new(out).read_line(&mut line);
-            let _ = tx.send(line);
+            let read = BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(read.map(|_| line));
         });
         let id = ProcessId::of(child.id());
         Some(ChildAnswer {
@@ -86,7 +86,8 @@ impl StartProbe for ChildAnswer<'_> {
                 // It ended: its pipe is closed, so the reader ends at once. What it wrote before ending is still read, never taken
                 // for "ended without a line" because the reader had not passed it on yet.
                 if self.line.is_none() {
-                    self.line = Some(self.lines.recv().unwrap_or_default());
+                    let ended = |_| Err(std::io::Error::other("its reader ended"));
+                    self.line = Some(self.lines.recv().unwrap_or_else(ended));
                 }
                 Liveness::Exited(ExitInfo {
                     status: status.code(),
@@ -116,7 +117,7 @@ impl StartProbe for ChildAnswer<'_> {
 }
 
 impl AnswerProbe for ChildAnswer<'_> {
-    fn take_line(&mut self) -> Option<String> {
+    fn take_line(&mut self) -> Option<std::io::Result<String>> {
         self.line.take()
     }
     fn last_sign(&self) -> String {
@@ -127,7 +128,8 @@ impl AnswerProbe for ChildAnswer<'_> {
     }
 }
 
-/// The child's first line (empty when it ended without one); `Err` when it is stuck. The child is not stopped here: the caller ends it.
+/// The child's first line (empty when it ended without one); `Err` when it is stuck or its line cannot be read. The child is
+/// not stopped here: the caller ends it.
 pub fn wait_answer(child: &mut Child, what: &str) -> Result<String, Unanswered> {
     match ChildAnswer::start(child) {
         Some(probe) => wait_answer_with(probe, what, Patience::default(), ThreadPace),
@@ -157,14 +159,18 @@ pub fn wait_answer_with<P: AnswerProbe, C: Pace>(
         }
     };
     let mut probe = watch.into_probe();
-    match stuck {
-        None => Ok(probe.take_line().unwrap_or_default()),
-        Some(why) => Err(Unanswered {
-            what: what.to_string(),
-            why,
-            last_sign: probe.last_sign(),
-        }),
-    }
+    let why = match stuck {
+        Some(why) => format!("{why} It was stopped; run it by hand to see why."),
+        None => match probe.take_line().unwrap_or_else(|| Ok(String::new())) {
+            Ok(line) => return Ok(line),
+            Err(e) => format!("Its answer cannot be read: {e}."),
+        },
+    };
+    Err(Unanswered {
+        what: what.to_string(),
+        why,
+        last_sign: probe.last_sign(),
+    })
 }
 
 #[cfg(test)]
@@ -227,8 +233,8 @@ mod tests {
     }
 
     impl AnswerProbe for Fake {
-        fn take_line(&mut self) -> Option<String> {
-            self.taken.take()
+        fn take_line(&mut self) -> Option<std::io::Result<String>> {
+            self.taken.take().map(Ok)
         }
         fn last_sign(&self) -> String {
             format!("tick {}", self.tick)
@@ -278,6 +284,28 @@ mod tests {
         );
     }
 
+    /// An answer that is no text is not an empty one: the child gave an answer, and why it cannot be read is said.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_cannot_be_read_is_not_an_empty_one() {
+        let said = |script: &str| {
+            let mut cmd = crate::command("sh");
+            cmd.args(["-c", script])
+                .stdout(std::process::Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            let answer = wait_answer(&mut child, "The child");
+            child.wait().unwrap();
+            answer
+        };
+        assert_eq!(said("echo s1").unwrap(), "s1\n");
+        let text = said(r"printf '\377\n'").unwrap_err().to_string();
+        assert!(
+            text.contains("cannot be read: stream did not contain valid UTF-8")
+                && !text.contains("It was stopped"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_child_that_does_nothing_is_called_stuck_and_the_error_names_it_and_its_last_sign() {
         let e = wait(Fake::new(None, None, false, "")).unwrap_err();
@@ -286,7 +314,7 @@ mod tests {
         assert!(
             text.contains("The child")
                 && text.contains("Last sign of life: tick")
-                && text.contains("by hand"),
+                && text.contains("It was stopped; run it by hand"),
             "{text}"
         );
     }

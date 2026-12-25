@@ -5195,7 +5195,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   four runs with optional features off), and each run writes the same `<build folder>/nextest/ci/junit.xml`; the `job-record` action found only the last one
   (129 tests). The reader was right to refuse a grade.
 - **Fix.** `./dev ci test-results keep --label <l>` renames the report of the run that ended to `junit-<l>.xml` before the next run; the crate job keeps each,
-  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
+  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
   (a job that writes results and runs the `ci` profile more than once keeps every report but the last). Replay shape `results-overwritten-flaky` (run 10803).
 - **Class (ER-21).** One fixed output path written by several runs of one tool in one job (the same as the Playwright reports before `playwright-<n>.json`).
 
@@ -6093,3 +6093,91 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - A folder without rights to read or write does the same when the test fails before it gives them back. A locked file does not: a delete asks its folder.
 - **Rule:** a test takes a folder's rights away with `paddock_testkit::shut_folder`, which gives them back in every ending.
 - **Check:** the release step of a Mac job is red when the job's folder stays, and names it.
+
+## "Could not look" was shown as "nothing" (2026-12-25, `feat/run-visible-errors`; ER-21, ER-33)
+
+- **What happened:** `Path::exists()` answers no when it may not look, or when a link leads nowhere. The clean-up of the run logs removed a record
+  on that answer while its log was there. The views of `run` left out what they could not read or showed 0, and a red job in the CI whose log
+  names no cause was shown without a word about it.
+- **Rule:** ask with `paddock_env::there`. It has three answers: there, not there (only `NotFound`) and not known, with the error. Nothing is
+  removed on "not known", and a view says `not measured: <what>: <why>`.
+- **Check:** each place has a test that is red when "not known" is read as "not there". The Clippy ban of `Path::exists`, `is_file`, `is_dir` and of
+  a dropped `Result` in `paddock-run` and `paddock-proc` follows (roadmap 1719).
+
+## One signal to a process group misses a program that is being started (2026-12-25, macOS; review of `run` part 7)
+
+- **Seen:** after TERM to `./dev run`, a step whose programs start one another went on, though the log said it had ended.
+- **Cause:** macOS copies the list of a group's members and signals them afterwards (`pgrp_iterate` in xnu's `kern_proc.c`). A child that
+  joins the group after the copy isn't signalled, and its parent's start isn't broken off. Linux breaks such a start off itself
+  (`copy_process` in `kernel/fork.c`).
+- **How we know:** 200 rounds each. One signal left somebody in 79 when the programs kept starting others, and in 0 when 30 idle ones
+  ran. No survivor was on the list taken before the signal, and 69 had started before the call. Through `./dev run`, 17 of 200 chains
+  reached their own end with one signal, 0 with the fix.
+- **What let it through:** every test of a group's end used programs that start nobody.
+- **A look can miss it too:** `ps` right after the end missed 5 of those 17. The sure witness is a file that the last link of the chain leaves.
+- **Check:** the two tests `..._is_ended_whole` and `a_chain_of_programs_ends_...` in `paddock-proc`. A group is ended only through
+  `tree::end_whole_group`, which signals until whoever is listed had ended before the look.
+- **It came back the same day, on a busy Mac:** with 24 such tests at once, 12 had a chain that went on after its end, and the end said
+  "nobody". Two causes. The end stopped after 16 signals, though the group still changed (6 to 15 different sets of members); and the
+  programs that the last look had named were asked again a moment later. They had ended, but whom they had started was on no list.
+- **Fix:** only looks without a change count towards the 16 (480 ends of 480 whole under the same load, 28 signals at most), and the last
+  look at the group is the answer. **Rule:** that everybody on an old list has ended doesn't say that nobody is left.
+
+## In a CI container nobody reaps an orphan, so a group is never empty (2026-12-25, Linux runs 11984 and 11988)
+
+- **Seen:** two tests waited 300 s for a step's process group to be empty, and a third said that a chain of programs had outlived its step.
+- **Cause:** the first process of the job's container is `sleep`, which reaps nobody. All 1000 processes listed were zombies. They also pile
+  up: with 3,400 to 55,000 of them `Supervised::kill`, which reads the process table before it signals, took 0.2 to 2.9 s, and the short
+  chain had reached its own end by then. After the end nobody was left, so the product was right and the tests were wrong.
+- **Hidden behind it:** `dash` nests no function deeper than 1000, so the shell chain of 1500 had never reached its last link on Linux.
+- **And after it:** the first repair left its zombies too, until the container had no process number left (`EAGAIN`, run 11989).
+- **What let it through:** the tests ran on a Mac only, where `launchd` reaps orphans and `sh` is another shell.
+- **Collected too late:** collecting after the end isn't enough. An end reads the whole process table and every member of the group first,
+  and with 12,000 ended links that took 6 s (run 12029), so the chain was over by itself. The links are collected while the chain runs.
+- **Rule:** judge a group by who runs, not by who is listed, and an end by what goes on after it, not by how far the step had got.
+  A test that starts many programs makes itself their reaper on Linux (`own::become_child_subreaper`) and collects them.
+- **Check:** `testchild::chains_end_whole` counts the links after the end. A chain goes on until it is told to stop, so every round must
+  have been cut on its way; the test asserts that and prints the number.
+
+## A file that all worktrees share changed with an unlanded branch (2026-12-24; ER-21)
+
+- **Seen:** 10 of 16 gate runs of other worktrees built without the compile cache for an evening.
+- **Cause:** all worktrees used one wrapper file, a gate accepts only its own tool's exact text, and `./dev sccache env` of any branch
+  with a higher format number replaced the file. The advice printed, to run that command, never replaces a newer file with an older one.
+- **What let it through:** the tests looked at one tool alone, never at two tools of different branches on one machine.
+- **Rule:** what a branch can change lies under a key made from its content; a pointer that everybody reads moves only by a command that
+  says so (`./dev sccache restart` in the main checkout), or when what it names is gone. That command itself still moved it from any
+  branch until the review of 25 December 2026: a rule about who may move something is checked at every way of moving it.
+- **Check:** `sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configuration_alone` runs the real tool beside the files of an older one, and `a_restart_in_a_branch_moves_the_server_and_nothing_that_the_other_worktrees_use` does it for `restart`.
+
+## "Not known" was read as an answer, or not read at all (2026-12-25, review of `run` parts 7 and 8; ER-21, ER-33)
+
+- **A name cut in the middle of a letter:** Linux keeps 15 bytes of a program's name. The line of `/proc/<pid>/stat` was read as UTF-8 text, so
+  such a program had no identity, and the end of its group said that nobody was in it (run 12047, 3 of 3 red). It is read as bytes now, in one place.
+- **A program on its way out:** macOS still lists it, and `getpgid` no longer finds it. The end of a group counted it as running, the last look as
+  gone, so a busy machine got "not known" (8 of 48 programs of the chain test). Both ask one function, `Listed::judge`, now.
+- **Dropped:** `kill_tree` knew who was left, and most callers threw that away. It writes the warning itself now.
+- **Announced once:** work that goes first took its lock with one try, and those who asked "is somebody first?" took the same lock for a
+  moment. The try failed without a word, and nobody waited (run 12039; 1,651 of 10,000 tries). It is tried again in each round.
+- **Looks that did not come were "alive":** the launcher added up processor time and looks by itself. The judge got the most time ever seen,
+  so a step that worked was stuck after a helper had ended; and one slow look stretched the wait without a bound. The launcher hands in what
+  one look saw now, one pure function decides, and time that nobody saw is taken back from a silence.
+- **A sentence was a proof:** any digit in a cell of `docs/benchmarks.md` let the judge end programs. The proofs are named numbers beside the
+  setting now, and the reader of the settings makes "end" from them alone.
+- **"Alive" from the share of looks:** a step that worked for 3 hours and then could not be read for nearly as long was alive, and so was one
+  that did nothing while it was paused now and then. It is alive only when a look saw a sign of life within the limit.
+- **Rule:** "could not see" has a value of its own up to where somebody decides on it, and two questions about one thing ask one function.
+
+## A program started twice in the record: a look after the last one (2026-12-25, `run`; ER-21, ER-28)
+
+- **Seen:** `a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one` failed with "the program starts twice" on 23, 24 and twice on 25 December,
+  on busy Macs.
+- **Cause:** after its last look the watcher looked again a second later, while the launcher was ending what the step had left. The helper was
+  gone by then: its end was written and it was forgotten. The launcher's list still named it, so it was written a second time as new.
+- **What it is not:** d2c688b8fd (24 December) says that the helper still ran and that a look had missed it. It did not run: its log says that the
+  step left one program that is ended. That commit treats another fault, a look that misses a program that runs. It stays, and it did not fix this.
+- **Proof:** with 1.5 s added to the step's end every run failed (52 of 52), and none without the late look. Green runs of the plain test
+  prove little: 0 of 120 failed on part 8 with the fault in it.
+- **Rule:** the look that finds the command ended is the last one, for the record and for the judge. One decision is not made from two looks at different
+  times.
+- **Check:** `a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice` and `the_watcher_waits_for_the_end_without_a_look`.

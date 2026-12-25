@@ -1,4 +1,4 @@
-//! What the programs of a job did, from the records the launcher wrote ([`paddock_throttle::programs`]): the view behind
+//! What the programs of a job did, from the records the launcher wrote ([`paddock_run::programs`]): the view behind
 //! `./dev runs log --program`. Pure: an artifact's bytes go in, steps come out. A step whose record is not whole keeps what was read and says
 //! what is missing; a number nobody could read is "not measured", never 0 (ER-33).
 
@@ -6,29 +6,80 @@ use super::model::{Micros, human};
 use super::reused;
 use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
-use paddock_throttle::programs::read::{RunRecord, read_step};
-use paddock_throttle::programs::{End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
+use paddock_cli::outcome::Measured;
+use paddock_run::programs::read::{Gap, RunRecord};
+use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The programs of one name below a step. A program's processor time and memory hold everything it started, so the lines of a step are never
-/// added up: `cargo` holds its `rustc`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// added up: `cargo` holds its `rustc`. Each number is measured or is not, with why: one program that was not read is a gap in the
+/// total of its group.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// The program's name.
-    pub program: String,
+    program: String,
     /// How many ran.
-    pub count: u64,
+    count: Measured<u64>,
     /// How many are known to have failed. On Linux and macOS only a program's own parent learns its exit code, so most are not known.
-    pub failed: u64,
+    failed: u64,
     /// The longest one.
-    pub longest_ms: u64,
-    /// The processor time of all that could be read.
-    pub cpu_ms: u64,
-    /// For how many of them it could not.
-    pub cpu_unread: u64,
-    /// The most memory one of them held; `None` when it was read for none.
-    pub peak_bytes: Option<u64>,
+    longest_ms: Measured<u64>,
+    /// The processor time of all.
+    cpu_ms: Measured<u64>,
+    /// The most memory one of them held.
+    peak_bytes: Measured<u64>,
+}
+
+/// The programs of one name while they are counted.
+#[derive(Default)]
+struct Counted {
+    count: u64,
+    failed: u64,
+    longest_ms: Vec<Measured<u64>>,
+    cpu_ms: Vec<Measured<u64>>,
+    peak_bytes: Vec<Measured<u64>>,
+}
+
+impl Counted {
+    fn add(&mut self, end: &End) {
+        self.count += 1;
+        self.failed += u64::from(end.outcome == Outcome::Failed);
+        let unread = Gap::of_end(end).map(|g| g.why());
+        let read = |value: Reading<u64>| match &unread {
+            Some(why) => Measured::not(why.clone()),
+            None => value.map_or_else(|why| Measured::not(why.word()), Measured::Value),
+        };
+        self.longest_ms.push(read(Ok(end.duration_ms)));
+        self.cpu_ms.push(read(end.used.cpu_ms));
+        self.peak_bytes.push(read(end.used.peak_bytes));
+    }
+
+    /// The group, in a step with the gaps `of_step` and, when its end is in the record, `whole_ms` long.
+    fn group(self, program: &str, of_step: &[Gap], whole_ms: u64) -> Group {
+        let most = |all: Vec<Measured<u64>>| Measured::all(all).map(|v| v.into_iter().max().unwrap_or(0));
+        let group = Group {
+            program: program.into(),
+            count: Measured::Value(self.count),
+            failed: self.failed,
+            // On Linux a start is counted from a boot time in whole seconds, so a program can seem older than its step.
+            longest_ms: most(self.longest_ms).map(|ms| ms.min(whole_ms)),
+            cpu_ms: self.cpu_ms.into_iter().sum(),
+            peak_bytes: most(self.peak_bytes),
+        };
+        // Any line that is missing from the step can be one of these programs.
+        let Some(gap) = of_step.iter().find(|g| matches!(g, Gap::Dropped(_))) else {
+            return group;
+        };
+        let not = || Measured::not(gap.why());
+        Group {
+            count: not(),
+            longest_ms: not(),
+            cpu_ms: not(),
+            peak_bytes: not(),
+            ..group
+        }
+    }
 }
 
 /// A step and what ran below it.
@@ -46,10 +97,89 @@ pub struct StepView {
     pub groups: Vec<Group>,
     /// What its tools told about their work.
     pub facts: Vec<Fact>,
-    /// Why its record is not whole.
-    pub gap: Option<String>,
-    /// Lines the launcher left out on purpose.
-    pub dropped: u64,
+    /// What of its record is not there.
+    gaps: Vec<Gap>,
+    /// The machine while it ran; `None` when the step was over before the first reading.
+    pub machine: Option<Tight>,
+}
+
+#[cfg(test)]
+impl StepView {
+    /// A step with a whole record and nothing in it.
+    pub(super) fn empty(title: &str, work: &str, facts: Vec<Fact>) -> StepView {
+        StepView {
+            title: title.into(),
+            work: work.into(),
+            at: 0,
+            end: None,
+            groups: Vec::new(),
+            facts,
+            gaps: Vec::new(),
+            machine: None,
+        }
+    }
+}
+
+/// The tightest a machine was while a step ran. A number that was read for no sample is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tight {
+    /// The least memory a new program could use.
+    pub memory: Option<u64>,
+    /// The least room on the disk of the step's folder.
+    pub disk: Option<u64>,
+    /// The most programs of the step at once.
+    pub programs: Option<u64>,
+    /// The most threads of the step at once.
+    pub threads: Option<u64>,
+    /// The most threads of the whole machine at once.
+    pub all_threads: Option<u64>,
+}
+
+impl Tight {
+    fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Option<Tight> {
+        let least = |a: Option<u64>, b: Reading<u64>| a.into_iter().chain(b.ok()).min();
+        let most = |a: Option<u64>, b: Reading<u64>| a.max(b.ok());
+        samples.fold(None, |t, s| {
+            let t = t.unwrap_or_default();
+            Some(Tight {
+                memory: least(t.memory, s.free_bytes),
+                disk: least(t.disk, s.disk_free_bytes),
+                programs: most(t.programs, s.step_programs),
+                threads: most(t.threads, s.step_threads),
+                all_threads: most(t.all_threads, s.all_threads),
+            })
+        })
+    }
+
+    fn text(&self) -> String {
+        let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
+        let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
+        format!(
+            "least memory free {}, least disk free {}; at most: programs {}, their threads {}, threads of the machine {}",
+            room(self.memory),
+            room(self.disk),
+            count(self.programs),
+            count(self.threads),
+            count(self.all_threads)
+        )
+    }
+}
+
+/// What a step's start says of the run and the machine, in one line; `None` for a record of version 1.
+fn about_text(a: &About) -> Option<String> {
+    let host = a.host.as_ref()?;
+    let short = |c: &str| c.chars().take(10).collect::<String>();
+    let run = [
+        a.purpose.as_ref().map(|p| format!("for: {}", p.as_str())),
+        a.commit.as_ref().map(|c| format!("commit {}", short(c.as_str()))),
+        a.repeats.as_ref().map(|r| format!("repeats {}", r.as_str())),
+        a.session.as_ref().map(|s| format!("session {}", s.as_str())),
+    ];
+    let os = host.os.as_ref().map_or("system not measured", Version::as_str);
+    let cores = host.cores.map_or_else(unread, |n| n.to_string());
+    let memory = host.memory_bytes.map_or_else(unread, size);
+    let machine = format!("on {os}, processors {cores}, memory {memory}");
+    Some(run.into_iter().flatten().chain([machine]).collect::<Vec<_>>().join("; "))
 }
 
 /// The records of one job.
@@ -57,85 +187,78 @@ pub struct StepView {
 pub struct JobPrograms {
     /// Its steps, by their start.
     pub steps: Vec<StepView>,
-    /// Files nothing could be read from, and why.
-    pub refused: Vec<String>,
+    /// The run and the machine, as its first step says.
+    pub about: Option<String>,
+    /// The steps and files of which nothing is here.
+    unrecorded: Vec<Gap>,
     /// What the job kept at its end: its compile cache's answers, its build folder.
     pub at_end: Vec<String>,
     /// That the system ended programs of it because its memory was full.
     pub out_of_memory: Option<String>,
+    /// Why that is not known. It is a gap of the job and of none of its steps: these are measured without it.
+    memory_unread: Option<String>,
 }
 
 /// The records in the zip of a job's artifact; the other files in it are left alone.
 pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let mut run = RunRecord::default();
     let names = zip_names(zip)?;
-    let files = names.iter().filter_map(|n| {
-        let (trace, file) = n.split_once('/')?;
-        let span = file.strip_prefix("programs-")?.strip_suffix(".clef")?;
-        Some((n, Id::new(trace), Span::read(span)))
-    });
-    for (name, trace, span) in files {
-        let (Some(trace), Some(span)) = (trace, span) else {
-            // says-none: the reason why a file is refused
-            run.refused.push(format!("{name}: no usable name"));
-            continue;
-        };
-        let step = unzip_one(zip, name, MAX_BYTES as u64).and_then(|b| read_step(&trace, &span, &b));
-        match step {
-            Ok(step) => run.steps.push(step),
-            Err(e) => run.refused.push(format!("{}: {e}", span.as_str())),
-        }
+    for name in &names {
+        let Some((trace, file)) = name.split_once('/') else { continue };
+        run.take(Id::new(trace).as_ref(), file, || unzip_one(zip, name, MAX_BYTES as u64));
     }
     let mut out = view(&run);
-    let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
-    let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
-    if let Some(m) = record.and_then(|r| r.metrics) {
+    let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)));
+    if let Err(why) = &record {
+        out.memory_unread = Some(format!(
+            "whether the system ended programs of it because its memory was full: {why}"
+        ));
+    }
+    if let Some(m) = record.ok().and_then(|r| r.metrics) {
         out.out_of_memory = reused::out_of_memory(&m);
-        out.at_end = [reused::compile_cache(&m), reused::build_folder(&m)]
-            .into_iter()
-            .flatten()
-            .collect();
+        out.at_end = [
+            reused::named(&m, "tools", "tools"),
+            reused::named(&m, "caches", "caches of the CI's server and of the machine"),
+            reused::compile_cache(&m),
+            reused::build_folder(&m),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
     }
     Ok(out)
 }
 
 /// The steps of a record with their programs, each counted once, in the innermost step.
 pub fn view(run: &RunRecord) -> JobPrograms {
-    let mut of_step: BTreeMap<&Span, BTreeMap<&str, Group>> = BTreeMap::new();
+    let (recorded, missing) = run.parts();
+    let mut of_step: BTreeMap<&Span, BTreeMap<&str, Counted>> = BTreeMap::new();
     for p in run.programs() {
         let groups = of_step.entry(&p.step.span).or_default();
-        let name = p.start.program.as_str();
-        let g = groups.entry(name).or_insert_with(|| Group {
-            program: name.into(),
-            ..Group::default()
-        });
-        g.count += 1;
-        g.failed += u64::from(p.end.outcome == Outcome::Failed);
-        g.longest_ms = g.longest_ms.max(p.end.duration_ms);
-        match p.end.used.cpu_ms {
-            Ok(ms) => g.cpu_ms += ms,
-            Err(_) => g.cpu_unread += 1,
-        }
-        g.peak_bytes = g.peak_bytes.max(p.end.used.peak_bytes.ok());
+        groups.entry(p.start.program.as_str()).or_default().add(p.end);
     }
-    let mut steps: Vec<StepView> = run
-        .steps
+    let mut steps: Vec<StepView> = recorded
         .iter()
         .filter_map(|s| {
             let place = s.place()?;
             let (at, work) = s.lines.iter().find_map(|l| match &l.event {
-                Event::StepStart(_, work) => Some((l.at, work.word())),
+                Event::StepStart(_, work, _) => Some((l.at, work.word())),
                 _ => None,
             })?;
             let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
                 Event::StepEnd(end) => Some(end.clone()),
                 _ => None,
             });
-            let mut groups: Vec<Group> = of_step.remove(&place.span).unwrap_or_default().into_values().collect();
-            // On Linux a start is counted from a boot time in whole seconds, so a program can seem older than its step.
-            let whole = end.as_ref().map_or(u64::MAX, |e| e.duration_ms);
-            groups.iter_mut().for_each(|g| g.longest_ms = g.longest_ms.min(whole));
-            groups.sort_by(|a, b| b.longest_ms.cmp(&a.longest_ms).then(a.program.cmp(&b.program)));
+            let gaps = s.gaps();
+            let whole_ms = end.as_ref().map_or(u64::MAX, |e| e.duration_ms);
+            let counted = of_step.remove(&place.span).unwrap_or_default();
+            let mut groups: Vec<Group> = counted.into_iter().map(|(name, c)| c.group(name, &gaps, whole_ms)).collect();
+            // The longest first; one whose time is not measured may be the longest of all.
+            let order = |g: &Group| match g.longest_ms {
+                Measured::Value(ms) => ms,
+                Measured::Not(_) => u64::MAX,
+            };
+            groups.sort_by(|a, b| order(b).cmp(&order(a)).then(a.program.cmp(&b.program)));
             Some(StepView {
                 title: place.step.as_str().into(),
                 work: work.into(),
@@ -150,22 +273,31 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                         _ => None,
                     })
                     .collect(),
-                gap: s.why.clone(),
-                dropped: s.dropped,
+                gaps,
+                machine: Tight::of(s.lines.iter().filter_map(|l| match &l.event {
+                    Event::Sample(sample) => Some(sample),
+                    _ => None,
+                })),
             })
         })
         .collect();
     steps.sort_by_key(|s| s.at);
-    let unplaced = run.steps.len() - steps.len();
-    let mut refused = run.refused.clone();
+    let unplaced = recorded.len() - steps.len();
+    let mut unrecorded: Vec<Gap> = missing.iter().cloned().map(Gap::Unrecorded).collect();
     if unplaced > 0 {
-        refused.push(format!("{unplaced} records do not say which step they are"));
+        unrecorded.push(Gap::Unrecorded(format!("{unplaced} records do not say which step they are")));
     }
+    let about = recorded.iter().flat_map(|s| &s.lines).find_map(|l| match &l.event {
+        Event::StepStart(_, _, about) => about_text(about),
+        _ => None,
+    });
     JobPrograms {
         steps,
-        refused,
+        about,
+        unrecorded,
         at_end: Vec::new(),
         out_of_memory: None,
+        memory_unread: None,
     }
 }
 
@@ -207,6 +339,14 @@ pub fn ending(end: &End) -> String {
 }
 
 impl StepView {
+    /// How long it took.
+    pub fn took(&self) -> Measured<u64> {
+        match &self.end {
+            Some(end) => Measured::Value(end.duration_ms),
+            None => Measured::not(format!("the end of {} is not in the record", self.title)),
+        }
+    }
+
     /// The step in one line.
     fn head(&self) -> String {
         let Some(end) = &self.end else {
@@ -230,10 +370,9 @@ impl StepView {
 
 impl Group {
     fn text(&self) -> String {
-        let cpu = match (self.cpu_ms, self.cpu_unread) {
-            (_, n) if n == self.count => "not measured".into(),
-            (ms, 0) => time(ms),
-            (ms, n) => format!("{} (not measured for {n})", time(ms)),
+        // Without the count nothing of the group is measured, and the one reason is said once.
+        let Measured::Value(count) = self.count else {
+            return format!("{}: {}", self.program, self.count.text(u64::to_string));
         };
         let failed = if self.failed > 0 {
             format!(", {} failed", self.failed)
@@ -241,68 +380,163 @@ impl Group {
             String::new()
         };
         format!(
-            "{} x{}{failed}: longest {}, processor {cpu}, most memory {}",
+            "{} x{count}{failed}: longest {}, processor {}, most memory {}",
             self.program,
-            self.count,
-            time(self.longest_ms),
-            self.peak_bytes.map_or_else(|| "not measured".into(), size)
+            self.longest_ms.text(|ms| time(*ms)),
+            self.cpu_ms.text(|ms| time(*ms)),
+            self.peak_bytes.text(|b| size(*b))
         )
+    }
+
+    /// A number that is not measured is `null`, with why beside it.
+    fn json(&self) -> Value {
+        let numbers = [
+            ("count", &self.count),
+            ("longestMs", &self.longest_ms),
+            ("cpuMs", &self.cpu_ms),
+            ("peakBytes", &self.peak_bytes),
+        ];
+        let mut out = json!({"program": self.program, "failed": self.failed});
+        let mut not = Vec::new();
+        for (key, number) in numbers {
+            out[key] = match number {
+                Measured::Value(v) => json!(v),
+                Measured::Not(why) => {
+                    not.push(format!("{key}: {}", why.as_str()));
+                    Value::Null
+                }
+            };
+        }
+        out["notMeasured"] = json!(not);
+        out
     }
 }
 
+/// The reason why the record of a step is not whole, when it is not.
+fn cut(gaps: &[Gap]) -> Option<&Gap> {
+    gaps.iter().find(|g| matches!(g, Gap::Cut(_)))
+}
+
 impl JobPrograms {
+    /// Everything that is missing of the job: of nothing here, then of the steps that are.
+    fn missing(&self) -> impl Iterator<Item = &Gap> {
+        self.unrecorded.iter().chain(self.steps.iter().flat_map(|s| &s.gaps))
+    }
+
+    /// Whether all of the job's steps are here, each with all of its record. A sum over the steps of a job that is not whole leaves out
+    /// work without a word.
+    pub fn whole(&self) -> bool {
+        self.missing().next().is_none()
+    }
+
     /// How long its steps took that compile, tests that build first included.
-    pub fn compile_ms(&self) -> u64 {
+    pub fn compile_ms(&self) -> Measured<u64> {
+        let gaps: Vec<String> = self.missing().map(Gap::why).collect();
+        if !gaps.is_empty() {
+            return Measured::not(gaps.join("; "));
+        }
         let compiles = |s: &&StepView| s.work == "compile" || s.facts.iter().any(|f| matches!(f, Fact::Build(_)));
-        let ends = self.steps.iter().filter(compiles).filter_map(|s| s.end.as_ref());
-        ends.map(|e| e.duration_ms).sum()
+        self.steps.iter().filter(compiles).map(StepView::took).sum()
     }
 
     /// The steps and their programs as lines, the programs indented.
     pub fn text(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.at_end).cloned().collect();
+        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.about).chain(&self.at_end).cloned().collect();
         // One reason for all of them stands once, above.
-        let first = self.steps.first().and_then(|s| s.gap.as_ref());
-        let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| s.gap.as_ref() == Some(g)));
+        let first = self.steps.first().and_then(|s| cut(&s.gaps));
+        let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| cut(&s.gaps) == Some(g)));
         if let Some(gap) = common {
-            out.push(format!(
-                "the programs of its steps are not measured, the record is not whole: {gap}"
-            ));
+            out.push(format!("the programs of its steps are not measured, {}", gap.why()));
         }
         for s in &self.steps {
             out.push(s.head());
-            if let Some(gap) = s.gap.as_ref().filter(|_| common.is_none()) {
-                out.push(format!("  its programs are not measured, the record is not whole: {gap}"));
+            if let Some(gap) = cut(&s.gaps).filter(|_| common.is_none()) {
+                out.push(format!("  its programs are not measured, {}", gap.why()));
             }
             out.extend(reused::lines(&s.facts).into_iter().map(|l| format!("  {l}")));
+            out.extend(s.machine.iter().map(|m| format!("  {}", m.text())));
             out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
-            if s.dropped > 0 {
-                out.push(format!(
-                    "  {} lines are not in this record (the disk was too slow, or a tool wrote one that cannot be read)",
-                    s.dropped
-                ));
+            // What else is missing, each in its line.
+            for gap in &s.gaps {
+                match gap {
+                    Gap::Cut(_) => {}
+                    Gap::Unrecorded(_) | Gap::Dropped(_) | Gap::EndUnread => out.push(format!("  {}", gap.why())),
+                }
             }
         }
-        out.extend(self.refused.iter().map(|r| format!("not measured: {r}")));
+        out.extend(self.unrecorded());
         out
+    }
+
+    /// The steps and files of which nothing is here, each in a line.
+    fn unrecorded(&self) -> impl Iterator<Item = String> + '_ {
+        self.refused().map(|why| format!("not measured: {why}"))
+    }
+
+    fn refused(&self) -> impl Iterator<Item = String> + '_ {
+        self.unrecorded.iter().map(Gap::why).chain(self.memory_unread.clone())
+    }
+
+    /// Everything of the job that is missing, for a view that shows only some of its steps: a step nobody saw may be the one it looks for.
+    pub fn gaps(&self) -> Vec<String> {
+        let of_steps = self
+            .steps
+            .iter()
+            .flat_map(|s| s.gaps.iter().map(|g| format!("{}: not measured, {}", s.title, g.why())));
+        of_steps.chain(self.unrecorded()).collect()
     }
 
     /// The same for a program.
     pub fn json(&self) -> Value {
         json!({
             "steps": self.steps.iter().map(|s| json!({
-                "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": s.gap, "dropped": s.dropped, "facts": reused::lines(&s.facts),
+                "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": cut(&s.gaps).map(Gap::why),
+                "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
+                "machine": s.machine.map(|m| json!({
+                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
+                    "mostThreadsOfTheMachine": m.all_threads,
+                })),
                 "end": s.end.as_ref().map(|e| json!({
                     "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),
                     "peakBytes": e.used.peak_bytes.ok(),
                     "exitCode": match e.left { Left::Code(c) => Some(c), _ => None },
                 })),
-                "programs": s.groups.iter().map(|g| json!({
-                    "program": g.program, "count": g.count, "failed": g.failed, "longestMs": g.longest_ms, "cpuMs": g.cpu_ms,
-                    "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
-                })).collect::<Vec<_>>(),
+                "programs": s.groups.iter().map(Group::json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
+            "about": self.about, "refused": self.refused().collect::<Vec<_>>(), "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
         })
+    }
+}
+
+#[cfg(test)]
+mod unrecorded_tests {
+    use super::*;
+
+    /// The reader of a job's artifact shows a step that has no record as not measured.
+    #[test]
+    fn a_step_without_a_record_is_said_to_be_not_measured() {
+        let zip = crate::ci_runs::testutil::zip_of("ci-3-1-parts/unrecorded-7-9.txt", b"Test the parts: no thread\nmore", false);
+        let job = of_zip(&zip).unwrap();
+        assert_eq!(
+            job.unrecorded,
+            [Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())]
+        );
+        // A sum over the steps that are there would leave that one out.
+        assert!(matches!(job.compile_ms(), Measured::Not(_)));
+    }
+
+    /// The job's own record says whether its memory was full, and nothing of its steps: without it these are measured all the same.
+    #[test]
+    fn a_job_record_that_cannot_be_read_costs_no_step_its_measure() {
+        let damaged = crate::ci_runs::testutil::zip_of(RECORD_FILE, b"{\"version\":", false);
+        let other = crate::ci_runs::testutil::zip_of("notes.txt", b"", false);
+        for zip in [damaged, other] {
+            let job = of_zip(&zip).unwrap();
+            let said = "not measured: whether the system ended programs of it because its memory was full: ";
+            for lines in [job.text(), job.gaps()] {
+                assert_eq!(lines.iter().filter(|l| l.starts_with(said)).count(), 1, "{lines:?}");
+            }
+            assert!(job.whole() && matches!(job.compile_ms(), Measured::Value(_)));
+        }
     }
 }

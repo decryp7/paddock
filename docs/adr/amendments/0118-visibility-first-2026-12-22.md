@@ -24,7 +24,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
 ## Decision
 
 1. **One launcher.** `./dev ci run` and `./dev ci step -- <command>` start the command, hold it, look at its process tree once a second and write the record. The core is
-   `paddock-throttle`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
+   `paddock-run`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
    not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
 2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
    written on a second thread.
@@ -51,22 +51,34 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
 
 ## The contract of the record
 
-Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
-`tools/paddock-dev/src/runs/settings.rs`. `launch.rs` writes it.
+Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
+`tools/paddock-dev/src/run_settings.rs`. `launch.rs` writes it.
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
 |---|---|
-| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `CommandSpan`, `Kind` |
+| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `CommandSpan`, `Kind`, `SessionId`, `Purpose`, `Repeats`, `Commit`, `Os`, `Cores`, `MemoryBytes` |
 | `step.end`, `program.end` | `ExitCode`, `Signal`, `Outcome`, `EndedBy`, `DurationMs`, `CpuMs`, `IdleMs`, `PeakBytes`, `ReadBytes`, `WrittenBytes`, `OutputBytes`, `LongestQuietMs`, `LastSign`, `Looks`, `LooksNotMeasured`, `Judged`, `JudgeDue`, `JudgeLooks`, `JudgeNotMeasured` |
-| `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores` |
+| `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores`, `DiskFreeBytes`, `StepPrograms`, `StepThreads`, `AllPrograms`, `AllThreads` |
 | `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
 | `service` | `Service`, `Tries`, `DurationMs`, `Answer` |
 | `build` | `Program`, `Built`, `Fresh`, `FromCache`, `Stale` |
+| `output` | `File`, `Bytes`, `Sha256`; or `Asked`, `Missing` |
+| `leftover` | `Programs` |
 | `record.end` | `Lines`, `Dropped` |
 
-- **Version and strictness.** Every line carries `V`, now 1. A file of another version is refused as a whole, naming both versions. An unknown event or key, a
+- **Version and strictness.** Every line carries `V`, now 2. The reader takes 1 and 2 and refuses a file of any other version as a whole, naming its version. An unknown event or key, a
   missing key or a wrong value refuses the line, and its step is not whole. Skipping unknown keys was the other choice: then a misspelled key reads as
   "not measured" for ever. The price: a new key raises `V`, and records up to 14 days old need the tool of their commit, unless the reader keeps the older version.
+  **Version 2** (December 2026) added the run and the machine to `step.start`, disk, programs and threads to `sample`, `output`, `leftover` and the outcome `not ended`. In a line of version 1 they read as nothing said. The reader's 1 goes
+  14 days after the tool that writes 2 has landed (`READ` in `crates/paddock-run/src/programs.rs`, and its test).
+- **A step with no record** (its record could not be made, or its process could not be looked at) leaves `unrecorded-<pid>-<time>.txt` beside the run's records, with the step and why. Both readers show it as not measured. Where the folder cannot be written, only the job log says it.
+- **The run in `step.start`** (`About`): `Purpose` and `Repeats` are what the caller set in `DEVKIT_PURPOSE` and `DEVKIT_REPEATS`; in CI the purpose is the run's role when nobody said another, and a rerun of failed jobs repeats the
+  run it names. `SessionId` is the value of the one variable that `session` in `docs/runs.toml` names, on a developer's machine only. `Commit` is CI's; on a developer's machine it is `null`. What is secret in the purpose is taken out.
+- **What a step made** (`output`): the caller names the files (`ci step --made '<pattern>'`), the launcher writes name, size and SHA-256 once the command has ended well. They come after `step.end`, which is written first, and have 60 s of their own: a file not read in that time has its name, and its size and checksum are not measured. A pattern that names no file, and a file whose name cannot stand in a record, each leave a line with the pattern and why (`not there`, `name refused`, `unread` when a folder on its way could not be read).
+- **The tools' versions and what each cache step found** are one value per job, so they stand in the job's result record (`metrics` of `record.json`: `tools`, `caches`), not in a step. The programs come from `tools` in `docs/runs.toml`; the
+  caches write their line through `conformance/ci/cache-report.sh`, a host's kept folders through `ci node-caches`.
+- **To do a step again:** on a developer's machine the file that never leaves it has the folder beside the masked command, and `./dev runs log <landing>` prints both as one line. In CI `runs log --errors` prints the first line of the failed step's
+  script from the job's log; a command line never stands in the record (decision 1677). No test runner here draws a seed or an order, so there is none to keep.
 - **One launcher, one step, one file:** `<folder>/<TraceId>/programs-<SpanId of the step>.clef` (`file_of`), made new and never appended to. So a launcher inside another
   (`ci step -- ./dev ci run`) or beside it never writes into a file of another. `TraceId` begins and ends with a letter or digit, so it is a plain folder name on every system.
   **A span is made only from a process** (`Span`): `<pid>-<start in µs>` for a program, with `-<n>` for the n-th step of the launcher that is this process. The reader refuses any other span, and a program whose
@@ -90,16 +102,18 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 - **Kind** of a step, given by its caller: `setup`, `compile`, `test`, `check`, `installer`, `other` (also when nothing was given). A view sums time by it, not by the program: `npm`
   installs, builds and tests.
 - **Outcomes:** `ok` (code 0), `failed` (another code, or a signal), `not known` (it ended and nobody could read how, as below the step's command on some systems), `cancelled`,
-  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
+  `ended with its step` (the step had failed), `ended by judge`, `released` (still running), `not ended` (told to end and still running at the launcher's last look). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
   `waiting`, also when the judge only reports. **`waiting`** is silence over the limit with a proof that still holds at the look: throttle's own status says the program waits in its queue, or the last thing it printed is
   cargo's "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It never ends a program; the job's own limit ends a wait that never does.
-- **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service` or `build` lines without place (`TraceId` to `Step`); the launcher
+- **Who is left** (`leftover`): when the end of a step did not end every program, this says how many still run, at least, and each that could be named has its own `program.end` with `not ended`. `Programs` is `null` when
+  it could not be found out. The launcher also writes one line for the person, with the names or the reason. Nothing is written when nobody is left.
+- **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service`, `build` or `output` lines without place (`TraceId` to `Step`); the launcher
   adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
 - **Why a build took longer** is in `build` and the samples: how many packages cargo began to build (`Built`, failed ones included), how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
   `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
   JSON messages. What was not asked for is `null` with `not offered`. `nothing` stands exactly when no package was built; any other pair is refused.
-- **Bounds:** 4 KiB a line and no limit for the file (decision 1676 of 2026-12-23: it was 2 MiB). What waits in memory for the disk is at most 2 MiB (`Room`): six eighths for programs, one for samples, one for facts,
+- **Bounds:** 4 KiB a line and no limit for the file (decision 1676 of 2026-12-23: it was 2 MiB). What waits in memory for the disk is at most 3 MiB (`Room`; 2 MiB before version 2, whose samples are longer: an hour of them must fit): six eighths for programs, one for samples, one for facts,
   and `step.start`, `step.end` and `record.end` always have room. A line gives its room back when it is on the disk. The start of a program keeps the room for its end, so an end is written exactly when its start was,
   however late it comes. What a slow disk leaves no room for is counted in `Dropped`, also an end whose start was left out: `Lines` and `Dropped` together are everything that was offered. When the server refuses the
   upload, for its size or any other reason, the job's log says so with the size, and its steps follow there as after a cancel.
@@ -166,8 +180,8 @@ About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the i
 15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
 
 **One branch, one landing** (decisions 928, 929; the full version, 921). All steps were planned on `feat/ci-shim`. As built: steps 1 to 3 landed
-with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` (the plan of the program
-`run`; its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
+with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` ([the plan of the program
+`run`](../../plans/run-one-program.md); its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
 
 | Order | Steps | What it proves before the next |
 |---|---|---|

@@ -1,8 +1,8 @@
 //! `ci step` with the real program: a recorded step has the exit code, the signal, the output and the end that it has without the launcher.
 #![allow(clippy::unwrap_used)]
 
+use paddock_run::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
 use paddock_testkit::TestCommand;
-use paddock_throttle::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Output};
 
@@ -41,6 +41,8 @@ impl Job {
         let mut c = crate::dev_bin::command();
         c.arg("ci").current_dir(self.repo());
         c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+        c.env("GITHUB_REF", "refs/heads/trial/x")
+            .env("GITHUB_EVENT_NAME", "workflow_dispatch");
         c.env("RUNNER_TEMP", self.dir.path().join("temp"));
         if recorded {
             c.env("DEVKIT_RECORD", "1");
@@ -52,15 +54,15 @@ impl Job {
 
     /// The steps of every record, each file whole.
     fn steps(&self) -> Vec<Vec<Line>> {
-        self.run().steps.into_iter().map(|s| s.lines).collect()
+        self.run().parts().0.iter().map(|s| s.lines.clone()).collect()
     }
 
     /// The record of the job, all of it whole.
     fn run(&self) -> read::RunRecord {
         let trace = Id::new("ci-77-1-quick-checks").unwrap();
         let run = read::read_folder(&self.records(), &trace).unwrap();
-        assert_eq!(run.refused, Vec::<String>::new());
-        for step in &run.steps {
+        assert_eq!(run.parts().1, [""; 0]);
+        for step in run.parts().0 {
             assert!(step.whole(), "{:?}", step.why);
         }
         run
@@ -230,7 +232,10 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
     let mut keys = Vec::new();
     for step in job.steps() {
         let first = &step[0];
-        assert!(matches!(&first.event, Event::StepStart(s, Work::Compile) if s.program.as_str() == "bash"));
+        assert!(
+            matches!(&first.event, Event::StepStart(s, Work::Compile, about) if s.program.as_str() == "bash"
+            && about.purpose.as_ref().is_some_and(|p| p.as_str() == "trial"))
+        );
         assert_eq!(
             (first.place.step.as_str(), first.place.job.as_ref().unwrap().as_str()),
             ("Build it", "Quick checks")
@@ -284,7 +289,13 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
         change(&mut c);
         let out = c.output().unwrap();
         assert_eq!((out.status.code(), text(&out.stdout)), (Some(3), "out".into()));
-        assert!(!job.records().join("ci-77-1-quick-checks").is_dir());
+        // No step has a record: at most a note beside the others says so.
+        let beside = std::fs::read_dir(job.records().join("ci-77-1-quick-checks"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let names: Vec<String> = beside.map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| n.starts_with(read::UNRECORDED)), "{names:?}");
         text(&out.stderr)
     };
     let one_line = |said: String, why: &str| {
@@ -301,7 +312,9 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     let job = Job::new();
     std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
     std::fs::write(job.records(), "a file where the folder should be").unwrap();
-    one_line(run(&job, &|_| {}), "job-record");
+    let said = run(&job, &|_| {});
+    assert!(said.contains("; nothing beside the records says so either: "), "{said}");
+    one_line(said, ".clef");
     // Switched off in the settings: nothing to say.
     let job = Job::new();
     std::fs::write(
@@ -310,6 +323,107 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     )
     .unwrap();
     assert_eq!(run(&job, &|_| {}), "");
+}
+
+/// The first compile or test step of a job waits for room and says so in its record; the next ones do not, and a landing's never do.
+#[test]
+fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
+    let job = Job::new();
+    // No machine has this much memory free, so "full" does not depend on this one.
+    let waited = |name: &str, kind: &str, id: &str| {
+        let mut c = job.step(true, &["--name", name, "--kind", kind, "--", "git", "--version"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        // Only memory says whether it is full: the processors of the machine that runs this test do not.
+        c.env("DEVKIT_RUN_WAIT_IDLE", "0");
+        c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let out = c.output().unwrap();
+        assert!(out.status.success());
+        let said = text(&out.stderr);
+        assert_eq!(said.contains("threads unchanged"), said.contains("no room after"), "{said}");
+        said.contains("no room after")
+    };
+    std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+    let forget = || {
+        let files = std::fs::read_dir(job.dir.path().join("temp")).unwrap().flatten();
+        let mark = files.map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "room"));
+        std::fs::remove_file(mark.unwrap()).unwrap();
+    };
+    assert!(!waited("A", "test", "0123456789abcdef.full.landing"), "a landing holds its runner");
+    assert!(!waited("B", "setup", ""), "it neither compiles nor tests");
+    assert!(waited("C", "compile", ""), "the first one waits");
+    assert!(!waited("D", "test", ""), "the job has waited");
+    let waits = job.steps().concat().into_iter().filter_map(|l| match l.event {
+        Event::Fact(Fact::Service(s)) => Some(s.service.as_str().to_string()),
+        _ => None,
+    });
+    // `git` takes no number of threads, and the record says that the late step got none.
+    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory", "room-threads"]);
+    forget();
+    assert!(waited("E", "test", ""), "control: without the mark it waits again");
+    forget();
+    // The longest wait ends in a start with one thread, where the command takes a number; and what it starts does not wait again.
+    #[cfg(unix)]
+    {
+        let tool = job.dir.path().join("vitest");
+        std::fs::write(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
+        std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
+        let below = |id: &str| {
+            let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
+            c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+            c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
+            c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+            c.env_remove("DEVKIT_RUN_ROOM");
+            text(&c.output().unwrap().stdout)
+        };
+        assert_eq!(below("0123456789abcdef.full.landing"), "1 run\n", "a landing");
+        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "the first step of the job");
+        assert_eq!(below(""), "1 run\n", "the next one");
+        forget();
+        let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
+        forget();
+        // The whole-workspace Clippy steps are of the kind `check`, and are the largest compile.
+        let cargo = job.dir.path().join("cargo");
+        std::fs::copy(&tool, &cargo).unwrap();
+        let mut c = job.step(true, &["--name", "K", "--kind", "check", "--", cargo.to_str().unwrap(), "clippy"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        assert_eq!(text(&c.output().unwrap().stdout), "1 clippy --jobs=1\n");
+        forget();
+        // The lines of `ci run` are not changed, and a late start says so.
+        std::fs::create_dir_all(job.repo().join("crates")).unwrap();
+        let line = serde_json::json!({ "checks": [format!("{} run", tool.display())] });
+        std::fs::write(job.repo().join("crates/paddock.ci.json"), line.to_string()).unwrap();
+        let mut c = job.ci(true);
+        c.args(["run", "crates", "checks", "--kind", "test", "--root"]).arg(job.repo());
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let out = c.output().unwrap();
+        let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(said.contains("threads unchanged"), "{said}");
+        forget();
+    }
+    let memory = paddock_run::history::History::of_memory(&job.dir.path().join("shared"));
+    memory.add("Quick checks / F", 1 << 20, 1).unwrap();
+    assert!(
+        !waited("F", "compile", ""),
+        "its last run needed little, and there is more than that"
+    );
+    // What a step needed is kept once it was looked at while it worked.
+    let held = r#"n=0; while [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done"#;
+    let mut c = job.step(true, &["--name", "G", "--kind", "test", "--", "bash", "-c", held]);
+    c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+    c.env("DEVKIT_RUN_WAIT_IDLE", "0").env("DEVKIT_RUN_WAIT_MEMORY_GB", "0");
+    assert!(c.output().unwrap().status.success());
+    assert!(memory.highest("Quick checks / G").unwrap().is_some_and(|bytes| bytes > 0));
 }
 
 #[test]
@@ -401,7 +515,7 @@ mod processes {
         let job = Job::new();
         // Ends once both launchers have written the helper down.
         let script = format!(
-            "sleep 600 & p=$!; until [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
+            "sleep 600 & p=$!; n=0; until [ $((n+=1)) -gt 3000 ] || [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
             job.records().display()
         );
         let dev = crate::dev_bin::PATH;
@@ -413,7 +527,8 @@ mod processes {
         let pid: u32 = text(&out.stdout).trim().parse().unwrap();
         let run = job.run();
         let place = |name: &str| {
-            run.steps
+            run.parts()
+                .0
                 .iter()
                 .filter_map(|s| s.place())
                 .find(|p| p.step.as_str() == name)
@@ -467,7 +582,7 @@ mod processes {
         let job = Job::new();
         let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
         let script = format!(
-            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; while :; do sleep 0.1; done",
+            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
             saw.display(),
             file.display()
         );
@@ -528,7 +643,10 @@ mod processes {
         }
         let job = Job::new();
         let file = job.dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; while :; do sleep 0.1; done", file.display());
+        let script = format!(
+            "echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
+            file.display()
+        );
         let mut child = job
             .step(true, &["--", "bash", "-c", &script])
             .stdout(Stdio::null())

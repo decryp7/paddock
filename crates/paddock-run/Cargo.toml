@@ -1,0 +1,67 @@
+[package]
+name = "paddock-run"
+version = "0.1.0"
+description = "Runs a command and says what became of it: its output goes on and into a log, a record keeps the programs it started, a limit ends it when it hangs. One program that answers to several names: `run`, and the front of cargo, git or another tool."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[[bin]]
+name = "run"
+path = "src/bin/run.rs"
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[features]
+# What tests need of this crate and nobody else gets (rule 99). Only from `[dev-dependencies]`, never in a shipped build (C170).
+test-support = []
+
+[dependencies]
+# Process identity (pid + OS start time, rule 53 / ADR 0033), kill_tree, lower_priority: shared, not copied (ER-22).
+paddock-proc = { workspace = true }
+# winpath: a canonical path without the Windows verbatim prefix (the home guard compares it with plain paths).
+paddock-env = { workspace = true }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+serde_json = "1"
+# warnings.rs: the one logger, so that what the crates below warn of is heard.
+log = { version = "0.4", features = ["std", "kv"] }
+# rules/: a project's command rules (file.rs).
+toml = "0.9"
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
+# mask.rs: every known secret and token shape in one pass over the output.
+aho-corasick = "1"
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+# front/helper.rs: the process beside a typed command; machine.rs: free disk space; userdb.rs: the user database.
+libc = "0.2"
+# program.rs: a stop request sets a flag that ends the command and all it started.
+signal-hook = { version = "0.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# program.rs and front/shim.rs: Ctrl+C.
+ctrlc = "3"
+# machine.rs: free disk space; launch/output.rs: whether two handles are one.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-run = { path = ".", features = ["test-support"] }
+paddock-testkit = { workspace = true }
+paddock-testkit-start = { workspace = true }
+tempfile = "3"
+proptest = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+# tests/program/front.rs: presses Ctrl-C at a console of its own.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/guard.rs` `config_target_dirs` walks the ancestors of a folder it is given for `.cargo` configs; its one test
+# (`tests/it/masking.rs`) passes a folder inside its own temp rig: no repository file.
+test-reads = []

@@ -1,8 +1,7 @@
-//! The host steps of `dev ci` against the shell they replace (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run once as the shell does
-//! (`conformance/ci/host/*.sh`, `build-folder.sh`, `tools/prune-*.sh`, `tools/host-cleanup.sh`, under the runner's `bash -e -o
-//! pipefail`) and once as the Rust command, each on its own copy of the same fixture folder, and must agree on everything that
-//! reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
+//! The host steps of `dev ci` against their recorded answers (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
+//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run as the Rust command. The one
+//! step that keeps a shell form, `boot-volume`, runs as the shell does (under the runner's `bash -e -o pipefail`) as well, each on its own
+//! copy of the same fixture folder. The answers must agree on everything that reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
 //! the folders afterwards. Spellings that differ on purpose are normalised before the comparison: durations, the scratch folder, the
 //! `run:`/`ran:` lines of the wrapper contract, `ci isolation`'s own messages (standard error in the script) and the `Next step:` the Rust errors add to the shell's cause (ER-27). Every case
 //! runs under a scratch folder (ER-14: never the machine's CI home, temp folders or processes). Unix only: Windows jobs run the real
@@ -94,7 +93,7 @@ struct Seen {
 fn norm(text: &str, fx: &Fx) -> String {
     let root = fx.root().display().to_string();
     let dur = regex::Regex::new(r" in \d+ s\b").unwrap();
-    let private = regex::Regex::new(r"<ROOT>/tmp/(tmp\.[A-Za-z0-9]+|guardian-as-user\.[0-9]+\.[0-9]+)").unwrap();
+    let private = regex::Regex::new(r"<ROOT>/tmp/guardian-as-user\.[0-9]+\.[0-9]+").unwrap();
     let secs_cell = regex::Regex::new(r"\| \d+ s \|").unwrap();
     // The guardian's failure line: `(exit 3, 1 s)`.
     let secs_paren = regex::Regex::new(r", \d+ s\)").unwrap();
@@ -133,16 +132,10 @@ fn norm(text: &str, fx: &Fx) -> String {
         })
         .map(|l| {
             let l = dur.replace_all(l, " in N s").to_string();
-            // The guardian step's private folder: `mktemp -d` in the shell, `guardian-as-user.<pid>.<n>` in Rust.
+            // The guardian step's private folder.
             let l = private.replace_all(&l, "<PRIVATE>").to_string();
             let l = secs_cell.replace_all(&l, "| N s |").to_string();
             let l = secs_paren.replace_all(&l, ", N s)").to_string();
-            // The shell says `cargo test --no-run failed`, the Rust command quotes the command (backticks) and names how it ended.
-            let l = l.replace(
-                "`cargo test --no-run` failed (exit 101; output above).",
-                "cargo test --no-run failed (output above)",
-            );
-            let l = l.replace("cargo test --no-run failed (exit 101)", "cargo test --no-run failed (output above)");
             // The shell's `bounded` prints the exit status of the phase's last command; the Rust phase has one failure, `exit 1`.
             let l = l.replace(" failed (exit 128) in N s", " failed (exit 1) in N s");
             // A git that hangs: the Rust tool names the command in the last output (the shell's was empty, it ended the process itself).
@@ -155,11 +148,6 @@ fn norm(text: &str, fx: &Fx) -> String {
                 .replace_all(&l, "$1 N$2")
                 .to_string()
                 .replace(" (.gitea/actions/host-tools)", "");
-            // The guardian shell ends its error with the next step as a plain sentence; the Rust line says `Next step:`, cut below.
-            let l = l.replace(
-                ". Run the same command in the CI image to see it",
-                ". Next step: run the same command in the CI image to see it.",
-            );
             match (l.starts_with("::error::"), l.find(" Next step: ")) {
                 (true, Some(at)) => l[..at].to_string(),
                 _ => l,
@@ -198,6 +186,12 @@ fn tree(fx: &Fx) -> Vec<String> {
             if e.file_name() == ".paddock-owner.toml" {
                 continue;
             }
+            // The fixture's own repository (the origin the kept clone fetches from) is made by `git clone --bare` of this machine's git: its
+            // config keys (`ignorecase`, `precomposeunicode`), hooks and object files are git's and the disk's, not what the step wrote.
+            // A recorded answer holds only what the step under test wrote (ER-62; review of 921ee20ce7, P1-8).
+            if rel == "origin.git" || rel.starts_with("origin.git/") {
+                continue;
+            }
             let t = e.file_type().unwrap();
             if t.is_symlink() {
                 let target = std::fs::read_link(&p)
@@ -216,7 +210,25 @@ fn tree(fx: &Fx) -> Vec<String> {
                 // (a blob) compares by length. The limit was 400 bytes: `ci.toml` holds the fixture's folder twice and is 403 bytes
                 // (shell) against 411 (Rust, a longer header) under a test temp folder of this length, so its length differed
                 // by design and the test failed only for a longer `$TMPDIR` (the dev volume's, WP-1 of fseventsd-growth-2026-11-30).
-                let content = if len < TEXT_LIMIT {
+                // A compiled program (a stand-in the fixture made) has the size of this toolchain and this system, and a git hook
+                // sample the text of this git: neither is a value of the step, so a recorded answer holds a name for them (ER-62).
+                let head = std::fs::read(&p)
+                    .map(|b| b.into_iter().take(4).collect::<Vec<u8>>())
+                    .unwrap_or_default();
+                let program = [
+                    &[0xcf, 0xfa, 0xed, 0xfe][..],
+                    &[0xfe, 0xed, 0xfa, 0xcf],
+                    &[0xca, 0xfe, 0xba, 0xbe],
+                    b"\x7fELF",
+                    b"MZ",
+                ]
+                .iter()
+                .any(|m| head.starts_with(m));
+                let content = if program {
+                    "<program>".to_string()
+                } else if rel.contains("/hooks/") && rel.ends_with(".sample") {
+                    "<git hook sample>".to_string()
+                } else if len < TEXT_LIMIT {
                     let text = std::fs::read_to_string(&p)
                         .unwrap_or_default()
                         .replace(&root.display().to_string(), "<ROOT>");
@@ -235,7 +247,6 @@ fn tree(fx: &Fx) -> Vec<String> {
 /// How to run one step: the shell form and the Rust form, with `<ROOT>` in any argument or variable replaced by the fixture's folder.
 struct Step {
     shell: Vec<&'static str>,
-    shell_env: Vec<(&'static str, String)>,
     rust: Vec<&'static str>,
     env: Vec<(&'static str, String)>,
     cwd: Option<&'static str>,
@@ -280,11 +291,6 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
         .chain(step.env.iter().map(|(k, v)| (k.to_string(), fill(v, fx))))
     {
         cmd.env(k, v);
-    }
-    if !rust {
-        for (k, v) in &step.shell_env {
-            cmd.env(k, fill(v, fx));
-        }
     }
     // ADR 0103: every process the step starts ends with it. The step runs in a group of the reaper's with its token; the reaper ends
     // anything of the step still running (a hung git shim's `sleep`, a holder a phase limit left), and the test fails on a leak
@@ -351,12 +357,74 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
 /// (`paddock_env::text_busy`), not a script. With every write finished before the first fork there is no such window; the sides
 /// still run side by side (ADR 0103), and the setup is a few small files.
 fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
+    let rust = answer(setup, step);
+    recorded(&rust);
+    rust
+}
+
+/// Runs the step for [`same`].
+fn answer(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
     let (a, b) = (fixture(), fixture());
     setup(&a);
     setup(&b);
-    let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
-    assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
-    rust
+    // A step whose shell twin is gone (`shell` empty) is run once, in Rust, against the recorded answer only.
+    if step.shell.is_empty() {
+        run_one(&b, step, true)
+    } else {
+        let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
+        assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
+        rust
+    }
+}
+
+thread_local! {
+    /// How many answers this test has compared with its recorded file so far: the order of the calls is the key of the next one.
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The recorded answer of the Rust command (`tests/golden/host-steps/<test>.txt`, one section per call of [`same`] in the order the
+/// test makes them). It is what the shell twins and the Rust side agreed on while both existed: once a twin is deleted, this file is the
+/// whole of the comparison, so one changed answer turns the test red. A changed answer is a reviewed edit made with
+/// `PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(host_steps::)'` (refused in CI), never by hand.
+fn recorded(seen: &Seen) {
+    let name = std::thread::current().name().unwrap_or("unnamed").replace("::", "-");
+    let n = CALLS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/host-steps/{name}.txt"));
+    let section = format!("== call {n}\n{seen:#?}\n");
+    if crate::golden::bless() {
+        // Bless rewrites a test's file from its first call and appends the later ones.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if n == 1 {
+            std::fs::write(&path, &section).unwrap();
+        } else {
+            let mut all = std::fs::read_to_string(&path).unwrap_or_default();
+            all.push_str(&section);
+            std::fs::write(&path, all).unwrap();
+        }
+        return;
+    }
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no recorded answer {} ({e}): record it with PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(host_steps::)'",
+            path.display()
+        )
+    });
+    let want = file
+        .split("== call ")
+        .find(|part| part.starts_with(&format!("{n}\n")))
+        .unwrap_or_else(|| panic!("{} has no call {n}", path.display()));
+    assert_eq!(
+        format!(
+            "call {n}\n{want_body}",
+            want_body = want.strip_prefix(&format!("{n}\n")).unwrap().trim_end()
+        ),
+        format!("call {n}\n{}", section.strip_prefix(&format!("== call {n}\n")).unwrap().trim_end()),
+        "the Rust command's answer differs from {} (call {n})",
+        path.display()
+    );
 }
 
 #[test]
@@ -383,8 +451,8 @@ fn stable(os: &'static str, extra: Vec<(&'static str, String)>) -> Step {
     ];
     env.extend(extra);
     Step {
-        shell: vec!["conformance/ci/host/stable-workspace.sh"],
-        shell_env: vec![("NAME", "decryp7/paddock-crate".into())],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec!["stable-workspace", "--name", "decryp7/paddock-crate"],
         env,
         cwd: Some("work/abc/hostexecutor"),
@@ -438,6 +506,33 @@ fn stable_workspace_leaves_linux_a_linked_folder_and_a_job_without_a_slot_alone(
     );
 }
 
+/// A concurrent job of the same name holds another slot: its own stable folder, never the first slot's (moved from a JS test of the shell
+/// step). The first slot's checkout, left by an earlier job, is untouched.
+#[test]
+fn stable_workspace_gives_a_concurrent_slot_its_own_folder_and_leaves_the_first_slots_alone() {
+    let mut other = stable("macOS", vec![("PADDOCK_CI_SLOT", "s2".into())]);
+    other.env.retain(|(k, v)| *k != "PADDOCK_CI_SLOT" || v == "s2");
+    let seen = same(
+        &|fx| fx.write("home/.paddock-ci/src/decryp7_paddock-crate-s1/Cargo.toml", "first"),
+        &other,
+    );
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree
+            .iter()
+            .any(|l| l.starts_with("l work/abc/hostexecutor -> <ROOT>/home/.paddock-ci/src/decryp7_paddock-crate-s2")),
+        "{:?}",
+        seen.tree
+    );
+    assert!(
+        seen.tree
+            .iter()
+            .any(|l| l.starts_with("f home/.paddock-ci/src/decryp7_paddock-crate-s1/Cargo.toml") && l.contains("first")),
+        "the first slot's checkout is untouched: {:?}",
+        seen.tree
+    );
+}
+
 // ---- node-caches ----
 
 fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str, String)>) -> Step {
@@ -445,14 +540,14 @@ fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str
         ("RUNNER_OS", os.to_string()),
         ("PADDOCK_CI_SLOT", "s1".into()),
         ("GITHUB_WORKSPACE", "<ROOT>/ws".into()),
-        ("RUNNER_TEMP", "<ROOT>/tmp".into()),
+        ("RUNNER_TEMP", "<ROOT>/job-temp".into()),
         // The runner's old shared mount: it exists in one case and is never written (ADR 0111).
         ("PADDOCK_CI_MOUNT", "<ROOT>/no-mount".into()),
     ];
     env.extend(extra);
     Step {
-        shell: vec!["conformance/ci/host/node-caches.sh"],
-        shell_env: vec![("ANGULAR_DIR", angular.into()), ("NAME", "e2e-1".into())],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: if angular.is_empty() {
             vec!["node-caches", "--name", "e2e-1"]
         } else {
@@ -483,6 +578,23 @@ fn node_caches_keeps_npm_and_the_angular_cache_in_the_slots_folders_on_a_host() 
     same(&with_stale_angular, &node_caches("macOS", "", vec![]));
 }
 
+/// A host job's tree is the kept clone (`PADDOCK_WORKSPACE`); the work folder (`GITHUB_WORKSPACE`) is only the bootstrap checkout on
+/// Windows. The Angular cache is linked inside the kept clone. (Moved from a JS test that read the shell's text.)
+#[test]
+fn node_caches_links_the_angular_cache_inside_the_kept_clone_not_the_bootstrap_folder() {
+    let seen = same(
+        &|fx| fx.write("kept/ui/.angular/cache/stale", ""),
+        &node_caches("macOS", "ui", vec![("PADDOCK_WORKSPACE", "<ROOT>/kept".into())]),
+    );
+    assert!(
+        seen.tree
+            .contains(&"l kept/ui/.angular/cache -> <ROOT>/home/.paddock-ci/angular/e2e-1-s1".to_string()),
+        "{:?}",
+        seen.tree
+    );
+    assert!(!seen.tree.iter().any(|l| l.starts_with("l ws/ui/.angular")), "{:?}", seen.tree);
+}
+
 #[test]
 fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_written() {
     let seen = same(
@@ -492,10 +604,13 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
         },
         &node_caches("Linux", "ui", vec![]),
     );
-    assert!(seen.github_env.contains("npm_config_cache=<ROOT>/tmp/node-caches/npm"), "{seen:?}");
+    assert!(
+        seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"),
+        "{seen:?}"
+    );
     assert!(
         seen.tree
-            .contains(&"l ws/ui/.angular/cache -> <ROOT>/tmp/node-caches/angular".to_string()),
+            .contains(&"l ws/ui/.angular/cache -> <ROOT>/job-temp/node-caches/angular".to_string()),
         "{:?}",
         seen.tree
     );
@@ -506,8 +621,7 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
-/// A tag run (rule 78, ADR 0085 section 4): kit.sh picks the shell on a tag (`release_reason`), so both sides are held to the same
-/// fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
+/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
 fn tag_run(os: &'static str) -> Step {
     node_caches(
         os,
@@ -533,7 +647,7 @@ fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
             let seen = same(setup, &tag_run(os));
             assert_eq!(seen.code, 0, "{os} {what}: {seen:?}");
             assert!(
-                seen.github_env.contains("npm_config_cache=<ROOT>/tmp/npm-cache-tag-77"),
+                seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77"),
                 "{os} {what}: {seen:?}"
             );
             assert!(!seen.github_env.contains(".paddock-ci"), "{os} {what}: no slot folder: {seen:?}");
@@ -642,8 +756,8 @@ const PIN: &str = "0.9.149";
 
 fn host_tools(os: &'static str) -> Step {
     Step {
-        shell: vec!["conformance/ci/host/host-tools.sh"],
-        shell_env: vec![],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec!["host-tools"],
         env: vec![("RUNNER_OS", os.to_string()), ("PADDOCK_CI_SLOT", "s1".into())],
         cwd: None,
@@ -696,8 +810,8 @@ fn host_tools_keeps_the_pinned_program_and_checks_the_version_on_every_runner() 
 
 fn sccache_stats(port: Option<&'static str>) -> Step {
     Step {
-        shell: vec!["conformance/ci/host/sccache-stats.sh"],
-        shell_env: vec![],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec!["sccache-stats"],
         // The job's cgroup folder is a parameter of both (an absent folder prints no memory line, on any OS, so the real machine's
         // numbers never reach the parity check).
@@ -810,8 +924,8 @@ fn build_folder(os: &'static str, name: &'static str, slot: &'static str) -> Ste
         env.push(("PADDOCK_CI_SLOT", slot.to_string()));
     }
     Step {
-        shell: vec!["conformance/ci/build-folder.sh", "<ROOT>/ws", name],
-        shell_env: vec![],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec!["build-folder", "<ROOT>/ws", name],
         env,
         cwd: None,
@@ -853,14 +967,33 @@ fn build_folder_writes_the_kept_folder_to_the_included_ci_toml_and_target_in_a_c
         let seen = same(&move |fx| cargo_ws(fx, include), &build_folder(os, name, slot));
         assert_eq!(seen.code, code, "{os} {name} {slot} {include}: {seen:?}");
     }
+    // A relocated CI home (a runner's external disk): the job slot's folder is made there, and a home that is not mounted fails the step
+    // and is not made (the job stops rather than fill the internal disk). Cases the JavaScript test of the script alone had.
+    let relocated = |home: &'static str| {
+        let mut step = build_folder("macOS", "x-app", "s1");
+        step.env.push(("PADDOCK_CI_HOME", home.to_string()));
+        step
+    };
+    let there = same(
+        &|fx| {
+            cargo_ws(fx, true);
+            std::fs::create_dir_all(fx.p("disk")).unwrap();
+        },
+        &relocated("<ROOT>/disk"),
+    );
+    assert_eq!(there.code, 0, "{there:?}");
+    assert!(there.tree.iter().any(|l| l == "d disk/target-x-app-s1"), "{:?}", there.tree);
+    let gone = same(&|fx| cargo_ws(fx, true), &relocated("<ROOT>/unmounted"));
+    assert_ne!(gone.code, 0, "{gone:?}");
+    assert!(!gone.tree.iter().any(|l| l.contains("unmounted")), "{:?}", gone.tree);
 }
 
 // ---- prune ----
 
 fn prune_folder(dir: &'static str, cap: &'static str) -> Step {
     Step {
-        shell: vec!["tools/prune-build-folders.sh", dir, cap],
-        shell_env: vec![],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec!["prune-folder", dir, cap],
         env: vec![("PADDOCK_PRUNE_UNIT", "kb".into())],
         cwd: None,
@@ -937,27 +1070,23 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
         fx.big("ci/build/locked/inner", 4);
         paddock_testkit::shut_folder(&fx.p("ci/build/locked"), 0o000)
     };
-    let (a, b) = (fixture(), fixture());
-    let _shut = (setup(&a), setup(&b));
-    if std::fs::read_dir(a.p("ci/build/locked")).is_ok() {
-        return skip_note("running as root, which reads a 000 folder: the unreadable case cannot be made here (run it as another user)");
+    let b = fixture();
+    let _shut = setup(&b);
+    if std::fs::read_dir(b.p("ci/build/locked")).is_ok() {
+        paddock_testkit::not_measured!(
+            "root reads a 000 folder: the unreadable case cannot be made here",
+            "run it as another user"
+        );
     }
     let step = prune_folder("<ROOT>/ci/build", "100000");
-    let shell = run_one(&a, &step, false);
     let rust = run_one(&b, &step, true);
-    assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
+    recorded(&rust);
     assert_eq!(rust.stdout, "", "12 KB is under a cap of 100000 KB: nothing is removed");
 }
 
-fn skip_note(why: &str) {
-    eprintln!("not measured: {why}");
-}
-
 fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
-    let mut shell = vec!["tools/prune-ci-build-folder.sh", dir, "1"];
     let mut rust = vec!["prune-build-folder", "--max-gb", "1"];
     if drop {
-        shell.push("--drop-bundles");
         rust.push("--drop-bundles");
     }
     let mut env = vec![
@@ -969,8 +1098,7 @@ fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
         env.push(("PADDOCK_CI_SLOT", slot.to_string()));
     }
     Step {
-        shell,
-        shell_env: vec![],
+        shell: vec![],
         rust,
         env,
         cwd: None,
@@ -1016,8 +1144,6 @@ fn prune_build_folder_caps_only_this_jobs_kept_folder_and_leaves_everything_else
 // ---- host-cleanup ----
 
 fn cleanup(args: Vec<&'static str>, extra: Vec<(&'static str, String)>) -> Step {
-    let mut shell = vec!["tools/host-cleanup.sh"];
-    shell.extend(args.iter().copied());
     let mut rust = vec!["host-cleanup"];
     rust.extend(args.iter().copied());
     let mut env = vec![
@@ -1028,8 +1154,7 @@ fn cleanup(args: Vec<&'static str>, extra: Vec<(&'static str, String)>) -> Step 
     ];
     env.extend(extra);
     Step {
-        shell,
-        shell_env: vec![],
+        shell: vec![],
         rust,
         env,
         cwd: Some("work"),
@@ -1324,12 +1449,8 @@ fn kept_step(os: &'static str, profile: &'static str, extra: Vec<(&'static str, 
     ];
     env.extend(extra);
     Step {
-        shell: vec!["conformance/ci/kept-clone.sh"],
-        shell_env: vec![
-            ("NAME", "decryp7/paddock-crate".into()),
-            ("PROFILE", profile.into()),
-            ("KEPT_CLONE_PROFILES", "<ROOT>/profiles.txt".into()),
-        ],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         rust: vec![
             "kept-clone",
             "--name",
@@ -1369,6 +1490,8 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
     let mut keys: Vec<String> = q(&["config", "--local", "--list"])
         .lines()
         .map(|l| l.split('=').next().unwrap().to_string())
+        // Git writes these two on a case-insensitive or Unicode-decomposing disk only (macOS), never on Linux's: not the step's doing.
+        .filter(|k| !matches!(k.as_str(), "core.ignorecase" | "core.precomposeunicode"))
         .collect();
     keys.sort();
     vec![
@@ -1406,45 +1529,30 @@ fn run_kept(fx: &Fx, step: &Step, rust: bool) -> Seen {
     seen
 }
 
-/// The shell on fixture `a` and the Rust command on fixture `b` at the same time (ADR 0103, `paddock_testkit::both`): two folders and
-/// two processes that share nothing, so a parity check waits for the slower of the two, not for both one after the other (a
-/// kept-clone test runs up to 24 jobs; one after the other they reached nextest's 60 s bound on the loaded CI Mac, runs 8054 and 8099).
-fn run_kept_pair(a: &Fx, b: &Fx, shell: &Step, rust: &Step) -> (Seen, Seen) {
-    paddock_testkit::both(|| run_kept(a, shell, false), || run_kept(b, rust, true))
+/// One kept fixture (a handful of git commands; see `kept_fixture`).
+fn kept_fixture_one() -> Fx {
+    let fx = fixture();
+    kept_fixture(&fx);
+    fx
 }
 
-/// Two kept fixtures, made at the same time (each is a handful of git commands; see [`run_kept_pair`]).
-fn kept_fixtures() -> (Fx, Fx) {
-    let make = || {
-        let fx = fixture();
-        kept_fixture(&fx);
-        fx
-    };
-    paddock_testkit::both(make, make)
-}
-
-/// Both implementations on a fresh kept fixture each: a first job, then `between` (what a later job finds), then a second job.
-/// Every job's result must agree; returns the Rust command's second result.
+/// The Rust command on a fresh kept fixture: a first job, then `between` (what a later job finds), then a second job. Each job's
+/// answer is checked against the recorded file of the test (`recorded`); returns the second.
 fn kept_twice(first: &Step, between: &dyn Fn(&Fx), second: &Step) -> Seen {
-    let (a, b) = kept_fixtures();
-    let (s1, r1) = run_kept_pair(&a, &b, first, first);
-    assert_eq!(s1, r1, "the first job: the shell (left) and the Rust command (right) differ");
-    for fx in [&a, &b] {
-        between(fx);
-        fresh_job(fx);
-    }
-    let (s2, r2) = run_kept_pair(&a, &b, second, second);
-    assert_eq!(s2, r2, "the second job: the shell (left) and the Rust command (right) differ");
+    let fx = kept_fixture_one();
+    recorded(&run_kept(&fx, first, true));
+    between(&fx);
+    fresh_job(&fx);
+    let r2 = run_kept(&fx, second, true);
+    recorded(&r2);
     r2
 }
 
 fn kept_once(setup: &dyn Fn(&Fx), step: &Step) -> Seen {
-    let (a, b) = kept_fixtures();
-    for fx in [&a, &b] {
-        setup(fx);
-    }
-    let (s, r) = run_kept_pair(&a, &b, step, step);
-    assert_eq!(s, r, "the shell (left) and the Rust command (right) differ");
+    let fx = kept_fixture_one();
+    setup(&fx);
+    let r = run_kept(&fx, step, true);
+    recorded(&r);
     r
 }
 
@@ -1667,18 +1775,15 @@ fn kept_clone_makes_the_clone_again_when_it_is_stale_locked() {
 
 #[test]
 fn kept_clone_makes_the_clone_again_on_a_tag_run() {
-    // The tag run never reuses a clone shared with branch jobs: the shell has FRESH=true, the Rust command --fresh.
-    let (a, b) = kept_fixtures();
+    // The tag run never reuses a clone shared with branch jobs: the command gets --fresh.
+    let fx = kept_fixture_one();
     let first = kept_step("macOS", "lean", vec![]);
-    let _ = run_kept_pair(&a, &b, &first, &first);
-    fresh_job(&a);
-    fresh_job(&b);
-    let mut shell_fresh = kept_step("macOS", "lean", vec![]);
-    shell_fresh.shell_env.push(("FRESH", "true".into()));
+    recorded(&run_kept(&fx, &first, true));
+    fresh_job(&fx);
     let mut rust_fresh = kept_step("macOS", "lean", vec![]);
     rust_fresh.rust.push("--fresh");
-    let (s, r) = run_kept_pair(&a, &b, &shell_fresh, &rust_fresh);
-    assert_eq!(s, r, "FRESH: the shell (left) and the Rust command (right) differ");
+    let r = run_kept(&fx, &rust_fresh, true);
+    recorded(&r);
     assert!(
         r.stdout.contains("(created, profile lean") && !r.stdout.contains("kept-clone: clean"),
         "{}",
@@ -1984,79 +2089,8 @@ fn kept_fixture_repos_start_no_background_git_maintenance() {
     }
 }
 
-/// `bounded.sh` with a fake clock: `SECONDS` is a plain variable that the fake `sleep` (the poll's wait) moves one second per call,
-/// `pgrep` names a fixed process tree (100 -> 101 -> 102) and `kill` records whom it ends. Prints what the script under test did.
-fn bounded_sh(body: &str) -> String {
-    let script = format!(
-        "unset SECONDS; SECONDS=0\nsleep() {{ SECONDS=$((SECONDS + 1)); }}\n. '{}'\n{body}",
-        repo().join("conformance/ci/bounded.sh").display()
-    );
-    let fx = fixture();
-    fx.stand_in("bin/pgrep")
-        .when(&Case::new().has_arg("100"), Actions::new().stdout("101"))
-        .when(&Case::new().has_arg("101"), Actions::new().stdout("102"))
-        .install()
-        .unwrap();
-    let out = TestCommand::new("bash")
-        .args(["-c", &script])
-        .env("PATH", format!("{}:/usr/bin:/bin", fx.p("bin").display()))
-        .env("SCRATCH", fx.p("work"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-#[test]
-fn bounded_sh_never_ends_a_phase_before_its_limit() {
-    // `SECONDS` counts whole seconds: a phase that starts at 0.9 s reads 1 s elapsed at 1.0 s. Ending it at `elapsed >= limit` ended
-    // phases of 0.2 to 1 s as "did not finish within 1 s" (measured: 9 of 20 phases of 0.5 s); `elapsed > limit` means more than
-    // `limit` seconds really passed.
-    let out = bounded_sh(
-        "tool=t limit=3 hint=h scratch=\"$SCRATCH\" BOUNDED_SOFT=1\nhang() { exec /bin/sleep 30; }\nbounded hang hang; echo \"rc=$? ticks=$SECONDS\"",
-    );
-    assert!(
-        out.ends_with("rc=124 ticks=4"),
-        "the phase must outlive its limit (3) by the clock's whole second: {out}"
-    );
-}
-
-#[test]
-fn bounded_sh_counts_the_limit_from_the_clock_mark() {
-    // The phase does work before its hang (real time, while the fake clock races ahead with every poll), then writes the clock mark
-    // and hangs. A stale mark from before the phase is removed when the phase starts. The limit (3) counts from the mark: the phase is ended only after the mark, 4 ticks after it was seen. Without the
-    // mark the limit would have ended the phase in its work, before the mark (the kept-clone parity failure under load).
-    let out = bounded_sh(
-        "tool=t limit=3 hint=h scratch=\"$SCRATCH\" BOUNDED_SOFT=1 clock_mark=\"$SCRATCH/mark\" clock_wait=100000000\n\
-         echo stale > \"$SCRATCH/mark\"\n\
-         hang() { /bin/sleep 0.5; echo hang > \"$SCRATCH/mark\"; exec /bin/sleep 30; }\n\
-         bounded hang hang; rc=$?; [ \"$(cat \"$SCRATCH/mark\" 2>/dev/null)\" = hang ] && m=after-mark || m=before-mark\n\
-         echo \"rc=$rc $m\"",
-    );
-    assert!(
-        out.ends_with("rc=124 after-mark"),
-        "the phase ends at its limit counted from the mark: {out}"
-    );
-    assert!(out.contains("'hang' did not finish within 3 s"), "{out}");
-    // A mark that never appears: the phase is bounded by clock_wait, and the line names that bound.
-    let out = bounded_sh(
-        "tool=t limit=3 hint=h scratch=\"$SCRATCH\" BOUNDED_SOFT=1 clock_mark=\"$SCRATCH/mark\" clock_wait=5\n\
-         hang() { exec /bin/sleep 30; }\nbounded hang hang; echo \"rc=$? ticks=$SECONDS\"",
-    );
-    assert!(
-        out.ends_with("rc=124 ticks=6"),
-        "without its mark the phase ends at clock_wait (5): {out}"
-    );
-    assert!(out.contains("'hang' did not finish within 5 s"), "{out}");
-}
-
-#[test]
-fn bounded_sh_ends_a_process_tree_parent_first() {
-    // Ending the children first let the phase's shell see its child killed and write bash's `Killed: 9` note into the phase's error
-    // output, which then stood in the warning's `Last output` (seen under load: 3 of 180 runs of the hung-phase test).
-    let out = bounded_sh("kill() { echo \"killed $2\"; }\nkill_tree 100");
-    assert_eq!(out, "killed 100\nkilled 101\nkilled 102", "a parent is ended before its children");
-}
+// The phases of the Rust steps are held by the process handle (`paddock_proc`), end the whole tree through it, and count their limit from the clock mark
+// (`kept_phase_is_bounded_by_its_own_limit`, `ci_host::stable_workspace::tests::a_hung_phase_ends_in_one_error_line_that_names_it`).
 
 // ---- boot-volume ----
 
@@ -2078,12 +2112,12 @@ struct Mac {
 const MAC: Mac = Mac {
     no_mount: false,
     no_plist: false,
-    getconf: "<ROOT>/home/internal-temp/",
+    getconf: "<ROOT>/internal/internal-temp/",
     dies: "",
 };
 
 fn boot_machine(fx: &Fx, mac: &Mac) {
-    for d in ["ext/tmp", "home/internal-temp"] {
+    for d in ["ext/tmp", "internal/internal-temp"] {
         std::fs::create_dir_all(fx.p(d)).unwrap();
     }
     let header = "Filesystem 512-blocks Used Available Capacity Mounted on";
@@ -2137,7 +2171,6 @@ fn boot(args: &[&'static str], extra: Vec<(&'static str, String)>) -> Step {
     rust.extend_from_slice(args);
     Step {
         shell,
-        shell_env: vec![],
         rust,
         env: extra,
         cwd: None,
@@ -2161,16 +2194,16 @@ fn boot_volume_says_which_volume_a_folder_is_on_and_where_the_boot_volumes_temp_
     let kept = same(&mac(MAC), &boot(&["temp", "<ROOT>/home/"], vec![]));
     assert_eq!(kept.stdout, "<ROOT>/home");
     let moved = same(&mac(MAC), &boot(&["temp", "<ROOT>/ext/tmp"], vec![]));
-    assert!(moved.stdout.ends_with("\n<ROOT>/home/internal-temp"), "{moved:?}");
+    assert!(moved.stdout.ends_with("\n<ROOT>/internal/internal-temp"), "{moved:?}");
     assert!(
         moved
             .stdout
-            .contains("boot-volume: using <ROOT>/home/internal-temp instead of <ROOT>/ext/tmp: "),
+            .contains("boot-volume: using <ROOT>/internal/internal-temp instead of <ROOT>/ext/tmp: "),
         "{moved:?}"
     );
     // No folder given: $TMPDIR.
     let from_env = same(&mac(MAC), &boot(&["temp"], vec![("TMPDIR", "<ROOT>/ext/tmp".into())]));
-    assert!(from_env.stdout.ends_with("\n<ROOT>/home/internal-temp"), "{from_env:?}");
+    assert!(from_env.stdout.ends_with("\n<ROOT>/internal/internal-temp"), "{from_env:?}");
     // getconf fails, names a relative folder, a missing one, or an external one: the folder stays, with the warning.
     for getconf in ["", "relative", "<ROOT>/missing/", "<ROOT>/ext/tmp"] {
         let seen = same(&mac(Mac { getconf, ..MAC }), &boot(&["temp", "<ROOT>/ext/tmp"], vec![]));
@@ -2284,10 +2317,9 @@ fn open_to_the_test_user(fx: &Fx) {
 
 fn guardian() -> Step {
     Step {
-        shell: vec!["conformance/ci/guardian-as-user.sh"],
-        shell_env: vec![],
+        shell: vec![],
         rust: vec!["guardian-as-user"],
-        // The summary file is read as `github-path` so the comparison sees it.
+        // The summary file is read as `github-path`.
         env: vec![
             ("TMPDIR", "<ROOT>/tmp".into()),
             ("GITHUB_STEP_SUMMARY", "<ROOT>/github-path".into()),
@@ -2308,20 +2340,8 @@ fn guardian_broken_build(fx: &Fx) {
     fx.shim("cargo", |a| a.stderr("error[E0425]: nothing here").exit(101));
 }
 
-/// The script against the command on the same three fixtures. Linux only (ER-52): the script is for the Linux image (bash 5; bash before
-/// 4.4, as macOS ships 3.2, fails `"${as_user[@]}"` of an empty array under `set -u`), so the test runs where the script runs: the
-/// Linux leg of the `paddock-dev` job in `.gitea/workflows/ci.yml` (`runs-on: ${{ matrix.os }}` with the `paddock-ci` container) compiles
-/// and runs this binary. It has no early return, so it can never pass unmeasured (ER-33).
-#[cfg(target_os = "linux")]
-#[test]
-fn guardian_as_user_matches_the_shell() {
-    same(&|fx| guardian_machine(fx, 0), &guardian());
-    same(&|fx| guardian_machine(fx, 3), &guardian());
-    same(&guardian_broken_build, &guardian());
-}
-
-/// Every duration the two sides print is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of
-/// one fixture can take 0 s and 1 s (the parity test above failed so in the CI image, 2026-11-25). Never a wall-time comparison (ER-12).
+/// Every duration is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of
+/// one fixture can take 0 s and 1 s. Never a wall-time comparison (ER-12).
 #[test]
 fn norm_masks_the_run_time_in_the_guardians_failure_line() {
     let fx = fixture();
@@ -2345,7 +2365,8 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
         "{seen:?}"
     );
     assert!(
-        seen.stdout.contains("Archiving the paddock-proc and paddock-chromium unit tests"),
+        seen.stdout
+            .contains("Archiving the tests of paddock-proc, paddock-chromium and paddock-run"),
         "{seen:?}"
     );
     assert!(seen.stdout.contains("nextest tests: nextest run --archive-file "), "{seen:?}");
@@ -2359,7 +2380,7 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
     assert!(seen.github_path.contains("| `guardian::` | uid "), "{seen:?}");
     assert!(
         seen.calls
-            .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium --archive-file "),
+            .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium -p paddock-run --archive-file "),
         "{seen:?}"
     );
     // A failing test: its guardian log, one error line with the command, the summary row.

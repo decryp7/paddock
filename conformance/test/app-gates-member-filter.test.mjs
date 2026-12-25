@@ -11,6 +11,9 @@ import { makeTempDir } from './helpers.mjs';
 
 const rustStep = () => stepsOf(loadAction('app-gates')).find((s) => s.run?.includes('cargo nextest run'));
 
+/** The fake launcher: `dev ci step ... -- <command>` runs the command. */
+const LAUNCH = 'if [ "$1 $2" = "ci step" ]; then while [ "$1" != -- ]; do shift; done; shift; exec "$@"; fi';
+
 /**
  * Runs the Rust step with a fake `cargo` that logs its calls; `list` is what `cargo nextest list` prints (or "FAIL"). A fake `dev`
  * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict).
@@ -21,7 +24,7 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
   // `ci nextest-args` prints the workspace contract's build flags (FAKE_NEXTEST_ARGS); every other call ends with `devExit`.
   writeFileSync(
     join(dir, 'dev'),
-    ['#!/bin/bash', `echo "dev $*" >> "${calls}"`, 'if [ "$1 $2" = "ci nextest-args" ]; then echo "$FAKE_NEXTEST_ARGS"; exit 0; fi', `exit ${devExit}`, ''].join('\n'),
+    ['#!/bin/bash', `echo "dev $*" >> "${calls}"`, 'if [ "$1 $2" = "ci nextest-args" ]; then echo "$FAKE_NEXTEST_ARGS"; exit 0; fi', LAUNCH, `exit ${devExit}`, ''].join('\n'),
   );
   chmodSync(join(dir, 'dev'), 0o755);
   writeFileSync(

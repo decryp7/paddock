@@ -173,7 +173,7 @@ impl OsChild {
             OsChild::Std(_, Some(id)) => {
                 paddock_proc::kill_tree(*id);
             }
-            OsChild::Std(c, None) if unreaped => paddock_proc::end_unreaped_group(c.id()),
+            OsChild::Std(c, None) if unreaped => paddock_proc::end_unreaped_group(c.id()).logged("a child process"),
             OsChild::Std(_, None) => {}
             // A contained child (Windows only) is in a job object that ends its tree.
             #[cfg(windows)]

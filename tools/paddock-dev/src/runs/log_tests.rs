@@ -6,9 +6,10 @@ use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
-use paddock_throttle::capture::{Keep, RunEnd, RunLog};
-use paddock_throttle::programs::{
-    End, Event, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Span, Start, Title, Unread, Used, Work,
+use paddock_run::capture::{Keep, RunEnd, RunLog};
+use paddock_run::programs::{
+    About, End, Event, Host, Hundredths, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Sample, Span, Start, Title, Unread,
+    Used, Version, Work,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ const START: u64 = 1_798_020_000_000_000;
 
 const RED_LOG: &str = "\
 2026-12-23T10:00:05.0000000Z ::error::a passing control prints this
+2026-12-23T10:00:55.0000000Z ::group::Run cargo build --locked
 2026-12-23T10:01:00.0000000Z building
 2026-12-23T10:01:30.0000000Z error[E0425]: cannot find value `x` in this scope
 a line without a time
@@ -74,7 +76,7 @@ fn red_run() -> Fake {
     f.log(2, "2026-12-23T10:01:10.0000000Z fine\n");
     let own = json!({
         "version": 1, "job": "crate (linux)", "run": RUN, "attempt": 1, "status": "failure", "steps": [], "ended": "2026-12-23T10:02:01Z",
-        "metrics": {"cache_hits": 3, "cache_misses": 1, "oom_kill": 1},
+        "metrics": {"cache_hits": 3, "cache_misses": 1, "oom_kill": 1, "tools": {"cargo": "1.100.0", "node": "v24.0.0"}, "caches": {"npm": "found"}},
     });
     let zip = zip_of_all(
         &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
@@ -142,6 +144,20 @@ fn end(left: Left, outcome: Outcome, ms: u64, cpu: Result<u64, Unread>) -> End {
     }
 }
 
+fn about() -> About {
+    About {
+        session: None,
+        purpose: Title::new("landing"),
+        repeats: Id::new("ci-6"),
+        commit: Version::new(&"5a".repeat(20)),
+        host: Some(Host {
+            os: Version::new("linux-24.04"),
+            cores: Ok(16),
+            memory_bytes: Ok(64 << 30),
+        }),
+    }
+}
+
 /// The record of the red job's step: cargo, and two compilers below it, of one of which the processor time was not read. Without the lines
 /// from `cut` on, when it is given.
 fn record(cut: Option<usize>) -> String {
@@ -156,7 +172,7 @@ fn record(cut: Option<usize>) -> String {
         program: Program::of(name, |_| true),
         process: process(pid),
     };
-    let mut events = vec![(place.clone(), Event::StepStart(start("cargo", 11), Work::Compile))];
+    let mut events = vec![(place.clone(), Event::StepStart(start("cargo", 11), Work::Compile, about()))];
     let below = |pid: u32| place.program(process(pid), &place.span);
     for (pid, ms, cpu, left, outcome) in [
         (12, 4000, Ok(3000), Left::Code(0), Outcome::Ok),
@@ -164,6 +180,20 @@ fn record(cut: Option<usize>) -> String {
     ] {
         events.push((below(pid), Event::ProgramStart(start("rustc", pid))));
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
+    }
+    for (free, disk, threads) in [(9, 40, Ok(7)), (3, 50, Err(Unread::Failed))] {
+        let sample = Sample {
+            cores_busy: Ok(Hundredths(100)),
+            free_bytes: Ok(free << 30),
+            pressure: Err(Unread::NotOffered),
+            other_cores: Ok(Hundredths(0)),
+            disk_free_bytes: Ok(disk << 30),
+            step_programs: Ok(3),
+            step_threads: threads,
+            all_programs: Err(Unread::NotOffered),
+            all_threads: Ok(900),
+        };
+        events.push((place.clone(), Event::Sample(sample)));
     }
     let told = crate::facts::reuse("node-modules", "aa", Ok(None)).unwrap();
     events.push((place.clone(), Event::Fact(told)));
@@ -196,6 +226,53 @@ fn wanted(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_string()).collect()
 }
 
+/// A script that begins with an empty line has no line to show.
+#[test]
+fn a_step_without_a_first_line_shows_no_script() {
+    let mut f = red_run();
+    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its script begins with:");
+    assert!(shown(&mut f));
+    f.log(1, &RED_LOG.replace("cargo build --locked", ""));
+    assert!(!shown(&mut f));
+}
+
+/// The server's times are whole seconds, so the lines of the steps before and after stand in a step's own time. The line shown is that of the
+/// script that left with a code; without the runner's line about it nobody knows which one that is.
+#[test]
+fn the_script_shown_is_the_one_that_failed_and_not_a_neighbours() {
+    let mut f = red_run();
+    let shown = |f: &mut Fake, log: &str| {
+        f.log(1, log);
+        let text = errors(&mut client(f), RUN, &[]).unwrap().1;
+        let mut lines = text.lines().filter_map(|l| l.trim().strip_prefix("its script begins with: "));
+        lines.next().map(String::from)
+    };
+    let log = format!(
+        "2026-12-23T10:00:50.0000000Z ::group::Run ./before\n{RED_LOG}\
+         2026-12-23T10:02:00.5000000Z ::group::Run ./after\n"
+    );
+    assert_eq!(shown(&mut f, &log).as_deref(), Some("cargo build --locked"));
+    let log = log.replace("##[error]Process completed with exit code 101.", "the runner was stopped");
+    assert_eq!(shown(&mut f, &log), None);
+}
+
+/// Many scripts begin with a comment or with `set`: the command is the first line that does something.
+#[test]
+fn the_line_shown_is_no_comment_and_no_setting_of_the_shell() {
+    let mut f = red_run();
+    let script = [
+        "::group::Run # Why this step is here.",
+        "2026-12-23T10:00:55.1000000Z # Why this step is here.",
+        "2026-12-23T10:00:55.2000000Z set -euo pipefail",
+        "2026-12-23T10:00:55.3000000Z cargo build --locked",
+        "2026-12-23T10:00:55.4000000Z shell: bash {0}",
+    ]
+    .join("\n");
+    f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", &script));
+    let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+    assert!(text.contains("its script begins with: cargo build --locked"), "{text}");
+}
+
 #[test]
 fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let mut f = red_run();
@@ -214,6 +291,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
+         \x20 its script begins with: cargo build --locked\n\
          \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
@@ -257,6 +335,78 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
 }
 
+/// Run 12029: the view said "names neither a failed test nor an error" over a log that names two failed tests (24 of the 46 newest red runs
+/// of a branch, 25 December 2026).
+#[test]
+fn the_failed_tests_of_a_recorded_stress_run_are_named_with_what_they_said() {
+    use crate::ci_runs::replay::{RUN_TEST_RED_SHAPE, dir_of};
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_RED_SHAPE), "example/paddock");
+    let (value, text) = errors(&mut client(&mut f), 12029, &[]).unwrap();
+    for test in ["a_guarded", "an_unguarded"] {
+        let want = format!(
+            "  failed test: paddock-proc guardian::unix::tests::{test}_step_that_keeps_starting_programs_is_ended_whole\n    \
+             paddock-proc/src/testchild.rs:231:9:\n    assertion `left == right` failed: round 6: over before its end, which shows nothing\n"
+        );
+        assert!(text.contains(&want), "{text}");
+    }
+    assert_eq!(value["failed"][0]["testsNotMeasured"], Value::Null);
+    // The step before it ran in the same second; the server gives no finer time.
+    assert!(!text.contains("its script begins with: ./.gitea/actions/host-tools"), "{text}");
+    assert!(
+        !text.contains("names neither") && !text.contains("not measured as a whole"),
+        "{text}"
+    );
+}
+
+/// A run that stops at its first failure is not read whole: what failed until then is named, and that it may not be all.
+#[test]
+fn a_test_run_that_was_cut_short_names_what_failed_and_says_why_it_may_not_be_all() {
+    let mut f = red_run();
+    let log = [
+        "    Starting 3 tests across 1 binary",
+        "        FAIL [   0.010s] (1/3) shop::it cart::adds",
+        "  Cancelling due to test failure",
+        "     Summary [   0.100s] 1/3 tests run: 0 passed, 1 failed, 0 skipped",
+        "warning: 2/3 tests were not run due to test failure",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    let why = "a nextest run stopped before every test ran (Cancelling due to test failure)";
+    let want = format!("  failed test: shop::it cart::adds\n  its tests are not measured as a whole, more may have failed: {why}\n");
+    assert!(text.contains(&want), "{text}");
+    assert_eq!(value["failed"][0]["testsNotMeasured"], why);
+}
+
+/// "Nothing found" is not an answer to "why is it red?": the view says so and where the log is.
+#[test]
+fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
+    let mut f = red_run();
+    let mut red = job(
+        1,
+        "crate (linux)",
+        "failure",
+        json!([step("Build", "failure", "10:00:50", "10:02:01")]),
+    );
+    red["html_url"] = json!("https://gitea.invalid/example/paddock/actions/runs/7/jobs/1");
+    serve(&mut f, "failure", &[red]);
+    let of = |f: &mut Fake, log: &str| {
+        f.log(1, log);
+        errors(&mut client(f), RUN, &[]).unwrap().1
+    };
+    let text = of(
+        &mut f,
+        "2026-12-23T10:01:00.0000000Z error: test run failed\n2026-12-23T10:02:00.0000000Z ##[error]Process completed with exit code 100.\n",
+    );
+    let want = "  why it is red is not measured: its log names neither a failed test nor an error that says why. \
+                Read it: https://gitea.invalid/example/paddock/actions/runs/7/jobs/1\n";
+    assert!(text.contains(want), "{text}");
+    assert!(!of(&mut f, RED_LOG).contains("why it is red is not measured"));
+}
+
 #[test]
 fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     let mut f = red_run();
@@ -285,10 +435,14 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
     let (value, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate"])).unwrap();
     let want = "crate (linux)\n\
         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
+        \x20 for: landing; commit 5a5a5a5a5a; repeats ci-6; on linux-24.04, processors 16, memory 64.0 GiB\n\
+        \x20 tools: cargo 1.100.0, node v24.0.0\n\
+        \x20 caches of the CI's server and of the machine: npm found\n\
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   rustc x2, 1 failed: longest 1m11s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
+        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; at most: programs 3, their threads 7, threads of the machine 900\n\
+        \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");
@@ -318,7 +472,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
             attempt: 1,
             output: None,
         };
-        write_for(&args, &env).unwrap().text
+        write_for(&args, None, &env).unwrap().text
     };
     assert_eq!(said("failure").lines().count(), 1, "its record is uploaded");
     let printed = said("cancelled");
@@ -346,6 +500,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
     f.log(3, &log);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
     let want = "crate (windows)\n\
+        \x20 for: landing; commit 5a5a5a5a5a; repeats ci-6; on linux-24.04, processors 16, memory 64.0 GiB\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   its programs are not measured, the record is not whole: its record did not arrive, only its steps, through its log\n";
     assert!(text.starts_with(want), "{text}");
@@ -398,10 +553,128 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
     assert!(text.contains("its record step did not run"), "{text}");
 }
 
+/// A step that is not recorded is work nobody saw: its job is not counted as looked through, with other steps or with none.
+#[test]
+fn a_job_with_a_step_that_is_not_recorded_does_not_count_as_wholly_read() {
+    let note: (&str, &[u8]) = ("ci-7-1-crate/unrecorded-7-9.txt", b"Test the parts: no thread");
+    let whole = record(None);
+    for files in [
+        vec![(file_name(), whole.as_bytes().to_vec()), (note.0.into(), note.1.to_vec())],
+        vec![(note.0.into(), note.1.to_vec())],
+    ] {
+        let mut f = red_run();
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, c)| (n.as_str(), c.as_slice())).collect();
+        f.zip(&format!("{API}/artifacts/90/zip"), zip_of_all(&files, false));
+        let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
+        assert!(text.contains("crate (linux): only its steps"), "{text}");
+    }
+}
+
+/// Why a run is red is asked of the records too: a step nobody has a record of may be the one that failed.
+#[test]
+fn a_failed_job_with_a_step_that_is_not_recorded_says_so_where_its_failure_is_shown() {
+    let mut f = red_run();
+    let whole = record(None);
+    let note: &[u8] = b"Test the parts: no thread";
+    f.zip(
+        &format!("{API}/artifacts/90/zip"),
+        zip_of_all(
+            &[(&file_name(), whole.as_bytes()), ("ci-7-1-crate/unrecorded-7-9.txt", note)],
+            false,
+        ),
+    );
+    let (_, text) = errors(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
+    assert!(
+        text.contains("not measured: a step is not recorded: Test the parts: no thread"),
+        "{text}"
+    );
+}
+
+/// Every kind of gap against every total: a total is a number, or it is not measured; never a number that leaves something out.
+#[test]
+fn no_total_is_a_number_when_a_gap_reaches_it() {
+    use super::{programs, reused};
+    use crate::facts;
+    use paddock_cli::outcome::Measured;
+    use paddock_run::programs::MissReason;
+    use paddock_run::programs::read::{RunRecord, StepRecord, read_step};
+
+    let step = || {
+        let mut step = read_step(&Id::new("ci-7-1-crate").unwrap(), &step_span(), record(None).as_bytes()).unwrap();
+        for line in &mut step.lines {
+            if let Event::ProgramEnd(end) = &mut line.event {
+                (end.used.cpu_ms, end.used.peak_bytes) = (Ok(10), Ok(1 << 20));
+            }
+        }
+        let mut reuse = step.lines[0].clone();
+        reuse.event = Event::Fact(facts::reuse("tree", "aa", Err(MissReason::NoRecord)).unwrap());
+        step.lines.push(reuse);
+        step
+    };
+    let unread_end = || {
+        let mut step = step();
+        let first = step.lines.iter_mut().find_map(|l| match &mut l.event {
+            Event::ProgramEnd(end) => Some(end),
+            _ => None,
+        });
+        first.unwrap().left = Left::Unread(Unread::Failed);
+        step
+    };
+    // compile time, work done twice; then of the program group: count, longest, processor time, memory. `true` is a number.
+    let none = Vec::new;
+    let cut = StepRecord {
+        why: Some("cut".into()),
+        ..step()
+    };
+    let dropped = StepRecord { dropped: 1, ..step() };
+    let table = [
+        (
+            "nothing is missing",
+            RunRecord::new(vec![step()], none()),
+            [true, true],
+            Some([true, true, true, true]),
+        ),
+        (
+            "a step is not recorded",
+            RunRecord::new(vec![step()], vec!["a step".into()]),
+            [false, true],
+            Some([true, true, true, true]),
+        ),
+        // A record that is not whole lists no programs at all.
+        ("the record is cut", RunRecord::new(vec![cut], none()), [false, true], None),
+        (
+            "a line was left out",
+            RunRecord::new(vec![dropped], none()),
+            [false, true],
+            Some([false, false, false, false]),
+        ),
+        (
+            "a program's end was not read",
+            RunRecord::new(vec![unread_end()], none()),
+            [true, true],
+            Some([true, false, false, false]),
+        ),
+    ];
+    for (name, run, [compiles, twice], group) in table {
+        let job = programs::view(&run);
+        assert_eq!(matches!(job.compile_ms(), Measured::Value(_)), compiles, "{name}: compile time");
+        assert_eq!(job.whole(), compiles, "{name}: whole");
+        let again = reused::again(&[("a", &job), ("b", &job)]);
+        assert_eq!(matches!(again[0].ms, Some(Measured::Value(_))), twice, "{name}: done twice");
+        let programs = job.json()["steps"][0]["programs"].clone();
+        let numbers = programs
+            .as_array()
+            .unwrap()
+            .first()
+            .map(|g| ["count", "longestMs", "cpuMs", "peakBytes"].map(|k| g[k].is_u64()));
+        assert_eq!(numbers, group, "{name}: {programs}");
+    }
+}
+
 #[test]
 fn a_record_that_is_cut_shows_its_step_and_no_program() {
     let mut f = red_run();
-    let zip = zip_of_all(&[(&file_name(), record(Some(4)).as_bytes())], false);
+    let zip = zip_of_all(&[(&file_name(), record(Some(6)).as_bytes())], false);
     f.zip(&format!("{API}/artifacts/90/zip"), zip);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
     assert!(text.contains("Build (compile): its end is not in the record"), "{text}");
@@ -429,15 +702,27 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     )
     .unwrap();
     log.finish(
-        "",
+        &Default::default(),
         &RunEnd {
             exit: 3,
             seconds: 80.0,
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         },
     );
+    let own = paddock_run::launch::local_file_of(
+        &paddock_run::capture::record_of(log.path()),
+        &Id::new("land-1").unwrap(),
+        &step_span(),
+    );
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(
+        own,
+        "{\"Event\":\"command\",\"Command\":\"cargo test\",\"Again\":\"cargo test\",\"Folder\":\"/w/it's\"}\n",
+    )
+    .unwrap();
     let around = Landing {
         events: &events,
         runs: runs.path(),
@@ -447,9 +732,11 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     let want = [
         "09:59:00 landing | wait begins",
         &begins,
+        r"09:59:10 local | pre-push-5 again: (cd '/w/it'\''s' && cargo test)",
         "10:00:00 crate (windows) | not measured: the server has no log of it",
         "10:00:05 crate (linux) | ::error::a passing control prints this",
         "10:00:30 local | pre-push-5: exit 3 after 1m20s",
+        "10:00:55 crate (linux) | ::group::Run cargo build --locked",
         "10:01:00 crate (linux) | building",
         "10:01:10 docs | fine",
         "10:01:20 landing | wait: ok after 2m20s",
@@ -640,10 +927,6 @@ fn every_line_that_says_a_helper_is_out_is_known_as_one() {
             "the S3 timeout guard cut or refused requests",
         ),
         ("tools/paddock-dev/src/ci_host/sccache_stats.rs", "S3 writes refused"),
-        (
-            ".gitea/actions/setup-rust/action.yml",
-            "The compile cache lives and dies with the job",
-        ),
         ("conformance/ci/dev-tool-cache.sh", "Actions cache service ${url} did not answer"),
     ] {
         let text = read(file);
@@ -665,13 +948,13 @@ fn a_test_run_has_no_file_to_tell_facts_to() {
     assert_eq!(std::env::var("DEVKIT_FACTS_FILE").as_deref(), Ok(""));
 }
 
-/// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and throttle's list of those whose arguments
+/// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and `run`'s list of those whose arguments
 /// may be kept. A program that is recorded by name shows its command too, but for a shell, whose arguments are a program of their own.
 #[test]
 fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runs.toml");
     let file: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
-    let known: Vec<&str> = paddock_throttle::safe::known_tools().collect();
+    let known: Vec<&str> = paddock_run::safe::known_tools().collect();
     let kinds = file["kinds"].as_table().unwrap().values().flat_map(|l| l.as_array().unwrap());
     let missing: Vec<&str> = kinds.map(|p| p.as_str().unwrap()).filter(|p| !known.contains(p)).collect();
     assert_eq!(missing, ["bash", "pwsh"]);

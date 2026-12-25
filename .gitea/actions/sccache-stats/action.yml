@@ -8,7 +8,10 @@ runs:
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+      run: |
+        # Without sccache there are no statistics, so no tool is fetched or built for it.
+        command -v sccache >/dev/null 2>&1 || exit 0
+        bash "${{ github.action_path }}/../../../dev" ci sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
     - name: Compile-cache lane still held
       if: runner.os == 'Linux' && always()
       shell: bash

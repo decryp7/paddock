@@ -147,12 +147,12 @@ mod tests {
     #[test]
     fn a_file_without_the_execute_bit_is_not_on_the_path() {
         let d = tempfile::tempdir().unwrap();
-        touch(d.path(), "throttle", 0o644);
+        touch(d.path(), "a-tool", 0o644);
         let env = std::collections::HashMap::from([("PATH".to_string(), d.path().to_string_lossy().into_owned())]);
-        assert!(!on_path(&env, "throttle"));
-        touch(d.path(), "throttle", 0o755);
-        assert!(on_path(&env, "throttle"));
-        assert!(!on_path(&std::collections::HashMap::new(), "throttle"), "no PATH, nothing is on it");
+        assert!(!on_path(&env, "a-tool"));
+        touch(d.path(), "a-tool", 0o755);
+        assert!(on_path(&env, "a-tool"));
+        assert!(!on_path(&std::collections::HashMap::new(), "a-tool"), "no PATH, nothing is on it");
     }
 
     fn joined(dirs: &[&Path]) -> String {

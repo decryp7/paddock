@@ -2,6 +2,7 @@
 use super::super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason};
 use super::{Facts, Need, Planned, build_dir, gate, inactive_app, is_gate_workspace, slug, workspaces};
 use crate::cargo_target;
+use crate::kept_folders::WINDOWS_LINT;
 use serde_json::Value;
 
 /// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`): the row of an active app, and of an inactive app the push
@@ -65,17 +66,17 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
     g.heavy = true;
     g.need = Need::Tool("cargo-xwin".into());
     match (&facts.target_dir, &facts.kept_targets) {
-        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/xwin", dir.trim_end_matches('/'))),
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{WINDOWS_LINT}", dir.trim_end_matches('/'))),
         (None, Some(k)) => {
-            g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(ws)));
+            g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/{WINDOWS_LINT}", k.trim_end_matches('/'), slug(ws)));
         }
         // Its own folder beside cargo's default one (`target/xwin`, relative to the row's folder): without it the Windows Clippy built
         // in `<ws>/target` beside the host Clippy while it locked `<ws>/target/xwin`, and waited inside cargo, where the hang detector
         // saw no progress (Debrief's row ended hung after 900 s, user decision 756b).
-        (None, None) => g.args = cargo_target::with_target_dir(&g.args, "target/xwin"),
+        (None, None) => g.args = cargo_target::with_target_dir(&g.args, &format!("target/{WINDOWS_LINT}")),
     }
     g.progress = super::super::progress::Progress::CargoJson;
-    g.build_dir = Some(build_dir(facts, ws, Some("xwin")));
+    g.build_dir = Some(build_dir(facts, ws, Some(WINDOWS_LINT)));
     Planned::Run(g)
 }
 
@@ -103,7 +104,7 @@ pub(super) fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Pla
 /// The developer tools whose Clippy also runs for Windows here, through xwin on the Mac like `crates` (user, 2026-11-26): four Windows-only
 /// CI failures in `tools/paddock-dev` in one day, the latest an import used only by `cfg(unix)` tests (dead code on Windows), found
 /// only by CI's Windows leg. Selected by the plan like every other row: a tool the change reaches.
-pub const WINDOWS_LINTED_TOOLS: &[&str] = &["tools/paddock-dev", "tools/throttle"];
+pub const WINDOWS_LINTED_TOOLS: &[&str] = &["tools/paddock-dev"];
 
 /// Why a workspace gets no Windows lint here. An app opts in with `windowsClippy` in its `paddock.ci.json`; a workspace with no
 /// such contract (a tool other than [`WINDOWS_LINTED_TOOLS`]) is linted by CI's own job on every OS leg, so on Windows natively.

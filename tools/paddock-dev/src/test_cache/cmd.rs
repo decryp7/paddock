@@ -399,7 +399,7 @@ pub(super) fn run_with(
         }
     }
     if a.action != "lookup" {
-        paddock_throttle::programs::tell(super::facts(cands.iter().zip(&decisions), cfg, class, &filter, skip));
+        crate::facts::tell(super::facts(cands.iter().zip(&decisions), cfg, class, &filter, skip));
     }
     // One line per reason, not one per target: a whole workspace is dozens of lines (the reused ones are named above).
     text.extend(why_run.iter().map(|(w, n)| format!("test-cache: run {n} target(s): {w}")));
@@ -869,7 +869,7 @@ pub(super) fn record_with(
     // Those that ran here: the others are another job's, or were spared the run and told by the plan.
     let ran = |c: &&Candidate| !matches!(judged.outcome(&c.target.package), super::result::TestOutcome::NotSeen { .. });
     let of = cands.iter().zip(&decisions).filter(|(c, _)| ran(c));
-    paddock_throttle::programs::tell(super::facts(of, cfg, class, filter, false));
+    crate::facts::tell(super::facts(of, cfg, class, filter, false));
     // A lookup that did not answer for a key measured nothing for it (ER-33), and the cause is said here (run 9335: every Linux and Windows
     // record step held its records back without a word). The shadow line stays when at least one answer was read; with none it is not
     // printed, so `shadow-run` reads this job as not measured.
@@ -994,7 +994,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
                     ));
                     if skip {
                         let spared = cands.iter().zip(&decisions).filter(|(_, d)| matches!(d, Decision::Reuse(_)));
-                        paddock_throttle::programs::tell(super::facts(spared, &cfg, &class, &filter, true));
+                        crate::facts::tell(super::facts(spared, &cfg, &class, &filter, true));
                     }
                     for (c, d) in cands.iter().zip(decisions) {
                         if let Decision::Reuse(r) = d {

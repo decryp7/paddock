@@ -25,7 +25,7 @@ fn the_generic_core_names_no_project_host_or_outside_module() {
     let core = [
         ("model.rs", include_str!("model.rs")),
         ("schedule.rs", include_str!("schedule.rs")),
-        ("settings.rs", include_str!("settings.rs")),
+        ("run_settings.rs", include_str!("../run_settings.rs")),
         ("trace.rs", include_str!("trace.rs")),
         ("worklog.rs", include_str!("worklog.rs")),
     ];
@@ -262,10 +262,10 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
 #[test]
 fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     let text = [
-        r#"{"@t":"2026-12-20T10:00:00.000000Z","Event":"start","EventId":"x.1","Step":"dispatch","Branch":"b"}"#,
-        r#"{"@t":"2026-12-20T10:00:02.000000Z","Event":"end","EventId":"x.1","Step":"dispatch","Outcome":"ok"}"#,
+        r#"{"@t":"2026-12-20T10:00:00.000000Z","Event":"start","SpanId":"x.1","Step":"dispatch","Branch":"b"}"#,
+        r#"{"@t":"2026-12-20T10:00:02.000000Z","Event":"end","SpanId":"x.1","Step":"dispatch","Outcome":"ok"}"#,
         r#"{"@t":"2026-12-20T10:00:03.000000Z","Event":"run","Branch":"b","Run":11206}"#,
-        r#"{"@t":"2026-12-20T10:00:04.000000Z","Event":"start","EventId":"x.2","Step":"wait","Branch":"b"}"#,
+        r#"{"@t":"2026-12-20T10:00:04.000000Z","Event":"start","SpanId":"x.2","Step":"wait","Branch":"b"}"#,
         "not json",
     ]
     .join("\n");
@@ -469,7 +469,7 @@ fn a_landing_that_is_not_found_is_one_span_that_says_so_and_the_file_command_pri
 fn an_older_event_file_is_found_by_its_wait_step_and_only_the_branch_of_that_run_is_drawn() {
     let line = |t: &str, e: &str, id: &str, step: &str, branch: &str, what: &str| {
         format!(
-            r#"{{"@t":"2026-12-20T10:00:{t}.000000Z","Event":"{e}","EventId":"{id}","Step":"{step}","Branch":"{branch}","What":"{what}"}}"#
+            r#"{{"@t":"2026-12-20T10:00:{t}.000000Z","Event":"{e}","SpanId":"{id}","Step":"{step}","Branch":"{branch}","What":"{what}"}}"#
         )
     };
     let text = [

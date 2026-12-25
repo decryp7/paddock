@@ -45,13 +45,6 @@ describe('pins', () => {
     assert.ok(linux.includes(`/${version}/linux64/chrome-linux64.zip`));
   });
 
-  test('sccache is the version the setup-rust action pins, with the same checksums', () => {
-    const action = read('.gitea/actions/setup-rust/action.yml');
-    assert.equal(arg('SCCACHE_VERSION'), action.match(/VERSION=(\d+\.\d+\.\d+)/)[1]);
-    assert.ok(action.includes(arg('SCCACHE_SHA256_AMD64')), 'amd64 checksum differs from the action');
-    assert.ok(action.includes(arg('SCCACHE_SHA256_ARM64')), 'arm64 checksum differs from the action');
-  });
-
   test('shellcheck is the v0.11.0 release pin shared with engineering-playbook, fetched only through the verified download', () => {
     assert.equal(arg('SHELLCHECK_VERSION'), '0.11.0');
     assert.equal(arg('SHELLCHECK_SHA256_AMD64'), '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198');

@@ -110,7 +110,7 @@ fn live_c190_the_real_tree_has_no_bare_program_link() {
     for fixed in [
         "crates/paddock-testkit/src/stand_in.rs",
         "tools/paddock-dev/src/tool_cache.rs",
-        "crates/paddock-shim/src/install.rs",
+        "crates/paddock-run/src/front/install.rs",
         "apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs",
     ] {
         assert!(

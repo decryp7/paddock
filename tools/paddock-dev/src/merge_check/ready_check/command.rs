@@ -34,7 +34,7 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     crate::stop_signals::stop_on_signals(&stop);
     let lane_wait = crate::wait::parse_duration(opts.max)
         .map_err(|e| CliError::usage(format!("--max {:?} is not a duration: {e}.", opts.max)).with_hint("Give one such as 30m or 2h."))?;
-    let rows = static_rows::RealIn(opts.priority);
+    let rows = static_rows::Real;
     let starter = RealStarter { max: opts.trial_max };
     let say = |l: &str| eprintln!("{l}");
     // The dev-targets folder through its one resolver: where the lanes' kept build folders are found to be capped. Unknown: only the

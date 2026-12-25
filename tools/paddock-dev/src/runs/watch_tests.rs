@@ -1,14 +1,16 @@
 // ci-runs-reader: the tests serve invented runs through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs watch`: a command that really runs under a log, and an invented CI.
 
-use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
+use super::watch::{CiRun, Here, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
-use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Keep, RunEnd, RunLog, Stream, record_of};
-use paddock_throttle::launch::{By, LocalFacts, Observer, Record};
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::programs::{Id, Title, Work};
+use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
+use paddock_run::front::coverage::{Coverage, Gaps};
+use paddock_run::launch::{self, By, LocalFacts, Record, Step};
+use paddock_run::mask::Secrets;
+use paddock_run::programs::About;
+use paddock_run::programs::{Id, Title, Work};
+use paddock_run::safe::Repeat;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +39,9 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         hung: false,
         class: None,
         quiet_max_secs: None,
+        held_secs: None,
     };
-    make("over").finish("", &end);
+    make("over").finish(&Default::default(), &end);
     let log = make("pre-push-5");
     let record = Record {
         folder: record_of(log.path()),
@@ -46,33 +49,138 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         parent: None,
         job: None,
         sample: Duration::from_secs(5),
+        judge: None,
         listed: Arc::new(|_| true),
         key: None,
-        local: Some("cargo test --token ***".into()),
+        about: About::default(),
+        made: None,
+        local: Some(launch::LocalCommand {
+            shown: "cargo test --token ***".into(),
+            repeat: Repeat::Masked,
+        }),
     };
-    let me = ProcessId::of(std::process::id()).unwrap();
-    let step = Observer::new(record, "cargo").unwrap();
-    let step = step.start(me, Title::given(Some("pre-push-5")), Work::Test, Arc::default());
+    // It reads until the other end of its input is closed.
+    let (input, open) = std::io::pipe().unwrap();
+    let mut waits = crate::git_env::git();
+    waits.args(["hash-object", "--stdin"]).stdin(input);
+    let step = Step::new(waits, "cargo", Title::given(Some("pre-push-5")), Work::Test);
+    let step = std::thread::spawn(move || {
+        #[expect(clippy::disallowed_methods, reason = "the record of a run is made here without the run")]
+        launch::run(step, Some(record), &mut || None).map_err(|_| "it did not run")
+    });
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
     let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
-        let all = watcher.look(runs).unwrap();
+        let all = watcher.look(runs).unwrap().commands;
         all.first().is_some_and(|l| l.cores.is_some() && l.said.is_some()).then_some(all)
     });
     assert_eq!(found.len(), 1, "one is over: {found:?}");
     let l = &found[0];
     assert_eq!((l.agent.as_str(), l.run.as_str(), l.start), ("pre-push-5", "land-1", START));
     assert_eq!(l.facts.command.as_deref(), Some("cargo test --token ***"));
+    // With a value hidden there is nothing to type again, and it is said so.
+    assert_eq!(
+        super::watch::again(log.path()).as_deref(),
+        Some("no line to repeat it: a value of the command is hidden")
+    );
     assert_eq!(
         l.said.as_ref().map(|s| s.1.as_str()),
         Some("building"),
         "a line is shown when it is whole"
     );
-    step.finish(None, By::Itself).unwrap();
-    log.finish("", &end);
+    drop(open);
+    assert_eq!(step.join().unwrap().unwrap().by, By::Itself);
+    log.finish(&Default::default(), &end);
     drop(log);
-    assert_eq!(watcher.look(runs).unwrap(), []);
+    assert_eq!(watcher.look(runs).unwrap(), Here::default());
     assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));
+}
+
+/// What a command has no record of is shown where the running commands are (ER-33).
+#[test]
+fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = RunLog::create(
+        "land-1",
+        dir.path(),
+        &"pre-push-5".into(),
+        "20261223T100000.000Z",
+        &"x".into(),
+        Keep::Off,
+    )
+    .unwrap();
+    launch::not_recorded(
+        &record_of(log.path()),
+        &Id::new("land-1").unwrap(),
+        "cargo",
+        "no thread",
+        &Default::default(),
+    )
+    .unwrap();
+    let view = View {
+        local: Watcher::default().look(dir.path()),
+        ..View::default()
+    };
+    let lines = view.text(START).join("\n");
+    assert!(lines.contains("not measured: a step is not recorded: cargo: no thread"), "{lines}");
+    let again = super::watch::again(log.path()).unwrap_or_default();
+    assert!(again.contains("a step is not recorded: cargo: no thread"), "{again}");
+}
+
+/// A folder of a record that cannot be read, a line of it that is damaged and a log that cannot be read were each left out, and the command
+/// stood there as if it had no programs and had said nothing.
+#[test]
+fn what_cannot_be_read_of_a_running_command_is_said_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = |agent: &'static str| {
+        let stamp = "20261223T100000.000Z";
+        RunLog::create("land-1", dir.path(), &agent.into(), stamp, &"x".into(), Keep::Off).unwrap()
+    };
+    let (folder, line) = (log("folder"), log("line"));
+    // A file stands where the folder of the record should be.
+    std::fs::write(record_of(folder.path()), "").unwrap();
+    let record = record_of(line.path()).join("land-1");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(record.join("programs-1.clef"), "{\"damaged\n{\"half a li").unwrap();
+    let here = Watcher::default().look(dir.path()).unwrap();
+    let missing: Vec<&str> = here.commands.iter().flat_map(|l| &l.missing).map(String::as_str).collect();
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    let of = |agent: &str| here.commands.iter().find(|l| l.agent == agent).unwrap().missing[0].clone();
+    assert!(of("folder").starts_with("the folder 20261223T100000.000Z-x.record of its record cannot be read: "));
+    assert_eq!(
+        of("line"),
+        "1 lines of programs-1.clef cannot be read: the programs below it may be others"
+    );
+    assert!(super::watch::again(folder.path()).unwrap().contains("not measured, the folder"));
+    // A command whose own log cannot be read has not "said nothing yet", and with a folder unread there may be one more.
+    let mut here = here;
+    here.commands[0].log_unread = Some("permission denied".into());
+    for l in &mut here.commands {
+        l.said = None;
+    }
+    here.unread = (0..7).map(|n| format!("/runs/{n} cannot be read: permission denied")).collect();
+    let text = |here: Here| {
+        let view = View {
+            local: Ok(here),
+            ..View::default()
+        };
+        view.text(START).join("\n")
+    };
+    let some = text(here.clone());
+    assert!(
+        some.contains("    said: not measured: ") && some.matches("said nothing yet").count() == 1,
+        "{some}"
+    );
+    // Another user's folders are many, and the running commands stay on the screen.
+    let unread = "  whether more run is not measured; not read: 7 (/runs/0 cannot be read: permission denied; ";
+    assert!(some.contains(unread) && some.contains("; and 2 more)"), "{some}");
+    assert_eq!(some.matches("/runs/").count(), 5, "{some}");
+    here.commands.clear();
+    let none = text(here);
+    assert!(
+        none.contains("; not read: 7 (/runs/0 cannot be read: permission denied; "),
+        "{none}"
+    );
 }
 
 #[test]
@@ -81,7 +189,7 @@ fn a_landing_is_shown_only_while_its_own_process_lives() {
     let put = |id: &str, at: &str| {
         let folder = dir.path().join(id);
         std::fs::create_dir_all(&folder).unwrap();
-        let line = json!({"@t": at, "SessionId": id, "Event": "start", "EventId": "a", "Step": "wait", "Branch": "x"});
+        let line = json!({"@t": at, "SessionId": id, "Event": "start", "SpanId": "a", "Step": "wait", "Branch": "x"});
         std::fs::write(folder.join("events.clef"), line.to_string()).unwrap();
     };
     assert_eq!(landing(dir.path()), Ok(None));
@@ -166,7 +274,9 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         agent: "pre-push-5".into(),
         start: START,
         facts: LocalFacts {
+            again: None,
             command: Some("cargo nextest run".into()),
+            folder: Some("/w".into()),
             cores: vec![("browser".into(), 1.3)],
             bytes: vec![("browser".into(), 3 << 30)],
         },
@@ -176,7 +286,22 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         ..Local::default()
     };
     let view = View {
-        local: Ok(vec![local]),
+        local: Ok(Here {
+            commands: vec![local],
+            unread: Vec::new(),
+        }),
+        typed: Some(Coverage {
+            off: None,
+            fronted: vec!["cargo".into()],
+            bare: vec!["git".into()],
+            gaps: Ok(Gaps {
+                missing: 1,
+                last: Some("the disk is full".into()),
+                no_code: 0,
+                damaged: 0,
+            }),
+            blind: Some("not known here"),
+        }),
         landing: Ok(Some(Landing {
             id: "land-1".into(),
             steps: vec![("wait".into(), "x".into(), START)],
@@ -190,6 +315,10 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         "    said 4.0s ago: Compiling x",
         "  other programs, cores: browser 1.3",
         "  other programs, memory: browser 3.0 GiB",
+        "typed commands on record, unless they are called by a path: cargo",
+        "  not on record, also when a script starts them: git",
+        "  missing since yesterday: 1 that should be on record; the last: the disk is full",
+        "  not known here",
         "landing land-1",
         "  wait (x) for 3m00s",
         "CI, asked 10.0s ago, running: 2",
@@ -201,6 +330,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     assert_eq!(view.text(START + 180_000_000), want);
     let none = View {
         local: Err("x cannot be read".into()),
+        typed: None,
         landing: Err("land-1 may run".into()),
         ci: Some((START, Err("away".into()))),
     };
@@ -212,6 +342,35 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
             "CI: not measured: away"
         ]
     );
+    assert_eq!(view.json()["typed"]["notRecorded"][0], "git");
     assert_eq!(view.json()["ci"]["runs"][1]["jobs"][2]["step"], "Tests");
     assert_eq!(stamp("20261223T100000.000Z"), Some(START));
+}
+
+/// A record that is there and cannot be read says so, running or not (ER-33).
+#[test]
+fn a_local_record_that_cannot_be_read_is_said_to_be_not_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = RunLog::create(
+        "land-1",
+        dir.path(),
+        &"pre-push-5".into(),
+        "20261223T100000.000Z",
+        &"x".into(),
+        Keep::Off,
+    )
+    .unwrap();
+    // A folder where a file of the record belongs cannot be read as one.
+    let run = record_of(log.path()).join("land-1");
+    std::fs::create_dir_all(run.join("local-1-1-1.clef")).unwrap();
+    std::fs::create_dir_all(run.join("programs-1-1-1.clef")).unwrap();
+    let again = super::watch::again(log.path()).unwrap_or_default();
+    assert!(again.contains("not measured"), "{again}");
+    let view = View {
+        local: Watcher::default().look(dir.path()),
+        ..View::default()
+    };
+    let lines = view.text(START).join("\n");
+    assert!(lines.contains("not measured: programs-1-1-1.clef cannot be read"), "{lines}");
+    assert!(lines.contains("not measured: local-1-1-1.clef cannot be read"), "{lines}");
 }

@@ -244,6 +244,7 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
     let (_d, r) = repo();
     let two = sha(&r, "origin/train/t");
     let args = PrePushArgs {
+        priority: None,
         root: Some(r.clone()),
         base: None,
         remote: Some("origin".into()),
@@ -260,7 +261,6 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         tree_tool: None,
         set: Default::default(),
         cancel_ci_run: None,
-        priority: Default::default(),
     };
     let line = format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40));
     let got = command_in(

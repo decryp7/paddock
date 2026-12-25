@@ -376,7 +376,7 @@ impl Chromium {
             }
             Err(e) => {
                 alive.store(false, Ordering::Release);
-                process.kill();
+                process.kill().logged("the browser");
                 cleanup(&dir, throwaway);
                 Err(e)
             }
@@ -482,7 +482,7 @@ impl Chromium {
             log::warn!("The browser did not quit within {grace:?} after Browser.close and is ended");
         }
         // Whatever is left of the process tree (helpers, or the browser itself when it ignored the request) ends now.
-        self.proc().kill();
+        self.proc().kill().logged("the browser");
         cleanup(&self.dir, self.throwaway);
         exited
     }
@@ -490,7 +490,7 @@ impl Chromium {
     /// Ends the browser at once.
     pub fn kill(&mut self) {
         self.alive.store(false, Ordering::Release);
-        self.proc().kill();
+        self.proc().kill().logged("the browser");
     }
 }
 
@@ -1093,7 +1093,7 @@ mod tests {
             matches!(&e, Error::Connection(m) if m.contains("refused") && !m.contains("refused 0 ")),
             "the refused handshake is named: {e:?}"
         );
-        process.kill();
+        drop(process.kill());
     }
 
     /// The lifetime watchdog runs from the spawn, so it also ends a start that never becomes ready, and the error says so.
@@ -1143,7 +1143,7 @@ mod tests {
                 std::thread::yield_now();
             }
         }
-        process.kill();
+        drop(process.kill());
     }
 
     /// Not a test: the fake browser process re-runs this binary on this function (see [`crate::fake`]).

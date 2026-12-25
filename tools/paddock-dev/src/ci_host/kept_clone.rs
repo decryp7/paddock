@@ -1,4 +1,4 @@
-//! `dev ci kept-clone`: the kept clone of a host job (the port of `conformance/ci/kept-clone.sh` and the action `.gitea/actions/kept-clone`;
+//! `dev ci kept-clone`: the kept clone of a host job (the action `.gitea/actions/kept-clone`;
 //! ADR 0025, "Kept clones"; docs/plans/ci-in-rust.md, WP-5).
 //!
 //! A host runner checks out into a per-job folder that is deleted afterwards, so every job paid for a full fetch and a write of the whole
@@ -36,6 +36,7 @@ use paddock_ci_config::settings::{
     PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN, PADDOCK_KEPT_CLONE_TIMEOUT_CREATE, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH, PADDOCK_KEPT_CLONE_TIMEOUT_LINK,
     PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE, PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY,
 };
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -336,30 +337,48 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
 }
 
 /// The paths under `base` that `pattern` (folder names, `*` inside a name) names and that exist (`compgen -G`).
-pub fn glob_expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
-    let mut found = vec![base.to_path_buf()];
+///
+/// # Errors
+///
+/// When a place on the way cannot be read: a path that is not found then may be there.
+pub fn glob_expand(base: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    let (paths, unread) = glob_look(base, pattern);
+    if unread.is_empty() { Ok(paths) } else { Err(unread.join("; ")) }
+}
+
+/// As [`glob_expand`], for who can use a part of it: what was found, and each place on the way that cannot be read.
+pub fn glob_look(base: &Path, pattern: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let mut unread = Vec::new();
+    let mut told = |path: &Path, why: std::io::Error| unread.push(format!("{} cannot be read: {why}", path.display()));
+    let mut paths = vec![base.to_path_buf()];
     for seg in pattern.split('/').filter(|s| !s.is_empty()) {
         let mut next = Vec::new();
-        for dir in &found {
-            if seg.contains('*') {
-                let Ok(rd) = std::fs::read_dir(dir) else { continue };
-                let mut names: Vec<String> = rd
-                    .flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| segment_matches(seg, n))
-                    .collect();
-                names.sort();
-                next.extend(names.into_iter().map(|n| dir.join(n)));
+        for dir in paths {
+            let (path, look) = if seg.contains('*') {
+                let look = std::fs::read_dir(&dir).map(|list| {
+                    let read = list.filter_map(|e| e.map_err(|why| told(&dir, why)).ok());
+                    let mut names: Vec<_> = read.map(|e| e.file_name()).collect();
+                    names.retain(|n| segment_matches(seg, &n.to_string_lossy()));
+                    names.sort();
+                    names.into_iter().map(|n| dir.join(n)).collect()
+                });
+                (dir, look)
             } else {
-                let p = dir.join(seg);
-                if std::fs::symlink_metadata(&p).is_ok() {
-                    next.push(p);
-                }
+                let path = dir.join(seg);
+                let look = std::fs::symlink_metadata(&path).map(|_| vec![path.clone()]);
+                (path, look)
+            };
+            match there(look) {
+                There::Yes(found) => next.extend(found),
+                There::No => {}
+                // Nothing stands below a file.
+                There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
+                There::NotKnown(why) => told(&path, why),
             }
         }
-        found = next;
+        paths = next;
     }
-    found
+    (paths, unread)
 }
 
 /// The keys of `git config --local --list` output that this step did not write: the first one, lower-cased (empty when there is none).
@@ -1070,7 +1089,7 @@ impl Flow {
         // git clean leaves untracked files outside the sparse patterns alone (git 2.34+), so a file a job wrote into an excluded folder
         // would stay for ever: the excluded paths are removed by name.
         for p in &self.excludes {
-            for d in glob_expand(&self.stable, p) {
+            for d in glob_expand(&self.stable, p)? {
                 self.kc.remove(&self.stable, &d)?;
             }
         }
@@ -1097,8 +1116,10 @@ impl Flow {
             return fail(format!("the tree is not clean: {} ", first.join(" ")));
         }
         for p in &self.excludes {
-            if !glob_expand(&self.stable, p).is_empty() {
-                return fail(format!("excluded path {p} exists"));
+            match glob_expand(&self.stable, p) {
+                Ok(found) if found.is_empty() => {}
+                Ok(_) => return fail(format!("excluded path {p} exists")),
+                Err(why) => return fail(format!("whether the excluded path {p} exists is not measured: {why}")),
             }
         }
         Ok(())

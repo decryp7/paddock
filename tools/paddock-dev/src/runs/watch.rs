@@ -7,11 +7,14 @@ use super::model::{Micros, human};
 use crate::ci_runs::client::{Client, JobTimes, RunInfo};
 use crate::log_text::plain;
 use crate::looked::Looked;
+use paddock_env::{There, there};
 use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Found, record_of, running};
-use paddock_throttle::launch::{LocalFacts, read_local};
-use paddock_throttle::programs::{Event, Line};
-use paddock_throttle::timefmt::parse_rfc3339_micros;
+use paddock_run::capture::{Found, record_of, running};
+use paddock_run::front::coverage::Coverage;
+use paddock_run::launch::{LocalFacts, read_local};
+use paddock_run::programs::read::{RunRecord, file_bytes};
+use paddock_run::programs::{Event, Line};
+use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -38,10 +41,23 @@ pub struct Local {
     pub facts: LocalFacts,
     /// The programs below it that run now, by name with their number.
     pub programs: BTreeMap<String, usize>,
+    /// What of it is not recorded.
+    pub missing: Vec<String>,
     /// The cores it uses with everything below it; `None` before the second look and when it cannot be read.
     pub cores: Option<f64>,
     /// When something was last written into its log, and the last line there.
     pub said: Option<(Micros, String)>,
+    /// Why its log cannot be read; nothing is known then of what it said.
+    pub log_unread: Option<String>,
+}
+
+/// What runs on this machine.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Here {
+    /// The commands.
+    pub commands: Vec<Local>,
+    /// The folders and logs that could not be read: a running command may be among them.
+    pub unread: Vec<String>,
 }
 
 /// What a landing does now.
@@ -66,11 +82,12 @@ pub struct Watcher {
 
 impl Watcher {
     /// The commands that run now.
-    pub fn look(&mut self, runs: &Path) -> Result<Vec<Local>, String> {
+    pub fn look(&mut self, runs: &Path) -> Result<Here, String> {
         let found = running(runs, &mut self.over).map_err(|e| format!("{} cannot be read: {e}", runs.display()))?;
         let mut used = std::mem::take(&mut self.used);
         // per-item: a few files of each command that runs now, a handful
-        Ok(found
+        let commands = found
+            .found
             .into_iter()
             .map(|f| {
                 let (mut local, root) = of(&f);
@@ -84,49 +101,136 @@ impl Watcher {
                 }
                 local
             })
-            .collect())
+            .collect();
+        Ok(Here {
+            commands,
+            unread: found.unread,
+        })
     }
+}
+
+/// The files of a command's record: `<log>.record/<run>/`, one record, of this command; and why there may be more of them.
+fn files_of(log: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut inside = |dir: &Path| -> Vec<PathBuf> {
+        let all = match there(std::fs::read_dir(dir)) {
+            There::Yes(list) => list.map(|e| Ok(e?.path())).collect(),
+            There::No => return Vec::new(),
+            There::NotKnown(why) => Err(why),
+        };
+        all.unwrap_or_else(|why: std::io::Error| {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            missing.push(format!("the folder {name} of its record cannot be read: {why}"));
+            Vec::new()
+        })
+    };
+    let records = inside(&record_of(log));
+    let files = records.iter().flat_map(|dir| inside(dir)).collect();
+    (files, missing)
+}
+
+fn is_local(file: &Path) -> bool {
+    file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("local-"))
+}
+
+/// The line that does the command of the log at `log` again, in its folder; or, in words that no shell would run by mistake, why there is
+/// none. `None` when it was not recorded.
+pub fn again(log: &Path) -> Option<String> {
+    let (files, mut missing) = files_of(log);
+    let Some(file) = files.iter().find(|f| is_local(f)) else {
+        missing.extend(not_recorded(&files));
+        return missing.first().map(|why| format!("no line to repeat it: not measured, {why}"));
+    };
+    let text = match text_of(file) {
+        Ok(text) => text,
+        Err(why) => return Some(format!("no line to repeat it: not measured, {why}")),
+    };
+    let facts = read_local(&text);
+    let Some(folder) = facts.folder else {
+        return Some("no line to repeat it: not measured, the record does not say where it ran".to_string());
+    };
+    let folder = folder.replace('\'', r"'\''");
+    Some(match facts.again {
+        Some(Ok(line)) => format!("(cd '{folder}' && {line})"),
+        // says-none: the record itself says why it holds no line
+        Some(Err(why)) => format!("no line to repeat it: {why}"),
+        None => "no line to repeat it: not measured, the record does not hold one".to_string(),
+    })
+}
+
+/// The text of a file of a record, or why there is none to show.
+fn text_of(file: &Path) -> Result<String, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    std::fs::read_to_string(file).map_err(|e| format!("{name} cannot be read: {e}"))
+}
+
+/// What the notes among `files` say is not recorded.
+fn not_recorded(files: &[PathBuf]) -> Vec<String> {
+    let mut record = RunRecord::default();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Only the notes: a record that is still being written is not whole, and is not to be called so.
+        if !name.ends_with(".clef") {
+            record.take(None, &name, || file_bytes(file));
+        }
+    }
+    record.parts().1.to_vec()
 }
 
 /// A running command from its files, and its process.
 fn of(f: &Found) -> (Local, Option<ProcessId>) {
-    let (said, run) = tail(&f.path);
+    let (said, run, log_unread) = match tail(&f.path) {
+        Ok((said, run)) => (said, run, None),
+        Err(why) => (None, String::new(), Some(why.to_string())),
+    };
+    let (files, missing) = files_of(&f.path);
     let mut out = Local {
         agent: f.agent.clone(),
         run,
         start: stamp(&f.stamp).unwrap_or(0),
         log: f.path.clone(),
         said,
+        log_unread,
+        missing,
         ..Local::default()
     };
+    out.missing.extend(not_recorded(&files));
     let mut root = None;
-    // `<log>.record/<run>/`: one record, of this command.
-    let inside = |dir: PathBuf| {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-    };
-    for file in inside(record_of(&f.path)).flat_map(inside) {
+    for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let text = || std::fs::read_to_string(&file).unwrap_or_default();
-        if name.starts_with("local-") {
-            out.facts = read_local(&text());
-        } else if name.starts_with("programs-") {
-            (root, out.programs) = alive(&text());
+        if !is_local(&file) && !name.starts_with("programs-") {
+            continue;
+        }
+        match text_of(&file) {
+            Err(why) => out.missing.push(why),
+            Ok(text) if is_local(&file) => out.facts = read_local(&text),
+            Ok(text) => {
+                let damaged;
+                (root, out.programs, damaged) = alive(&text);
+                if damaged > 0 {
+                    out.missing.push(format!(
+                        "{damaged} lines of {name} cannot be read: the programs below it may be others"
+                    ));
+                }
+            }
         }
     }
     (out, root)
 }
 
-/// The command's process and the programs that have started and not ended, of a record that is still being written.
-fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
-    let (mut root, mut open) = (None, HashMap::new());
-    // The last line can be half written.
-    for line in record.lines().filter_map(|l| Line::parse(l.as_bytes()).ok()) {
+/// The command's process and the programs that have started and not ended, of a record that is still being written; and how many of its lines
+/// cannot be read.
+fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>, usize) {
+    let (mut root, mut open, mut damaged) = (None, HashMap::new(), 0);
+    for text in record.split_inclusive('\n') {
+        let whole = text.strip_suffix('\n');
+        let Ok(line) = Line::parse(whole.unwrap_or(text).as_bytes()) else {
+            // The last line can be half written: it has no end yet.
+            damaged += usize::from(whole.is_some());
+            continue;
+        };
         match line.event {
-            Event::StepStart(s, _) => root = Some(s.process),
+            Event::StepStart(s, ..) => root = Some(s.process),
             Event::ProgramStart(s) => {
                 open.insert(line.place.span, s.program.as_str().to_string());
             }
@@ -140,31 +244,26 @@ fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
     for name in open.into_values() {
         *programs.entry(name).or_default() += 1;
     }
-    (root, programs)
+    (root, programs, damaged)
 }
 
 /// The time and text of the last thing said in a log, and the run it belongs to.
-fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
-    let read = || -> std::io::Result<(Micros, String, String)> {
-        let mut file = std::fs::File::open(log)?;
-        let meta = file.metadata()?;
-        let at = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let mut head = Vec::new();
-        Read::by_ref(&mut file).take(TAIL).read_to_end(&mut head)?;
-        let mut end = Vec::new();
-        file.seek(SeekFrom::Start(meta.len().saturating_sub(TAIL)))?;
-        file.read_to_end(&mut end)?;
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        Ok((Micros::try_from(at.as_micros()).unwrap_or(0), text(&head), text(&end)))
-    };
-    let Ok((at, head, end)) = read() else {
-        return (None, String::new());
-    };
-    let run = paddock_throttle::capture::run_of(&head).unwrap_or("").to_string();
+fn tail(log: &Path) -> std::io::Result<(Option<(Micros, String)>, String)> {
+    let mut file = std::fs::File::open(log)?;
+    let meta = file.metadata()?;
+    let at = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let at = Micros::try_from(at.as_micros()).unwrap_or(0);
+    let mut head = Vec::new();
+    Read::by_ref(&mut file).take(TAIL).read_to_end(&mut head)?;
+    let mut end = Vec::new();
+    file.seek(SeekFrom::Start(meta.len().saturating_sub(TAIL)))?;
+    file.read_to_end(&mut end)?;
+    let (head, end) = (String::from_utf8_lossy(&head), String::from_utf8_lossy(&end));
+    let run = paddock_run::capture::run_of(&head).unwrap_or("").to_string();
     // The log's own first two lines are nothing the command said.
-    let own = |l: &&str| l.starts_with("throttle: run");
+    let own = |l: &&str| ["throttle: run", "run: "].iter().any(|own| l.starts_with(own));
     let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));
-    (last.map(|l| (at, plain(l).trim().to_string())), run)
+    Ok((last.map(|l| (at, plain(l).trim().to_string())), run))
 }
 
 /// The time in a log's name, `20261223T100000.000Z`.
@@ -190,10 +289,9 @@ pub fn landing(dir: &Path) -> Result<Option<Landing>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         list => list.map_err(|e| format!("{} cannot be read: {e}", dir.display()))?,
     };
-    let mut ids: Vec<String> = list
-        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
-        .filter(|n| n.starts_with("land-"))
-        .collect();
+    let ids: std::io::Result<Vec<String>> = list.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect();
+    let mut ids = ids.map_err(|e| format!("{} cannot be read: {e}", dir.display()))?;
+    ids.retain(|n| n.starts_with("land-"));
     ids.sort_by(|a, b| b.cmp(a));
     // per-item: one question to the system for each landing that is kept; a file is read only for one whose number is in use
     for id in ids {
@@ -242,7 +340,9 @@ pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
 #[derive(Debug, Clone)]
 pub struct View {
     /// The commands on this machine.
-    pub local: Result<Vec<Local>, String>,
+    pub local: Result<Here, String>,
+    /// Which typed commands are among them; `None` when nobody looked.
+    pub typed: Option<Coverage>,
     /// The landing that is under way.
     pub landing: Result<Option<Landing>, String>,
     /// The CI's runs, and when the server was asked; `None` when it was not to be.
@@ -253,7 +353,8 @@ impl Default for View {
     /// Nothing was looked at yet.
     fn default() -> View {
         View {
-            local: Ok(Vec::new()),
+            local: Ok(Here::default()),
+            typed: None,
             landing: Ok(None),
             ci: None,
         }
@@ -280,25 +381,32 @@ impl View {
         let mut out = Vec::new();
         match &self.local {
             Err(why) => out.push(format!("this machine: not measured: {why}")),
-            Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs", "folders");
+            Ok(here) if here.commands.is_empty() => {
+                let folder = Looked::at(&self.local, "folder of run logs", "folders").without(here.unread.iter().cloned());
                 out.push(format!("this machine: {}", folder.none("running command of ours")));
             }
-            Ok(all) => {
+            Ok(here) => {
+                let all = &here.commands;
                 out.push(format!("this machine, running: {}", all.len()));
+                if !here.unread.is_empty() {
+                    let missed = Looked::default().without(here.unread.iter().cloned()).missed();
+                    out.push(format!("  whether more run is not measured{missed}"));
+                }
                 for l in all {
                     let cores = l.cores.map_or_else(|| "cores not measured".into(), |c| format!("{c:.1} cores"));
                     let what = l.facts.command.as_deref().map_or("its command is not recorded".into(), cut);
                     out.push(format!("  {}  {}  {cores}  {what}", l.agent, since(l.start)));
+                    out.extend(l.missing.iter().map(|m| format!("    not measured: {}", cut(m))));
                     if !l.programs.is_empty() {
                         let name = |(n, c): (&String, &usize)| if *c > 1 { format!("{n} x{c}") } else { n.clone() };
                         let names: Vec<String> = l.programs.iter().map(name).collect();
                         out.push(format!("    runs: {}", names.join(", ")));
                     }
-                    out.push(match &l.said {
-                        Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
-                        // says-none: its log was read and is empty but for the two lines throttle writes
-                        None => "    said nothing yet".into(),
+                    out.push(match (&l.said, &l.log_unread) {
+                        (Some((at, line)), _) => format!("    said {} ago: {}", since(*at), cut(line)),
+                        (None, Some(why)) => format!("    said: not measured: {} cannot be read: {why}", l.log.display()),
+                        // says-none: its log was read and is empty but for the two lines `run` writes
+                        (None, None) => "    said nothing yet".into(),
                     });
                 }
                 if let Some(f) = all.iter().rev().map(|l| &l.facts).find(|f| !f.cores.is_empty()) {
@@ -308,6 +416,7 @@ impl View {
                 }
             }
         }
+        out.extend(self.typed.iter().flat_map(|t| t.text("./dev run front install")));
         match &self.landing {
             Ok(None) => {}
             Err(why) => out.push(format!("landing: not measured: {why}")),
@@ -322,7 +431,7 @@ impl View {
             None => {}
             Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
             Some((_, Ok(runs))) if runs.is_empty() => {
-                let lists = Looked::at(NOT_OVER.len(), "list of the server", "lists of the server");
+                let lists = Looked::at(NOT_OVER, "list of the server", "lists of the server");
                 let states = NOT_OVER.join(", ");
                 out.push(format!("CI: {} ({states})", lists.none("run")));
             }
@@ -341,8 +450,8 @@ impl View {
         let local = |l: &Local| {
             json!({
                 "agent": l.agent, "run": l.run, "startMicros": l.start, "log": l.log, "command": l.facts.command,
-                "programs": l.programs, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
-                "said": l.said.as_ref().map(|s| &s.1), "otherCores": l.facts.cores, "otherBytes": l.facts.bytes,
+                "programs": l.programs, "notMeasured": l.missing, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
+                "said": l.said.as_ref().map(|s| &s.1), "saidNotMeasured": l.log_unread, "otherCores": l.facts.cores, "otherBytes": l.facts.bytes,
             })
         };
         let job = |j: &JobTimes| {
@@ -359,9 +468,9 @@ impl View {
             let list: Option<Vec<Value>> = runs.as_ref().ok().map(|all| all.iter().map(run).collect());
             json!({"askedMicros": at, "runs": list, "notMeasured": runs.as_ref().err()})
         });
-        let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|all| all.iter().map(local).collect());
+        let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|h| h.commands.iter().map(local).collect());
         json!({
-            "local": here, "localNotMeasured": self.local.as_ref().err(),
+            "local": here, "localUnread": self.local.as_ref().ok().map(|h| &h.unread), "localNotMeasured": self.local.as_ref().err(), "typed": self.typed.as_ref().map(Coverage::json),
             "landing": self.landing.as_ref().ok().and_then(Option::as_ref).map(|l| json!({"id": l.id, "steps": l.steps})),
             "landingNotMeasured": self.landing.as_ref().err(), "ci": ci,
         })

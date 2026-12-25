@@ -50,7 +50,8 @@ test('the action pins a version with a checksum for every platform it supports',
   const sums = [...action.matchAll(/SUM=([0-9a-f]+)/g)].map((m) => m[1]);
   assert.ok(sums.length >= 2);
   for (const s of sums) assert.equal(s.length, 64, 'a SHA-256 is 64 hex digits');
-  assert.match(action, /--redact=100/, 'secret values must never reach the log');
+  // The search and its --redact=100 are `./dev check secrets` (tools/paddock-dev/src/secrets.rs, which tests it).
+  assert.match(action, /\.\/dev check secrets/);
 });
 
 test('the scan is a job of its own that no plan output can switch off, and it reads the branch history', () => {

@@ -2,7 +2,7 @@
 # `npx lefthook install`. Each app's checks run in its own folder (`root:`) and only on its staged files; CI runs the
 # full gates (./dev plan). The apps' own lefthook.yml files were merged here at their import (ADR 0014).
 # Pre-commit runs only the fast checks (rustfmt, the Pitwall privacy check, commit-msg). Clippy and every
-# other build run in the pre-push gate (`./dev check --pre-push`), through the machine-wide heavy slot (ER-24; user, 2026-11-13).
+# other build run in the pre-push gate (`./dev check --pre-push`) (user, 2026-11-13).
 pre-commit:
   parallel: true
   commands:

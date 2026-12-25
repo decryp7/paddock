@@ -134,7 +134,7 @@ fn placeholder_url_hosts(line: &str) -> String {
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(&format!(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|Stress test \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
         iteration = crate::nextest_log::ITERATION
     ));
     let Ok(keep) = keep else { return String::new() };
@@ -182,6 +182,7 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         if before_exit
             || after_panic
             || keep.is_match(&plain(l))
+            || crate::nextest_log::is_problem_line(&plain(l))
             || crate::ci_runs::logfind::reads(&plain(l))
             || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
             || plain(l).contains(crate::ci_runs::gate_job::MARKER)

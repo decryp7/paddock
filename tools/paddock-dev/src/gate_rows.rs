@@ -82,7 +82,7 @@ pub struct RowKind {
     /// A cheap static row that decides first (speed lever 4, 2026-12-17): no heavy row of the push starts before every such row has
     /// ended, and none starts once one of them is red (the heavy rows are then reported skipped, never passed). 12.2 % of
     /// `conformance`, 8.6 % of `fmt` and 4.7 % of `gates-register` rows were red, and each red push still ran the compiles and the host
-    /// tests beside them. Only a row that takes no `throttle` slot and runs in seconds belongs here (a row that waits for a slot cannot
+    /// tests beside them. Only a row that takes no `run` slot and runs in seconds belongs here (a row that waits for a slot cannot
     /// decide first, ER-43).
     pub static_first: bool,
     /// Where the row may run besides the Mac ([`Remote`]); read through [`remote_of`].
@@ -185,6 +185,12 @@ pub const ROWS: &[RowKind] = &[
         main_push: true,
         ..fixed("commit-lint")
     },
+    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s and no run slot.
+    RowKind {
+        static_first: true,
+        ..fixed("secrets")
+    },
+    fixed("keychain"),
     RowKind {
         static_first: true,
         main_push: true,
@@ -264,8 +270,7 @@ pub struct CiHome {
     pub step: &'static str,
 }
 
-/// The homes. `tests tools/throttle` has none: ci.yml's `quick` job runs its tests on Linux only, and `tests/it/places.rs` has a macOS
-/// branch no CI job runs (branch `ci/change-and-apps-jobs` gives it a home).
+/// The homes.
 pub const CI_HOMES: &[CiHome] = &[
     CiHome {
         kind: "tests",
@@ -363,7 +368,7 @@ pub fn scratch_leaves(id: &str) -> bool {
 }
 
 /// Whether a push to `main` runs the row `id` when it is due: a row CI does not run for its reach (decision 550, review P1-3): the kinds
-/// marked `main_push`, and a `tests <ws>` row of a workspace with no [`CiHome`] (`tools/throttle`). Every other row ran on the branch and
+/// marked `main_push`, and a `tests <ws>` row of a workspace with no [`CiHome`]. Every other row ran on the branch and
 /// the train and is CI's on the landing commit.
 pub fn runs_at_main_push(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.main_push || (k.slow && id != k.name && ci_home(id).is_none()))
@@ -477,10 +482,10 @@ mod tests {
             assert!(is_slow(id) && scratch_leaves(id), "{id}");
         }
         // CI runs nothing for these, so they are required locally (`tests/it/gate_rows_in_ci.rs`), though a scratch push leaves them out.
-        for id in ["tests tools/throttle", "text-audits apps/pitwall"] {
+        for id in ["tests tools/x", "text-audits apps/pitwall"] {
             assert!(!is_slow(id), "{id}");
         }
-        assert!(scratch_leaves("text-audits apps/pitwall") && !scratch_leaves("tests tools/throttle"));
+        assert!(scratch_leaves("text-audits apps/pitwall") && !scratch_leaves("tests tools/x"));
         assert!(!is_slow("overlap-tests crates") && !is_slow("member-audits"));
         assert!(scratch_leaves("member-audits"));
         for id in [
@@ -501,7 +506,7 @@ mod tests {
             "text-audits apps/pitwall",
             "goldens",
             "member-audits",
-            "tests tools/throttle",
+            "tests tools/x",
             "dyno-wire-fixtures",
             "lockfile crates",
             "commit-lint",

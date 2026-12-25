@@ -3,7 +3,7 @@
 //! other store. It deletes nothing and fails nothing.
 
 use super::config::gib;
-use super::measure::{Size, folder_size, par_map};
+use super::measure::{Size, folder_size_on, par_map};
 use super::record::{self, Kind, Measured, Record};
 use crate::looked::Looked;
 use crate::worktree::note::{format_utc, now_secs};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// How many folders are measured together.
 const JOBS: usize = 4;
+/// How many threads read when there is only one folder (2026-12-24, 64.6 GiB on macOS: 1.3 s with 4, 1.4 s with 8, 1.7 s with 16).
+const THREADS: usize = 4;
 
 /// A folder, whose it is, and what it holds now and held before.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +35,7 @@ pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
     let there: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
     let found = par_map(&there, JOBS, |f| {
         let start = Instant::now();
-        (folder_size(f, limit), start.elapsed())
+        (folder_size_on(f, limit, THREADS / there.len().clamp(1, JOBS)), start.elapsed())
     });
     let at = now_secs();
     let mut out: Vec<Grown> = there
@@ -84,7 +86,7 @@ impl Grown {
         let more = if self.now.partial { "over " } else { "" };
         let change = match self.before {
             _ if self.now.partial => "not measured to the end".into(),
-            None => Looked::at(usize::from(self.record.is_some()), "owner record", "owner records").none("earlier size"),
+            None => Looked::at(&self.record, "owner record", "owner records").none("earlier size"),
             Some(b) if self.now.bytes >= b.bytes => format!("{} more than on {}", gib(self.now.bytes - b.bytes), format_utc(b.at)),
             Some(b) => format!("{} less than on {}", gib(b.bytes - self.now.bytes), format_utc(b.at)),
         };

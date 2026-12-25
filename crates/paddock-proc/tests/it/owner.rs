@@ -1,4 +1,4 @@
-//! ADR 0112 WP-1: the owner trait and `own::Unit`. The membership rule is pure (`members` over rows), so most tests inject a
+//! ADR 0112 WP-1: the owner trait and `own::Unit`. The membership rule works on rows, so most tests inject a
 //! table; the last one reads the real process table once, with a child of its own as the member and a second child that
 //! carries no marker as the positive control that must stay out.
 
@@ -30,6 +30,7 @@ fn unit() -> Unit {
 
 fn pids(table: &[Row], unit: &Unit) -> Vec<(u32, Why)> {
     members(table, unit)
+        .members
         .into_iter()
         .map(|m| (m.id.pid(), m.why))
         .collect()
@@ -68,50 +69,34 @@ fn nothing_older_than_the_unit_or_of_another_user_is_chosen_by_marker_group_or_f
 #[test]
 fn a_group_counts_while_its_leader_is_the_process_seen_or_no_process_holds_its_pid() {
     let mut u = unit();
-    let leader = row(10, 2_000);
+    // No process can have this number, whatever runs on the machine: `members` asks for a leader that the table doesn't show.
+    const NOBODYS: u32 = u32::MAX - 5;
+    let leader = row(NOBODYS, 2_000);
     let mut member = row(12, 2_200);
-    member.group = Some(10);
+    member.group = Some(NOBODYS);
     u.add_group(leader.id);
     let chosen = |table: &[Row]| -> Vec<u32> { pids(table, &u).iter().map(|m| m.0).collect() };
-    assert_eq!(chosen(&[leader.clone(), member.clone()]), [10, 12]);
-    // The leader is gone and nobody holds pid 10: the group keeps its id while it has members.
+    assert_eq!(chosen(&[leader.clone(), member.clone()]), [NOBODYS, 12]);
+    // The leader is gone and nobody holds its pid: the group keeps its id while it has members.
     assert_eq!(chosen(std::slice::from_ref(&member)), [12]);
-    // Pid 10 is another process now: the group id may be someone else's.
-    let mut other = row(10, 9_000);
-    other.group = Some(10);
+    // Its pid is another process's now: the group id may be someone else's.
+    let mut other = row(NOBODYS, 9_000);
+    other.group = Some(NOBODYS);
     assert!(chosen(&[other, member]).is_empty());
 }
 
 #[test]
-fn zombies_the_owner_and_spared_identities_are_never_members_even_with_the_marker() {
-    let u = {
-        let mut u = unit();
-        u.spare(id(8, 3_000));
-        u
-    };
+fn zombies_and_the_owner_are_never_members_even_with_the_marker() {
+    let u = unit();
     let mut zombie = row(7, 2_000);
     zombie.carries = true;
     zombie.zombie = true;
     let mut owner = row(42, 10);
     owner.carries = true;
-    let mut spared = row(8, 3_000);
-    spared.carries = true;
     let mut control = row(9, 3_100);
     control.carries = true;
-    // The positive control: the same marker on an ordinary row does choose it, so the three above were really excluded.
-    assert_eq!(
-        pids(&[zombie, owner, spared, control], &u),
-        [(9, Why::Marker)]
-    );
-}
-
-#[test]
-fn a_spared_identity_is_spared_only_while_its_pid_holds_the_same_start_time() {
-    let mut u = unit();
-    u.spare(id(8, 3_000));
-    let mut reused = row(8, 4_000);
-    reused.carries = true;
-    assert_eq!(pids(&[reused], &u), [(8, Why::Marker)]);
+    // The positive control: the same marker on an ordinary row does choose it, so the two above were really excluded.
+    assert_eq!(pids(&[zombie, owner, control], &u), [(9, Why::Marker)]);
 }
 
 #[test]
@@ -239,7 +224,11 @@ mod real_table {
         // Between fork and exec the child still holds its parent's environment: wait on the condition (bounded), never a pause.
         let began = std::time::Instant::now();
         let found = loop {
-            let found: Vec<ProcessId> = members(&u.look(), &u).iter().map(|m| m.id).collect();
+            let found: Vec<ProcessId> = members(&u.look(), &u)
+                .members
+                .iter()
+                .map(|m| m.id)
+                .collect();
             if found.contains(&mine_id) || began.elapsed() > paddock_testkit::HANG_GUARD {
                 break found;
             }

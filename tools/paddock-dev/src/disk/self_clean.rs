@@ -1,7 +1,7 @@
 //! The daily `disk clean`, started by the machine's own work: no CI job and no path in a setting (ER-62).
 //!
 //! The first heavy `./dev` step of a process ([`on_heavy_step`], called from the one resolver every heavy step goes through,
-//! [`crate::heavy_tool::throttle_command_for`]) reads two times from the disk tool's own index (table `meta`) and, when the last clean
+//! [`crate::run_step::run`]) reads two times from the disk tool's own index (table `meta`) and, when the last clean
 //! finished a day ago or more, starts `./dev disk clean --apply --scheduled` DETACHED, at nice 10 (bulk work, rule 52), and goes on: it
 //! never waits for the clean and never fails the command. How full the disk is does not matter. A clean that started within the last 6
 //! hours is not started again whatever its outcome. One lock ([`crate::wait_lock`]) keeps one clean per machine. Every place comes from

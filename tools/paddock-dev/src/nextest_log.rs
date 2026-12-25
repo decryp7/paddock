@@ -7,7 +7,9 @@
 //! quiet empty answer (ER-33). Within a run the **last status line of a test decides**: with `retries >= 1` a hard failure
 //! prints only `TRY n FAIL` lines and never a bare `FAIL` (a timeout: `TRY n TMT`; `SIG*`, `ABORT` and `LEAK-FAIL` endings
 //! have no captured log), and a test that passed on a retry ends `FLAKY a/b` (`flaky-result = "pass"`) or `FLKY-FL a/b`
-//! (`"fail"`). The fixtures in `tests/ci-runs/nextest-*.log` were captured with cargo-nextest 0.9.149 (the CI pin,
+//! (`"fail"`). A stress run (`--stress-count`, `--stress-duration`) prints the iteration behind the time, `FAIL [ 2.645s] [1/3] (11/11) ..`:
+//! each iteration of a test ends for itself, and one that failed in any of them failed. The forms are read from the source of the pinned
+//! version (0.9.154, `nextest-runner/src/reporter/displayer/imp.rs` and `helpers.rs`). The fixtures in `tests/ci-runs/nextest-*.log` were captured with cargo-nextest 0.9.149 (the CI pin,
 //! `.gitea/actions/host-tools/action.yml`); 0.9.151 prints the same status lines.
 
 use crate::log_text::plain;
@@ -74,14 +76,20 @@ enum Last {
 /// nextest's two counters in a status line, the one definition every reader of them takes (ER-22). nextest pads each number with spaces to
 /// the width of its total (`[ 1/20]`, `( 1/13)`), so a pattern of `\d+/\d+` loses every test numbered below 10: the reader of `ci run-test`
 /// counted 4 of 13 tests (runs 11234, 11249) and the recorder dropped nine iterations of run 11224 that way.
-/// The stress iteration, `[ 1/20]`; its number is the one capture group.
-pub const ITERATION: &str = r"\[\s*(\d+)/\s*\d+\]";
+/// The stress iteration, `[ 1/20]`, or `[1]` in a run that is limited by time and not by a count; its number is the one capture group.
+pub const ITERATION: &str = r"\[\s*(\d+)(?:/\s*\d+)?\]";
+/// The time a finished try took, `[   0.063s]`; no capture group. A test that still runs has `[> 60.000s]`, a try that only begins `[         ]`.
+pub const TOOK: &str = r"\[\s*[\d.]+s\]";
 /// The test's place in the iteration, `( 1/13)`; no capture group. The status lines of a stress run always have digits here; the lines of a
 /// retry do not (`(───)`), which [`LINE`] reads with its own looser pattern.
 pub const POSITION: &str = r"\(\s*\d+/\s*\d+\)";
 
 static STARTING: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Starting (\d+) tests? across"));
-static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+) tests? run:(.*)$"));
+// The end of a run, and of one iteration of a stress run (`Stress test [   2.664s] iteration 1/3: 11 tests run: ..`).
+static SUMMARY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*(?:Summary|(Stress test)) \[[^\]]*\]\s+(?:iteration \d+(?:/\d+)?: )?(\d+)(?:/\d+)? tests? run:(.*)$"));
+/// The end of a stress run: how many iterations ended, of how many (none when a time limits it), and what became of them.
+static STRESS_SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)(?:/(\d+))? stress run iterations?: (.*)$"));
 static FAILED_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(\d+) (?:[a-z]+ )?(?:failed|timed out)"));
 static FLAKY_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\((\d+) flaky\)"));
 // nextest prints `Cancelling due to` before the summary and `N/M tests were not run due to test failure` after it.
@@ -91,10 +99,11 @@ static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
 // `TMT` lines are read too; only [`POSITION`] (digits, for the stress status lines of `ci run-test`) is stricter.
 /// The final status words of a test that passed, as cargo-nextest 0.9.154 prints them (read from the installed binary's strings; its
 /// source and docs are not on this machine, so the meaning is the word's own): `PASS`; `LEAK` (passed, leaked handles); `TMPASS` and
-/// its long form `TIMEOUT-PASS` (passed with a timeout).
-pub const PASSED_WORDS: &[&str] = &["PASS", "LEAK", "TMPASS", "TIMEOUT-PASS"];
+/// its long form `TIMEOUT-PASS` (passed with a timeout); `SLOW`, `SLOW + LEAK` and `SLOW+TMPASS` (the same in the list after the summary, of a
+/// test that was slow). `SLOW` before the summary is a test that still runs: its time has a `>` ([`TOOK`]).
+pub const PASSED_WORDS: &[&str] = &["PASS", "LEAK", "TMPASS", "TIMEOUT-PASS", "SLOW + LEAK", "SLOW+TMPASS", "SLOW"];
 /// The final status words of a test that did not pass, same source: `FAIL`; `LKFAIL` and `LEAK-FAIL`, `FL+LK` and `FAIL + LEAK` (failed,
-/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*`, below); `XFAIL` (a test that could not be
+/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*` and `ABORT SIG 34`, below); `XFAIL` (a test that could not be
 /// started; the pages nexte.st has on status levels and configuration do not define it), which is not a pass either way (ER-33).
 pub const FAILED_WORDS: &[&str] = &[
     "FAIL + LEAK",
@@ -120,16 +129,56 @@ pub fn passed(word: &str) -> bool {
 pub static STATUS_WORDS: LazyLock<String> = LazyLock::new(|| {
     let mut words: Vec<String> = FAILED_WORDS.iter().chain(PASSED_WORDS).map(|w| regex::escape(w)).collect();
     words.push("SIG[A-Z0-9]+".into());
+    words.push(r"ABORT SIG \d+".into());
     words.push("(?:FLAKY|FLKY)[-A-Z]*".into());
     words.join("|")
 });
 
+// After `TRY n` any word is taken: a signal stands there by its bare name (`TRY 1 SEGV`), and a word nobody knows is no pass.
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"^\s*(TRY \d+ )?({})(?: \d+/\d+)?\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$",
+        r"^\s*(?:(TRY \d+ )(SIG \d+|[A-Z][A-Z0-9+-]*)|({})(?: \d+/\d+)?)\s+({TOOK})\s+(?:{ITERATION}\s+)?(?:\([^)]*\)\s+)?(\S+)\s+(\S.*?)\s*$",
         *STATUS_WORDS
     ))
 });
+
+/// One end of a test, as a status line gives it.
+struct Ended {
+    /// The test, and the stress iteration it ran in (0 in a plain run): each iteration ends for itself.
+    test: (TestId, u32),
+    last: Last,
+    secs: Option<f64>,
+}
+
+/// What a line (ANSI codes removed) says of a test's end; `None` when it is no status line.
+fn ended(line: &str) -> Option<Ended> {
+    let c = LINE.captures(line)?;
+    let retry = c.get(1).is_some();
+    let word = c.get(2).or(c.get(3)).map_or("", |w| w.as_str());
+    let last = if word.starts_with("FLAKY") || word.starts_with("FLKY") {
+        Last::Flaky
+    } else if !passed(word) {
+        Last::Failed
+    } else if retry {
+        Last::PassedOnRetry
+    } else {
+        Last::Passed
+    };
+    Some(Ended {
+        test: (
+            (c[6].to_string(), c[7].to_string()),
+            c.get(5).map_or(0, |n| n.as_str().parse().unwrap_or(u32::MAX)),
+        ),
+        last,
+        secs: c[4].trim_matches(['[', ']', 's', ' ']).parse().ok(),
+    })
+}
+
+/// The last status line of each test of a log, by iteration.
+fn last_lines(log: &str) -> BTreeMap<(TestId, u32), Last> {
+    let ends = log.lines().filter_map(|l| ended(&plain(l)));
+    ends.map(|e| (e.test, e.last)).collect()
+}
 
 /// Whether `line` (ANSI codes already removed) is a nextest status line the reader of a plain run takes: the one question the readers and the
 /// test over every recorded log ask (ER-22).
@@ -137,12 +186,53 @@ pub fn is_status_line(line: &str) -> bool {
     LINE.is_match(line)
 }
 
+/// Whether `line` (ANSI codes removed) ends a test in anything but a pass at the first try: what a recording of a log must keep.
+pub fn is_problem_line(line: &str) -> bool {
+    ended(line).is_some_and(|e| e.last != Last::Passed)
+}
+
+/// Whether nextest itself wrote `line` (ANSI codes removed): the end of a test or the sum of a run. What a test printed is over there.
+pub fn is_own_line(line: &str) -> bool {
+    is_status_line(line) || SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line)
+}
+
+/// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
+/// between a pass and nextest's next line. When none follows, only what nextest indented is known to be the test's: the rest can be the step's own.
+pub fn without_passing_output(lines: Vec<String>) -> Vec<String> {
+    fn end_of_indented(open: Option<usize>, out: &mut Vec<String>) {
+        if let Some(at) = open {
+            let last = out[at..].iter().rposition(|l| l.starts_with("    "));
+            out.drain(at..last.map_or(at, |last| at + last + 1));
+        }
+    }
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    // Where the output of a passed test begins in `out`.
+    let mut open = None;
+    for line in lines {
+        let end = ended(&line);
+        if end.is_some() || is_own_line(&line) {
+            out.truncate(open.take().unwrap_or(out.len()));
+        } else if STARTING.is_match(&line) {
+            // Another run: between the two the step can have spoken.
+            end_of_indented(open.take(), &mut out);
+        }
+        out.push(line);
+        open = match end.map(|e| e.last) {
+            Some(Last::Passed | Last::PassedOnRetry) => Some(out.len()),
+            _ => open,
+        };
+    }
+    end_of_indented(open, &mut out);
+    out
+}
+
 #[derive(Default)]
 struct Block {
     started: u64,
     summarised: bool,
     counted_failed: usize,
-    states: BTreeMap<TestId, Last>,
+    counted_flaky: usize,
+    states: BTreeMap<(TestId, u32), Last>,
 }
 
 impl Block {
@@ -157,26 +247,54 @@ impl Block {
             ));
         }
         out.counted_failed += self.counted_failed;
-        for (id, state) in self.states {
+        let (mut failed, mut flaky) = (BTreeSet::new(), BTreeSet::new());
+        for ((id, _), state) in self.states {
             match state {
-                Last::Failed => out.failed.insert(id),
-                Last::Flaky | Last::PassedOnRetry => out.flaky.insert(id),
+                Last::Failed => failed.insert(id),
+                Last::Flaky | Last::PassedOnRetry => flaky.insert(id),
                 Last::Passed => false,
             };
         }
+        // Failed in one iteration is failed, whatever the others were.
+        out.flaky.extend(flaky.difference(&failed).cloned());
+        out.failed.extend(failed);
         Ok(())
     }
-}
 
-/// How a status line ended its test: the label, and whether it was a retry (`TRY n`).
-fn last_of(m: &regex::Captures) -> Last {
-    let label = &m[2];
-    if label.starts_with("FLAKY") || label.starts_with("FLKY") {
-        Last::Flaky
-    } else if passed(label) {
-        if m.get(1).is_some() { Last::PassedOnRetry } else { Last::Passed }
-    } else {
-        Last::Failed
+    /// A summary's counts, added to those of the iterations before it. `Err` when the log names fewer tests than are counted.
+    fn count(&mut self, said: &str) -> Result<(), NextestError> {
+        let count = |r: &Regex| r.captures_iter(said).filter_map(|c| c[1].parse::<usize>().ok()).sum::<usize>();
+        self.counted_failed += count(&FAILED_COUNT);
+        self.counted_flaky += count(&FLAKY_COUNT);
+        let short = |counted: usize, what: &str, named: usize| {
+            let why = format!("a nextest summary counts {counted} {what} but the log names {named}");
+            if named < counted { Err(NextestError::Partial(why)) } else { Ok(()) }
+        };
+        // With `flaky-result = "fail"` nextest counts a flaky test among the failed ones.
+        let problems = self.named(&[Last::Failed, Last::Flaky, Last::PassedOnRetry]);
+        short(self.counted_failed, "failures", problems)?;
+        short(self.counted_flaky, "flaky", self.named(&[Last::Flaky, Last::PassedOnRetry]))
+    }
+
+    /// The end of a stress run, whose summary counts iterations.
+    fn end_of_stress(&mut self, done: &str, total: Option<&str>, said: &str) -> Result<(), NextestError> {
+        if let Some(total) = total.filter(|t| *t != done) {
+            return Err(NextestError::Partial(format!(
+                "a nextest stress run ended after {done} of {total} iterations"
+            )));
+        }
+        let failed: usize = FAILED_COUNT.captures_iter(said).filter_map(|c| c[1].parse::<usize>().ok()).sum();
+        let problems = self.states.iter().filter(|(_, s)| **s != Last::Passed);
+        let named = problems.map(|((_, iteration), _)| iteration).collect::<BTreeSet<_>>().len();
+        if named < failed {
+            return Err(NextestError::Partial(format!(
+                "a nextest stress run counts {failed} failed iterations but the log names a failed test in {named}"
+            )));
+        }
+        // A recorded log can be without the line that ends each iteration.
+        self.counted_failed = self.counted_failed.max(failed);
+        self.summarised = true;
+        Ok(())
     }
 }
 
@@ -195,7 +313,6 @@ pub struct Seen {
 /// [`Seen`] for a step's output, also when the run was cut short (nextest's fail-fast prints `Cancelling due to test failure`, which
 /// [`read`] refuses). `None` when the output has no nextest run.
 pub fn seen(log: &str) -> Option<Seen> {
-    let mut states: BTreeMap<TestId, Last> = BTreeMap::new();
     let (mut ran, mut first_panic, mut panic_at) = (false, None, None::<String>);
     for raw in log.lines() {
         let l = plain(raw);
@@ -210,8 +327,6 @@ pub fn seen(log: &str) -> Option<Seen> {
         }
         if STARTING.is_match(&l) {
             ran = true;
-        } else if let Some(m) = LINE.captures(&l) {
-            states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
         } else if first_panic.is_none()
             && let Some(m) = PANIC.captures(&l)
         {
@@ -221,13 +336,13 @@ pub fn seen(log: &str) -> Option<Seen> {
     if let Some(head) = panic_at {
         first_panic.get_or_insert(head);
     }
-    ran.then(|| Seen {
-        failed: states
-            .into_iter()
-            .filter(|(_, s)| *s == Last::Failed)
-            .map(|((b, t), _)| format!("{b} {t}"))
-            .collect(),
-        first_panic,
+    ran.then(|| {
+        let failed = last_lines(log).into_iter().filter(|(_, s)| *s == Last::Failed);
+        let names: BTreeSet<TestId> = failed.map(|((test, _), _)| test).collect();
+        Seen {
+            failed: names.into_iter().map(|(b, t)| format!("{b} {t}")).collect(),
+            first_panic,
+        }
     })
 }
 
@@ -245,23 +360,18 @@ pub struct Ran {
 /// The binaries of a log by how their tests ended, from each test's last status line. Binary ids come as nextest prints them:
 /// `package` or `package::binary`. Whether the run was whole is [`read`]'s to say.
 pub fn ran_binaries(log: &str) -> Ran {
-    let mut states: BTreeMap<TestId, Last> = BTreeMap::new();
-    for raw in log.lines() {
-        let l = plain(raw);
-        if let Some(m) = LINE.captures(&l) {
-            states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
-        }
-    }
+    let states = last_lines(log);
+    let tests: BTreeSet<&TestId> = states.keys().map(|(test, _)| test).collect();
     let mut out = Ran::default();
-    for (b, _) in states.keys() {
+    for (b, _) in &tests {
         *out.tests.entry(b.clone()).or_default() += 1;
     }
-    for ((b, _), s) in &states {
+    for (((b, _), _), s) in &states {
         if *s != Last::Passed {
             out.not_clean.insert(b.clone());
         }
     }
-    for (b, _) in states.keys() {
+    for (b, _) in tests {
         if !out.not_clean.contains(b) {
             out.clean.insert(b.clone());
         }
@@ -295,31 +405,17 @@ pub fn read(log: &str) -> Result<Nextest, NextestError> {
             return Err(partial(format!("a nextest run stopped before every test ran ({})", l.trim())));
         }
         if let Some(m) = SUMMARY.captures(&l) {
-            let ran: u64 = m[1].parse().unwrap_or(0);
-            b.summarised = true;
+            let ran: u64 = m[2].parse().unwrap_or(0);
+            // An iteration of a stress run ends; the run has its own summary.
+            b.summarised = m.get(1).is_none();
             if ran != b.started {
                 return Err(partial(format!("a nextest run started {} tests but ran {ran}", b.started)));
             }
-            let count = |r: &Regex| r.captures_iter(&m[2]).filter_map(|c| c[1].parse::<usize>().ok()).sum::<usize>();
-            let (failed, flaky) = (count(&FAILED_COUNT), count(&FLAKY_COUNT));
-            b.counted_failed = failed;
-            // With `flaky-result = "fail"` nextest counts a flaky test among the failed ones.
-            let problems = b.named(&[Last::Failed, Last::Flaky, Last::PassedOnRetry]);
-            if problems < failed {
-                return Err(partial(format!(
-                    "a nextest summary counts {failed} failures but the log names {problems}"
-                )));
-            }
-            let flakes = b.named(&[Last::Flaky, Last::PassedOnRetry]);
-            if flakes < flaky {
-                return Err(partial(format!(
-                    "a nextest summary counts {flaky} flaky but the log names {flakes}"
-                )));
-            }
-            continue;
-        }
-        if let Some(m) = LINE.captures(&l) {
-            b.states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
+            b.count(&m[3])?;
+        } else if let Some(m) = STRESS_SUMMARY.captures(&l) {
+            b.end_of_stress(&m[1], m.get(2).map(|t| t.as_str()), &m[3])?;
+        } else if let Some(e) = ended(&l) {
+            b.states.insert(e.test, e.last);
         }
     }
     match block {
@@ -346,12 +442,12 @@ pub struct Timed {
 pub fn durations(log: &str) -> Result<Vec<Timed>, NextestError> {
     let decided = read(log)?;
     let mut out: BTreeMap<TestId, Timed> = BTreeMap::new();
-    let mut last: BTreeMap<TestId, f64> = BTreeMap::new();
+    let mut last: BTreeMap<(TestId, u32), f64> = BTreeMap::new();
     let mut in_run = false;
     for raw in log.lines() {
         let l = plain(raw);
         if STARTING.is_match(&l) {
-            for (id, secs) in std::mem::take(&mut last) {
+            for ((id, _), secs) in std::mem::take(&mut last) {
                 keep(&mut out, &decided, id, secs);
             }
             in_run = true;
@@ -360,14 +456,13 @@ pub fn durations(log: &str) -> Result<Vec<Timed>, NextestError> {
         if !in_run {
             continue;
         }
-        if let Some(m) = LINE.captures(&l) {
-            let secs = m[3].trim().trim_start_matches('>').trim().trim_end_matches('s').parse::<f64>();
-            if let Ok(secs) = secs {
-                last.insert((m[4].to_string(), m[5].to_string()), secs);
-            }
+        if let Some(e) = ended(&l)
+            && let Some(secs) = e.secs
+        {
+            last.insert(e.test, secs);
         }
     }
-    for (id, secs) in last {
+    for ((id, _), secs) in last {
         keep(&mut out, &decided, id, secs);
     }
     Ok(out.into_values().collect())
@@ -537,6 +632,128 @@ mod tests {
         );
         assert!(matches!(durations(&cut_before(R1_FAIL, "Summary")), Err(NextestError::Partial(_))));
         assert_eq!(durations("clippy output\n"), Err(NextestError::NoRun));
+    }
+
+    /// Every status line of the pinned nextest (its source: `status_str`, `short_status_str` and `write_status_line_prefix`), with every way it
+    /// writes the test's place, and the lines beside them that end no test. A form this table lacks is a failed test nobody is told of.
+    #[test]
+    fn every_status_line_of_the_pinned_nextest_is_read_wherever_the_test_stands_in_its_run() {
+        use Last::{Failed, Flaky, Passed, PassedOnRetry};
+        let words = [
+            ("PASS", Passed),
+            ("LEAK", Passed),
+            ("TIMEOUT-PASS", Passed),
+            ("SLOW", Passed),
+            ("SLOW + LEAK", Passed),
+            ("SLOW+TMPASS", Passed),
+            ("FAIL", Failed),
+            ("FAIL + LEAK", Failed),
+            ("LEAK-FAIL", Failed),
+            ("XFAIL", Failed),
+            ("TIMEOUT", Failed),
+            ("ABORT", Failed),
+            ("SIGSEGV", Failed),
+            ("ABORT SIG 34", Failed),
+            ("TRY 1 FAIL", Failed),
+            ("TRY 2 FL+LK", Failed),
+            ("TRY 2 LKFAIL", Failed),
+            ("TRY 2 XFAIL", Failed),
+            ("TRY 2 TMT", Failed),
+            ("TRY 2 ABORT", Failed),
+            ("TRY 2 SEGV", Failed),
+            ("TRY 2 SIG 34", Failed),
+            ("TRY 2 PASS", PassedOnRetry),
+            ("FLAKY 2/3", Flaky),
+            ("FLKY-FL 2/3", Flaky),
+        ];
+        let places = [
+            ("", 0),
+            ("(1/2) ", 0),
+            ("( 3/12) ", 0),
+            ("(───) ", 0),
+            ("[2/3] (1/2) ", 2),
+            ("[ 2/20] ( 1/13) ", 2),
+            ("[2/3] (───) ", 2),
+            ("[2] (1/2) ", 2),
+        ];
+        for (word, last) in words {
+            for (place, iteration) in places {
+                let line = format!("{word:>12} [   1.017s] {place}shop::it cart::adds");
+                let read = ended(&line).unwrap_or_else(|| panic!("not read: {line}"));
+                assert_eq!(read.test, (("shop::it".into(), "cart::adds".into()), iteration), "{line}");
+                assert!(read.last == last, "{line}");
+                assert_eq!(read.secs, Some(1.017), "{line}");
+            }
+        }
+        for line in [
+            "        SLOW [> 60.000s] [1/3] (───) shop::it cart::adds",
+            "  TRY 2 SLOW [> 60.000s] (───) shop::it cart::adds",
+            " TERMINATING [> 60.000s] (───) shop::it cart::adds",
+            "TRY 1 TRMNTG [> 60.000s] (───) shop::it cart::adds",
+            " TRY 2 START [         ] (───) shop::it cart::adds",
+            "  Stress test [   2.664s] iteration 1/3: 11 tests run: 10 passed, 1 failed, 4352 skipped",
+        ] {
+            assert!(ended(line).is_none(), "ends no test: {line}");
+        }
+    }
+
+    /// A stress run of two iterations over two tests: `rows` are the ends of the first test in each, the second one passes.
+    fn stress_log(first: &str, second: &str, end: &str) -> String {
+        let one = |n: u32, ends: &str| {
+            let counts = if ends.contains("PASS") { "2 passed" } else { "1 passed, 1 failed" };
+            format!(
+                " Stress test iteration {n}/2 (00:00:00 elapsed so far)\n  {ends} [   0.010s] [{n}/2] (1/2) nxflaky t::a\n        \
+                 PASS [   0.010s] [{n}/2] (2/2) nxflaky t::b\n Stress test [   0.020s] iteration {n}/2: 2 tests run: {counts}, 0 skipped\n"
+            )
+        };
+        let runs = one(1, first) + &one(2, second);
+        format!("    Starting 2 tests across 1 binary\n{runs}     Summary [   0.040s] {end}\n")
+    }
+
+    /// Run 12085: a test that failed in an iteration was named by nobody, and the log counted as cut short.
+    #[test]
+    fn a_test_that_failed_in_one_iteration_is_failed_whatever_the_later_ones_said() {
+        for ends in [("FAIL", "PASS"), ("PASS", "SIGSEGV"), ("TRY 2 SEGV", "TRY 2 PASS")] {
+            let log = stress_log(ends.0, ends.1, "2/2 stress run iterations: 1 passed, 1 failed");
+            let n = read(&log).unwrap_or_else(|e| panic!("{ends:?}: {e}"));
+            assert_eq!(n.failed, [id("t::a")].into(), "{ends:?}");
+            assert!(n.flaky.is_empty(), "{ends:?}: never flaky and failed at once");
+            assert_eq!(seen(&log).unwrap().failed, ["nxflaky t::a"], "{ends:?}");
+            let ran = ran_binaries(&log);
+            assert_eq!((ran.tests["nxflaky"], ran.clean.len()), (2, 0), "{ends:?}");
+        }
+        let green = stress_log("PASS", "PASS", "2/2 stress run iterations: 2 passed");
+        assert_eq!(read(&green).unwrap(), Nextest::default());
+    }
+
+    #[test]
+    fn a_stress_run_that_stopped_or_counts_what_the_log_does_not_name_is_partial() {
+        let why = |log: &str| match read(log) {
+            Err(NextestError::Partial(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let stopped = stress_log("PASS", "PASS", "1/2 stress run iterations: 1 passed");
+        assert_eq!(why(&stopped), "a nextest stress run ended after 1 of 2 iterations");
+        let red = stress_log("FAIL", "FAIL", "2/2 stress run iterations: 0 passed, 2 failed");
+        let nameless = |log: &str| {
+            log.lines()
+                .filter(|l| !l.contains("t::a"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        assert_eq!(why(&nameless(&red)), "a nextest summary counts 1 failures but the log names 0");
+        // A recording made without the line that ends each iteration has the run's summary to be measured by.
+        let trimmed: String = nameless(&red)
+            .lines()
+            .filter(|l| !l.contains("Stress test"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(
+            why(&trimmed),
+            "a nextest stress run counts 2 failed iterations but the log names a failed test in 0"
+        );
+        let cut: String = red.lines().take(5).map(|l| format!("{l}\n")).collect();
+        assert_eq!(why(&cut), "a nextest run ended without its summary (it crashed or was stopped)");
     }
 
     #[test]

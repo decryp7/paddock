@@ -43,9 +43,9 @@
 //! job yet (ADR 0119 WP-14 moves runs onto the scope's own start).
 
 use crate::identity::{ProcessId, StartTime};
-use crate::own::{Owned, Unit, Waited};
 #[cfg(unix)]
-use crate::own::{Why, members};
+use crate::own::{Found, Why, members};
+use crate::own::{Owned, Unit, Waited};
 use crate::run::{Limits, Outcome, Output, RunError, program_name, run_bounded_noting};
 use crate::supervised::{Registry, Supervised};
 #[cfg(unix)]
@@ -136,6 +136,9 @@ pub struct Summary {
     pub scope: String,
     /// One per member.
     pub reports: Vec<Report>,
+    /// Leaders of groups in which somebody still ran, and it isn't known whether that is the scope's: nobody there was ended
+    /// ([`own::Found::not_known`](crate::own::Found)).
+    pub not_known: Vec<ProcessId>,
 }
 
 /// One member as the scope holds it.
@@ -519,8 +522,8 @@ impl Scope {
         let reports = self.end_children(began);
         // A scope that started nothing has nothing that could have escaped: no table read.
         #[cfg(unix)]
-        let reports = if reports.is_empty() {
-            reports
+        let (reports, not_known) = if reports.is_empty() {
+            (reports, Vec::new())
         } else {
             self.end_escaped(reports)
         };
@@ -528,6 +531,8 @@ impl Scope {
         // look is needed there), and the folder goes only once the job is empty.
         #[cfg(windows)]
         self.end_job(began);
+        #[cfg(not(unix))]
+        let not_known: Vec<ProcessId> = Vec::new();
         self.inner.registry.end_all();
         if !self.keep {
             crate::cleanup::logged(
@@ -553,6 +558,13 @@ impl Scope {
                 r.how
             );
         }
+        for leader in &not_known {
+            log::warn!(
+                "Scope {}: somebody runs in the process group {} and was not ended: who has the number of its leader now can't be read, so it isn't known whose the group is",
+                self.inner.name,
+                leader.pid()
+            );
+        }
         log::info!(
             "Scope {}: ended with {} member(s) in {} ms{}",
             self.inner.name,
@@ -567,6 +579,7 @@ impl Scope {
         self.summary = Some(Summary {
             scope: self.inner.name.clone(),
             reports,
+            not_known,
         });
     }
 
@@ -614,7 +627,7 @@ impl Scope {
                     None => HowEnded::Ended,
                 });
             }
-            child.kill_on(os);
+            child.kill_on(os).logged(&slot.program);
         }
         slots
             .iter()
@@ -632,11 +645,14 @@ impl Scope {
     /// found by the marker, or as an orphan naming the folder) are ended by identity and reported. A SIGKILL is not seen at
     /// once, so their end is waited for, all together, up to the grace before one is called [`HowEnded::Remains`].
     #[cfg(unix)]
-    fn end_escaped(&self, mut reports: Vec<Report>) -> Vec<Report> {
+    fn end_escaped(&self, mut reports: Vec<Report>) -> (Vec<Report>, Vec<ProcessId>) {
         let unit = lock(&self.inner.unit).clone();
-        let found = members(&unit.look(), &unit);
+        let Found {
+            members: found,
+            not_known,
+        } = members(&unit.look(), &unit);
         if found.is_empty() {
-            return reports;
+            return (reports, not_known);
         }
         let os = OnceRead::now();
         for m in &found {
@@ -671,7 +687,7 @@ impl Scope {
                 }),
             }
         }
-        reports
+        (reports, not_known)
     }
 
     /// Windows: ends every process in the scope's job and waits, up to the grace, for the job to empty before the folder is
@@ -810,7 +826,7 @@ impl Owned for Held {
                     let how = child
                         .exit_status()
                         .map_or(HowEnded::Ended, |st| HowEnded::Exited(Some(st)));
-                    child.kill();
+                    child.kill().logged(&s.program);
                     s.how = Some(how);
                     how
                 })

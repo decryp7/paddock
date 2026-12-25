@@ -125,6 +125,13 @@ fn pinned_worktree_root(_from: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Where a release of a program that is never installed is kept by hand: `<dev-targets>/tools-local/<name>-<version>/<name>`. `None`: the
+/// dev-targets folder is not known.
+pub fn local_tool(from: &Path, env: &dyn Fn(&str) -> Option<String>, name: &str, version: &str) -> Option<PathBuf> {
+    let kept = dev_targets(from, env).ok()?.join("tools-local").join(format!("{name}-{version}"));
+    Some(kept.join(name).with_extension(std::env::consts::EXE_EXTENSION))
+}
+
 /// The pure rule (the hooks' copy is `paddockpaths.dev_targets_of`, heavy's is `heavy::capture::dev_targets_of`): the named folder
 /// (absolute, not `/`, no `..`), else the parent of the worktree root (absolute, no `..`, and the parent is not `/`); a trailing `/` is dropped.
 pub fn dev_targets_of(set: Option<String>, worktree_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
@@ -424,6 +431,11 @@ mod tests {
         git.text(&["worktree", "add", "-q", "--detach", &linked.to_string_lossy()]).unwrap();
         let real = |p: &Path| paddock_env::winpath::real(p).unwrap();
         assert_eq!(real(&main_checkout(&linked).unwrap()), real(&main));
+        let below = main.join("below");
+        std::fs::create_dir(&below).unwrap();
+        assert!(Repo::is_primary(&main).unwrap() && Repo::is_primary(&below).unwrap());
+        assert!(!Repo::is_primary(&linked).unwrap());
+        assert!(Repo::is_primary(d.path()).is_err(), "no repository: not known");
         let none = |_: &str| None;
         assert_eq!(dev_targets(&linked, &none).unwrap(), PathBuf::from(abs("/srv/disk-d/dev-targets")));
         // `--pinned` is for the Mac host's VM guards; on Windows it is refused (its own test below).

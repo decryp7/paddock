@@ -79,7 +79,14 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 
 /// The folder of this machine's run logs.
 pub(super) fn local_runs() -> std::path::PathBuf {
-    paddock_throttle::boot::config(true).0.runs_dir()
+    config().runs_dir()
+}
+
+/// The settings of `run` on this machine.
+pub(super) fn config() -> paddock_run::config::Config {
+    let env = crate::process_env::vars().collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0
 }
 
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {
@@ -137,7 +144,7 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
     if a.warnings {
         let settings = crate::ci_run::find_root(&std::env::current_dir().unwrap_or_default())
             .ok_or("not inside a checkout of the repository".to_string())
-            .and_then(|root| crate::runs::settings::Settings::read(&root))
+            .and_then(|root| crate::run_settings::Settings::read(&root))
             .map_err(not_measured)?;
         let (value, text) = log::warnings_of(&mut client, run, &a.job, &settings.helpers).map_err(not_measured)?;
         return Ok(Report::new(value, text));

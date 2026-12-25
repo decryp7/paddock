@@ -182,7 +182,9 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
     };
     let mut f = facts();
     f.goldens = Ok(vec!["ci-run-golden".into()]);
-    let planned = plan_gates(&plan(), &c, &f);
+    let mut p = plan();
+    p["c99"] = json!(true);
+    let planned = plan_gates(&p, &c, &f);
     let mut fixed: Vec<String> = ids(&planned)
         .into_iter()
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
@@ -335,37 +337,10 @@ fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_
     );
 }
 
-/// The goldens row starts `./dev gen check`, whose builds take a `throttle` slot of their own. A member gate for a train gave its other
-/// rows the train lane and left this child at normal priority, so every train row overtook it (the row took 424 to 589 s of which the
-/// build was 12 to 23 s): the row passes the run's priority to the child (`--priority train`), and a normal run passes nothing.
+/// Exactly the `./dev` child that builds is marked as one ([`gates::Gate::child_builds`]), and it is no heavy row itself.
 #[test]
-fn a_member_gate_with_train_priority_plans_the_golden_row_with_the_train_flag_and_a_normal_one_does_not() {
-    use crate::priority::Priority;
-    let file = "tools/paddock-dev/src/ci_run/mod.rs";
-    let reg = real_registry();
-    for (priority, want) in [(Priority::Train, true), (Priority::Normal, false)] {
-        let mut f = facts();
-        f.priority = priority;
-        f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
-        let planned = plan_gates(&plan(), &change(&[file]), &f);
-        let row = run_gates(&planned)
-            .into_iter()
-            .find(|g| g.id == "goldens")
-            .expect("the goldens row");
-        let has = row.args.windows(2).any(|w| w == ["--priority", "train"]);
-        assert_eq!(has, want, "{priority:?}: {:?}", row.args);
-    }
-}
-
-/// The class (queue time counted as run time, ER-21): every row whose `./dev` child takes a `throttle` slot of its own
-/// ([`gates::SLOT_TAKING_DEV_COMMANDS`]) passes the run's priority on and is marked for the queue status channel, whatever row it is;
-/// no other row carries the mark. And such a row is never heavy itself (ER-43): a row that held a slot while its child waited for
-/// another would wait for the capacity its own work needs.
-#[test]
-fn every_row_whose_dev_child_takes_a_slot_passes_the_priority_on_and_none_holds_a_slot_itself() {
-    use crate::priority::Priority;
+fn the_golden_row_is_the_one_child_that_builds() {
     let mut f = facts();
-    f.priority = Priority::Train;
     f.goldens = Ok(vec!["ci-run-golden".into()]);
     let c = Change {
         files: vec![
@@ -378,28 +353,12 @@ fn every_row_whose_dev_child_takes_a_slot_passes_the_priority_on_and_none_holds_
         moved: false,
     };
     let planned = plan_gates(&plan(), &c, &f);
-    let dev = f.dev_exe.clone().expect("a dev program");
-    let mut slot_takers = Vec::new();
-    for g in run_gates(&planned) {
-        let takes = g.program == dev
-            && super::super::gates::SLOT_TAKING_DEV_COMMANDS
-                .iter()
-                .any(|cmd| g.args.len() >= cmd.len() && g.args.iter().zip(cmd.iter()).all(|(a, b)| a == b));
-        assert_eq!(
-            g.children_queue, takes,
-            "{}: the mark must be exactly the slot-taking dev children: {:?}",
-            g.id, g.args
-        );
-        if takes {
-            slot_takers.push(g.id.clone());
-            assert!(g.args.windows(2).any(|w| w == ["--priority", "train"]), "{}: {:?}", g.id, g.args);
-            assert!(!g.heavy, "{} holds a slot while its child queues for another (ER-43)", g.id);
-        }
-    }
-    assert!(
-        slot_takers.contains(&"goldens".to_string()),
-        "the control: the goldens row is one: {slot_takers:?}"
-    );
+    let of: Vec<(String, bool)> = run_gates(&planned)
+        .into_iter()
+        .filter(|g| g.child_builds)
+        .map(|g| (g.id.clone(), g.heavy))
+        .collect();
+    assert_eq!(of, [("goldens".to_string(), false)]);
 }
 
 /// The shared-crate dependency guard runs when a manifest, a lockfile, the hack config or the pins file changed, with `./dev locks guard`
@@ -504,15 +463,13 @@ fn the_windows_skip_reason_names_the_real_cause_per_workspace() {
 /// the change reaches gets the row, as a heavy row (so it runs beside the others and reuses sccache through the gate's wrapper) in its
 /// own `xwin` build folder; a tool the change does not reach gets none.
 #[test]
-fn the_windows_lint_runs_for_paddock_dev_and_throttle_when_the_plan_reaches_them() {
+fn the_windows_lint_runs_for_paddock_dev_when_the_plan_reaches_it() {
     let mut p = plan();
     p["packages"]["tools/paddock-dev"] = json!(["paddock-dev"]);
-    p["packages"]["tools/throttle"] = json!(["throttle"]);
+    p["packages"]["tools/x"] = json!(["x"]);
     let f = facts();
-    for (tool, files) in [
-        ("tools/paddock-dev", &["tools/paddock-dev/src/pre_push/tests.rs"][..]),
-        ("tools/throttle", &["tools/throttle/src/main.rs"][..]),
-    ] {
+    {
+        let (tool, files) = ("tools/paddock-dev", &["tools/paddock-dev/src/pre_push/tests.rs"][..]);
         let planned = plan_gates(&p, &change(files), &f);
         let row = run_gates(&planned)
             .into_iter()
@@ -540,13 +497,9 @@ fn the_windows_lint_runs_for_paddock_dev_and_throttle_when_the_plan_reaches_them
             "sccache hashes CARGO_* variables"
         );
     }
-    // Selected by the plan: a change that reaches neither tool plans neither row; an app without `windowsClippy` keeps its own reason.
-    let planned = plan_gates(&p, &change(&["tools/paddock-dev/src/a.rs", "apps/debrief/src/a.rs"]), &f);
-    assert!(
-        !ids(&planned).iter().any(|i| i == "clippy-windows tools/throttle"),
-        "{:?}",
-        ids(&planned)
-    );
+    // Selected by the plan: a change that reaches a tool outside the list plans no row; an app without `windowsClippy` keeps its own reason.
+    let planned = plan_gates(&p, &change(&["tools/x/src/a.rs", "apps/debrief/src/a.rs"]), &f);
+    assert!(!ids(&planned).iter().any(|i| i == "clippy-windows tools/x"), "{:?}", ids(&planned));
     let app = planned
         .iter()
         .find_map(|g| match g {
@@ -947,5 +900,56 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
             .iter()
             .filter(|g| g.id == "gates-register")
             .all(|g| g.program == "/x/dev")
+    );
+}
+
+/// Roadmap 703: the commits of a push are searched for secrets before they leave this machine, and a change the plan marks `c99` runs that
+/// check, which the `conformance` row leaves out. Each is skipped with its reason where it has nothing to look at.
+#[test]
+fn a_push_plans_the_secret_search_and_c99() {
+    let mut with_c99 = plan();
+    with_c99["c99"] = json!(true);
+    let row = |planned: &[Planned], id: &str| {
+        run_gates(planned)
+            .into_iter()
+            .find(|g| g.id == id)
+            .unwrap_or_else(|| panic!("no {id} row: {:?}", ids(planned)))
+            .clone()
+    };
+    let skipped = |planned: &[Planned], id: &str| planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id));
+    let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
+    assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
+    let keychain = row(&planned, "keychain");
+    assert_eq!(keychain.program, "node");
+    assert_eq!(keychain.args.last().map(String::as_str), Some("C99"), "{:?}", keychain.args);
+    assert!(
+        crate::gate_rows::is_static_first("secrets"),
+        "a value found stops the push before any build"
+    );
+    // Two pushed ranges, two searches.
+    let two = Change {
+        ranges: vec!["a..b".into(), "c..d".into()],
+        ..change(&[])
+    };
+    let planned = plan_gates(&plan(), &two, &facts());
+    assert_eq!(row(&planned, "secrets c..d").args.last().map(String::as_str), Some("c..d"));
+    // Nothing of its own to search, and a plan that does not reach C99.
+    let none = Change {
+        ranges: Vec::new(),
+        ..change(&[])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(skipped(&planned, "secrets") && skipped(&planned, "keychain"), "{planned:?}");
+    // A check whose npm packages are missing has not looked.
+    let missing = Facts {
+        conformance_env: Some("no node_modules".into()),
+        ..facts()
+    };
+    let planned = plan_gates(&with_c99, &change(&[]), &missing);
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::NotMeasured { id, .. } if id == "keychain")),
+        "{planned:?}"
     );
 }

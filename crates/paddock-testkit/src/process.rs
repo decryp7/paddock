@@ -1,7 +1,7 @@
 //! [`TestCommand`]: the one way a test starts `./dev`, `cargo` or `node` (ADR 0100, check C123).
 //!
 //! A child started with a plain `Command` inherits the machine's whole environment, so a new environment lookup in the program
-//! under test (`ENGINEERING_RULES`, `HEAVY_LOCK_DIR`, `HOME`, a token) quietly reaches real machine state: the pre-push tests ran
+//! under test (`ENGINEERING_RULES`, `GITEA_URL`, `HOME`, a token) quietly reaches real machine state: the pre-push tests ran
 //! the real heavy steps, and `dev()` found the real `heavy.sh` and took machine-wide slots in `~/.cache/heavy-slots` (ER-14).
 //! `TestCommand` starts every child from an **empty** environment (`env_clear`) plus a listed set:
 //!
@@ -86,6 +86,10 @@ pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";
 /// Fixed values every command carries, so git runs the same on every machine and never reads the user's or the system's config.
 const FIXED: &[(&str, &str)] = &[
     (TEST_RUN_VAR, "1"),
+    // `paddock_run::room::PASSED_VAR`: a build that a test starts never waits for room on the machine the test runs on.
+    ("DEVKIT_RUN_ROOM", "1"),
+    // `paddock_run::disk::WAIT_VAR`: what a run writes at its end is there when the test reads it, however slow the disk is.
+    ("DEVKIT_RUN_DISK_WAIT", "60s"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_AUTHOR_NAME", "Paddock Test"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),

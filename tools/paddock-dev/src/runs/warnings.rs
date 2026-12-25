@@ -19,7 +19,7 @@ pub struct Warning {
     pub times: usize,
     /// The jobs, each once.
     pub jobs: Vec<String>,
-    /// It is about a helper that should be live ([`super::settings::Settings::helpers`]).
+    /// It is about a helper that should be live ([`crate::run_settings::Settings::helpers`]).
     pub helper: bool,
 }
 
@@ -101,7 +101,7 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, 
         };
         let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j).copied()).collect();
         let without = w.jobs.iter().filter(|j| !compiled.contains_key(*j)).cloned();
-        let records = Looked::at(known.len(), "record of these jobs", "records of these jobs").without(without);
+        let records = Looked::at(&known, "record of these jobs", "records of these jobs").without(without);
         let cost = match (w.helper, known.iter().sum()) {
             (false, _) => String::new(),
             (true, 0) => format!("; what it cost: {}", records.none("compile step")),

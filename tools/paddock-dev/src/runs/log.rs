@@ -15,13 +15,15 @@ use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, first_error},
+    step_log::{StepSpan, exit_line, first_error, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::looked::Looked;
-use paddock_throttle::capture::logs_of;
-use paddock_throttle::timefmt::{rfc3339_micros, stamp_text};
+use crate::nextest_log;
+use paddock_cli::outcome::Measured;
+use paddock_run::capture::logs_of;
+use paddock_run::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -107,22 +109,28 @@ impl Landing<'_> {
         let id = landing_events::id(self.events).unwrap_or_default();
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
-            Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs of this machine", "folders");
+            Ok(all) if all.found.is_empty() => {
+                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders").without(all.unread.iter().cloned());
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
-                for l in all {
+                if !all.unread.is_empty() {
+                    let missed = Looked::default().without(all.unread).missed();
+                    out.push((from, format!("local | whether more belong here is not measured{missed}")));
+                }
+                for l in all.found {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
+                    out.extend(super::watch::again(&l.path).map(|c| (at, format!("local | {} again: {c}", l.agent))));
                     out.push(match l.end {
-                        Some(e) => {
+                        Err(why) => (at, format!("local | {}: whether it has ended is not measured: {why}", l.agent)),
+                        Ok(Some(e)) => {
                             let ran = (e.seconds * 1e6) as Micros;
                             let hung = if e.hung { ", ended because it hung" } else { "" };
                             (at + ran, format!("local | {}: exit {} after {}{hung}", l.agent, e.exit, human(ran)))
                         }
                         // says-none: the whole log of the command was read
-                        None => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
+                        Ok(None) => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
                     });
                 }
             }
@@ -270,13 +278,12 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .collect();
     let again = reused::again(&known);
     // A step without its programs is without what it reused as well: such a job was compared only by its steps.
-    let whole = |p: &JobPrograms| p.steps.iter().all(|s| s.gap.is_none());
     let without = of.iter().zip(&found).filter_map(|(j, p)| match p {
-        Ok(p) if whole(p) => None,
+        Ok(p) if p.whole() => None,
         Ok(_) => Some(format!("{}: only its steps", j.name)),
         Err(_) => Some(j.name.clone()),
     });
-    let read = known.iter().filter(|(_, p)| whole(p)).count();
+    let read = known.iter().filter(|(_, p)| p.whole());
     let looked = Looked::at(read, "job record", "job records").without(without);
     text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
@@ -303,7 +310,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
         Err(e) => unread.push(format!("{}: {e}", names[&id])),
     });
     logs.sort_by_key(|(name, _): &(&str, Vec<String>)| *name);
-    let read = logs.len();
+    let looked = Looked::at(&logs, "log", "logs").without(unread.iter().cloned());
     let (found, places) = warnings::collect(logs, helpers);
     let without: Vec<&TimedJob> = of
         .iter()
@@ -313,12 +320,12 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let mut compiled = BTreeMap::new();
     if !without.is_empty() {
         for (j, p) in without.iter().zip(records(c, run, &without)?) {
-            if let Ok(p) = p {
-                compiled.insert(j.name.clone(), p.compile_ms());
+            // A job that is not here is named by the summary as not measured.
+            if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
+                compiled.insert(j.name.clone(), ms);
             }
         }
     }
-    let looked = Looked::at(read, "log", "logs").without(unread.iter().cloned());
     let text = warnings::text(&found, &places, &compiled, &looked);
     Ok((
         json!({"run": run, "warnings": warnings::json(&found), "findingsInCode": places.count, "notMeasured": unread}),
@@ -352,11 +359,14 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     for ((j, programs), before) in red.iter().zip(&records).zip(before) {
         let step = j.failed_spans.first();
         let (reason, tests) = match &logs[&j.id] {
-            Ok(Some(log)) => (first_error(Some(log), step), logfind::read(log)),
+            Ok(Some(log)) => (first_error(Some(log), step), logfind::read_so_far(log)),
             Ok(None) => ("not measured: the server has no log of it".into(), logfind::Findings::default()),
             Err(e) => (format!("not measured: its log cannot be read: {e}"), logfind::Findings::default()),
         };
-        let said = logs[&j.id].as_ref().ok().and_then(Option::as_deref).map(panics).unwrap_or_default();
+        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
+        let said = log.map(panics).unwrap_or_default();
+        let nothing_found = log.is_some_and(|log| seen::Failure::of(log, step) == seen::Failure::default());
+        let broken = tests.broken;
         let failed = tests.failed.iter().chain(&tests.vitest_failed).map(|t| (t, "failed test"));
         // It makes the job red too, though a second try passed.
         let flaky = tests.flaky.iter().map(|t| (t, "flaky test"));
@@ -371,6 +381,11 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             )
         ));
         text.push(format!("  {reason}"));
+        text.extend(
+            log.zip(step)
+                .and_then(|(log, s)| script_of(log, s))
+                .map(|c| format!("  its script begins with: {c}")),
+        );
         text.push(format!("  {before}"));
         for (t, how) in tests.iter().take(TESTS) {
             text.push(format!("  {how}: {t}"));
@@ -380,6 +395,16 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         if tests.len() > TESTS {
             text.push(format!("  and {} more tests", tests.len() - TESTS));
         }
+        if let Some(why) = &broken {
+            text.push(format!("  its tests are not measured as a whole, more may have failed: {why}"));
+        }
+        if nothing_found {
+            // The job is red all the same, and its own error line above says only that something failed.
+            text.push(format!(
+                "  why it is red is not measured: its log names neither a failed test nor an error that says why. Read it: {}",
+                j.html_url
+            ));
+        }
         let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
         let ended: Vec<String> = match programs {
             Ok(p) => p
@@ -387,6 +412,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
                 .iter()
                 .cloned()
                 .chain(p.steps.iter().filter_map(ended_badly))
+                .chain(p.gaps())
                 .collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
         };
@@ -394,11 +420,32 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
             "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "seenBefore": before, "failedTests": named("failed test"),
-            "flakyTests": named("flaky test"), "programs": ended, "log": j.html_url,
+            "flakyTests": named("flaky test"), "testsNotMeasured": broken, "programs": ended, "log": j.html_url,
         }));
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// How the script of a step that failed begins, as its job's log shows it: `::group::Run <its first line>`, then the script. Which of its lines
+/// failed the log does not say. It is the last script before the runner's line about the exit code: the step's time holds lines of its neighbours too. `None` without that line. A comment
+/// and a `set` of the shell's options say nothing of what ran, and are passed over.
+fn script_of(log: &str, step: &StepSpan) -> Option<String> {
+    let lines = step_lines(log, step)?;
+    let left = exit_line(&lines)?;
+    let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;
+    let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
+    // The script ends where the runner names its shell; without that line, what follows is not known to be script.
+    let after = &lines[at + 1..];
+    let script = after
+        .iter()
+        .position(|l| l.starts_with("shell: "))
+        .map_or(&after[..0], |end| &after[..end]);
+    std::iter::once(first)
+        .chain(script.iter().map(String::as_str))
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("set -"))
+        .map(String::from)
 }
 
 /// Of each red job whether an earlier run failed the same way, in one line.
@@ -456,7 +503,11 @@ fn failed_step(j: &JobTimes) -> Option<StepSpan> {
 fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
     const MESSAGE: usize = 3;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut lines = log.lines().map(plain);
+    let over = |l: &String| {
+        let l = l.trim_start();
+        l.is_empty() || ["note: run with", "thread '"].iter().any(|s| l.starts_with(s)) || nextest_log::is_own_line(l)
+    };
+    let mut lines = log.lines().map(plain).peekable();
     while let Some(l) = lines.next() {
         // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
         let Some((test, at)) = l
@@ -467,12 +518,12 @@ fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
         else {
             continue;
         };
-        let message = lines
-            .by_ref()
-            .take(MESSAGE)
-            .map(|l| l.trim().to_string())
-            .take_while(|l| !l.is_empty() && !l.starts_with("note: run with"));
-        let said = std::iter::once(at.to_string()).chain(message).collect();
+        let mut said = vec![at.to_string()];
+        while said.len() <= MESSAGE
+            && let Some(l) = lines.next_if(|l| !over(l))
+        {
+            said.push(l.trim().to_string());
+        }
         out.entry(test.into()).or_insert(said);
     }
     out
@@ -483,7 +534,7 @@ fn ended_badly(s: &programs::StepView) -> Option<String> {
     let Some(end) = &s.end else {
         return Some(format!("{}: its end is not in the record", s.title));
     };
-    if matches!(end.outcome, paddock_throttle::programs::Outcome::Ok) {
+    if matches!(end.outcome, paddock_run::programs::Outcome::Ok) {
         return None;
     }
     let quiet = end.used.longest_quiet_ms.ok().filter(|ms| *ms >= 60_000);
