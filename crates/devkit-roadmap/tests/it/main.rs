@@ -5,6 +5,7 @@ mod find;
 mod format;
 mod limits;
 mod names;
+mod page;
 mod store;
 mod view;
 mod watch;

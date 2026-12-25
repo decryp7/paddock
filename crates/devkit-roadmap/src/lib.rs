@@ -10,6 +10,7 @@
 //! - [`Sight`]: what the machine and the repository know (live worktrees, branches, files, a landing that runs, a commit that still holds). Every
 //!   question is optional: one that nobody answers is printed as "not measured", never taken as "all is well".
 //! - [`overview`] and [`warnings`]: the one page and what is wrong on it; [`board`]: the entries as cards in one HTML file.
+//! - [`Frame`] and [`Html`]: what every page of ours is put together with, here and in a caller.
 //!
 //! The crate names no repository, server, host or person: those are settings of the folder ([`Settings`]) or answers of the caller.
 //! The format of the files is described in `FORMAT.md` beside this crate's manifest.
@@ -20,6 +21,7 @@ mod ends;
 mod entry;
 mod find;
 mod format;
+mod page;
 mod roadmap;
 mod settings;
 mod sight;
@@ -34,6 +36,7 @@ pub use changes::{Clearance, Fields, Landing, StartAs};
 pub use entry::{Cleared, Entry, Kind, State};
 pub use find::{Found, Hit, about_record, find};
 pub use format::{FORMAT, Problem, parse, parse_new, render};
+pub use page::{Frame, Html, Script};
 pub use roadmap::{Fault, NOTE_MAX, Refusal, Roadmap};
 pub use settings::{Dates, Days, Limits, Settings};
 pub use sight::{Blind, Branch, Line, Record, Seen, Sight, Text};

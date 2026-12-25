@@ -2,6 +2,7 @@
 //! has no script, loads nothing and changes nothing.
 
 use crate::entry::{Entry, Kind, State};
+use crate::page::{Frame, Html};
 use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
@@ -12,12 +13,36 @@ use crate::ways::Stand;
 /// The first line of every board, by which a file is known to be one.
 pub const BOARD_MARK: &str = "<!doctype html><!-- roadmap board -->";
 
-const STYLE: &str = include_str!("board.css");
+const FRAME: Frame = Frame {
+    mark: BOARD_MARK,
+    title: "Roadmap board",
+    look: include_str!("board.css"),
+    script: None,
+};
 /// The cards of a column that are open to see; the others are one click away, and the browser's own search finds them.
 const MOST_OPEN: usize = 25;
 
 /// A word on a card, with the look it has beside it.
 type Mark = (&'static str, String);
+
+impl Roadmap {
+    /// What only the person of the settings can do or answer now, in the order of work.
+    pub fn for_you(&self, settings: &Settings) -> Vec<&Entry> {
+        self.open()
+            .iter()
+            .filter(|e| self.is_for_you(settings, e))
+            .collect()
+    }
+
+    fn is_for_you(&self, settings: &Settings, e: &Entry) -> bool {
+        let stand = self.stand(e);
+        let question =
+            stand == Stand::Question && e.owner.is_none() && self.waits_for(e).is_empty();
+        matches!(e.state, State::Inbox | State::Next)
+            && stand != Stand::Judge
+            && (self.is_yours(settings, e) || question)
+    }
+}
 
 /// The board. `head` and `broken` are as for [`crate::overview`].
 pub fn board(
@@ -32,27 +57,14 @@ pub fn board(
     let seen = look(map, settings, sight, now);
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
     // What only the person can do or answer has a column of its own.
-    let yours = |e: &Entry| {
-        let question =
-            map.stand(e) == Stand::Question && e.owner.is_none() && map.waits_for(e).is_empty();
-        matches!(e.state, State::Inbox | State::Next)
-            && map.stand(e) != Stand::Judge
-            && (map.is_yours(settings, e) || question)
-    };
+    let yours = |e: &Entry| map.is_for_you(settings, e);
     // A decision, and work that others do, is a heading and no work of its own until someone works on it itself.
     let heading = |e: &Entry| {
         matches!(e.state, State::Inbox | State::Next)
             && !yours(e)
             && (e.kind == Kind::Decision || matches!(map.stand(e), Stand::Heading | Stand::Judge))
     };
-    let mut page = String::from(BOARD_MARK);
-    page.push_str(
-        "\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Roadmap board</title>\n<style>\n",
-    );
-    page.push_str(STYLE);
-    page.push_str("</style>\n</head>\n<body>\n<header>\n<h1>Roadmap board</h1>\n");
+    let mut header = Html::fixed("<h1>Roadmap board</h1>\n");
     let mut facts = vec![format!("As of {}", crate::view::minute(now))];
     facts.extend(
         filter
@@ -62,27 +74,35 @@ pub fn board(
     );
     facts.extend(sight.facts());
     facts.extend(head.iter().cloned());
-    page.push_str(&format!("<p>{}</p>\n", safe(&facts.join("; "))));
+    header.push([
+        Html::element("p", &[], Html::text(&facts.join("; "))),
+        Html::fixed("\n"),
+    ]);
     if let Some(broken) = broken {
-        page.push_str(&format!(
-            "<p><span class=\"mark bad\">broken file</span> {} The board shows the last committed version.</p>\n",
-            safe(broken)
-        ));
+        header.push([
+            Html::fixed("<p><span class=\"mark bad\">broken file</span> "),
+            Html::text(broken),
+            Html::fixed(" The board shows the last committed version.</p>\n"),
+        ]);
     }
     if !seen.found.is_empty() {
-        let warnings: String = seen
-            .found
-            .iter()
-            .map(|w| format!("<li>{}: {}</li>\n", safe(w.rule), safe(&w.text)))
-            .collect();
-        page.push_str(&format!(
-            "<details><summary><span class=\"mark you\">{} warning{}</span></summary>\n<ul tabindex=\"0\">\n{warnings}</ul>\n</details>\n",
-            seen.found.len(),
-            if seen.found.len() == 1 { "" } else { "s" }
-        ));
+        let many = if seen.found.len() == 1 { "" } else { "s" };
+        let count = format!("{} warning{many}", seen.found.len());
+        header.push([
+            Html::fixed("<details><summary>"),
+            Html::element("span", &[("class", "mark you")], Html::text(&count)),
+            Html::fixed("</summary>\n<ul tabindex=\"0\">\n"),
+        ]);
+        header.push(
+            seen.found
+                .iter()
+                .map(|w| row(Html::text(&format!("{}: {}", w.rule, w.text))))
+                .collect::<Html>(),
+        );
+        header.push(Html::fixed("</ul>\n</details>\n"));
     }
-    page.push_str("</header>\n<main>\n");
-    let cards: Vec<String> = open
+    let mut main = Html::new();
+    let cards: Vec<Html> = open
         .iter()
         .filter(|e| yours(e))
         .map(|e| card(e, &marks(map, settings, e), now))
@@ -93,7 +113,7 @@ pub fn board(
         count,
         ..Column::default()
     };
-    column(&mut page, &yours_first, &cards);
+    column(&mut main, &yours_first, &cards);
     for state in [
         State::Inbox,
         State::Next,
@@ -101,7 +121,7 @@ pub fn board(
         State::Review,
         State::Landing,
     ] {
-        let cards: Vec<String> = open
+        let cards: Vec<Html> = open
             .iter()
             .filter(|e| e.state == state && !yours(e) && !heading(e))
             .map(|e| card(e, &marks(map, settings, e), now))
@@ -120,13 +140,13 @@ pub fn board(
             over,
             cut: true,
         };
-        column(&mut page, &of, &cards);
+        column(&mut main, &of, &cards);
     }
     let today = |e: &&Entry| {
         let at = e.moved.as_ref().and_then(|m| seconds(m, now.offset));
         at.is_some_and(|s| now.day_of(s) == now.day_of(now.secs))
     };
-    let done: Vec<String> = map
+    let done: Vec<Html> = map
         .finished()
         .iter()
         .filter(|e| e.state == State::Done && filter.takes(e))
@@ -141,7 +161,7 @@ pub fn board(
         over: false,
         cut: true,
     };
-    column(&mut page, &of, &done);
+    column(&mut main, &of, &done);
     let parked = open.iter().filter(|e| e.state == State::Parked).count();
     let mut foot = format!("{} {parked}, not shown.", settings.name(State::Parked));
     let headings: Vec<&&Entry> = open.iter().filter(|e| heading(e)).collect();
@@ -163,11 +183,7 @@ pub fn board(
     if !unread.is_empty() {
         foot.push_str(&format!(" Not measured: {}.", unread.join(", ")));
     }
-    page.push_str(&format!(
-        "</main>\n<footer>{}</footer>\n</body>\n</html>\n",
-        safe(&foot)
-    ));
-    page
+    FRAME.page(&header, &main, &Html::text(&foot))
 }
 
 /// What a card says beside its title.
@@ -203,21 +219,34 @@ fn marks(map: &Roadmap, settings: &Settings, e: &Entry) -> Vec<Mark> {
     marks
 }
 
-fn card(e: &Entry, marks: &[Mark], now: &Now) -> String {
+/// A line of a list.
+fn row(inner: impl Into<Html>) -> Html {
+    [Html::element("li", &[], inner), Html::fixed("\n")].into()
+}
+
+fn card(e: &Entry, marks: &[Mark], now: &Now) -> Html {
     let mut foot = vec![e.id.to_string()];
     let since = e.moved.as_ref().unwrap_or(&e.added);
     foot.extend(now.since(since).map(length));
     foot.extend(e.owner.clone());
-    let marks: String = marks
+    let marks: Html = marks
         .iter()
-        .map(|(look, says)| format!("<span class=\"mark {look}\">{}</span>", safe(says)))
+        .map(|(look, says)| {
+            let class = format!("mark {look}");
+            Html::element("span", &[("class", &class)], Html::text(says))
+        })
         .collect();
     // In most columns the style shows the first lines of a long title; the whole of it is what the pointer shows.
-    let title = safe(&e.title);
-    format!(
-        "<li><p class=\"title\" title=\"{title}\">{title}</p>{marks}<p class=\"foot\">{}</p></li>\n",
-        safe(&foot.join(" \u{b7} "))
-    )
+    let title = [("class", "title"), ("title", &e.title)];
+    row([
+        Html::element("p", &title, Html::text(&e.title)),
+        marks,
+        Html::element(
+            "p",
+            &[("class", "foot")],
+            Html::text(&foot.join(" \u{b7} ")),
+        ),
+    ])
 }
 
 /// The head of a column.
@@ -231,47 +260,51 @@ struct Column<'a> {
     cut: bool,
 }
 
-fn column(page: &mut String, of: &Column<'_>, cards: &[String]) {
-    let over = if of.over {
-        "<span class=\"mark bad\">over the limit</span>"
-    } else {
-        ""
-    };
-    let (name, count) = (safe(of.name), &of.count);
-    let cut = if of.cut { " class=\"cut\"" } else { "" };
-    // The region takes the focus so that the keyboard can scroll it.
-    page.push_str(&format!(
-        "<section{cut} tabindex=\"0\" aria-label=\"{name}\">\n<h2><span class=\"name\">{name}</span> <span class=\"count\">{count}</span>{over}</h2>\n"
-    ));
-    let (first, rest) = cards.split_at(cards.len().min(MOST_OPEN));
-    if first.is_empty() {
-        page.push_str("<p class=\"none\">nothing here</p>\n");
-    } else {
-        page.push_str(&format!("<ol>\n{}</ol>\n", first.concat()));
-    }
-    if !rest.is_empty() {
-        page.push_str(&format!(
-            "<details><summary>{} more</summary>\n<ol start=\"{}\">\n{}</ol>\n</details>\n",
-            rest.len(),
-            first.len() + 1,
-            rest.concat()
+fn column(page: &mut Html, of: &Column<'_>, cards: &[Html]) {
+    let mut head: Html = [
+        Html::element("span", &[("class", "name")], Html::text(of.name)),
+        Html::fixed(" "),
+        Html::element("span", &[("class", "count")], Html::text(&of.count)),
+    ]
+    .into();
+    if of.over {
+        head.push(Html::fixed(
+            "<span class=\"mark bad\">over the limit</span>",
         ));
     }
-    page.push_str("</section>\n");
-}
-
-/// `text` as it is read, whatever signs it holds: the only way a text gets onto the board.
-fn safe(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
+    let mut inner: Html = [
+        Html::fixed("\n"),
+        Html::element("h2", &[], head),
+        Html::fixed("\n"),
+    ]
+    .into();
+    let (first, rest) = cards.split_at(cards.len().min(MOST_OPEN));
+    if first.is_empty() {
+        inner.push(Html::fixed("<p class=\"none\">nothing here</p>\n"));
+    } else {
+        inner.push([
+            Html::fixed("<ol>\n"),
+            first.iter().cloned().collect(),
+            Html::fixed("</ol>\n"),
+        ]);
     }
-    out
+    if !rest.is_empty() {
+        let list: Html = [Html::fixed("\n"), rest.iter().cloned().collect()].into();
+        let start = (first.len() + 1).to_string();
+        inner.push([
+            Html::fixed("<details>"),
+            Html::element("summary", &[], Html::text(&format!("{} more", rest.len()))),
+            Html::fixed("\n"),
+            Html::element("ol", &[("start", &start)], list),
+            Html::fixed("\n</details>\n"),
+        ]);
+    }
+    // The region takes the focus so that the keyboard can scroll it.
+    let region = [("tabindex", "0"), ("aria-label", of.name)];
+    let cut = [("class", "cut"), region[0], region[1]];
+    let attributes: &[(&str, &str)] = if of.cut { &cut } else { &region };
+    page.push([
+        Html::element("section", attributes, inner),
+        Html::fixed("\n"),
+    ]);
 }
