@@ -1426,6 +1426,15 @@ fn a_good_step_says_which_helper_it_could_not_look_at() {
     };
     assert!(ended.status.unwrap().success() && lives, "{ended:?}");
     let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    if cfg!(windows) {
+        // Nobody hides from the job, and who is in it runs: that is an answer, whatever a look at the program itself says.
+        let named = format!("({})", helper.pid());
+        assert!(
+            said.contains("the step left 1 that goes on") && said.contains(&named),
+            "{said}"
+        );
+        return;
+    }
     let named = format!("({}) could not be looked at", helper.pid());
     assert!(
         said.contains("is not known: ") && said.contains(&named),

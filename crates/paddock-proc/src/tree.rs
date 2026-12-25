@@ -1694,7 +1694,9 @@ mod port_tests {
                 unreachable!("the root is gone")
             }
         }
-        let gone = ProcessId::new(5, at(1));
+        // The system is asked about it too. Windows rounds a number down to one of four, so 5 would be its own process 4, which nobody may
+        // look at. No system gives out a number as high as this one.
+        let gone = ProcessId::new(1 << 30, at(1));
         let warnings = |left: Leftover, asks: bool| {
             crate::testchild::log_lines();
             let ending = kill_tree_with(&Leaves(left.clone()), gone);
