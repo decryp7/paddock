@@ -67,8 +67,8 @@ pub struct Run {
     pub id: u64,
     /// Its workflow file (`ci.yml`).
     pub workflow: Safe,
-    /// Its branch; empty for a tag.
-    pub branch: Safe,
+    /// Where it was made.
+    pub place: Place,
     /// When it was made; the server's list has no other time of it.
     pub made: Micros,
     /// How it stands.
@@ -81,8 +81,38 @@ pub struct Run {
     pub scheduled: bool,
     /// Whether its branch is only for a measurement and never lands.
     pub measurement: bool,
-    /// Whether its commit is on the main branch.
-    pub on_main: Known<bool>,
+    /// `Ok` when nobody started it with an input that changes what a job does, beyond [`Run::part`]. Otherwise why that is not so or not
+    /// known: the server keeps no inputs. Two runs are for the same thing only when both are `Ok`.
+    pub plain: Known<()>,
+    /// Its jobs that ended green or red, each name once. A job that is not in here was left out, cancelled or never started, or is not
+    /// over. `Err` when they could not be read.
+    pub jobs: Known<Vec<Job>>,
+    /// Whether it ran everything that its plan asked for. Read only for the runs that `open.rs` asks it of.
+    pub complete: Known<bool>,
+}
+
+/// Where a run was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// On this branch.
+    Branch(Safe),
+    /// On the trial of this branch: `trial/feat/x` is the trial of `feat/x`.
+    Trial(Safe),
+    /// On this tag.
+    Tag(Safe),
+    /// Why it is not known.
+    NotKnown(Safe),
+}
+
+/// The jobs of one name in a run's newest attempt. Several can have one name: each part of a workflow that calls another names its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// The name.
+    pub name: Safe,
+    /// How many ended green.
+    pub green: usize,
+    /// How many ended red.
+    pub red: usize,
 }
 
 /// How a run stands.
@@ -259,7 +289,7 @@ pub struct RedJob {
     /// Why its tests are not known as a whole: more may have failed.
     pub tests_cut: Option<Safe>,
     /// Whether an earlier run failed the same way, in the sentence of the reader, which also says when that is not known.
-    pub seen_before: Safe,
+    pub seen_before: Known<Safe>,
     /// The cause.
     pub cause: Cause,
 }
@@ -332,4 +362,6 @@ pub struct EntryBranch {
     pub name: Safe,
     /// Its last commit that is not on the main branch; `None` when it has none. Of a branch of another repository it is not known.
     pub last: Known<Option<Micros>>,
+    /// Whether it is a branch of another repository.
+    pub elsewhere: bool,
 }
