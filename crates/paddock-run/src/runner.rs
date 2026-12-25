@@ -857,7 +857,9 @@ mod tests {
                 Arc::new(log.stuck(why)),
                 Arc::new(move |line: &str| told.lock().unwrap().push(line.to_string())),
             );
-            let args = Argv::new(["true"]);
+            // A program that every system has: this one, which lists a test that is not there.
+            let me = std::env::current_exe().unwrap();
+            let args = Argv::new([me.to_str().unwrap(), "--list", "no such test"]);
             assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
             let said = said.lock().unwrap().join("\n");
             assert_eq!(said.matches("is not whole: ").count(), 1, "{said}");
@@ -968,7 +970,6 @@ mod tests {
         Argv::new(["sh", "-c", "yes \"$0\" | head -c 80000000", mark])
     }
 
-    #[cfg(unix)]
     fn request() -> Request {
         Request {
             name: "N".into(),
