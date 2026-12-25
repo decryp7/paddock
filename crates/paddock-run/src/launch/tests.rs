@@ -2053,9 +2053,11 @@ fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
     let at = Arc::new(OnceLock::new());
     let measures = Arc::clone(&at);
     record.made = Some(Box::new(move |_| {
+        // clock: data — when the measuring began; the command had ended before it, however busy the machine is
         measures.set(begun.elapsed()).unwrap();
         let since = Instant::now();
         paddock_testkit::wait::wait_until("the limit of the end is over", || {
+            // clock: data — the measuring has to outlast the limit of the end; a slow machine only makes it longer
             since.elapsed() > LAST_LINES * 2
         });
         Vec::new()

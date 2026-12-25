@@ -801,6 +801,7 @@ fn a_silent_file_of_facts_does_not_hold_a_step() {
     let env = [("DEVKIT_RECORD", "1")];
     let begun = Instant::now();
     let err = a_step_with_a_silent_file(&r, &r.w.path("silent"), &line, &env);
+    // clock: data — it holds the command's time and the 10 s after it; a slow machine only makes it longer
     let all = begun.elapsed().as_secs_f64();
     assert!(err.contains("its end was not written within 10 s"), "{err}");
     // The 10 s are no time of the command: nowhere on the screen, and so not in the history either.
