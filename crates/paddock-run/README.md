@@ -83,7 +83,8 @@ the record. What it does not see:
 - a program it cannot read, such as one of another user: as long as that one runs nothing is known, and no line says so;
 - output that nobody takes: the step is excused, and no line can say so.
 
-A program that is paused anywhere in the step excuses a silence. After the whole limit one line says so.
+A program that is paused anywhere in the step excuses a silence, and after the whole limit one line says so. Windows does not tell that a
+program is paused: there it is a silence.
 
 ## The front of a tool
 

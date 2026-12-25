@@ -30,6 +30,7 @@ tools = ["cargo", "cargo-nextest", "node", "rustc"]
 # - a wait for another lock than cargo's (npm, git, dpkg): a silence; a wait for cargo's lock hides whatever else is stuck in the step;
 # - a program that only asks for something again and again: alive, until its processor time makes a spin;
 # - a step with a program it cannot read (one of another user, such as root): not known for as long as that one lives, and no line says so;
+# - a paused program on Windows, which does not tell it: a silence (on macOS and Linux it is excused, and a line says so);
 # - output that nobody takes: excused, and no line can say so;
 # - a command without a record, which is the normal case on a developer's machine: it has no judge, only the limit of `./dev run`.
 mode = "report"

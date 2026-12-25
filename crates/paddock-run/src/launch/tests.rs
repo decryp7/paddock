@@ -2043,8 +2043,7 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
 }
 
 /// What the launcher hands to the judge, each seen at the launcher's own call: when the look before was, whether the command had ended,
-/// whether the output is held, and whether a program is paused.
-#[cfg(unix)]
+/// whether the output is held, and whether a program is paused (on Unix: Windows does not say so).
 #[test]
 fn the_launcher_tells_the_judge_what_it_measured() {
     // clock: data — the looks are made at once, each with a time before it that is given by hand
@@ -2070,24 +2069,21 @@ fn the_launcher_tells_the_judge_what_it_measured() {
             false
         }
     }
-    // One that pauses itself; its guard ends it, however this test ends.
-    let mut child = paddock_testkit::TestCommand::new("/bin/sh");
-    child
-        .args(["-c", "read go; kill -STOP $$"])
-        .stdin(std::process::Stdio::piped());
-    let mut child = child.spawn().unwrap();
+    let mut child = me("sleep").spawn().unwrap();
     let kid = ProcessId::of(child.id()).unwrap();
     let listed = |_: &str| false;
     let name = |_: ProcessId| None;
-    // The looks, each with the time since the one before in seconds, its processor time and whether the command had ended.
-    let run = |looks: &[(u64, u64, bool)], ends: bool, held: bool| {
+    // A program below the command, and the looks, each with the time since the one before in seconds, its processor time and whether the
+    // command had ended.
+    let run_with = |kid: ProcessId, looks: &[(u64, u64, bool)], ends: bool, held: bool| {
         let slow = Arc::new(Slow(Errors::default(), AtomicBool::new(held)));
         let target: Arc<dyn Target> = slow.clone();
         let (_dir, pipes, mut watcher) = watcher(&target, Some(limits(ends)));
         if held {
-            let mut echo = paddock_proc::command("/bin/echo");
-            pipes.give(&mut echo);
-            assert!(echo.status().unwrap().success());
+            // It prints as a test program does, and ends.
+            let mut prints = me("three");
+            pipes.give(&mut prints);
+            assert_eq!(prints.status().unwrap().code(), Some(3));
             paddock_testkit::wait::wait_until("the output is held", || {
                 watcher.printed.is_writing()
             });
@@ -2118,14 +2114,15 @@ fn the_launcher_tells_the_judge_what_it_measured() {
         let ended = watcher.judged.get().map(|f| f.what);
         (judge.found, judge.due, ended)
     };
+    let run = |looks: &[(u64, u64, bool)], ends, held| run_with(kid, looks, ends, held);
     let still: Vec<_> = (0..12).map(|_| (1, 1, false)).collect();
     let works: Vec<_> = (0..12).map(|s| (1, s, false)).collect();
     let silence = Some(Judged::Silence);
     assert_eq!(run(&still, true, false), (Ok(Judged::Silence), 12, silence));
     assert_eq!(run(&still, false, false), (Ok(Judged::Silence), 12, None));
     // A machine that slept was not quiet for that long, and the looks that were due then did not come.
-    let slept = [(0, 1, false), (3600, 1, false)];
-    assert_eq!(run(&slept, true, false), (Err(Unread::Failed), 3601, None));
+    let slept = [(0, 1, false), (60, 1, false)];
+    assert_eq!(run(&slept, true, false), (Err(Unread::Failed), 61, None));
     // After the end nothing is judged.
     let over = [(0, 1, false), (1, 1, true), (1, 1, true)];
     assert_eq!(run(&over, true, false), (Ok(Judged::Alive), 1, None));
@@ -2133,12 +2130,21 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     // On macOS a spin ends nothing.
     let spin = (!cfg!(target_os = "macos")).then_some(Judged::Spin);
     assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
+    child.kill().unwrap();
+    child.wait().unwrap();
     // A program below the command is paused. The made-up rows don't say so: it is the system that is asked.
-    drop(child.stdin.take());
-    #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
-    let is_paused = || run_state(kid) == RunState::Stopped;
-    paddock_testkit::wait::wait_until("it is paused", is_paused);
-    assert_eq!(run(&still, true, false), (Ok(Judged::Paused), 12, None));
+    #[cfg(unix)]
+    {
+        // It pauses itself, and its guard ends it, however this test ends.
+        let mut paused = paddock_testkit::TestCommand::new("/bin/sh");
+        let paused = paused.args(["-c", "kill -STOP $$"]).spawn().unwrap();
+        let kid = ProcessId::of(paused.id()).unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
+        let is_paused = || run_state(kid) == RunState::Stopped;
+        paddock_testkit::wait::wait_until("it is paused", is_paused);
+        let found = run_with(kid, &still, true, false);
+        assert_eq!(found, (Ok(Judged::Paused), 12, None));
+    }
 }
 
 /// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.
