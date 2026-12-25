@@ -132,7 +132,7 @@ fn search_with(root: &Path, part: Part<'_>, env: &HashMap<String, String>, drive
         Part::Commits(range) => ("git", Some(format!("--log-opts=--diff-merges=remerge {range}"))),
     };
     let mut call = ToolCall::new(tool);
-    for (key, value) in drivers.map(crate::merge_drivers::config_env).unwrap_or_default() {
+    for (key, value) in drivers.map(driver_env).unwrap_or_default() {
         call = call.env(key, value);
     }
     let ran = call
@@ -143,6 +143,23 @@ fn search_with(root: &Path, part: Part<'_>, env: &HashMap<String, String>, drive
         .cwd(root)
         .run(env, &mut log);
     judge(&ran, std::fs::read_to_string(&report).ok().as_deref())
+}
+
+/// The merge drivers of the program `exe`, for the git that gitleaks starts, each without its error output: a driver that leaves a conflict
+/// says so there, and gitleaks stops reading at any word it gets from git. Nothing is hidden by it, because a merge whose driver failed shows
+/// more lines and not fewer, and what git and gitleaks say themselves still arrives.
+///
+/// Every failure of a driver is a plain conflict for git. An exit above 128 would crash it (a segmentation fault in git 2.98) before it shows
+/// one commit, and gitleaks calls the empty answer clean.
+fn driver_env(exe: &str) -> Vec<(String, String)> {
+    let mut env = crate::merge_drivers::config_env(exe);
+    for (key, value) in &mut env {
+        // The shell that git starts a driver through takes this form on every system.
+        if key.starts_with("GIT_CONFIG_VALUE_") {
+            value.push_str(" 2>/dev/null || exit 1");
+        }
+    }
+    env
 }
 
 /// A value that looks like a token, built from parts so that no file of this repository holds one.
@@ -435,6 +452,112 @@ mod tests {
         let look = |drivers| search_with(s.root(), Part::Commits(&range), &s.env, drivers);
         assert!(look(None).is_err_and(|why| why.contains("dev: building")), "the control");
         assert_eq!(look(ours.to_str()), Ok(vec![]));
+    }
+
+    /// Shell lines of a driver that starts and leaves a conflict, as ours do where a person has to choose.
+    const CONFLICT: &str = "echo 'lists-driver: 1 conflict(s)' >&2; exit 1";
+
+    impl Sample {
+        /// A merge of `notes.md`, a file of a driver, that a person ended by writing `text`. The range with it, and its commit.
+        fn merged_by_hand(&self, text: &str) -> (String, String) {
+            self.commit(".gitattributes", "notes.md merge=lists\n");
+            self.git(&["checkout", "-q", "-b", "side"]);
+            self.commit("notes.md", "of the side\n");
+            self.git(&["checkout", "-q", "main"]);
+            self.commit("notes.md", "of main\n");
+            let conflict = crate::worktree::git::git_at(self.root()).text(&["merge", "-q", "side"]);
+            assert!(conflict.is_err(), "the two lines conflict");
+            let merge = self.commit("notes.md", text);
+            (format!("{}..{merge}", self.start), merge)
+        }
+
+        /// A program that runs `lines` as a merge driver: `$4` is our file, which receives the result, and `$5` theirs.
+        fn driver(&self, lines: &str) -> String {
+            let file = self.root().join(".git/driver.sh");
+            paddock_testkit::exe::write_program(&file, format!("#!/bin/sh\n{lines}\n")).unwrap();
+            file.to_str().unwrap().replace('\\', "/")
+        }
+    }
+
+    /// Runs on every system: git starts a driver through a shell, on Windows its own, and the form that keeps the driver silent holds
+    /// there. What the merge commit adds stays in git's answer, and git has nothing to say on its error output.
+    #[test]
+    fn git_shows_what_a_merge_adds_and_the_driver_is_silent() {
+        let s = Sample::new();
+        let (range, _) = s.merged_by_hand("typed by hand\n");
+        let exe = s.driver(CONFLICT);
+        let look = |env: Vec<(String, String)>| {
+            let mut call = ToolCall::new("git")
+                .args(["log", "-p", "--diff-merges=remerge", &range])
+                .cwd(s.root());
+            for (key, value) in env {
+                call = call.env(key, value);
+            }
+            call.run(&s.env, &mut Vec::new()).unwrap()
+        };
+        let loud = look(crate::merge_drivers::config_env(&exe));
+        assert!(loud.stderr.contains("1 conflict(s)"), "the control, the driver runs: {loud:?}");
+        let silent = look(driver_env(&exe));
+        assert!(silent.success && silent.stderr.is_empty(), "{silent:?}");
+        assert!(silent.stdout.contains("+typed by hand"), "{silent:?}");
+    }
+
+    /// A driver that leaves a conflict says so on its error output. That is its answer and no fault of git.
+    #[test]
+    fn a_merge_that_was_solved_by_hand_is_read_to_its_end() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let (range, _) = s.merged_by_hand("both lines\n");
+        let exe = s.driver(CONFLICT);
+        assert_eq!(search_with(s.root(), Part::Commits(&range), &s.env, Some(&exe)), Ok(vec![]));
+    }
+
+    /// Whatever becomes of the driver, a value that the merge commit adds is found, or the search says that it did not look.
+    #[test]
+    fn a_value_in_a_merge_is_never_missed_because_of_its_driver() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let (range, merge) = s.merged_by_hand(&planted());
+        let look = |exe: &str| search_with(s.root(), Part::Commits(&range), &s.env, Some(exe));
+        let found = look(&s.driver(CONFLICT)).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(merge.starts_with(&found[0].commit), "{found:?} {merge}");
+        for (what, lines) in [
+            ("ends well without a word", "exit 0"),
+            ("half a result, then an error", "printf 'of ma' > \"$4\"; echo half >&2; exit 1"),
+            ("an empty result, then an error", ": > \"$4\"; exit 2"),
+            ("no result at all", "rm \"$4\"; exit 1"),
+            ("ends as by a signal", "kill -9 $$"),
+            ("an exit above 128", "exit 200"),
+            ("talks on its standard output", "echo 'took ours'; exit 0"),
+        ] {
+            let looked = look(&s.driver(lines));
+            eprintln!("{what}: {looked:?}");
+            assert_ne!(looked, Ok(vec![]), "{what}");
+        }
+        let gone = s.root().join("no-such-program");
+        let looked = look(gone.to_str().unwrap());
+        eprintln!("cannot start: {looked:?}");
+        assert_ne!(looked, Ok(vec![]), "cannot start");
+    }
+
+    /// git's own words still stop the search: here a version of a file is missing.
+    #[test]
+    fn a_fault_of_git_itself_has_not_looked() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let (range, merge) = s.merged_by_hand("both lines\n");
+        let exe = s.driver(CONFLICT);
+        let blob = s.git(&["rev-parse", &format!("{merge}:notes.md")]);
+        std::fs::remove_file(s.root().join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        let looked = search_with(s.root(), Part::Commits(&range), &s.env, Some(&exe));
+        assert!(looked.as_ref().is_err_and(|why| why.contains(&blob)), "{looked:?}");
     }
 
     /// Another version than CI's is not the check: the machine has not looked, and says where the right one belongs.
