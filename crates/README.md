@@ -900,6 +900,8 @@ let header = secrets.get(&name)?.map(|s| format!("Bearer {}", s.expose()));
   the same user can read it, like `~/.netrc`; other users cannot.
 - Fallback: `WithFileFallback::new(primary, FileSecrets::new(dir))` uses the files only when the primary is *unavailable*
   (no Secret Service, locked keychain) or has no value.
+  When an older copy in the file can't be deleted after a value was saved, `set` answers `SecretsError::OldCopyLeft`: the new value is saved, and
+  saving once more tries again.
 - Old entries: `rename_entry(vault, (old_service, old_account), (new_service, new_account))` reads old, writes new, deletes
   old (idempotent, never loses the secret); Pitcrew's `Pitcrew notification channel` / `<key>` becomes `Pitcrew` /
   `channel:<key>`, its `Pitcrew Gitea API` / `<url>` becomes `Pitcrew` / `<url>:read token`, and so on.
@@ -1428,6 +1430,8 @@ file.save(&loaded.value)?;                                // atomic; refused whe
   clear error; older runs the `with_migration(from, step)` chain once, writes the new format and keeps `<name>.v<from>.bak`.
   Saves write a temporary file, fsync, rename; the previous good file becomes `.bak` (a damaged one never replaces it).
   `write_atomic` is the same replace for non-JSON files.
+- Answers that may be unknown: `there(path.metadata())` is `Yes`, `No` or `NotKnown(why)`, in the place of `Path::exists`, which takes an error for
+  "no". `var(name)` reads one variable and warns when its value is no Unicode. `nobody_waits(sender.send(x))` is for a message whose reader may be gone.
 
 ## `paddock-packs` (plan X15)
 
