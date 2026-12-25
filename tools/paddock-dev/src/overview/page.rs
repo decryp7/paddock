@@ -577,7 +577,7 @@ impl Show<'_> {
             return words(format!("none in {DAYS} days"));
         }
         [
-            not_known(&"it may be one whose branch is not known".into()),
+            not_known(&"it may be a run without a known branch".into()),
             Html::fixed(": "),
             unknown,
         ]

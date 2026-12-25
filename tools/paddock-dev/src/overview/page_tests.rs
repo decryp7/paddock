@@ -575,7 +575,7 @@ fn a_run_of_an_unknown_branch_is_no_answer_for_the_others() {
     let mut facts = plain();
     let text = read_as(&page(&facts).html);
     assert!(
-        text.contains("last CI run: not known: it may be one whose branch is not known: 900"),
+        text.contains("last CI run: not known: it may be a run without a known branch: 900"),
         "{text}"
     );
     facts.runs.as_mut().unwrap().retain(|r| r.id != 900);
