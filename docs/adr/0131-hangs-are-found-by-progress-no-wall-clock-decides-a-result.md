@@ -18,9 +18,10 @@
     our code started after 5 quiet minutes (`paddock_proc::STALL`) or 15 minutes of spin;
   - on main with this text: `docs/runs.toml` holds the limits, and its one reader refuses a missing or unknown key;
   - with `run` (branch `feat/run-land`, not on main yet): the judge of a step, `crates/paddock-run/src/launch/judge.rs`. It reads every look
-    the launcher takes for the record and reports silence, a spin and a wait for cargo's lock; a look that could not read is `not measured`,
+    the launcher takes for the record and reports silence, a spin, a wait for cargo's lock and a paused program; a look that could not read is `not measured`,
     never silence. With `mode = "end"` in `docs/runs.toml` silence ends the step, and so does a spin, but not on macOS; a wait for a lock
-    never does. `judge_mode.rs` refuses that mode while a value is missing in `docs/benchmarks.md`, "Proof of the judge";
+    or a pause never does. The one reader of that file refuses the mode while one of its four proofs, `[judge.proof.T4]` to `T7`, is
+    missing or too small;
   - on main, older owners of the same numbers, which stay in force until the commit that sets `mode = "end"`, and go in or after it: the
     silence limit of `./dev run` (its value is `step_silence_min` with `run`; `DEFAULT_SECS` is gone), `paddock_proc::SPIN` (15 minutes) and
     the three callers in the developer tools that take the 5 minutes of `Limits::hang_guarded`: `release_isolation/config.rs`,

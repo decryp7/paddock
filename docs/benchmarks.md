@@ -4635,20 +4635,15 @@ the test of `crates/paddock-run/src/launch/judge.rs`: called stuck at 30 minutes
 What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
 three runs); or anything about a single test. To read it again: `quiet_max_secs` in the last line of each run log, and for the cut ones `"state":"hung"` in the last line of a log.
 
-### Proof of the judge
+### The recorded silences and the judge (2026-12-24)
 
-What must stand here before `mode = "end"` in `docs/runs.toml` (ADR 0131); a test of the developer tool reads this table and refuses the mode while a value is missing.
+What: the longest silence of each of the 10,099 steps above goes through the judge on a clock of the test (`launch/judge.rs`,
+`as_many_recorded_steps_are_called_stuck_as_were_silent_for_longer`). With a limit of 5 minutes it calls 17 stuck, as many as
+were silent for longer.
 
-| Proof | Measured |
-|---|---|
-| Replay | 0 of 10,099 recorded steps called stuck at 30 and at 15 minutes, 17 at 5 (2026-12-24) |
-| T4 | not measured |
-| T5 | not measured |
-| T6 | not measured |
-| T7 | not measured |
-
-T4: the full scope three times with the judge reporting. T5: slow healthy programs beside load, and a control that is ended. T6: silent, spinning, paused, not readable. T7: a cancelled run
-and a launcher that was killed leave nothing behind.
+What it does not say: that a healthy step stays under 15 or 30 minutes. The detector of that time ended every step after 900 s, and the three
+it ended are left out, so 0 at 15 and at 30 minutes comes out whatever the judge does. That is what trial T4 measures. The proofs that
+`mode = "end"` needs stand beside it in `docs/runs.toml`, whose reader refuses the mode without them.
 
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 

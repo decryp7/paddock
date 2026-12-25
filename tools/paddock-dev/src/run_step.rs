@@ -66,8 +66,12 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     if let Some(d) = dev_targets.as_ref().filter(|_| !env.contains_key(crate::places::DEV_TARGETS_ENV)) {
         set.push((crate::places::DEV_TARGETS_ENV.to_string(), d.clone().into_os_string()));
     }
-    // Settings that cannot be read are reported where they are used; a run only misses its session's id and has the usual limits.
-    let own = top.and_then(|t| crate::run_settings::Settings::read(&t).ok());
+    // With settings that cannot be read a run has the usual limits and no id of its session; elsewhere than here there are none.
+    let own = top.filter(|t| t.join(crate::run_settings::RUNS).exists()).and_then(|t| {
+        crate::run_settings::Settings::read(&t)
+            .map_err(|e| eprintln!("::warning::run: {e}. The usual limits hold, and the judge only reports."))
+            .ok()
+    });
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {
         called: "./dev run".into(),
@@ -85,7 +89,7 @@ pub fn limits(settings: &crate::run_settings::Settings) -> paddock_run::launch::
     paddock_run::launch::Limits {
         silence: settings.step_silence,
         spin: settings.spin_cpu,
-        ends: settings.judge == crate::run_settings::JudgeMode::End,
+        ends: matches!(settings.judge, crate::run_settings::JudgeMode::End(_)),
     }
 }
 

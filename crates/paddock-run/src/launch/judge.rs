@@ -879,8 +879,10 @@ mod tests {
             .sum()
     }
 
+    /// Only the 17 prove something: they were silent for longer than 5 minutes. No recorded silence reaches 15 minutes, because the detector of
+    /// that time ended every step after 900 s, and those it ended are left out. That a healthy step stays under the limits is trial T4's to show.
     #[test]
-    fn no_recorded_step_is_called_stuck_at_the_limits_and_seventeen_are_at_five_minutes() {
+    fn as_many_recorded_steps_are_called_stuck_as_were_silent_for_longer() {
         let steps = RECORDED.split(' ').map(|s| s.split_once(':').unwrap().1);
         assert_eq!(
             steps.map(|n| n.parse::<u64>().unwrap()).sum::<u64>(),

@@ -91,7 +91,6 @@ mod isolation;
 mod job_credentials;
 mod job_model;
 mod job_permissions;
-mod judge_mode;
 mod landing_base_single_reader;
 mod lean_checkout;
 mod lessons_merge;

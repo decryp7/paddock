@@ -77,7 +77,7 @@ pub fn usage(called: &str) -> String {
 \
          Its output goes on to you and into a log, whose path is printed first.
 \
-         Exit codes: the command's own; 64 usage, 78 refused (home guard), 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.
+         Exit codes: the command's own; 64 usage, 78 refused (home guard), 80 run limit, 81 hung (--stall, or the judge of a recorded step where the settings let it end one), 126/127 cannot run it, 129/130/143 stopped by a signal.
 "
     )
 }
