@@ -9,6 +9,7 @@
 //! - [`rename_entry`]: the one-time move of an old entry to the new scheme.
 //!
 //! Tests never reach the real credential store (rule 7): the native layer refuses unless `PADDOCK_SECRETS_REAL=1`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod acl;
 mod error;

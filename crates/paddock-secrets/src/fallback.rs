@@ -5,7 +5,8 @@ use crate::{Name, Secret, Secrets, SecretsError};
 ///
 /// - `get`: the primary; when it has no value or is unavailable, the file.
 /// - `set`: the primary; only when it is *unavailable* (no Secret Service, a locked keychain) the value goes to the file
-///   instead. A value written to the primary removes an older file copy, so the two never disagree.
+///   instead. A value written to the primary removes an older file copy, so the two never disagree; when that copy cannot be
+///   removed the answer is [`SecretsError::OldCopyLeft`], and the new value stays saved.
 /// - `delete`: both.
 pub struct WithFileFallback<P, F> {
     primary: P,
@@ -30,11 +31,10 @@ impl<P: Secrets, F: Secrets> Secrets for WithFileFallback<P, F> {
 
     fn set(&self, name: &Name, value: &Secret) -> Result<(), SecretsError> {
         match self.primary.set(name, value) {
-            Ok(()) => {
-                // Best effort: a stale copy would otherwise win after the store becomes unavailable.
-                let _ = self.file.delete(name);
-                Ok(())
-            }
+            Ok(()) => self
+                .file
+                .delete(name)
+                .map_err(|e| SecretsError::OldCopyLeft(e.to_string())),
             Err(SecretsError::Unavailable(_)) => self.file.set(name, value),
             Err(e) => Err(e),
         }
@@ -103,6 +103,40 @@ mod tests {
             "the stale copy is gone"
         );
         assert_eq!(f.get(&n()).unwrap(), Some(s("in-store")));
+    }
+
+    #[test]
+    fn an_older_copy_that_stays_is_told_and_the_new_value_is_saved() {
+        let (d, f) = setup();
+        f.primary.set_unavailable(true);
+        f.set(&n(), &s("old-value")).unwrap();
+        f.primary.set_unavailable(false);
+        // A folder that is not empty stands where the file was: no system deletes it as a file, an administrator included.
+        let file = std::fs::read_dir(d.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+
+        let e = f.set(&n(), &s("new-value")).unwrap_err();
+        assert!(matches!(e, SecretsError::OldCopyLeft(_)), "{e:?}");
+        let text = e.to_string();
+        assert!(text.contains("the new value is saved"), "{text}");
+        for hidden in ["old-value", "new-value", "admin key", "server"] {
+            assert!(!text.contains(hidden), "{hidden} is in the text: {text}");
+        }
+        assert_eq!(
+            f.get(&n()).unwrap(),
+            Some(s("new-value")),
+            "the new value stays saved"
+        );
+
+        // The step the text names works once the cause is gone.
+        std::fs::remove_dir_all(&file).unwrap();
+        f.set(&n(), &s("new-value")).unwrap();
     }
 
     #[test]

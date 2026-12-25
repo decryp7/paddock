@@ -13,6 +13,9 @@ pub enum SecretsError {
     Failed(String),
     /// The fallback file is readable by others; it is refused until fixed.
     InsecureFile(String),
+    /// **The new value is saved**; an older copy of it in the fallback file could not be deleted, and why. That copy answers as
+    /// soon as the credential store is not available, so the user has to know.
+    OldCopyLeft(String),
 }
 
 impl SecretsError {
@@ -32,6 +35,11 @@ impl fmt::Display for SecretsError {
             SecretsError::InsecureFile(p) => write!(
                 f,
                 "{p} can be read by other users; set its mode to 0600 and try again"
+            ),
+            SecretsError::OldCopyLeft(why) => write!(
+                f,
+                "the new value is saved, but an older copy of it in a file could not be deleted ({why}). The older copy may be \
+                 used when the credential store is not available. Save the value once more: that tries again to delete it."
             ),
         }
     }
