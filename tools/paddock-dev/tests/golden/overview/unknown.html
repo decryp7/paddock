@@ -1,0 +1,85 @@
+<!doctype html><!-- dev overview -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-SVYqdSGgJjHoJK01AEl8lIIM0Ua9WGgQiwkd8cOV8+A='">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work now</title>
+<style>
+:root { color-scheme: light dark; --bg: #f1f3f6; --column: #e4e8ee; --card: #ffffff; --line: #b9c0cb; --text: #14171c; --soft: #474f5c;
+  --you: #fbeecb; --on-you: #5f3f00; --good: #d9f2e1; --on-good: #124a28; --bad: #fde0dc; --on-bad: #7d190e; --plain: #e4e8ee; --focus: #0b57d0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e0f12; --column: #17191e; --card: #22262c; --line: #4b525e; --text: #eceef1; --soft: #b3bac5;
+    --you: #42330f; --on-you: #ffd987; --good: #143a23; --on-good: #a5ebbf; --bad: #4a201b; --on-bad: #ffc2b9; --plain: #333944; --focus: #a8c7fa; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { padding: 12px 16px 8px; }
+h1 { margin: 0; font-size: 20px; }
+header p { margin: 4px 0 0; color: var(--soft); }
+.mark { display: inline-block; margin: 4px 4px 0 0; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: var(--plain); color: var(--text); }
+.you { background: var(--you); color: var(--on-you); }
+.good { background: var(--good); color: var(--on-good); }
+.bad { background: var(--bad); color: var(--on-bad); }
+summary { cursor: pointer; padding: 6px 2px; }
+details[open] summary { margin-bottom: 6px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+body { font-size: 16px; line-height: 1.45; }
+header, main, footer { max-width: 44rem; margin: 0 auto; padding-left: 14px; padding-right: 14px; }
+h1 { font-size: 24px; }
+h2 { margin: 0 0 4px; font-size: 19px; }
+h3 { margin: 16px 0 2px; font-size: 16px; }
+.line, .soft { overflow-wrap: anywhere; }
+ul + .line, .soft + .line { margin-top: 10px; }
+a { color: var(--focus); }
+section { margin: 12px 0; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 7px 0; }
+li + li { border-top: 1px solid var(--line); }
+.soft, footer { color: var(--soft); font-size: 15px; }
+.mark { margin: 0 2px; font-size: 14px; }
+.job { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); }
+.head { font-weight: 600; }
+summary { padding: 10px 0; }
+footer { padding-top: 4px; padding-bottom: 24px; }
+.bars li { display: grid; grid-template-columns: 6.4em minmax(0, 1fr) 4.6em 3.9em; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
+.bars li + li { border: 0; }
+.bars .none { grid-column: 2 / -1; }
+.bars .number { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { height: 10px; min-width: 2px; background: var(--focus); border-radius: 0 4px 4px 0; }
+</style>
+</head>
+<body>
+<header>
+<h1>Work now</h1>
+<p>Made <time id="made" datetime="2026-03-02T01:00:00Z">2 Mar 09:00</time> (UTC+8)<span id="age"></span></p>
+<div class="line"><span class="mark bad">14 of 14 sources could not be read</span> the CI runs, which commits are on main, the lengths of runs, the CI runs that go on, the commands that run on this Mac, the landing that runs, the landings, the nightly, the logs of this Mac, the logs of the red runs, where the red runs are mentioned, the note of flaky tests, the roadmap, when git read the server. </div>
+</header>
+<main>
+<section>
+<h2>What ran</h2>
+<h3>Now</h3>
+<span class="mark you">not known</span> <bdi>the server did not answer in 30 s</bdi><div class="line">This Mac: <span class="mark you">not known</span> <bdi>the list of processes could not be read</bdi></div>
+<div class="line">Landing: <span class="mark you">not known</span> <bdi>the folder of the landings could not be read</bdi></div>
+<h3>Landings, newest 5</h3>
+<span class="mark you">not known</span> <bdi>the record of the landings could not be read</bdi><h3>CI runs, newest 10</h3>
+<span class="mark you">not known</span> <bdi>the server did not answer in 30 s</bdi><h3>Nightly</h3>
+<span class="mark you">not known</span> <bdi>the server did not answer in 30 s</bdi><h3>This Mac since midnight</h3>
+<span class="mark you">not known</span> <bdi>the folder of the logs could not be read</bdi></section>
+<section>
+<h2>Errors still open</h2>
+<span class="mark you">not known</span> <bdi>the server did not answer in 30 s</bdi><div class="line">Flaky tests noted at landings: <span class="mark you">not known</span> <bdi>the note could not be read</bdi></div>
+</section>
+<section>
+<h2>What waits</h2>
+<span class="mark you">not known</span> <bdi>the files of the roadmap could not be read</bdi><div class="line">CI jobs without a machine: <span class="mark you">not known</span> <bdi>the server did not answer in 30 s</bdi></div>
+<div class="line">Not known: whether an agent is idle.</div>
+</section>
+<section>
+<h2>CI time of landings, newest 20</h2>
+<span class="mark you">not known</span> <bdi>the record of the landings could not be read</bdi></section>
+</main>
+<footer>The view of git on the server is from: <span class="mark you">not known</span> <bdi>git has no record of it</bdi>.</footer>
+<script>const made=document.getElementById("made"),age=document.getElementById("age");const show=()=>{const m=Math.max(0,Math.floor((Date.now()-Date.parse(made.dateTime))/60000));age.textContent=", "+(m<60?m+" min":m<1440?Math.floor(m/60)+" h":Math.floor(m/1440)+" d")+" ago"};show();setInterval(show,30000);</script>
+</body>
+</html>

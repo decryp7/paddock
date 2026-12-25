@@ -369,6 +369,8 @@ fn every_text_can_be_read_in_the_light_and_in_the_dark_look() {
             ("on-you", &["you"]),
             ("on-good", &["good"]),
             ("on-bad", &["bad"]),
+            // Another page writes its links in it.
+            ("focus", &["bg", "card"]),
         ] {
             for ground in grounds {
                 let found = contrast(look[text], look[ground]);
