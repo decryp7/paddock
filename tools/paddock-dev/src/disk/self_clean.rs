@@ -711,22 +711,39 @@ mod tests {
     /// under six hours old, so main's tool puts it ahead of the clock. A branch's tool leaves it alone, in the real wiring too.
     #[test]
     fn main_keeps_an_older_checkout_from_starting_its_clean_and_a_branch_changes_nothing() {
+        // The old code's rule, copied from 788b3199d9 and the same in every checkout that has one. Never today's [`decide`], which is free
+        // to read a time ahead of the clock another way.
+        let old_starts = |now: u64, started: Option<u64>| !started.is_some_and(|t| now.saturating_sub(t) < 21_600);
+        for (started, starts) in [
+            (None, true),
+            (Some(NOW - 21_600), true),
+            (Some(NOW - 21_599), false),
+            (Some(NOW + 1), false),
+        ] {
+            assert_eq!(old_starts(NOW, started), starts, "{started:?}");
+        }
         let d = tempfile::tempdir().unwrap();
         let index = d.path().join(crate::disk::config::INDEX_FILE);
         let now = crate::worktree::note::now_secs();
         Index::open(&index).unwrap().set_meta(KEY_DONE, now).unwrap();
-        let old = || Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap();
+        let hold = || Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap();
         #[cfg(unix)]
-        {
+        let new_tool = || {
             let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
-            assert_eq!(on_heavy_step_as(d.path(), &env, false), Outcome::NotDue);
-        }
-        assert_eq!(old(), None);
+            on_heavy_step_as(d.path(), &env, false)
+        };
+        #[cfg(unix)]
+        assert_eq!(new_tool(), Outcome::NotDue);
+        assert_eq!(hold(), None);
         hold_old_checkouts(&index, now, &|| Ok(()));
-        // The rule as the old code has it: a stamp ahead of the clock is a recent start.
-        assert!((now + 29 * DAY).saturating_sub(old().unwrap()) < RETRY_AFTER_SECS);
-        // This code does not take the hold for a start of its own.
+        let held = hold();
+        assert!(!old_starts(now, held) && !old_starts(now + 29 * DAY, held));
+        // The new code reads another name: the hold is neither a start of its own nor a reason to clean, and it stays as it is.
         assert_eq!(read_stamps(&index).unwrap().started, None);
+        #[cfg(unix)]
+        assert_eq!(new_tool(), Outcome::NotDue);
+        hold_old_checkouts(&index, now + 1, &|| Ok(()));
+        assert_eq!(hold(), held);
     }
 
     #[cfg(unix)]
