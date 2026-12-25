@@ -2,7 +2,7 @@ use crate::ci_runs::{SERVER, fix_items, token};
 use crate::cmd::{Flow, Io};
 use crate::http::Http;
 use crate::land::records;
-use crate::overview::page::{OVERVIEW_MARK, not_read, page, read_in_part};
+use crate::overview::page::{OVERVIEW_MARK, not_read, page};
 use crate::overview::read::{Files, Place, facts};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Report};
@@ -70,16 +70,19 @@ fn execute(a: Args) -> Result<Report, CliError> {
         crate::roadmap::now()?,
         crate::process_env::vars(),
     ));
-    super::roadmap::write_page(&file, OVERVIEW_MARK, &page(&facts))?;
+    let page = page(&facts);
+    super::roadmap::write_page(&file, OVERVIEW_MARK, &page.html)?;
     let missing: Vec<String> = not_read(&facts).into_iter().map(|(what, why)| format!("{what}: {why}")).collect();
     let mut text = vec![format!("the overview is in {}", file.display())];
     text.extend(missing.iter().map(|m| format!("not known: {m}")));
-    let partly = read_in_part(&facts);
-    if !partly.is_empty() {
-        text.push(format!("read only in part, the page says what is missing: {}", partly.join(", ")));
+    if page.not_known > 0 {
+        text.push(format!(
+            "values on it that are not known, each with its reason there: {}",
+            page.not_known
+        ));
     }
     Ok(Report::new(
-        serde_json::json!({"overview": file, "notKnown": missing, "readInPart": partly}),
+        serde_json::json!({"overview": file, "notRead": missing, "notKnown": page.not_known}),
         text.join("\n"),
     ))
 }
