@@ -197,6 +197,17 @@ fn the_line_that_is_named_puts_the_rules_back() {
     }
 }
 
+/// Before the first install the folder is named as the system knows it, like the one of an installed program.
+#[test]
+fn the_folder_in_the_line_has_its_real_name() {
+    let p = Project::new();
+    let out = p.command(Path::new(BIN), &["rules", "status"], "").output();
+    let shown = all(&out.unwrap());
+    let front = real(&p.w.path("home")).unwrap().join(".devkit/front");
+    let named = format!(" front install '{}'", front.display());
+    assert!(shown.contains(&named), "{named}: {shown}");
+}
+
 /// No project: no line that cannot work.
 #[test]
 fn a_session_without_a_known_project_is_told_so() {
@@ -436,7 +447,9 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     };
     // Nothing is there yet, and the home has two names.
     let other = real(&p.w.path("home")).unwrap().join(".devkit/front");
-    for folder in [front, other.to_str().unwrap()] {
+    // And a disk may know no difference between large and small letters.
+    let large = p.w.path("home").join(".DevKit/Front");
+    for folder in [front, other.to_str().unwrap(), large.to_str().unwrap()] {
         let (done, said) = ask(&["front", "install", folder]);
         assert!(!done && said.contains("a folder of your own"), "{said}");
     }
@@ -474,13 +487,15 @@ fn a_linked_folder_of_the_fronts_is_one_folder() {
 
 /// Which folder it is cannot be told: a link on the way leads nowhere (a disk that is away), a folder cannot be read, or `..` follows a name
 /// that is not there. Then nobody changes it, under none of its names.
-#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_told_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let (home, away) = (p.w.path("home"), p.w.path("away/devkit"));
-    std::os::unix::fs::symlink(&away, home.join(".devkit")).unwrap();
+    let dead = |target: &Path, link: &Path| {
+        link_folder(target, link);
+        std::fs::remove_dir(target).unwrap();
+    };
+    dead(&away, &home.join(".devkit"));
     let ask = |what: &str, folder: &Path, agent: &str| {
         let args = ["front", what, folder.to_str().unwrap()];
         let out = p.command(Path::new(BIN), &args, agent).output().unwrap();
@@ -490,6 +505,10 @@ fn a_folder_that_cannot_be_told_is_refused() {
     // The folder of all sessions by the name that it will have: only the look at the usual one can tell.
     let said = ask("install", &away.join("front"), "1");
     assert!(said.contains("leads to nothing"), "{said}");
+    assert!(
+        said.contains(NOT_KNOWN) && !said.contains("another folder"),
+        "{said}"
+    );
     for (what, agent) in [("install", ""), ("remove", ""), ("install", "1")] {
         let said = ask(what, &p.front, agent);
         assert!(
@@ -499,18 +518,78 @@ fn a_folder_that_cannot_be_told_is_refused() {
         assert!(said.contains("leads to nothing"), "{said}");
     }
     assert!(!away.exists());
-    let said = ask("install", &home.join("none/../other"), "");
-    assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
-    let shut = home.join("shut");
-    std::fs::create_dir(&shut).unwrap();
-    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
-    mode(0o000).unwrap();
-    // No right stops the user of a container.
-    if std::fs::read_dir(&shut).is_err() {
-        let said = ask("install", &shut.join("in/front"), "");
-        assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+    dead(&p.w.path("away/other"), &home.join("other"));
+    for name in ["other", "other/"] {
+        let said = ask("install", &home.join(name), "");
+        assert!(said.contains("leads to nothing"), "{name}: {said}");
     }
-    mode(0o700).unwrap();
+    // Not tried on Windows: a folder that cannot be read. It resolves `..` itself, before anybody asks.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let said = ask("install", &home.join("none/../else"), "");
+        assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
+        let shut = home.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        // No right stops the user of a container.
+        if std::fs::read_dir(&shut).is_err() {
+            let said = ask("install", &shut.join("in/front"), "");
+            assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+        }
+        mode(0o700).unwrap();
+    }
+}
+
+/// The disk behind `~/.devkit` is away: nobody can say what is installed there, and no line is named that would be refused.
+#[test]
+fn a_disk_that_is_away_does_not_mean_nothing_is_installed() {
+    let p = Project::new();
+    let (disk, away) = (p.w.path("disk"), p.w.path("away"));
+    link_folder(&disk, &p.w.path("home/.devkit"));
+    p.installed(Path::new(BIN));
+    let status = || {
+        let out = p.command(Path::new(BIN), &["rules", "status"], "").output();
+        let shown = all(&out.unwrap());
+        let line = shown.lines().find(|l| l.contains("the installed program"));
+        line.expect("a line about the program").to_string()
+    };
+    std::fs::rename(&disk, &away).unwrap();
+    let line = status();
+    assert!(
+        line.contains("is not known") && line.contains("leads to nothing"),
+        "{line}"
+    );
+    assert!(
+        line.contains("Next: ") && !line.contains(" front install "),
+        "{line}"
+    );
+    std::fs::rename(&away, &disk).unwrap();
+    assert!(!status().contains("leads to nothing"));
+}
+
+/// What an agent is told when nobody can say which folder judges all sessions: to stop, for no folder of its own would help.
+const NOT_KNOWN: &str = "the usual folder of the fronts is not known";
+
+#[test]
+fn an_agent_without_a_known_home_is_told_to_ask() {
+    let p = Project::new();
+    let own = p.w.path("mine");
+    let args = ["front", "install", own.to_str().unwrap()];
+    let mut c = p.command(Path::new(BIN), &args, "1");
+    let out = c
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+    let said = all(&out);
+    assert!(!out.status.success() && !own.exists(), "{said}");
+    assert!(
+        said.contains(NOT_KNOWN) && said.contains("tell the user"),
+        "{said}"
+    );
+    assert!(!said.contains("folder of your own"), "{said}");
 }
 
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.

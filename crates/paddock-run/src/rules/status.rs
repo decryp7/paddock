@@ -226,7 +226,8 @@ fn age_of_program(front: Option<&Path>, dir: &Path) -> (Option<String>, Age) {
     let run = paddock_env::winpath::real_or_given(&run);
     let cut =
         "the last install did not come to its end, so program and rules may not belong together";
-    let left = match settings::left(front) {
+    let seen = crate::front::is_installed(front).map_err(|e| e.to_string());
+    let left = match seen.and_then(|_| settings::left(front)) {
         Ok(Some(left)) => left,
         Ok(None) => return broken(cut.into()),
         Err(why) => return (None, Age::Unknown(why)),
