@@ -989,6 +989,21 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
     );
 }
 
+/// Once, one look that the machine held up for 2.4 s was followed by four minutes without one.
+#[test]
+fn a_look_that_was_held_up_is_followed_by_the_next_one_soon() {
+    let ms = Duration::from_millis;
+    for (took, waits) in [
+        (0, 1000),
+        (10, 1000),
+        (50, 5000),
+        (100, 10_000),
+        (2400, 10_000),
+    ] {
+        assert_eq!(pause(ms(took)), ms(waits), "a look of {took} ms");
+    }
+}
+
 #[test]
 fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     let (_, r) = launched("leaves", None, false);

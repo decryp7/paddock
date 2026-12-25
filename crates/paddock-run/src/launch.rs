@@ -65,6 +65,9 @@ use tree::{Look, Rest, Said, Tree};
 const LOOK: Duration = Duration::from_secs(1);
 /// A look takes at most this part of the time.
 const LOOK_PART: u32 = 100;
+/// The most time between two looks. A look that the machine held up says nothing about what the next one costs, and who does not look misses
+/// programs and samples.
+const LOOK_MOST: Duration = Duration::from_secs(10);
 /// How often the end of the command is looked for.
 pub const TURN: Duration = Duration::from_millis(5);
 /// The time a command has after a stop before its programs are ended.
@@ -937,6 +940,11 @@ impl Watch {
     }
 }
 
+/// How long nobody looks after a look that took `took`.
+fn pause(took: Duration) -> Duration {
+    (took * LOOK_PART).clamp(LOOK, LOOK_MOST)
+}
+
 impl Watcher {
     /// The watcher of a step that has started; the record's first line is written.
     fn of(
@@ -1049,7 +1057,7 @@ impl Watcher {
             if let Some(local) = &mut self.local {
                 local.look(SystemClock.now_micros(), &tree.known());
             }
-            wait = LOOK.max(begun.elapsed() * LOOK_PART);
+            wait = pause(begun.elapsed());
         };
         let (end, say) = finish;
         if let Some(key) = key.and_then(|k| k.recv_timeout(LAST_LINES / 2).ok().flatten()) {
