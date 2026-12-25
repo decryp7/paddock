@@ -435,8 +435,13 @@ fn build_cargo_builds_and_cleans_nothing_outside() {
     cache.is_unchanged();
 }
 
+/// Whether a test of this program is one of the clean-up's.
+pub fn of_the_clean_up(name: &str) -> bool {
+    name.starts_with("worktree::disk::") || name.ends_with("::a_test_run_deletes_no_job_folder_outside_the_temp_folder")
+}
+
 /// The tests of the clean-up that start our own program, with nothing taken out.
 #[test]
 fn the_programs_tests_of_the_clean_up_are_green_behind_the_fence() {
-    all_green(&|name| name.starts_with("worktree::disk::") || name.ends_with("::a_test_run_deletes_no_job_folder_outside_the_temp_folder"));
+    all_green(&of_the_clean_up);
 }

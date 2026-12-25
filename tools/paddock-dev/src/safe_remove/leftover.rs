@@ -104,6 +104,10 @@ pub fn check(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) ->
 
 /// Removes `path` when every question of the module's table, asked now, allows it.
 pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -> Result<Gone, Stays> {
+    let _fate = super::Fate {
+        at: path,
+        left: |p| super::away::beside_locks(p).map(|v| !v.is_empty()),
+    };
     let r = questions(what, path, roots, look, true)?;
     let going = Going {
         path: &r.path,
@@ -135,19 +139,24 @@ struct Ready {
 /// `real_run`: the removal follows, so the lock files that cargo's folders lack are made.
 fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, real_run: bool) -> Result<Ready, Stays> {
     let kept = Stays::Kept;
-    let real = under_root(path, roots, home_dir().as_deref()).map_err(kept)?;
+    let real = if super::out("below a root and no link") {
+        winpath::real_verbatim(path).map_err(|e| kept(e.to_string()))?
+    } else {
+        under_root(path, roots, home_dir().as_deref()).map_err(kept)?
+    };
     let roots: Vec<PathBuf> = roots.iter().filter_map(|r| winpath::real_verbatim(r).ok()).collect();
     let root = roots.iter().find(|r| real.starts_with(r)).cloned();
     let root = root.ok_or_else(|| kept("its root cannot be resolved".into()))?;
     let worktree = ours(what, &real, &roots)?;
 
-    let since = look.now.saturating_sub(IDLE_SECS) + 1;
+    let now = if super::out("nothing new for 7 days") { u64::MAX } else { look.now };
+    let since = now.saturating_sub(IDLE_SECS) + 1;
     let old = || {
         let seen = match what {
             // One form of the path for both, or nothing in the worktree would be in the folder.
             What::InWorktree(w) => winpath::real_verbatim(w)
                 .map_err(|e| format!("its worktree cannot be resolved ({e})"))
-                .and_then(|w| idle_worktree(&w, &real, look.now)),
+                .and_then(|w| idle_worktree(&w, &real, now)),
             _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
         };
         seen.map_err(Stays::Kept)?.ok_or(Stays::Young)
@@ -155,7 +164,11 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Before anything is held: a folder in daily use is never locked, and an old one is held for one walk and not two.
     let mut seen = old()?;
 
-    let lane = match worktree.as_deref().map(lanes::hold) {
+    let lane = match worktree
+        .as_deref()
+        .filter(|_| !super::out("no run holds the lane"))
+        .map(lanes::hold)
+    {
         Some(Ok(lanes::Hold::Held)) => return Err(kept("a `merge ready-check` or `land` run holds its worktree".into())),
         Some(Err(why)) => return Err(kept(format!("whether a run holds its worktree is not known ({why})"))),
         Some(Ok(lanes::Hold::Taken(l))) => Some(l),
@@ -163,7 +176,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     };
     let npm = real.file_name().is_some_and(|n| n == "node_modules");
     let mut builds = CargoLocks::default();
-    if what != What::TestTmp && !npm {
+    if what != What::TestTmp && !npm && !super::out("no build runs") {
         builds = hold_locks(&real).map_err(kept)?;
         if real_run {
             builds.make_missing(&real).map_err(kept)?;
@@ -172,12 +185,15 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Again: something may have been written until the locks were held.
     if real_run {
         (look.step)(&real);
-        seen = old()?;
+        if !super::out("nothing new under the locks") {
+            seen = old()?;
+        }
     }
     for repo in seen.repos.iter().filter(|r| r.starts_with(&real)) {
         let why = match what {
+            What::TestTmp if super::out("no repository in tt leads outside") => None,
             What::TestTmp => outside_of(repo, &roots).map_err(|e| kept(format!("{}: {e}", repo.display())))?,
-            _ => Some("it is a repository".to_string()),
+            _ => (!super::out("no repository in a build folder")).then(|| "it is a repository".to_string()),
         };
         if let Some(why) = why {
             return Err(kept(format!("{}: {why}", repo.display())));
@@ -210,11 +226,18 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
 
 /// Whether something uses the folder (at one of `paths`) or its worktree now: `Err` says what, or why that is not known.
 fn in_use(paths: &[&Path], worktree: Option<&Path>, look: &Look<'_>) -> Result<(), String> {
-    let open = (look.open)().map_err(|e| format!("what the processes have open cannot be read ({e})"))?;
+    let open = if super::out("no program uses it") {
+        Vec::new()
+    } else {
+        (look.open)().map_err(|e| format!("what the processes have open cannot be read ({e})"))?
+    };
     if paths.iter().any(|p| procs::any_inside(&open, p)) {
         return Err("a process has something in it open".into());
     }
-    worktree.and_then(|w| expiry::held_reason(w, &open)).map_or(Ok(()), Err)
+    worktree
+        .filter(|_| !super::out("its worktree is free"))
+        .and_then(|w| expiry::held_reason(w, &open))
+        .map_or(Ok(()), Err)
 }
 
 /// The bytes at and below `dir`; none when it is not there, `None` when that cannot be read.
@@ -234,7 +257,9 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let read = |dir: &Path| record::read(dir).map_err(|e| Stays::Kept(format!("its owner record is unreadable ({e})")));
     let link = |r: record::Record| (!r.link.is_empty()).then(|| PathBuf::from(r.link));
     if let What::InWorktree(w) = what {
-        if read(w)?.is_none_or(|r| r.kind != Kind::Worktree) || !w.join(".git").symlink_metadata().is_ok_and(|m| m.is_file()) {
+        if !super::out("a linked worktree")
+            && (read(w)?.is_none_or(|r| r.kind != Kind::Worktree) || !w.join(".git").symlink_metadata().is_ok_and(|m| m.is_file()))
+        {
             return not("it is in no linked worktree of ours");
         }
         in_worktree(w, real)?;
@@ -243,6 +268,7 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let rec = read(real)?;
     if what == What::TestTmp {
         return match rec {
+            None if super::out("a recorded test leftover") => Ok(None),
             Some(r) if r.owner == TEST_TMP_OWNER && under(TEST_TMP_CONTAINER) => Ok(link(r)),
             _ => not("it is no recorded folder of test temp folders"),
         };
@@ -253,10 +279,10 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
         Some(r) => r.kind == Kind::Build && (under("") || under(crate::kept_folders::GEN_CHECK_CONTAINER)),
         None => under("") && !protected,
     };
-    if !place {
+    if !place && !super::out("place, record and name") {
         return not("it is no build folder of ours");
     }
-    if !made_again(real, rec.is_some()).map_err(Stays::Kept)? {
+    if !super::out("only what cargo and npm make") && !made_again(real, rec.is_some()).map_err(Stays::Kept)? {
         return not("it holds something that cargo and npm do not make");
     }
     Ok(rec.and_then(link))
@@ -281,6 +307,9 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
     let last = output.file_name().unwrap_or_default();
     if last != "node_modules" && !(last == "target" && made_again(output, false).map_err(Stays::Kept)?) {
         return not("it is no output of cargo or npm");
+    }
+    if super::out("git ignores and tracks nothing") {
+        return Ok(());
     }
     let name = name.to_string_lossy().replace('\\', "/");
     let ask = |args: &[&str]| {

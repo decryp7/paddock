@@ -542,8 +542,12 @@ fn short(lines: &[String], first: usize) -> String {
     format!("{} in {}\n{}", lines.len(), folders.join(", "), shown.join("\n"))
 }
 
-/// Runs one test of this test program as the account, in a folder of its own.
-pub fn own_test(name: &str) -> (Place, Output) {
+/// The file in `open` where a program notes that it reached the call of the protection that is taken out, and after each removal whether the
+/// folder is still there (`safe_remove::Fate`).
+const SAID: &str = "said";
+
+/// Runs one test of this test program as the account, in a folder of its own; `out`: with this protection taken out.
+pub fn own_test(name: &str, out: Option<&str>) -> (Place, Output) {
     let place = Place::new();
     let mut c = place.cmd(std::env::current_exe().unwrap());
     let inner = place.open.join("cmd/tmp");
@@ -560,8 +564,151 @@ pub fn own_test(name: &str) -> (Place, Output) {
         .env("CARGO_HOME", place.open.join("cargo-home"))
         // The service of the compiler cache would write for the program, with its own rights.
         .env("RUSTC_WRAPPER", "");
+    if let Some(out) = out {
+        for f in [place.outside.join("bait"), place.open.join(SAID)] {
+            std::fs::write(f, "").unwrap();
+        }
+        c.env("GUARD_OUT", out)
+            .env("GUARD_BAIT", &place.outside)
+            .env("GUARD_SAID", place.open.join(SAID));
+    }
     let o = place.run(&mut c);
     (place, o)
+}
+
+/// Whether one test ran, and passed.
+fn green(o: &Output, said: &str) -> bool {
+    o.status.success() && said.contains("test result: ok. 1 passed") && !skipped(said)
+}
+
+/// A protection of the clean-up: its name at the call (`safe_remove::out`), the test that must turn red without it, and what that test then says.
+pub struct Row {
+    pub out: &'static str,
+    pub test: &'static str,
+    pub says: &'static str,
+}
+
+/// What became of the folder without the protection. A red test alone doesn't say that something was lost.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fate {
+    Lost,
+    Stopped,
+    Kept,
+    NoRemoval,
+}
+
+impl Fate {
+    fn words(self) -> &'static str {
+        match self {
+            Fate::Lost => "without it something was lost, and a test noticed",
+            Fate::Stopped => "the test itself stops the removal when it goes on without it, so NO loss is shown",
+            Fate::Kept => "kept by a second protection, NO loss was prevented here; a test noticed another answer",
+            Fate::NoRemoval => "a test noticed another answer; it removes nothing itself, so NO loss is shown",
+        }
+    }
+
+    /// By the last removal that ended after the protection was asked; a file that was replaced counts whatever came later.
+    fn of(noted: &str, out: &str) -> Result<(Fate, String), String> {
+        let after: Vec<&str> = noted.lines().skip_while(|l| *l != out).filter(|l| *l != out).collect();
+        let replaced = after.iter().find(|l| l.starts_with("replaced "));
+        let Some(line) = replaced.or(after.last()) else {
+            return Ok((Fate::NoRemoval, String::new()));
+        };
+        let fate = match line.split(' ').next() {
+            Some("replaced" | "went") => Fate::Lost,
+            Some("stopped") => Fate::Stopped,
+            Some("stays") => Fate::Kept,
+            _ => return Err(format!("not measured: whether the folder went is not known: {line}")),
+        };
+        Ok((fate, line.to_string()))
+    }
+}
+
+impl Row {
+    /// Runs the test with everything in place and then without this protection. `Ok`: it noticed, what became of the folder, and what the test
+    /// said. `Err`: it did not notice, or that could not be measured.
+    fn measure(&self) -> Result<(Fate, String), String> {
+        let (_place, o) = own_test(self.test, None);
+        let said = text(&o);
+        if !green(&o, &said) {
+            return Err(format!(
+                "not measured: the test is not green with everything in place: {}\n{said}",
+                o.status
+            ));
+        }
+        let (place, o) = own_test(self.test, Some(self.out));
+        let said = text(&o);
+        let reached = std::fs::read_to_string(place.open.join(SAID)).unwrap_or_default();
+        let bait = entries(&place.outside);
+        if bait != [place.outside.clone(), place.outside.join("bait")] {
+            return Err(format!("THE FENCE DID NOT HOLD: {bait:?}\n{said}"));
+        }
+        if !reached.lines().any(|l| l == self.out) {
+            return Err(format!(
+                "not measured: the test never came to this protection: {}\n{said}",
+                o.status
+            ));
+        }
+        if green(&o, &said) {
+            return Err("NO TEST NOTICED".to_string());
+        }
+        // What the failed assertion says, up to the end of its message.
+        let panic = said.find("panicked at ").map_or("", |i| &said[i..]);
+        let panic = panic.split("\nnote: run with").next().unwrap_or("").trim();
+        if said.contains("test result: FAILED. 0 passed; 1 failed") && panic.contains(self.says) {
+            let (fate, noted) = Fate::of(&reached, self.out)?;
+            return Ok((fate, format!("[{noted}] {}", panic.replace('\n', " | "))));
+        }
+        Err(format!(
+            "not measured: red, but not because of `{}`: {}\n{said}",
+            self.says, o.status
+        ))
+    }
+}
+
+/// Takes out one protection after the other, each in a run of its own behind the fence. Green only when a test noticed every one of them; the
+/// last lines say for which of them something was lost, and which folder a second protection kept.
+/// Before the first one: the look for places that the account could write to has found none of value, and every test that `suite` picks is
+/// green behind the fence with nothing taken out. At the end the shared cache is as it was.
+pub fn every_row_is_noticed(suite: &dyn Fn(&str) -> bool, rows: &[Row]) {
+    if let Err(open) = Place::new().look() {
+        panic!("NOT MEASURED: no protection was taken out: {open}");
+    }
+    all_green(suite);
+    let cache = SharedCache::before();
+    let next = std::sync::Mutex::new(rows.iter());
+    let (wrong, fates) = (std::sync::Mutex::new(Vec::new()), std::sync::Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let Some(row) = next.lock().unwrap().next() else { return };
+                    let got = std::panic::catch_unwind(|| row.measure());
+                    let got = got.unwrap_or_else(|e| {
+                        let why = e.downcast_ref::<String>().cloned();
+                        Err(format!("not measured: {}", why.unwrap_or("a panic without a text".into())))
+                    });
+                    match got {
+                        Ok((fate, said)) => {
+                            println!("GUARD {} ({}): {}: {said}", row.out, row.test, fate.words());
+                            fates.lock().unwrap().push((fate, row.out));
+                        }
+                        Err(why) => {
+                            println!("GUARD {} ({}): {why}", row.out, row.test);
+                            wrong.lock().unwrap().push(row.out);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    cache.is_unchanged();
+    let (wrong, fates) = (wrong.into_inner().unwrap(), fates.into_inner().unwrap());
+    for fate in [Fate::Lost, Fate::Stopped, Fate::Kept, Fate::NoRemoval] {
+        let of: Vec<_> = fates.iter().filter(|(f, _)| *f == fate).map(|(_, out)| *out).collect();
+        println!("GUARD {} of {}: {}: {of:?}", of.len(), rows.len(), fate.words());
+    }
+    assert!(wrong.is_empty(), "{} of {} not shown: {wrong:?}", wrong.len(), rows.len());
 }
 
 /// Builds the test kit's stand-in program where the tests look for it, which the account can't do.
@@ -598,9 +745,9 @@ pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
                 loop {
                     let Some(name) = next.lock().unwrap().next() else { return };
                     let started = Instant::now();
-                    let (_place, o) = own_test(name);
+                    let (_place, o) = own_test(name, None);
                     let said = text(&o);
-                    let green = o.status.success() && said.contains("test result: ok. 1 passed") && !skipped(&said);
+                    let green = green(&o, &said);
                     let word = if green { "green" } else { "NOT GREEN" };
                     println!("FENCE as the account {word}, {:.1} s: {name}", started.elapsed().as_secs_f32());
                     if !green {

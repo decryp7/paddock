@@ -189,6 +189,7 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
     let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
         Ok(false) => {}
+        Ok(true) if crate::safe_remove::out("the tree of the push is gone") => {}
         Ok(true) => {
             return vec![format!(
                 "{p} stays, with its build folder, and a later push tries again: {}",
@@ -239,7 +240,7 @@ fn parse_tree_name(name: &str) -> Option<(u32, u64)> {
 fn stale_trees(names: &[String], alive: &dyn Fn(u32, u64) -> bool) -> Vec<String> {
     names
         .iter()
-        .filter(|n| parse_tree_name(n).is_some_and(|(pid, start)| !alive(pid, start)))
+        .filter(|n| parse_tree_name(n).is_some_and(|(pid, start)| crate::safe_remove::out("the push has ended") || !alive(pid, start)))
         .cloned()
         .collect()
 }

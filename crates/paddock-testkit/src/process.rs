@@ -55,6 +55,10 @@ pub const PASSED_THROUGH: &[&str] = &[
     "RUSTUP_TOOLCHAIN",
     // A bound on the compiles a child cargo starts (ER-24), not state: the machine's value keeps a test's build as small as the run's.
     "CARGO_BUILD_JOBS",
+    // Only on `measure/clean-guards-2`: the protection that is taken out (`paddock_dev::safe_remove::out`).
+    "GUARD_OUT",
+    "GUARD_BAIT",
+    "GUARD_SAID",
     "SystemRoot",
     "SYSTEMROOT",
     "windir",

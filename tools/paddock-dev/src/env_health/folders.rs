@@ -21,7 +21,7 @@ use crate::disk::record::{self, Kind};
 use crate::disk::state::{self, Context, State};
 use crate::safe_remove::away::{Going, Gone, beside_locks};
 use crate::safe_remove::leftover::{Stays, bytes_in};
-use crate::safe_remove::remove_under;
+use crate::safe_remove::{Fate, out, remove_under};
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -44,7 +44,11 @@ pub fn in_use(k: &Kept, now: u64) -> Result<Idle, String> {
 /// [`in_use`] with the scan of the folders processes are in given (a test gives its own). It is asked only for a folder that is not the
 /// job's own, and an `Err` answer means busy.
 pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<Idle, String> {
-    let locks = hold_locks(&k.path)?;
+    let locks = if out("prune: no build runs") {
+        CargoLocks::default()
+    } else {
+        hold_locks(&k.path)?
+    };
     judge(k, &[&k.path], now, process_folders)?;
     Ok(Idle { locks })
 }
@@ -59,25 +63,31 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
             return Err("its owner record is no longer a build folder's".into());
         }
         let last_used = rec.last_used.max(state::mtime(&k.path));
-        if now.saturating_sub(last_used) < IN_USE_SECS {
+        let recent = if out("prune: not used for 2 hours") { 0 } else { IN_USE_SECS };
+        if now.saturating_sub(last_used) < recent {
             return Err(format!("it was used {} s ago", now.saturating_sub(last_used)));
         }
-        let procs = process_folders().map_err(|e| format!("which processes run where cannot be read ({e})"))?;
+        let procs = if out("prune: no process inside") {
+            Vec::new()
+        } else {
+            process_folders().map_err(|e| format!("which processes run where cannot be read ({e})"))?
+        };
         if paths.iter().any(|p| crate::worktree::procs::any_inside(&procs, p)) {
             return Err("a process is inside it".into());
         }
         let ctx = Context {
             now,
-            live_secs: IN_USE_SECS,
+            live_secs: recent,
             process_folders: Some(procs),
         };
         let seen = state::inspect(&k.path, Some(&rec), &ctx);
-        if seen.state == State::Live {
+        if seen.state == State::Live && !out("prune: the worktree it serves is not live") {
             return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
         }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
-        if !rec.link.is_empty() && Path::new(&rec.link).is_dir() && !seen.facts.git_ok {
+        if !rec.link.is_empty() && Path::new(&rec.link).is_dir() && !seen.facts.git_ok && !out("prune: git can read the worktree it serves")
+        {
             return Err(format!("git could not be read for the worktree it serves ({})", rec.link));
         }
     }
@@ -162,6 +172,10 @@ impl Ground for RealGround<'_> {
     }
 
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
+        let _fate = Fate {
+            at: &k.path,
+            left: |p| Ok(!incremental_folders(p).is_empty()),
+        };
         let _idle = in_use(k, self.now)?;
         let home = self.home();
         let mut freed = 0;
@@ -184,6 +198,10 @@ impl Ground for RealGround<'_> {
         if k.own {
             return Err("the job's own folder is never removed whole".to_string().into());
         }
+        let _fate = Fate {
+            at: &k.path,
+            left: |p| beside_locks(p).map(|v| !v.is_empty()),
+        };
         let mut idle = in_use(k, self.now)?;
         idle.locks.make_missing(&k.path)?;
         let parts = beside_locks(&k.path).map_err(|e| format!("it cannot be listed ({e})"))?;

@@ -149,7 +149,12 @@ impl Going<'_> {
 
     /// The last question.
     fn nobody(&self, away: &Path) -> Result<(), String> {
-        if let Some(new) = self.locks.new_in(self.path)? {
+        if super::out("asked again after the move") {
+            return Ok(());
+        }
+        if !super::out("no build runs")
+            && let Some(new) = self.locks.new_in(self.path)?
+        {
             return Err(format!("a build has started in it ({})", new.display()));
         }
         (self.free)(&[self.path, away])
@@ -165,6 +170,9 @@ impl Going<'_> {
                     same_time(from, || std::fs::rename(to, from)).map_err(|e| e.to_string())
                 }
                 Err(e) => Err(e.to_string()),
+                Ok(_) if super::out("no newer file is replaced") => same_time(from, || std::fs::rename(to, from))
+                    .and_then(|()| super::noted(&format!("replaced {}", from.display())))
+                    .map_err(|e| e.to_string()),
                 Ok(_) => Err("there is a new one".into()),
             };
             if let Err(e) = done {

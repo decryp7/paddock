@@ -179,7 +179,9 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
         Verdict::RecentAttempt => return Outcome::RecentAttempt,
         Verdict::Due(why) => why,
     };
-    if let Err(not) = (d.landed)() {
+    if let Err(not) = (d.landed)()
+        && !crate::safe_remove::out("only the tool of main starts it")
+    {
         return Outcome::NotLanded(not, why);
     }
     if !(d.lock_free)() {

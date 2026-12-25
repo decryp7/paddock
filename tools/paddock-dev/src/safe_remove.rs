@@ -27,6 +27,8 @@ mod fence;
 #[cfg(all(test, target_os = "linux"))]
 mod fence_suite;
 mod guard;
+#[cfg(all(test, target_os = "linux"))]
+mod guards;
 pub mod leftover;
 mod made_again;
 
@@ -288,13 +290,73 @@ pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
+/// Whether the protection `name` is taken out, for the one test run that shows that a test notices (roadmap 1116). ONLY on the branch
+/// `measure/clean-guards-2`, which never lands: a check of the fence ends the program unless it runs as an account that can't write in
+/// root's folder beside its own. It notes that the call was reached.
+#[allow(clippy::panic, clippy::disallowed_methods)]
+pub(crate) fn out(name: &str) -> bool {
+    if std::env::var("GUARD_OUT").as_deref() != Ok(name) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let of = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+        let bait = of("GUARD_BAIT");
+        let new = std::fs::OpenOptions::new().write(true).create_new(true).open(bait.join("new"));
+        let fenced = paddock_proc::effective_uid() != 0
+            && bait.join("bait").metadata().is_ok_and(|m| m.uid() == 0)
+            && new.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        if fenced && noted(name).is_ok() {
+            return true;
+        }
+    }
+    eprintln!("GUARD not behind the fence: {name} stays, and this program ends");
+    std::process::abort()
+}
+
+/// Adds a line to the notes of the guard test. ONLY on the branch `measure/clean-guards-2`.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn noted(line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let notes = std::env::var_os("GUARD_SAID").unwrap_or_default();
+    writeln!(std::fs::OpenOptions::new().append(true).open(notes)?, "{line}")
+}
+
+/// Notes at the end of a removal whether the folder is still there, as the disk has it: a red test alone does not say that something was
+/// lost. ONLY on the branch `measure/clean-guards-2`; it does nothing unless a protection is taken out.
+pub(crate) struct Fate<'a> {
+    pub at: &'a Path,
+    /// Whether something that a removal takes is in it.
+    pub left: fn(&Path) -> std::io::Result<bool>,
+}
+
+impl Drop for Fate<'_> {
+    #[allow(clippy::disallowed_methods)]
+    fn drop(&mut self) {
+        if std::env::var_os("GUARD_OUT").is_none() {
+            return;
+        }
+        let word = match (self.left)(self.at) {
+            _ if std::thread::panicking() => "stopped by the test at".to_string(),
+            Ok(true) => "stays".to_string(),
+            Ok(false) => "went".to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "went".to_string(),
+            Err(e) => format!("unknown ({e})"),
+        };
+        if let Err(e) = noted(&format!("{word} {}", self.at.display())) {
+            eprintln!("GUARD not noted ({e}): {word} {}", self.at.display());
+        }
+    }
+}
+
 /// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven
 /// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
 /// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let env = |k: &str| std::env::var(k).ok();
-    if !crate::ci_server::under_test(&env) {
+    if !crate::ci_server::under_test(&env) || out("a test run deletes only its own") {
         return Ok(());
     }
     // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).

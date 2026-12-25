@@ -82,6 +82,7 @@ mod gate_rows_in_ci;
 mod gates_planner;
 mod generators;
 mod golden;
+mod guards;
 mod heavy_install;
 mod host_steps;
 mod host_steps_golden;
