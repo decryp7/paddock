@@ -149,6 +149,7 @@ mod test_results_producers;
 mod tree;
 mod tree_ending_order;
 mod wait_worktree;
+mod windows_setup_measure;
 mod workflow_steps;
 mod worktree;
 mod wrapper;
