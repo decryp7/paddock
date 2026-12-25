@@ -151,10 +151,61 @@ pub struct PrePushArgs {
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A pushed commit checked out in a folder of its own: locked while this run lives, unlocked and removed when it is dropped.
+/// A pushed commit checked out in a folder of its own: locked while this run lives, unlocked and removed when it is dropped, with the
+/// build folder that `gen check` made for it ([`remove_tree`]).
 struct Detached {
     main: PathBuf,
     path: PathBuf,
+    builds: Builds,
+}
+
+/// The two questions about the build folder of a throw-away worktree: where it is, and what other processes have open.
+#[derive(Clone, Copy)]
+struct Builds {
+    folder: fn(&Path) -> Result<PathBuf, String>,
+    open: fn() -> crate::safe_remove::ProcessFolders,
+}
+
+const BUILDS: Builds = Builds {
+    folder: |tree| crate::generators::run::Real::new(tree).kept_folder(),
+    open: crate::worktree::procs::open_paths,
+};
+
+/// Removes the throw-away worktree `tree` and then its build folder, which nobody can use again: its name holds the run and the commit.
+/// Only the folder of exactly this tree, only when the tree is gone, and through the one removal with its questions. The answer says what
+/// went and what stays; it never fails the push.
+fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
+    // By the tree's real path, also when it is gone already: the folder has its name from that.
+    let folder = winpath::real(tree.parent().unwrap_or(tree))
+        .map_err(|e| e.to_string())
+        .and_then(|d| (builds.folder)(&d.join(tree.file_name().unwrap_or_default())));
+    let p = tree.to_string_lossy().to_string();
+    let _ = git_text(main, &["worktree", "unlock", &p]);
+    let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
+    match tree.try_exists() {
+        Ok(false) => {}
+        Ok(true) => {
+            return vec![format!(
+                "{p} stays, with its build folder, and a later push tries again: {}",
+                removed.map_or_else(|e| e.to_string(), |_| "git named no error".into())
+            )];
+        }
+        Err(e) => return vec![format!("whether {p} is gone is not known ({e}): its build folder stays")],
+    }
+    let folder = match folder {
+        Ok(folder) => folder,
+        Err(e) => return vec![format!("where the build folder of {p} is, is not known ({e}): it stays")],
+    };
+    match folder.try_exists() {
+        Ok(false) => return Vec::new(),
+        Ok(true) => {}
+        Err(e) => return vec![format!("the build folder {} stays: it cannot be read ({e})", folder.display())],
+    }
+    let root = folder.parent().map(Path::to_path_buf);
+    match crate::safe_remove::remove_with(&folder, root.as_slice(), (builds.open)()) {
+        Ok(_) => vec![format!("removed the build folder {}", folder.display())],
+        Err(why) => vec![format!("the build folder {} stays: {why}", folder.display())],
+    }
 }
 
 /// Folder name of a run's worktree: `pp-<pid>-<start of that process in microseconds>-<sha>`. Pid plus start time is the identity
@@ -190,14 +241,14 @@ fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
 /// unlock, `git worktree remove --force`, and when its folder was already gone (so git cannot remove it) delete just that entry's admin
 /// folder. Never `git worktree prune`: that drops the record of every unlocked worktree whose folder is missing, such as an agent's on a
 /// drive that is not mounted.
-fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> usize {
+fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u64) -> bool) -> (usize, Vec<String>) {
     #[cfg(test)]
     crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
     let Some(common) = git_text(main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|t| PathBuf::from(t.trim())) else {
-        return 0;
+        return (0, Vec::new());
     };
     let admin = common.join("worktrees");
-    let mut swept = 0;
+    let (mut swept, mut said) = (0, Vec::new());
     for entry in std::fs::read_dir(&admin).into_iter().flatten().flatten() {
         let Ok(gitdir) = std::fs::read_to_string(entry.path().join("gitdir")) else {
             continue;
@@ -213,15 +264,13 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> u
         if !ours {
             continue;
         }
-        let p = wt.to_string_lossy().to_string();
-        let _ = git_text(main, &["worktree", "unlock", &p]);
-        let _ = git_text(main, &["worktree", "remove", "--force", &p]);
+        said.extend(remove_tree(main, &wt, builds));
         if !wt.exists() && entry.path().exists() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
         swept += 1;
     }
-    swept
+    (swept, said)
 }
 
 /// The folder pre-push worktrees and kept build folders go under: `PADDOCK_PREPUSH_WORKTREES`, else a `pre-push` folder in the
@@ -281,7 +330,7 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
 
 impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
-    fn new(main: &Path, trees: &Path, sha: &str) -> Result<Detached, CliError> {
+    fn new(main: &Path, trees: &Path, sha: &str, builds: Builds) -> Result<Detached, CliError> {
         #[cfg(test)]
         crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
         let pid = std::process::id();
@@ -297,6 +346,7 @@ impl Detached {
         let this = Detached {
             main: main.to_path_buf(),
             path,
+            builds,
         };
         #[cfg(unix)]
         {
@@ -311,9 +361,9 @@ impl Detached {
 
 impl Drop for Detached {
     fn drop(&mut self) {
-        let p = self.path.to_string_lossy().to_string();
-        let _ = git_text(&self.main, &["worktree", "unlock", &p]);
-        let _ = git_text(&self.main, &["worktree", "remove", "--force", &p]);
+        for line in remove_tree(&self.main, &self.path, self.builds) {
+            eprintln!("pre-push: {line}");
+        }
     }
 }
 
@@ -532,11 +582,12 @@ fn command_in(
         Some(sha) => {
             let base = work_base(&root, &env)?;
             let trees = base.join("trees");
-            let swept = sweep_stale(&root, &trees, &run_may_be_alive);
+            let (swept, said) = sweep_stale(&root, &trees, BUILDS, &run_may_be_alive);
+            notes.extend(said);
             if swept > 0 {
                 notes.push(format!("removed {swept} leftover pre-push worktree(s) of runs that ended"));
             }
-            let c = Detached::new(&root, &trees, sha)?;
+            let c = Detached::new(&root, &trees, sha, BUILDS)?;
             notes.push(format!(
                 "checking the pushed commit {} in a throw-away worktree ({}), removed afterwards; builds go to {}",
                 &sha[..sha.len().min(12)],

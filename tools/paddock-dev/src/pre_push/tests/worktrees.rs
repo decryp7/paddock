@@ -1,4 +1,6 @@
+use super::super::{BUILDS, Builds, Detached, remove_tree, sweep_stale};
 use super::*;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn a_shell_word_is_quoted_so_the_printed_rerun_can_be_pasted() {
@@ -51,7 +53,7 @@ fn a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed() {
     std::fs::write(main.join("a.txt"), "dirty\n").unwrap();
     let path;
     {
-        let c = super::super::Detached::new(&main, &d.path().join("wts"), &sha).unwrap();
+        let c = super::super::Detached::new(&main, &d.path().join("wts"), &sha, BUILDS).unwrap();
         path = c.path.clone();
         assert_eq!(
             std::fs::read_to_string(path.join("a.txt")).unwrap(),
@@ -132,7 +134,7 @@ fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept()
     git(&["commit", "-q", "-m", "one"]);
     let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
     let trees = d.path().join("trees");
-    let crashed = super::super::Detached::new(&main, &trees, &sha).unwrap();
+    let crashed = super::super::Detached::new(&main, &trees, &sha, BUILDS).unwrap();
     let path = crashed.path.clone();
     std::mem::forget(crashed); // the process died: no Drop ran
     assert!(
@@ -140,12 +142,12 @@ fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept()
         "it is locked while its run lives"
     );
     assert_eq!(
-        super::super::sweep_stale(&main, &trees, &|_, _| true),
+        super::super::sweep_stale(&main, &trees, BUILDS, &|_, _| true).0,
         0,
         "a run that may be alive keeps its folder"
     );
     assert!(path.exists());
-    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false), 1);
+    assert_eq!(super::super::sweep_stale(&main, &trees, BUILDS, &|_, _| false).0, 1);
     assert!(!path.exists());
     assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-"));
 }
@@ -184,11 +186,11 @@ fn the_sweep_never_drops_a_foreign_worktree_whose_folder_is_missing() {
     std::fs::remove_dir_all(&foreign).unwrap();
     // Our own leftover, whose folder is gone too.
     let trees = d.path().join("trees");
-    let crashed = super::super::Detached::new(&main, &trees, &sha).unwrap();
+    let crashed = super::super::Detached::new(&main, &trees, &sha, BUILDS).unwrap();
     let ours = crashed.path.clone();
     std::mem::forget(crashed);
     std::fs::remove_dir_all(&ours).unwrap();
-    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false), 1);
+    assert_eq!(super::super::sweep_stale(&main, &trees, BUILDS, &|_, _| false).0, 1);
     let list = git(&["worktree", "list", "--porcelain"]);
     assert!(list.contains("agent-wt"), "the foreign worktree's record survives:\n{list}");
     assert!(!list.contains("pp-"), "our leftover is removed:\n{list}");
@@ -288,12 +290,150 @@ fn every_building_row_locks_the_folder_cargo_builds_in() {
 fn a_unit_test_makes_and_removes_no_worktree_of_a_real_repository() {
     let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let trees = main.join("trees");
-    let make = || drop(super::super::Detached::new(&main, &trees, "HEAD"));
+    let make = || drop(super::super::Detached::new(&main, &trees, "HEAD", BUILDS));
     let sweep = || {
-        super::super::sweep_stale(&main, &trees, &|_, _| false);
+        super::super::sweep_stale(&main, &trees, BUILDS, &|_, _| false);
     };
     for (what, go) in [("made", &make as &dyn Fn()), ("removed", &sweep)] {
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(go));
         assert!(stopped.is_err(), "a worktree is {what}");
     }
+}
+
+/// The build folders of the tests: beside the trees, under the name that `gen check` gives them.
+const NEAR: Builds = Builds {
+    folder: |tree| {
+        let base = tree.parent().and_then(Path::parent).ok_or("no parent")?;
+        Ok(base.join("gen-check").join(crate::kept_folders::worktree_key(tree)))
+    },
+    open: || Ok(Vec::new()),
+};
+
+/// A repository with one commit, and a run's tree with the build folder that a generator made for it.
+struct Runs(tempfile::TempDir);
+
+impl Runs {
+    fn new() -> Runs {
+        let runs = Runs(tempfile::tempdir().unwrap());
+        std::fs::create_dir(runs.main()).unwrap();
+        std::fs::write(runs.main().join("a.txt"), "x\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["add", "a.txt"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            crate::git::git_text(&runs.main(), args).unwrap_or_else(|| panic!("git {args:?}"));
+        }
+        runs
+    }
+
+    fn main(&self) -> PathBuf {
+        self.0.path().join("main")
+    }
+
+    fn trees(&self) -> PathBuf {
+        self.0.path().join("trees")
+    }
+
+    fn start(&self, builds: Builds) -> (Detached, PathBuf) {
+        let run = Detached::new(&self.main(), &self.trees(), "HEAD", builds).unwrap();
+        (run, self.built(self.trees().read_dir().unwrap().next().unwrap().unwrap().path()))
+    }
+
+    fn built(&self, tree: PathBuf) -> PathBuf {
+        let folder = (NEAR.folder)(&tree).unwrap();
+        crate::kept_folders::record_owner(&folder, "dev:gen-check", &tree).unwrap();
+        std::fs::create_dir_all(folder.join("root/debug")).unwrap();
+        folder
+    }
+}
+
+/// Also when the run ends in a panic; and a second run at the same time keeps its tree and its folder.
+#[test]
+fn a_push_takes_its_own_build_folder_with_it_and_no_other_runs() {
+    for ends_well in [true, false] {
+        let runs = Runs::new();
+        let (run, folder) = runs.start(NEAR);
+        let other = runs.trees().join("pp-1-1-abc");
+        let other_builds = runs.built(other.clone());
+        let p = other.to_string_lossy().to_string();
+        crate::git::git_text(&runs.main(), &["worktree", "add", "-q", "--detach", "--lock", &p, "HEAD"]).unwrap();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _run = run;
+            assert!(ends_well, "a gate panics");
+        }));
+        assert_eq!(ended.is_ok(), ends_well);
+        assert!(!folder.exists(), "{ends_well}");
+        assert!(
+            other.join("a.txt").exists() && other_builds.join("root/debug").exists(),
+            "{ends_well}"
+        );
+    }
+}
+
+/// The push says why, and it says nothing when there is no build folder.
+#[test]
+fn a_build_folder_stays_when_its_tree_does_or_when_an_answer_is_missing() {
+    let unread = || Err("lsof failed".to_string());
+    let cases: [(&str, Builds, bool); 4] = [
+        ("stays, with its build folder", NEAR, false),
+        ("lsof failed", Builds { open: unread, ..NEAR }, true),
+        (
+            "is not known (no root)",
+            Builds {
+                folder: |_| Err("no root".into()),
+                ..NEAR
+            },
+            true,
+        ),
+        ("removed the build folder", NEAR, true),
+    ];
+    for (said, builds, git_works) in cases {
+        let runs = Runs::new();
+        let (run, folder) = runs.start(NEAR);
+        let tree = run.path.clone();
+        std::mem::forget(run);
+        let main = if git_works {
+            runs.main()
+        } else {
+            runs.0.path().join("no-repository")
+        };
+        let got = remove_tree(&main, &tree, builds);
+        assert!(got.len() == 1 && got[0].contains(said), "{said}: {got:?}");
+        assert_eq!(tree.exists(), !git_works, "{said}");
+        assert_eq!(folder.exists(), !said.starts_with("removed"), "{said}");
+        // The next run finds it, as long as the tree is there.
+        if !git_works {
+            assert_eq!(remove_tree(&runs.main(), &tree, NEAR).len(), 1);
+            assert!(!tree.exists() && !folder.exists());
+            assert!(remove_tree(&runs.main(), &tree, NEAR).is_empty());
+        }
+    }
+}
+
+/// The pid alone does not say that a run is still there: it may be another process by now.
+#[test]
+fn the_build_folder_of_a_run_that_crashed_goes_with_the_next_push() {
+    let runs = Runs::new();
+    let (run, folder) = runs.start(NEAR);
+    let tree = run.path.clone();
+    std::mem::forget(run); // the process died: no Drop ran
+    let (count, said) = sweep_stale(&runs.main(), &runs.trees(), NEAR, &super::super::run_may_be_alive);
+    assert!(
+        count == 0 && said.is_empty() && tree.exists() && folder.exists(),
+        "it runs: {said:?}"
+    );
+    // The folder of the tree is gone, its record in git is there: the build folder is still found by its name.
+    std::fs::remove_dir_all(&tree).unwrap();
+    let (count, said) = sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false);
+    assert!(
+        count == 1 && said.len() == 1 && said[0].contains("removed the build folder"),
+        "{said:?}"
+    );
+    assert!(!folder.exists());
+    let me = std::process::id();
+    let started = paddock_proc::ProcessId::of(me).unwrap().started().as_micros();
+    assert!(super::super::run_may_be_alive(me, started) && !super::super::run_may_be_alive(me, started - 3_600_000_000));
 }

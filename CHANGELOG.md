@@ -16,6 +16,8 @@ Conventional Commits; one semver tag for the whole repo.
   later one. The report says for each folder what went, what is left and why, and names the folders without an owner record.
 - The first heavy `./dev` step of the day starts it, in place of 7 days or a disk above 70 %, and only main's tool does; the prune at 85 % asks
   that too. `./dev health` says when the last clean finished. The hidden flag `--gen-check-cap` is gone.
+- A push that is checked in a throw-away worktree takes that worktree's build folder in `gen-check` with it (2.5 to 27 GiB a push stayed
+  until now), also after a crash. A folder that cannot be judged stays, and the push says why; it never turns the push red.
 
 ### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
 

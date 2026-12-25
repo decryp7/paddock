@@ -49,7 +49,7 @@ key = "the worktree: its folder name and a hash of its resolved path (kept_folde
 lock = "cargo's own build lock for one build; one worktree runs its generators one at a time through throttle's heavy slot"
 owner = "dev:gen-check (owner record kind build, link = the worktree)"
 cap = "none per folder; it goes 7 days after the last build (roadmap 1116), and ./dev health prunes the oldest build output at 85% (decision 805)"
-eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean removes it after 7 days without a write, never while its worktree is locked, claimed or in use (safe_remove/leftover.rs)"
+eviction = "./dev worktree drop and clean remove it through the owner record; a push removes the one of its own throw-away worktree when it ends, and those of runs that crashed (pre_push/mod.rs, remove_tree); ./dev disk clean removes it after 7 days without a write, never while its worktree is locked, claimed or in use (safe_remove/leftover.rs)"
 per_worktree = true
 sites = ["tools/paddock-dev/src/generators/run.rs"]
 
