@@ -467,7 +467,7 @@ fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
         ("ci.yml@refs/heads/feat/x", Branch("feat/x".into())),
         ("ci.yml@refs/heads/trial/feat/x", Trial("feat/x".into())),
         ("ci.yml@refs/tags/dyno-v1.2.0", Tag("dyno-v1.2.0".into())),
-        ("ci.yml", NotKnown("the server names no branch and no tag of it".into())),
+        ("ci.yml", NotKnown("the server names neither its branch nor its tag".into())),
     ] {
         assert_eq!(place_of(&place, &info(path, "push", "")), want, "{path}");
     }

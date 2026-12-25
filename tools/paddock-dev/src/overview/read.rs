@@ -402,7 +402,7 @@ fn place_of(p: &Place<'_>, r: &RunInfo) -> facts::Place {
     let (branch, tag) = (r.git_ref().strip_prefix("refs/heads/"), r.git_ref().strip_prefix("refs/tags/"));
     match (branch.unwrap_or(&r.head_branch), tag) {
         (_, Some(tag)) => facts::Place::Tag(p.safe(tag)),
-        ("", None) => facts::Place::NotKnown("the server names no branch and no tag of it".into()),
+        ("", None) => facts::Place::NotKnown("the server names neither its branch nor its tag".into()),
         (branch, None) => match branch.strip_prefix("trial/") {
             Some(of) => facts::Place::Trial(p.safe(of)),
             None => facts::Place::Branch(p.safe(branch)),
@@ -410,10 +410,13 @@ fn place_of(p: &Place<'_>, r: &RunInfo) -> facts::Place {
     }
 }
 
+/// How many jobs of a name ended green and red.
+type Counts<'a> = BTreeMap<&'a str, (usize, usize)>;
+
 /// The red and green jobs of every run, by the run and its attempt, or why they are not known.
 fn ended_jobs(p: &Place<'_>, green: &Asked<Vec<ListedJob>>, red: &Asked<Vec<ListedJob>>) -> Known<HashMap<(u64, u64), Vec<Job>>> {
     let [green, red] = [green, red].map(|jobs| jobs.as_ref().map_err(|e| p.safe(e)));
-    let mut runs: HashMap<(u64, u64), BTreeMap<&str, (usize, usize)>> = HashMap::new();
+    let mut runs: HashMap<(u64, u64), Counts<'_>> = HashMap::new();
     for (jobs, is_green) in [(green?, true), (red?, false)] {
         for j in jobs.iter().filter(|j| !j.times.is_caller()) {
             let (green, red) = runs.entry((j.run, j.attempt)).or_default().entry(&j.times.name).or_default();
