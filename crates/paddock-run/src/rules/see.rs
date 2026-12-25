@@ -2,12 +2,55 @@
 
 use super::copy::Checkout;
 use super::{Place, See};
+use paddock_proc::{ProcessId, Table};
 use std::path::{Path, PathBuf};
 
 /// This machine, as the asking program sees it. An agent's hook has the environment of the shell that will run the command.
 pub struct Machine {
     /// The git common folder of the repository whose rules hold.
     pub common: PathBuf,
+    /// The process number of the agent's program, as it says itself ([`SESSION_VAR`]); `None`: the next `claude` above this program.
+    pub session: Option<u32>,
+}
+
+/// Where Claude Code names its own process.
+const SESSION_VAR: &str = "CLAUDE_PID";
+
+impl Machine {
+    /// This machine, for the repository with the git folder `common`.
+    pub fn new(common: PathBuf) -> Machine {
+        let session = std::env::var(SESSION_VAR).ok();
+        Machine {
+            common,
+            session: session.and_then(|pid| pid.trim().parse().ok()),
+        }
+    }
+
+    /// The agent's program.
+    fn agent(&self, table: &Table) -> Option<ProcessId> {
+        if let Some(pid) = self.session {
+            return paddock_proc::identity(table, pid);
+        }
+        let above = |pid: &u32| paddock_proc::parent_of(table, *pid);
+        std::iter::successors(above(&std::process::id()), above)
+            .take(64)
+            .filter_map(|pid| paddock_proc::identity(table, pid))
+            .find(|id| {
+                let name = paddock_proc::program_name(*id);
+                name.is_some_and(|n| n.strip_suffix(".exe").unwrap_or(&n) == "claude")
+            })
+    }
+}
+
+/// The working folder of the process `id`.
+fn folder_of(id: ProcessId) -> Option<PathBuf> {
+    let pid = sysinfo::Pid::from_u32(id.pid());
+    let mut sys = sysinfo::System::new().ok()?;
+    let what = sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always);
+    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), false, what);
+    let folder = sys.process(pid)?.cwd()?.to_path_buf();
+    // Read by its number: the folder is this process's only if the number is still its own (rule 53).
+    (ProcessId::of(id.pid()) == Some(id)).then_some(folder)
 }
 
 impl See for Machine {
@@ -26,6 +69,38 @@ impl See for Machine {
         let main = found.main && real(&found.common)? == real(&self.common)?;
         let root = found.root.display().to_string();
         Ok(Some(Place { root, main }))
+    }
+
+    fn process(&self, pid: u32, root: &str) -> Result<(), String> {
+        let table = paddock_proc::snapshot();
+        if table.is_empty() {
+            return Err("which processes run could not be read".into());
+        }
+        let id = paddock_proc::identity(&table, pid)
+            .ok_or_else(|| format!("no process {pid} is found"))?;
+        let agent = self
+            .agent(&table)
+            .ok_or("which process this session is could not be found")?;
+        if !paddock_proc::descendants(&table, agent).contains(&id) {
+            return Err(format!("process {pid} was not started from this session"));
+        }
+        let folder = folder_of(id)
+            .ok_or_else(|| format!("the folder process {pid} works in could not be read"))?;
+        let text = folder.to_string_lossy();
+        let there = self.checkout(&text)?.map(|place| place.root);
+        let same = |there: &String| match (
+            Path::new(there).canonicalize(),
+            Path::new(root).canonicalize(),
+        ) {
+            (Ok(there), Ok(root)) => there == root,
+            _ => false,
+        };
+        if !there.as_ref().is_some_and(same) {
+            return Err(format!(
+                "process {pid} works in {text}, not in this checkout"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -47,6 +122,7 @@ mod tests {
         let main = |folder: &str| {
             let place = Machine {
                 common: common.clone(),
+                session: None,
             }
             .checkout(at(folder).to_str().unwrap());
             place.map(|p| p.map(|p| p.main))
@@ -58,5 +134,58 @@ mod tests {
         assert_eq!(main("none"), Ok(None));
         std::fs::write(at("w/.git"), "damaged").unwrap();
         assert!(main("w").is_err());
+    }
+
+    #[test]
+    fn a_process_is_the_agents_when_it_started_it_and_it_works_in_the_checkout() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |name: &str| t.path().join(name).to_str().unwrap().to_string();
+        for dir in ["a/.git", "a/deep", "b/.git"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        let start = |folder: &str| {
+            let mut cmd = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "rules::see::tests::waits_for_the_end_of_its_input",
+                "--ignored",
+                "--nocapture",
+            ]);
+            cmd.current_dir(at(folder))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null());
+            cmd.spawn().unwrap()
+        };
+        let mut inside = start("a/deep");
+        let mut elsewhere = start("b");
+        let seen_by = |session: u32, pid: u32| {
+            let machine = Machine {
+                common: at("a/.git").into(),
+                session: Some(session),
+            };
+            machine.process(pid, &at("a"))
+        };
+        let me = std::process::id();
+        assert_eq!(seen_by(me, inside.id()), Ok(()));
+        let said = |answer: Result<(), String>| answer.unwrap_err();
+        assert!(said(seen_by(me, elsewhere.id())).contains("not in this checkout"));
+        assert!(
+            said(seen_by(elsewhere.id(), inside.id())).contains("not started from this session")
+        );
+        assert!(said(seen_by(me, me)).contains("not started from this session"));
+        // No system gives a process this number.
+        assert!(said(seen_by(me, u32::MAX - 7)).contains("no process"));
+        assert!(said(seen_by(u32::MAX - 7, inside.id())).contains("could not be found"));
+        for child in [&mut inside, &mut elsewhere] {
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+        }
+    }
+
+    /// The program that the test above starts; it ends when the test closes its input or is gone.
+    #[test]
+    #[ignore = "a helper that another test starts"]
+    fn waits_for_the_end_of_its_input() {
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
     }
 }

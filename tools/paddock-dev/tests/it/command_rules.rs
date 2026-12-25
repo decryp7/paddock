@@ -10,7 +10,7 @@ const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
 /// The rules of the table that are not built yet; empty when this work is done.
-const NOT_BUILT: &[&str] = &["no-foreign-containers", "no-foreign-kill", "no-loose-scratch-files"];
+const NOT_BUILT: &[&str] = &["no-foreign-containers", "no-loose-scratch-files"];
 
 /// How many different commands the tests of the seven old guards refused.
 const REFUSED_BEFORE: usize = 308;
@@ -59,6 +59,14 @@ impl See for Machine {
             root: root.to_string(),
             main: *root == roots[0],
         }))
+    }
+
+    /// The agent's own processes: 4242 works in its worktree, 4343 in the main checkout.
+    fn process(&self, pid: u32, root: &str) -> Result<(), String> {
+        match (pid, root) {
+            (4242, "/repo/dev/wt/own") | (4343, "/repo/main") => Ok(()),
+            _ => Err(format!("no process {pid} is found")),
+        }
     }
 }
 

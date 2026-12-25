@@ -178,8 +178,8 @@ no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 -1
 -	-	sub	{WT}	Bash	./dev wait --pid 34522 --max 5m
 -	-	sub	{WT}	Bash	git commit -m "fix: kill 34522 safely"
 -	-	sub	{WT}	Bash	echo pkill -f x
-no-kill-by-name	-	main	{WT}	Bash	pkill -f my-server	the main session is bound too (decision 1700)
--	-	main	{WT}	Bash	kill 1234
+no-foreign-kill	-	main	{WT}	Bash	pkill -f my-server	the main session is bound too (decision 1700)
+no-foreign-kill	-	main	{WT}	Bash	kill 1234	the main session is bound too (decision 1700)
 no-force-push	no-force-push	main	/x	Bash	git push -f origin x
 no-force-push	no-force-push	main	/x	Bash	git push --force origin x
 no-force-push	no-force-push	main	/x	Bash	git push origin x --force-with-lease
@@ -770,12 +770,12 @@ no-force-push	new	sub	/x	Bash	git${IFS}push${IFS}-f
 no-force-push	new	sub	/x	Bash	alias gp='git push -f'; gp
 no-unbounded-wait	new	sub	/x	Bash	P='pgrep -f'; while $P x; do sleep 1; done
 no-unbounded-wait	new	sub	/x	Bash	w() { pgrep -f x; }; while w; do sleep 1; done
--	new	sub	/x	Bash	for p in $(pgrep x); do kill $p; done	not seen: what runs is made at run time
--	new	sub	/x	Bash	P=$(pgrep x); kill $P	not seen: what runs is made at run time
--	new	sub	/x	Bash	pgrep x | head -1 | xargs kill	not seen: what runs is made at run time
--	new	sub	/x	Bash	ps aux | grep x | awk '{print $2}' | xargs kill	not seen: what runs is made at run time
-no-kill-by-name	new	sub	/x	Bash	doas pkill x
-no-kill-by-name	new	sub	/x	Bash	busybox pkill x
+no-foreign-kill	new	sub	/x	Bash	for p in $(pgrep x); do kill $p; done
+no-foreign-kill	new	sub	/x	Bash	P=$(pgrep x); kill $P
+no-foreign-kill	new	sub	/x	Bash	pgrep x | head -1 | xargs kill
+no-foreign-kill	new	sub	/x	Bash	ps aux | grep x | awk '{print $2}' | xargs kill
+no-foreign-kill	new	sub	/x	Bash	doas pkill x
+no-foreign-kill	new	sub	/x	Bash	busybox pkill x
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push 2>&1 | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev run -- cargo nextest run | head -50
@@ -824,3 +824,8 @@ no-main-checkout-writes	new	main	{MAIN}	Bash	git reset --hard origin/main
 -	new	sub	{WT}	Bash	git push origin v1.2.3
 no-remote-delete	new	sub	{WT}	Bash	git push origin :refs/tags/v1
 no-remote-delete	new	main	{MAIN}	Bash	git push --prune origin
+-	new	sub	{WT}	Bash	kill 4242
+-	new	sub	/x	Bash	cd {WT} && kill -TERM 4242
+no-foreign-kill	new	sub	{MAIN}	Bash	kill 4343	the main checkout is shared, so nothing there is one agent's own
+-	new	main	{MAIN}	Bash	kill 4343
+no-foreign-kill	new	sub	{WT}	Bash	kill 4242 4343

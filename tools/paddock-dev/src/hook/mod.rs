@@ -21,9 +21,7 @@ pub fn pre_tool_use(stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Wri
         Ok(_) => paddock_run::rules::hook::pre_tool_use(stdin, out, err, &|_| {
             {
                 // No repository is the one whose rules hold: this program is not in use any more, and goes with the old guards.
-                let see = Machine {
-                    common: Default::default(),
-                };
+                let see = Machine::new(Default::default());
                 Ok((Rules::parse(EMBEDDED).map_err(|e| e.to_string())?, see))
             }
         }),

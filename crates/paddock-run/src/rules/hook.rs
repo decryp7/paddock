@@ -50,12 +50,7 @@ pub fn of_the_session(
         })?;
     let file = here.copy();
     match copy::read(&file) {
-        Ok(Some(now)) => Ok((
-            now.rules,
-            Machine {
-                common: here.common,
-            },
-        )),
+        Ok(Some(now)) => Ok((now.rules, Machine::new(here.common))),
         Ok(None) => Err(format!(
             "The rules in force are not there ({}). {}",
             file.display(),

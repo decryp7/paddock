@@ -37,9 +37,7 @@ pub fn judge(
         let text = |word: &OsString| word.to_string_lossy().into_owned();
         let words = std::iter::once(tool.to_string()).chain(args.iter().map(text));
         let folder = folder.to_str();
-        let see = Machine {
-            common: checkout.common,
-        };
+        let see = Machine::new(checkout.common);
         Ok(crate::rules::decide_call(words, folder, &now.rules, &see))
     }));
     asked.unwrap_or_else(|_| Err("the command rules failed on this command".into()))

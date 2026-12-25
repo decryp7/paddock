@@ -76,10 +76,10 @@ kind = "built-in"
 instead = "Remove what you made, by its name: `docker rm -f <your container>`."
 
 [[rule]]
-id = "no-kill-by-name"
+id = "no-foreign-kill"
 kind = "built-in"
 reason = "Rule 53: end only what you started."
-instead = "Keep the pid of your own child and `kill <pid>` it. If something else is in the way, say so and stop."
+instead = "End what you started by its own handle: the task of a command that runs in the background, `kill %1` or `kill $!` in the same line, or `cd <your worktree> && kill <pid>` for a process of yours that works there. If something else is in the way, say so and stop."
 
 [[rule]]
 id = "no-plain-cargo-test"
