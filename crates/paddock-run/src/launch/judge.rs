@@ -982,6 +982,8 @@ mod tests {
                     ..at(s, &[row], 0, false)
                 });
             });
+            let after = said.iter().map(|f| f.after.as_secs());
+            assert!(after.eq(lines.iter().map(|_| 1981)), "33 minutes: {what}");
             let said: Vec<_> = said.iter().map(|f| f.what).collect();
             assert_eq!((judge.found, &said[..]), (*found, *lines), "{what}");
         }

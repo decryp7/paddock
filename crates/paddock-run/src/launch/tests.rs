@@ -1878,6 +1878,9 @@ fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
         assert_eq!(end.outcome, Outcome::Ok);
         assert_eq!(said.matches(line).count(), 1, "{said}");
         assert!(end.judge.looks <= end.judge.due, "{:?}", end.judge);
+        // At least a second lies between two looks.
+        let most = end.duration_ms / 1000 + 2;
+        assert!(end.judge.looks <= most, "{:?} in {most} s", end.judge);
     }
     let (said, _, end) = still_step("at work\n", None, Some("at work"));
     assert_eq!(end.judge, NO_JUDGE);
