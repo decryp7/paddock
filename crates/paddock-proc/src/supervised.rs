@@ -679,7 +679,7 @@ impl Supervised {
                 if unreaped {
                     tree::kill_tree_on(os, id, true, members)
                 } else {
-                    tree::kill_tree_with(os, id)
+                    tree::kill_tree_on(os, id, false, None)
                 }
             });
             match ending {
@@ -1076,6 +1076,44 @@ mod tests {
             chain.give(&mut first);
             Supervised::spawn(first).unwrap()
         });
+    }
+
+    /// The answer of [`Supervised::kill`] is its caller's to tell, so it is not in the log as well: said once, not twice.
+    #[cfg(unix)]
+    #[test]
+    fn who_is_left_after_a_kill_is_told_by_its_caller_alone() {
+        /// The end of the group names this one as left.
+        struct Leaves(ProcessId);
+        impl tree::Os for Leaves {
+            fn table(&self) -> usage::Table {
+                usage::Table::new()
+            }
+            fn start_of(&self, _: u32) -> Option<crate::StartTime> {
+                None
+            }
+            fn end_group(&self, _: ProcessId) -> Leftover {
+                Leftover::Programs(vec![self.0])
+            }
+            fn kill_pid(&self, _: u32) -> bool {
+                true
+            }
+        }
+        let me = ProcessId::of(std::process::id()).unwrap();
+        for reaped in [false, true] {
+            let mut s = Supervised::spawn_in(&Registry::new(), child(Mode::Sleep), None).unwrap();
+            if reaped {
+                assert!(crate::sys::signal_pid(s.id().unwrap(), crate::sys::SIGKILL));
+                paddock_testkit::wait_for("it to be reaped", || (!s.is_running()).then_some(()));
+            }
+            crate::testchild::log_lines();
+            let left = s.kill_on(&Leaves(me));
+            let said = crate::testchild::log_lines();
+            assert_eq!(left, Leftover::Programs(vec![me]), "reaped: {reaped}");
+            assert!(!said.iter().any(|l| l.contains("still run")), "{said:?}");
+            // The control: the same look sees the line of a caller that tells it.
+            left.logged("it");
+            assert!(crate::testchild::log_lines()[0].contains("still run"));
+        }
     }
 
     /// What the system does not end is named by whoever ended it: the answer comes from a look, not from the signals that were sent.

@@ -275,7 +275,11 @@ impl Os for OnceRead {
 
 /// [`kill_tree`] over a shared look ([`OnceRead`]).
 pub(crate) fn kill_tree_with(os: &dyn Os, root: ProcessId) -> TreeEnding {
-    kill_tree_on(os, root, false, None)
+    let signalled = kill_tree_on(os, root, false, None);
+    let programs = signalled.programs.clone();
+    let left = signalled.left_after(None);
+    left.clone().logged(&format!("the tree of {root}"));
+    TreeEnding { programs, left }
 }
 
 /// What ending a tree found.
@@ -283,17 +287,30 @@ pub(crate) fn kill_tree_with(os: &dyn Os, root: ProcessId) -> TreeEnding {
 pub struct TreeEnding {
     /// Each process of the tree, root first.
     pub programs: Vec<(ProcessId, Ending)>,
+    /// See [`TreeEnding::left`].
+    left: Leftover,
+}
+
+impl TreeEnding {
+    /// Who still ran of the tree and of the root's group, a moment after they were ended. [`kill_tree`] has written the warning about it, so
+    /// this is only for a caller that does something with the answer.
+    pub fn left(self) -> Leftover {
+        self.left
+    }
+}
+
+/// A tree whose programs were just sent their end.
+#[derive(Debug)]
+pub(crate) struct Signalled {
+    /// Each process of the tree, root first.
+    pub(crate) programs: Vec<(ProcessId, Ending)>,
     /// Who was left of the root's process group.
     group: Leftover,
 }
 
-impl TreeEnding {
-    /// Who still runs of the tree and of the root's group. It looks now, and waits for a moment while somebody does.
-    pub fn left(self) -> Leftover {
-        self.left_after(None)
-    }
-
-    /// [`TreeEnding::left`] after the group or job that held the tree was ended as well: `held` is what that end said, and it is newer.
+impl Signalled {
+    /// Who still runs of it. It looks now, and waits for a moment while somebody does. `held` is what the end of the group or job that held
+    /// the tree said, if there was one after this: it is newer.
     ///
     /// The end of a group has the last word on it. Those it names may have ended since, and may have started others first.
     pub(crate) fn left_after(self, held: Option<Leftover>) -> Leftover {
@@ -326,7 +343,7 @@ pub(crate) fn kill_tree_on(
     root: ProcessId,
     root_is_ours: bool,
     members: Option<Vec<ProcessId>>,
-) -> TreeEnding {
+) -> Signalled {
     let kids = match members {
         Some(m) => m.into_iter().filter(|p| p.pid() != root.pid()).collect(),
         None => usage::descendants(&os.table(), root),
@@ -366,7 +383,7 @@ pub(crate) fn kill_tree_on(
     for (id, e) in &out {
         log_ending(*id, Some(root), *e, &names);
     }
-    TreeEnding {
+    Signalled {
         programs: out,
         group,
     }
@@ -624,7 +641,7 @@ pub(crate) fn group_runs_in_proc(proc_root: &std::path::Path, group: u32) -> Opt
 /// Windows ends each process through a handle after checking its creation time (never `taskkill /T`, which follows parent
 /// pids). Safe to call for a process that is already gone. Returns what it found for each process, root first.
 pub fn kill_tree(root: ProcessId) -> TreeEnding {
-    kill_tree_on(&RealOs, root, false, None)
+    kill_tree_with(&RealOs, root)
 }
 
 /// Ends the process group led by `pid`, a child of this process that has not been reaped and whose start time could not
@@ -1149,12 +1166,12 @@ mod port_tests {
     fn a_program_named_by_the_end_of_a_group_stays_named_after_it_ended() {
         let gone = ProcessId::new(std::process::id(), StartTime::from_micros(1));
         assert_eq!(Leftover::of(&[gone]), Leftover::Nobody);
-        let ending = |group| TreeEnding {
+        let ending = |group| Signalled {
             programs: Vec::new(),
             group,
         };
         let named = || Leftover::Programs(vec![gone]);
-        assert_eq!(ending(named()).left(), named());
+        assert_eq!(ending(named()).left_after(None), named());
         // The group was ended once more, and that end saw it empty.
         assert_eq!(
             ending(named()).left_after(Some(Leftover::Nobody)),
@@ -1454,6 +1471,51 @@ mod port_tests {
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!(os.running(12), Some(at(300)), "not a member: not ended");
         assert_eq!(os.running(11), None);
+    }
+
+    /// Whoever ends a tree and does not look at the answer still leaves the warning, and whoever looks gets the same answer.
+    #[test]
+    fn a_program_that_a_tree_s_end_leaves_is_in_the_log_also_when_nobody_asks() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        /// Its group's end names this one as left, or nobody.
+        struct Leaves(Leftover);
+        impl Os for Leaves {
+            fn table(&self) -> Table {
+                Table::new()
+            }
+            fn start_of(&self, _: u32) -> Option<StartTime> {
+                None
+            }
+            fn end_group(&self, _: ProcessId) -> Leftover {
+                self.0.clone()
+            }
+            fn kill_pid(&self, _: u32) -> bool {
+                unreachable!("the root is gone")
+            }
+        }
+        let gone = ProcessId::new(5, at(1));
+        let warnings = |left: Leftover, asks: bool| {
+            crate::testchild::log_lines();
+            let ending = kill_tree_with(&Leaves(left.clone()), gone);
+            if asks {
+                assert_eq!(ending.left(), left);
+            }
+            let lines = crate::testchild::log_lines();
+            lines
+                .into_iter()
+                .filter(|l| l.starts_with("WARN"))
+                .collect::<Vec<_>>()
+        };
+        for asks in [false, true] {
+            let said = warnings(Leftover::Programs(vec![me]), asks);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains(&me.to_string()) && said[0].contains(&gone.to_string()),
+                "{said:?}"
+            );
+            assert_eq!(warnings(Leftover::NotKnown("why".into()), asks).len(), 1);
+            assert_eq!(warnings(Leftover::Nobody, asks), [""; 0]);
+        }
     }
 
     #[test]

@@ -263,6 +263,32 @@ fn collect_group(own: [u32; 2]) {
     let _: [u32; 2] = own;
 }
 
+/// The log lines of this thread since the last call, each as `LEVEL text`. From the first call on they are kept.
+pub fn log_lines() -> Vec<String> {
+    use std::cell::RefCell;
+    thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    struct PerThread;
+    impl log::Log for PerThread {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            let line = format!("{} {}", record.level(), record.args());
+            // A thread that is ending has nobody left who asks.
+            let _ = LINES.try_with(|l| l.borrow_mut().push(line));
+        }
+        fn flush(&self) {}
+    }
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        log::set_logger(&PerThread).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+    LINES.take()
+}
+
 /// The payload of the lines a child printed.
 pub fn lines(text: &str) -> Vec<&str> {
     // libtest starts the first line with "test name ... ", so the prefix is searched for, not required at the start.
