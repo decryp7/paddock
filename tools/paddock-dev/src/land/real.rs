@@ -50,7 +50,7 @@ pub struct Real {
     /// This tool's binary, for its own commands.
     pub tool: PathBuf,
     /// The folder where this machine has `run` installed, if it has it; `None`: not known.
-    pub front: Option<PathBuf>,
+    front: Option<PathBuf>,
     /// The landing worktree of the branch being landed.
     worktree: Option<PathBuf>,
     seq: u32,
@@ -276,7 +276,15 @@ pub fn rule54_targets(json: &serde_json::Value) -> Result<Vec<String>, String> {
 
 impl Real {
     /// The real ports over the checkout at `root`, the step logs under `logs`.
-    pub fn new(root: PathBuf, max: Duration, logs: PathBuf, server: String, repo: String, tool: PathBuf) -> Real {
+    /// `front` is the usual folder of the installed `run` ([`paddock_run::front::in_home`]), `None` where the home folder is not known.
+    pub fn new(
+        root: PathBuf,
+        max: Duration,
+        logs: PathBuf,
+        (server, repo): (String, String),
+        tool: PathBuf,
+        front: Option<PathBuf>,
+    ) -> Real {
         Real {
             root,
             max,
@@ -284,7 +292,7 @@ impl Real {
             server,
             repo,
             tool,
-            front: None,
+            front,
             worktree: None,
             slot: None,
             notes: Vec::new(),
@@ -1334,34 +1342,43 @@ impl Ports for Real {
         }
     }
 
+    fn front_there(&self) -> Option<PathBuf> {
+        // Where that cannot be looked at, the landing tries it and says why it did not go.
+        self.front
+            .clone()
+            .filter(|dir| paddock_run::front::is_installed(dir).unwrap_or(true))
+    }
+
     fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
         let root = self.root.clone();
-        let paths = ["crates/paddock-run", paddock_run::rules::copy::SOURCE];
-        let args = [&["diff", "--name-only", old, new, "--"][..], &paths].concat();
-        if self.git_ok("front-changed", &root, &args)?.is_empty() {
-            return Ok(Front::Same);
-        }
         let folder = self.front.clone().ok_or("the home folder is not known")?;
         let dir = folder.display().to_string();
-        if !paddock_run::front::is_installed(&folder) {
-            return Ok(Front::NotThere(dir));
+        if !paddock_run::front::is_installed(&folder).map_err(|e| format!("{dir} cannot be looked at: {e}"))? {
+            let paths = ["crates/paddock-run", paddock_run::rules::copy::SOURCE];
+            let args = [&["diff", "--name-only", old, new, "--"][..], &paths].concat();
+            let changed = !self.git_ok("front-changed", &root, &args)?.is_empty();
+            return Ok(if changed { Front::NotThere(dir) } else { Front::Same });
         }
-        // The program that landed, from the tree that landed: it brings the rules that it understands.
-        let (tool, wt) = (self.tree_tool()?, self.wt()?.to_path_buf());
-        let tree = wt.display().to_string();
-        let ran = self.child(
-            "front-install",
-            &tool,
-            &["run", "front", "install", &dir, "--rules", &tree],
-            &wt,
-            GIT_MAX,
-        )?;
-        if ran.code != Some(0) {
-            return Err(ran.why("run front install"));
-        }
-        let text = ran.text();
-        let rules = text.lines().find(|l| l.contains("command rules in force"));
-        Ok(Front::Renewed(format!("{dir}; {}", rules.unwrap_or("the rules are as they were"))))
+        // The program that landed: it brings the rules that it understands. Started in the checkout the landing was typed in, which is still
+        // there later, so that is the one its way back names.
+        let checkout = root.display().to_string();
+        let args = ["run", "front", "install", &dir, "--rules", &checkout, "--landed", new];
+        let ran = self
+            .tree_tool()
+            .and_then(|tool| self.child("front-install", &tool, &args, &root, GIT_MAX));
+        let failed = match ran {
+            Ok(ran) if ran.code == Some(0) => {
+                let text = ran.text();
+                let rules = text.lines().find(|l| l.contains("command rules in force"));
+                return Ok(Front::Renewed(format!("{dir}; {}", rules.unwrap_or("the rules are as they were"))));
+            }
+            Ok(ran) => ran.why("run front install"),
+            Err(why) => why,
+        };
+        let line = paddock_run::program::repair_line("./dev run", Some(&root), &folder, &root);
+        Err(format!(
+            "{failed}. Next: bring {checkout} to the new main (`git fetch origin`, then `git checkout --detach origin/main`) and type in a normal terminal: `{line}`"
+        ))
     }
 
     fn clean(&mut self, branch: &str) -> Result<String, String> {
@@ -1440,9 +1457,9 @@ impl Ports for Real {
             self.root.clone(),
             self.max,
             self.logs.join(label),
-            self.server.clone(),
-            self.repo.clone(),
+            (self.server.clone(), self.repo.clone()),
             self.tool.clone(),
+            self.front.clone(),
         )))
     }
 }
@@ -1538,9 +1555,9 @@ mod tests {
             dir.to_path_buf(),
             Duration::from_secs(120),
             logs.to_path_buf(),
-            "https://gitea.invalid".into(),
-            "example/paddock".into(),
+            ("https://gitea.invalid".into(), "example/paddock".into()),
             PathBuf::from("paddock-dev"),
+            None,
         );
         r.worktree = Some(dir.to_path_buf());
         r
@@ -1576,9 +1593,9 @@ mod tests {
             dir.to_path_buf(),
             Duration::from_secs(120),
             logs.path().to_path_buf(),
-            "https://gitea.invalid".into(),
-            "example/paddock".into(),
+            ("https://gitea.invalid".into(), "example/paddock".into()),
             stub.clone(),
+            None,
         );
         p.prepare("fix/x", &x).unwrap();
         let slot_dir = p.worktree.clone().unwrap();
@@ -1859,9 +1876,9 @@ mod tests {
             dir.to_path_buf(),
             Duration::from_secs(120),
             logs.path().to_path_buf(),
-            "https://gitea.invalid".into(),
-            "example/paddock".into(),
+            ("https://gitea.invalid".into(), "example/paddock".into()),
             PathBuf::from("paddock-dev"),
+            None,
         );
         p.prepare("fix/x", &x).unwrap();
         let first = p.worktree.clone().unwrap();
@@ -2507,8 +2524,8 @@ a7\trefs/heads/main
         );
     }
 
-    /// The installed `run` is renewed by the merged tree's own tool, from the merged tree, into the folder it is in, and only when the landing
-    /// changed it or the rules. A stand-in records what it is asked.
+    /// The installed `run` is renewed by the merged tree's own tool at every landing, into the folder it is in: what an earlier landing failed
+    /// to do is done by the next. A stand-in records what it is asked.
     #[cfg(unix)]
     #[test]
     fn what_is_installed_of_run_is_renewed_by_the_tool_that_landed() {
@@ -2545,21 +2562,27 @@ a7\trefs/heads/main
         let rules = commit(".agent-commands.toml");
         let program = commit("crates/paddock-run/src/x.rs");
         let mut r = ports_at(dir, logs.path());
-        assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
         assert!(r.renew_front(&other, &rules).unwrap_err().contains("home folder"));
         r.front = Some(front.clone());
+        assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
         assert!(matches!(r.renew_front(&other, &rules).unwrap(), Front::NotThere(_)));
         assert!(!calls.exists());
         std::fs::create_dir_all(&front).unwrap();
         std::fs::write(front.join("devkit-front.json"), "{}").unwrap();
-        for (from, to) in [(&other, &rules), (&rules, &program)] {
+        for (from, to) in [(&old, &other), (&other, &rules), (&rules, &program)] {
             let said = r.renew_front(from, to).unwrap();
             assert!(matches!(&said, Front::Renewed(s) if s.contains("3 command rules")), "{said:?}");
         }
-        let asked = format!("run front install {} --rules {}\n", front.display(), dir.display());
-        assert_eq!(std::fs::read_to_string(&calls).unwrap(), asked.repeat(2));
+        let asked = |to: &str| {
+            let (front, dir) = (front.display(), dir.display());
+            format!("run front install {front} --rules {dir} --landed {to}\n")
+        };
+        let all = [&other, &rules, &program].map(|to| asked(to)).concat();
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), all);
         answers(77);
-        assert!(r.renew_front(&rules, &program).unwrap_err().contains("run front install"));
+        let why = r.renew_front(&rules, &program).unwrap_err();
+        let line = paddock_run::program::repair_line("./dev run", Some(dir), &front, dir);
+        assert!(why.contains("ended exit 77") && why.contains(&line), "{why}");
     }
 
     /// The merge check reads git alone: the generators of the merged tree are judged by its own tool (the `goldens` row), never by

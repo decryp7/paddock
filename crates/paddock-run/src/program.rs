@@ -59,6 +59,13 @@ struct Signals {
     any: Arc<AtomicBool>,
 }
 
+/// What to say when the system does not tell this program of a stop.
+fn unheard(e: &dyn std::fmt::Display) -> String {
+    format!(
+        "run: a stop (Ctrl-C, or one from another program) is not heard here: {e}. It ends this run at once: its record then has no end, and what it started may go on"
+    )
+}
+
 impl Signals {
     /// Hears them from now on: they no longer end this process by themselves.
     fn hear() -> Signals {
@@ -69,22 +76,43 @@ impl Signals {
             any: Arc::default(),
         };
         #[cfg(unix)]
-        {
-            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-            for (signal, flag) in [(SIGINT, &s.int), (SIGTERM, &s.term), (SIGHUP, &s.hup)] {
-                let _ = signal_hook::flag::register(signal, Arc::clone(flag));
-                let _ = signal_hook::flag::register(signal, Arc::clone(&s.any));
-            }
-        }
+        let refused = s.ask(&|signal, flag| signal_hook::flag::register(signal, flag).map(drop));
         #[cfg(windows)]
-        {
+        let refused = {
             let (i, a) = (Arc::clone(&s.int), Arc::clone(&s.any));
-            let _ = ctrlc::set_handler(move || {
+            let handler = move || {
                 i.store(true, Ordering::SeqCst);
                 a.store(true, Ordering::SeqCst);
-            });
+            };
+            ctrlc::set_handler(handler).err().map(|e| unheard(&e))
+        };
+        if let Some(refused) = refused {
+            eprintln!("{refused}");
         }
         s
+    }
+
+    /// Asks the system, through `register`, to raise the flags on each stop; what to say when it refused one.
+    #[cfg(unix)]
+    fn ask(
+        &self,
+        register: &dyn Fn(i32, Arc<AtomicBool>) -> std::io::Result<()>,
+    ) -> Option<String> {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let stops = [
+            (SIGINT, &self.int),
+            (SIGTERM, &self.term),
+            (SIGHUP, &self.hup),
+        ];
+        let mut refused = None;
+        for (signal, own) in stops {
+            for flag in [own, &self.any] {
+                if let Err(e) = register(signal, Arc::clone(flag)) {
+                    refused = Some(unheard(&e));
+                }
+            }
+        }
+        refused
     }
 
     /// The exit code of the stop that was asked for.
@@ -138,119 +166,273 @@ pub fn leave(code: i32) -> ! {
     std::process::exit(process_exit(code, cfg!(windows)))
 }
 
-/// Starts the copy of the front at `copy` under a tool's name, as a call of the tool would, to see that it starts.
-fn front_starts(copy: &Path) -> Result<(), String> {
-    use crate::front::shim::{CHECK_ARG, CHECK_SAID};
-    let beside = copy
-        .parent()
-        .unwrap_or(copy)
-        .join(format!(".front-check-{}", std::process::id()));
-    let name = beside.join(format!("git{}", std::env::consts::EXE_SUFFIX));
-    std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(copy, &name);
-    #[cfg(not(unix))]
-    let made = paddock_env::program_file::place(copy, &name).map(drop);
-    let said = made.and_then(|()| paddock_proc::command(&name).arg(CHECK_ARG).output());
-    let _ = std::fs::remove_file(&name);
-    let _ = std::fs::remove_dir(&beside);
-    let out = said.map_err(|e| e.to_string())?;
-    let answered =
-        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == CHECK_SAID;
-    answered
-        .then_some(())
-        .ok_or_else(|| format!("it ended with {} and did not answer", out.status))
-}
-
-/// `front install <dir> [names] [--rules <checkout>]`: one line per name, and a non-zero exit when one was refused, no copy starts or the rules
-/// of the checkout's repository could not be put in force. The program lies there under its own name too: a hook starts it by that.
-fn front_install(dir: &str, names: &[String], rules: Option<&str>, around: &Around) -> i32 {
-    use crate::front::install::{DEFAULT_NAMES, Installed, install, names_in};
+/// This program's own file, and the folder of the fronts that it was installed into, if it was. By the copy that lies there: an install that
+/// was cut has not written its last file, and on Windows this file is a name with the content of the copy.
+fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
-        .unwrap_or_default();
-    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
-    // Read before anything is changed: a new program beside rules that it does not understand would refuse every command of an agent.
-    let rules = match rules
-        .map(|checkout| crate::rules::copy::next(Path::new(checkout)))
-        .transpose()
-    {
+        .map_err(|e| format!("this program cannot find its own file: {e}"));
+    let dir = exe.as_deref().ok().and_then(Path::parent);
+    // A folder that cannot be looked at is not known to be one of fronts.
+    let front = dir.filter(|d| crate::front::install::holds_a_copy(d).unwrap_or(false));
+    let front = front.map(Path::to_path_buf);
+    (exe, front)
+}
+
+/// The folder `dir` in full, for a relative one from where this program runs.
+fn in_full(dir: &str) -> Result<PathBuf, String> {
+    std::path::absolute(dir).map_err(|e| {
+        format!("{dir}: the folder that this runs in is not known: {e}. Next: give the full path")
+    })
+}
+
+/// The usual folder of the fronts, for this user.
+fn usual_front() -> Option<PathBuf> {
+    let home = env_get("HOME").or_else(|| env_get("USERPROFILE"))?;
+    Some(crate::front::in_home(Path::new(&home)))
+}
+
+/// The checkout in which the caller calls this program as `called`; `None` for a program that is called by its own name anywhere.
+fn called_in(called: &str) -> Option<PathBuf> {
+    let here = (called != NAME).then(std::env::current_dir)?.ok()?;
+    Some(crate::rules::copy::Checkout::of(&here).ok()??.root)
+}
+
+/// The line that puts the program into `dir` and the command rules of the repository of `rules` in force, for a person to type: in a new
+/// terminal, in any folder (on Windows that of Git Bash, which the hooks use too). `called` starts the program, in the checkout `tree` where
+/// one is given. Every text that names a way back takes it from here.
+pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) -> String {
+    use crate::rules::copy::quoted;
+    let there = tree.map_or(String::new(), |tree| format!("cd {} && ", quoted(tree)));
+    format!(
+        "{there}{called} front install {} --rules {}",
+        quoted(dir),
+        quoted(rules)
+    )
+}
+
+/// The next steps with the installed program, or with this one. A checkout that builds the program is the first choice for the
+/// [`repair_line`], because that works without anything in the folder of the fronts.
+fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
+    use crate::rules::{copy::quoted, status::Ways};
+    let (exe, installed) = own_place();
+    // Where that cannot be read, the line does without it: this is the way back from such a folder too.
+    let left = installed
+        .as_deref()
+        .and_then(|dir| crate::front::settings::left(dir).ok().flatten());
+    let (called, tree) = match left {
+        Some(left) => (left.called, left.tree),
+        None => (around.called.clone(), called_in(&around.called)),
+    };
+    // Under its own name: called as the copy that it is, the program of a project is that project's tool.
+    let own = installed.as_ref().map(|dir| {
+        let name = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
+        dir.join(name)
+    });
+    let dir = installed.or_else(usual_front).unwrap_or_default();
+    let Some(tree) = tree.filter(|t| t.is_dir()) else {
+        let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
+        return Ways {
+            repair: repair_line(&quoted(&program), None, &dir, rules),
+            renew: "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing there \
+                    does that too"
+                .into(),
+        };
+    };
+    // What git would carry over into the newest commit.
+    let first = if is_clean(&tree) == Some(false) {
+        format!(
+            "Next: {} has changes that are not committed (`git status` shows them there). Commit them or take them back, then type in a normal terminal",
+            tree.display()
+        )
+    } else {
+        "Next, in a normal terminal".into()
+    };
+    let line = repair_line(&called, None, &dir, rules);
+    Ways {
+        repair: repair_line(&called, Some(&tree), &dir, rules),
+        renew: format!(
+            "{first}: `cd {} && git fetch origin && git remote set-head origin -a && git checkout --detach origin/HEAD && {line}`",
+            quoted(&tree)
+        ),
+    }
+}
+
+/// Why an agent may not change the folder of the fronts `dir`, if that is the one that everybody uses. This stands against a mistake, such as
+/// trying a branch's program there, where it would judge every session from then on; an agent that wants to gets past it.
+fn not_for_agents(dir: &Path) -> Option<String> {
+    env_get(crate::rules::AGENT_VAR)?;
+    // Its folder may be a link, and it need not be there yet.
+    let real = |p: &Path| {
+        let parent = p.parent().unwrap_or(p);
+        paddock_env::winpath::real_or_given(parent).join(p.file_name().unwrap_or_default())
+    };
+    let usual = usual_front();
+    if usual.as_ref().is_some_and(|u| real(u) != real(dir)) {
+        return None;
+    }
+    Some(format!(
+        "{} judges the commands of every session, so an agent does not change it: a landing renews it. Next: try the program in a folder of \
+         your own; if this one is broken, give the user the line for a normal terminal that `run rules status` names",
+        dir.display()
+    ))
+}
+
+/// What git says in the checkout `tree`; `None` where it does not answer.
+fn git(tree: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = paddock_proc::command("git");
+    cmd.arg("-C").arg(tree).args(args);
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()).ok()?;
+    out.success().then(|| out.stdout_text().trim().to_string())
+}
+
+/// Whether the files of the checkout `tree` are as they were committed.
+fn is_clean(tree: &Path) -> Option<bool> {
+    Some(git(tree, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+}
+
+/// The commit that the checkout `tree` stands on, when its files are as they were committed.
+fn commit_of(tree: &Path) -> Option<String> {
+    is_clean(tree)?
+        .then(|| git(tree, &["rev-parse", "HEAD"]))
+        .flatten()
+}
+
+/// `front install <dir> [names] [--rules <checkout>] [--landed <commit>]`: all of it or nothing, and a non-zero exit then. The program lies
+/// there under its own name too: a hook starts it by that.
+fn front_install(ask: &cli::Install, around: &Around) -> i32 {
+    use crate::front::install::{DEFAULT_NAMES, install, lock, names_in};
+    use crate::front::settings::{self, Left};
+    let refused = |why: String| {
+        eprintln!("run: not installed: {why}");
+        exit::REFUSED
+    };
+    let (exe, own) = own_place();
+    let (exe, dir) = match exe.and_then(|exe| Ok((exe, in_full(&ask.dir)?))) {
+        Ok(places) => places,
+        Err(why) => return refused(why),
+    };
+    if let Some(why) = not_for_agents(&dir).filter(|_| ask.landed.is_none()) {
+        return refused(why);
+    }
+    // One at a time, from the first look to the last file.
+    let _held = match lock(&dir) {
+        Ok(held) => held,
+        Err(why) => return refused(why),
+    };
+    // Whole, like the folder: a checkout may be named from where the caller stands.
+    let from = match ask.rules.as_deref().map(in_full).transpose() {
+        Ok(from) => from,
+        Err(why) => return refused(why),
+    };
+    let rules = match from.as_deref().map(crate::rules::copy::next).transpose() {
         Ok(rules) => rules,
         Err(why) => {
-            eprintln!("run: nothing was installed, and the command rules are as they were: {why}");
-            return exit::REFUSED;
+            return refused(format!(
+                "{why}. If the rules are newer than this program: bring the checkout to origin's default branch (`git fetch origin`, then \
+                 `git checkout --detach origin/HEAD`) and run this again there"
+            ));
         }
     };
-    let there = names_in(&dir, &exe);
-    let given: Vec<&str> = match names.is_empty() {
-        true => there.iter().map(String::as_str).collect(),
-        false => names.iter().map(String::as_str).collect(),
+    let text = rules.as_ref().map(|r| r.text().to_string());
+    let ready = match rules.map(crate::rules::copy::Next::beside).transpose() {
+        Ok(ready) => ready,
+        Err(why) => return refused(why),
     };
-    let names = if given.is_empty() {
-        DEFAULT_NAMES
-    } else {
-        &given
+    // All that is there is renewed, so no name goes on with an older program. The one that judges goes last.
+    let there = match names_in(&dir, &exe) {
+        Ok(there) => there,
+        Err(e) => {
+            return refused(format!(
+                "{} cannot be looked through, so it is not known which names are there: {e}. Next: make it readable and run this again",
+                dir.display()
+            ));
+        }
     };
-    let names = [names, &[NAME]].concat();
-    let done = match install(&dir, &exe, &names, &front_starts) {
+    let new = ask.names.iter().filter(|n| !there.contains(n));
+    let mut names: Vec<&str> = there.iter().chain(new).map(String::as_str).collect();
+    if names.is_empty() {
+        names.extend(DEFAULT_NAMES);
+    }
+    names.push(NAME);
+    // One that is damaged stops nothing: this install writes it anew.
+    let earlier = settings::left(&dir).unwrap_or_else(|why| {
+        eprintln!("run: what the last install left is not known: {why}. It is written anew");
+        None
+    });
+    let done = install(
+        &dir,
+        &exe,
+        &names,
+        &|copy| crate::front::tryout::works(copy, text.as_deref()),
+        || ready.map(crate::rules::copy::Ready::take).transpose(),
+    );
+    let done = match done {
         Ok(done) => done,
-        Err(why) => {
-            eprintln!("run: {why}");
-            return exit::REFUSED;
-        }
+        Err(why) => return refused(why),
     };
-    let (cfg, _) = boot::config(around);
-    if let Err(e) = crate::front::settings::write(&dir, &cfg.root, &cfg.runs_dir()) {
+    let program = done.copy.file_name().unwrap_or_default().to_string_lossy();
+    let tree = called_in(&around.called);
+    let commit = ask.landed.clone().or_else(|| commit_of(tree.as_deref()?));
+    let (cfg, warnings) = boot::config(around);
+    for warning in warnings {
         eprintln!(
-            "run: {e}: typed commands are recorded in this user's own folder, where `{} ` shows none",
-            around.called
+            "run: {warning}. It is so from now on for the installed program too. Next: put that right and run this again"
         );
     }
-    let mut refused = false;
-    for (name, r) in done.names {
-        match r {
-            Installed::Made(p) => println!("{name}: now {}", p.display()),
-            Installed::Present(p) => println!("{name}: already {}", p.display()),
-            Installed::Refused(why) => {
-                refused = true;
-                eprintln!("run: {name}: {why}");
-            }
-        }
+    let mut left = Left {
+        state: cfg.root.clone(),
+        runs: cfg.runs_dir(),
+        called: around.called.clone(),
+        tree,
+        program: program.into_owned(),
+        commit,
+    };
+    // The installed program that installs itself again, as one way back does, is still the one from there.
+    let itself = own.is_some_and(|own| own == paddock_env::winpath::real_or_given(&dir));
+    if let Some(earlier) = earlier.filter(|_| itself) {
+        let known = earlier.commit.filter(|_| earlier.program == left.program);
+        left = Left {
+            program: left.program,
+            commit: ask.landed.clone().or(known),
+            ..earlier
+        };
     }
-    match rules.map(crate::rules::copy::Next::put) {
-        None => {}
-        Some(Ok((copy, now))) => println!(
-            "{} command rules in force, from commit {}: {}",
-            now.rules.len(),
-            now.commit,
+    if let Err(e) = settings::write(&dir, &left) {
+        eprintln!(
+            "run: the program and the command rules are in place, and the last file is not: {}: {e}. Until it is, nothing renews them. Next: \
+             run this again",
+            dir.join(settings::FILE).display()
+        );
+        return exit::REFUSED;
+    }
+    for (link, moved) in &done.names {
+        let name = link.file_stem().unwrap_or_default().to_string_lossy();
+        let how = if *moved { "now" } else { "already" };
+        println!("{name}: {how} {}", link.display());
+    }
+    for old in &done.stay {
+        println!("not cleaned up, the next install tries it again: {old}");
+    }
+    if let Some((copy, rules, commit)) = done.last {
+        println!(
+            "{rules} command rules in force, from commit {commit}: {}",
             copy.display()
-        ),
-        Some(Err(why)) => {
-            refused = true;
-            eprintln!("run: the command rules are as they were: {why}");
-        }
+        );
+    }
+    // At once, because a checkout holds what somebody left in it: an old commit, or a branch.
+    if let Some(from) = from {
+        let what = left.commit.as_ref().map_or("the program".into(), |c| {
+            format!("the program from commit {c}")
+        });
+        let age = crate::rules::status::age_of(left.commit.as_deref(), &from);
+        println!("{}", age.line(&what, &ways(around, &from)).0);
     }
     println!(
         "Put {} first on PATH. Not seen: a tool called by its full path, one a tool manager puts before that folder, and npm on Windows (a .cmd file).",
         dir.display()
     );
-    if refused { exit::REFUSED } else { 0 }
-}
-
-/// The line that puts the command rules of a checkout in force again, up to that checkout: by the program in the folder of the fronts, where
-/// this is one, else as a person calls it.
-fn repair(around: &Around) -> String {
-    use crate::rules::copy::quoted;
-    let exe = std::env::current_exe()
-        .map(|e| paddock_env::winpath::real_or_given(&e))
-        .unwrap_or_default();
-    let dir = exe.parent().unwrap_or(&exe);
-    if crate::front::is_installed(dir) {
-        format!("{} front install {} --rules", quoted(&exe), quoted(dir))
-    } else {
-        let called = &around.called;
-        format!("{called} front install <folder of the fronts> --rules")
-    }
+    0
 }
 
 /// `hook pre-tool-use`: one tool call on standard input, the answer on standard output.
@@ -262,20 +444,25 @@ fn hook(around: &Around) -> i32 {
         &mut std::io::stdin(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-        &|call| of_the_session(project.as_deref(), call, &repair(around)),
+        &|call| of_the_session(project.as_deref(), call, &|root| ways(around, root).repair),
     )
 }
 
 /// `front remove <dir>`: what the install wrote goes, and nothing else.
 fn front_remove(dir: &str) -> i32 {
-    let dir = Path::new(dir);
-    match crate::front::install::remove(dir, &[crate::front::FRONTED, &[NAME]].concat()) {
+    let gone = in_full(dir).and_then(|dir| {
+        not_for_agents(&dir).map_or(Ok(()), Err)?;
+        let _held = crate::front::install::lock(&dir)?;
+        crate::front::install::remove(&dir, &[crate::front::FRONTED, &[NAME]].concat())
+    });
+    match gone {
         Ok(gone) => {
+            if gone.is_empty() {
+                println!("nothing of the front lies in {dir}");
+            }
             for file in gone {
                 println!("removed {}", file.display());
             }
-            let _ = std::fs::remove_file(dir.join(crate::front::settings::FILE));
-            let _ = std::fs::remove_dir(dir);
             0
         }
         Err(why) => {
@@ -319,13 +506,14 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             println!("run {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Cli::FrontInstall { dir, names, rules } => {
-            return front_install(dir, names, rules.as_deref(), around);
-        }
+        Cli::FrontInstall(ask) => return front_install(ask, around),
         Cli::FrontRemove { dir } => return front_remove(dir),
         Cli::Hook => return hook(around),
         Cli::RulesStatus => {
-            let (lines, whole) = crate::rules::status::here(&repair(around));
+            let usual = usual_front().filter(|d| crate::front::is_installed(d).unwrap_or(true));
+            let front = own_place().1.or(usual);
+            let (lines, whole) =
+                crate::rules::status::here(front.as_deref(), &|root| ways(around, root));
             for line in lines {
                 println!("{line}");
             }
@@ -523,4 +711,34 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A stop that the system refuses to tell of is said, and the others are asked for all the same.
+    #[test]
+    fn a_stop_that_is_not_heard_is_said() {
+        let signals = Signals {
+            int: Arc::default(),
+            term: Arc::default(),
+            hup: Arc::default(),
+            any: Arc::default(),
+        };
+        assert_eq!(signals.ask(&|_, _| Ok(())), None);
+        let asked = std::cell::Cell::new(0);
+        let said = signals.ask(&|_, _| {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => Err(std::io::Error::other("no room for a handler")),
+                _ => Ok(()),
+            }
+        });
+        assert!(
+            said.is_some_and(|said| said.contains("no room for a handler")),
+            "it is said"
+        );
+        assert_eq!(asked.get(), 6);
+    }
 }

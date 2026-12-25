@@ -26,7 +26,7 @@ const REFUSED: i32 = 2;
 const NO_RULES: &str = "no-command-rules";
 
 /// The rules in force for the session that asks, and the machine they ask about. The session's project is `project`, else the folder of the
-/// call. `repair` puts the rules in force again; the project's folder is added to it.
+/// call. `repair` is the line that puts the rules of a checkout in force again.
 ///
 /// # Errors
 ///
@@ -34,37 +34,28 @@ const NO_RULES: &str = "no-command-rules";
 pub fn of_the_session(
     project: Option<&str>,
     call: &ToolCall,
-    repair: &str,
+    repair: &dyn Fn(&Path) -> String,
 ) -> Result<(Rules, Machine), String> {
-    let next = |root: &Path| {
-        format!(
-            "Stop and give the user this line for a normal terminal: `{repair} {}`",
-            copy::quoted(root)
-        )
-    };
     let folder = Path::new(project.or(call.cwd.as_deref()).unwrap_or(""));
     let here = copy::Checkout::of(folder)
         .and_then(|found| found.ok_or_else(|| "it is in no git checkout".into()))
         .map_err(|why| {
             format!(
-                "The project of this session is not known (`{}`: {why}), so nobody can say which rules hold. {}",
-                folder.display(),
-                next(folder)
+                "The project of this session is not known (`{}`: {why}), so nobody can say which rules hold. Stop and tell the user: this \
+                 session must be started again, in a checkout of the project.",
+                folder.display()
             )
         })?;
     let file = here.copy();
-    match copy::read(&file) {
-        Ok(Some(now)) => Ok((now.rules, Machine::new(here.common))),
-        Ok(None) => Err(format!(
-            "The rules in force are not there ({}). {}",
-            file.display(),
-            next(&here.root)
-        )),
-        Err(why) => Err(format!(
-            "The rules in force cannot be read ({why}). {}",
-            next(&here.root)
-        )),
-    }
+    let why = match copy::read(&file) {
+        Ok(Some(now)) => return Ok((now.rules, Machine::new(here.common))),
+        Ok(None) => format!("The rules in force are not there ({}).", file.display()),
+        Err(why) => format!("The rules in force cannot be read ({why})."),
+    };
+    let line = repair(&here.root);
+    Err(format!(
+        "{why} Stop and give the user this line for a normal terminal: `{line}`"
+    ))
 }
 
 /// The rules in force for a call, with what can be asked of the machine; or why there are none.

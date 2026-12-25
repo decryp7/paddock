@@ -29,6 +29,7 @@
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
+//! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
 
@@ -58,6 +59,7 @@ pub mod secret_names;
 pub mod starts;
 pub mod test_fixture;
 pub mod text_busy;
+mod there;
 mod versioned;
 pub mod winpath;
 
@@ -78,6 +80,7 @@ pub use private::{
     private_fallback_dir_as,
 };
 pub use process_vars::{vars, vars_skipping};
+pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,
     VersionedFile,

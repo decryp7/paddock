@@ -26,6 +26,13 @@ unset GIT_DIR GIT_WORK_TREE
 # caller's own command: that one is judged.
 case ${1:-} in run | throttle | heavy) ;; *) export DEVKIT_RULES_JUDGED=1 ;; esac
 
+# `run front install` puts the installed fronts back, so a front that is damaged (an empty `cargo` runs as an empty script and "succeeds")
+# must not stand in the way of its own repair: the folders of fronts are left out of PATH.
+if [ "${1:-} ${2:-} ${3:-}" = 'run front install' ]; then
+  _path=$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r _d; do [ -f "$_d/devkit-front.json" ] || printf ':%s' "$_d"; done)
+  PATH=${_path#:}
+fi
+
 # A CI job pins its tool once (PADDOCK_DEV, job-isolation). The launcher of a step (`ci step`, `ci run`) is that one: finding it anew for each
 # command took 2.5 to 6 s on Windows (CI run 11805). Only the launcher: any other command still gets the tool of the sources as they are now.
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ]; then

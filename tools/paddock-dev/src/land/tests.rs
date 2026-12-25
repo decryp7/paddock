@@ -503,8 +503,8 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
     );
 }
 
-/// What is installed of `run` is a copy: a landing that changed it, or the command rules, renews both and says so, and one that did not says
-/// nothing. A renewal that fails takes nothing back of the landing.
+/// What is installed of `run` is a copy: a landing renews it and the command rules and says so; where nothing is installed, it is said only
+/// when the landing changed them. A renewal that fails takes nothing back of the landing.
 #[test]
 fn a_landing_that_changed_run_renews_the_installed_one_and_says_so() {
     let said = |front: Result<Front, String>| {
@@ -523,7 +523,7 @@ fn a_landing_that_changed_run_renews_the_installed_one_and_says_so() {
     );
     let failed = said(Err("no room".into()));
     assert!(
-        matches!(&failed[..], [one] if one.starts_with("::warning::") && one.contains("no room") && one.contains("old rules")),
+        matches!(&failed[..], [one] if one.starts_with("::warning::") && one.contains("no room") && one.contains("did NOT end well") && !one.contains("go on holding")),
         "{failed:?}"
     );
 }

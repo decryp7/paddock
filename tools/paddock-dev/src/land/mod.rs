@@ -397,11 +397,15 @@ pub trait Ports {
     fn remote_main(&mut self) -> Result<String, String>;
     /// Files the fix items of the counting `run` of `head`: what was done.
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String>;
-    /// Renews what this machine has installed of `run`, the program and the command rules together, when they differ between `old` and `new`.
-    /// A world that has none: nothing.
+    /// Renews what this machine has installed of `run`, the program and the command rules together, from main at `new` (it was at `old`). At
+    /// every landing, so one that failed is made up for by the next. A world that has none: nothing.
     fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
         let _ = (old, new);
         Ok(Front::Same)
+    }
+    /// The folder of the installed `run` that a landing renews; `None` where there is none.
+    fn front_there(&self) -> Option<std::path::PathBuf> {
+        None
     }
     /// Drops the landed worktrees: what was dropped and kept.
     fn clean(&mut self, branch: &str) -> Result<String, String>;
@@ -1112,11 +1116,11 @@ fn land_inner(
 /// What [`Ports::renew_front`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Front {
-    /// The landing changed neither the program nor the rules.
+    /// There is nothing in the usual folder, and the landing changed neither the program nor the rules.
     Same,
-    /// It did, and this machine has them in the usual folder: they are new now, as these lines say.
+    /// This machine has them in the usual folder: they are main's now, as this line says.
     Renewed(String),
-    /// It did, and there is nothing in the usual folder, which is named.
+    /// The landing changed them, and there is nothing in the usual folder, which is named.
     NotThere(String),
 }
 
@@ -1124,14 +1128,12 @@ pub enum Front {
 fn front_line(front: Result<Front, String>) -> Option<String> {
     match front {
         Ok(Front::Same) => None,
-        Ok(Front::Renewed(said)) => Some(format!(
-            "`run` or the command rules have changed, and what is installed here is new: {said}"
-        )),
+        Ok(Front::Renewed(said)) => Some(format!("the installed `run` and the command rules in force are main's: {said}")),
         Ok(Front::NotThere(usual)) => Some(format!(
             "`run` or the command rules have changed. They are not installed in {usual}, so nothing was renewed. If you have them in another folder, run `./dev run front install <folder> --rules .` in a checkout of the new main; until then the old ones hold"
         )),
         Err(why) => Some(format!(
-            "::warning::`run` or the command rules may have changed, and what is installed here was not renewed: {why}. The old program and the old rules go on holding, together. Next, in a checkout of the new main: `./dev run front install <folder> --rules .`"
+            "::warning::the renewal of the installed `run` and its command rules did NOT end well: {why}. `./dev run rules status` says what holds now. The next landing tries it again"
         )),
     }
 }
@@ -2110,6 +2112,11 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
     lines.push("rule 54: gates decided from the counting run's tested apps, then one run".into());
     lines.push("landing-held, then a fast-forward push of main, confirmed with ls-remote".into());
     lines.push("then: fix items of the counting run, worktree clean --landed, the leftover refs listed".into());
+    lines.extend(
+        ports
+            .front_there()
+            .map(|dir| format!("then: the installed `run` in {} and the command rules are renewed", dir.display())),
+    );
     for l in &lines {
         ev.note(&format!("plan {branch}: {l}"));
     }

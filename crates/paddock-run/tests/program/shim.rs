@@ -322,21 +322,21 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(dir.join("npm")).unwrap(), "mine");
-    for tool in ["cargo", "npx", "node"] {
-        assert!(
-            std::fs::symlink_metadata(dir.join(tool))
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "{tool}"
-        );
-    }
-    let mut c = TestCommand::new(BIN);
-    base_env(&mut c, &w);
-    let again = c
-        .args(["front", "install", dir.to_str().unwrap()])
-        .output()
-        .expect("run");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "all or nothing"
+    );
+    std::fs::remove_file(dir.join("npm")).unwrap();
+    let install = || {
+        let mut c = TestCommand::new(BIN);
+        base_env(&mut c, &w);
+        c.args(["front", "install", dir.to_str().unwrap()])
+            .output()
+            .expect("run")
+    };
+    assert!(install().status.success());
+    let again = install();
     assert!(
         String::from_utf8_lossy(&again.stdout).contains("cargo: already"),
         "{}",
@@ -975,6 +975,39 @@ fn git_runs_through_the_front_and_holds_nothing() {
     );
 }
 
+/// Settings that cannot be read: nobody knows whether to record. That is said once, by the command that a person typed, and not where the
+/// answer changes nothing.
+#[test]
+fn settings_that_cannot_be_read_are_said_once_by_the_outermost_command() {
+    let r = rig();
+    for place in ["Library/Application Support", ".config"] {
+        let file = r.w.path("home").join(place).join("devkit-run/config.toml");
+        std::fs::create_dir_all(file).unwrap();
+    }
+    let said = |env: &[(&str, &str)]| {
+        let (code, out, err) = r.run(&["build"], env);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("real-cargo build"), "{out}");
+        err
+    };
+    let one = said(&[]);
+    assert!(
+        one.lines().count() == 1 && one.contains("config.toml") && one.contains("not recorded"),
+        "{one}"
+    );
+    let own = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let held = format!("run-1:{}-{}", own.pid(), own.started().as_micros());
+    let off = [
+        ("DEVKIT_FRONT", "off"),
+        ("DEVKIT_RECORD", "0"),
+        ("CI", "1"),
+        ("DEVKIT_RUN_HELD", &held),
+    ];
+    for env in off {
+        assert_eq!(said(&[env]), "", "{env:?}");
+    }
+}
+
 /// Nothing but what the install wrote was in the folder, so the folder goes too.
 #[test]
 fn a_remove_takes_the_front_out_again() {
@@ -1209,10 +1242,7 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
         String::from_utf8(out.stdout).unwrap()
     };
     let line = format!(
-        "{}' front install '{}' --rules '{}'",
-        paddock_env::winpath::real(&r.shims.join("run"))
-            .unwrap()
-            .display(),
+        "{0}/run' front install '{0}' --rules '{1}'",
         paddock_env::winpath::real(&r.shims).unwrap().display(),
         r.proj.display()
     );

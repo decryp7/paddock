@@ -38,7 +38,8 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ```sh
 run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
-run front install <dir> [<tool>...] [--rules <checkout>]   # links that run cargo, npm, ... through this program
+run front install <dir> [<tool>...] [--rules <checkout>] [--landed <commit>]   # links that run cargo, npm, ... through this program
+run front remove <dir>       # takes them away again
 run rules status             # which command rules hold for a coding agent here, and what nobody sees
 run hook pre-tool-use        # the hook of Claude Code: judges one call from standard input
 ```
@@ -101,6 +102,19 @@ program can know what it means, so give a script its secrets in variables.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
 
+### Installing and renewing it
+
+- **Program and rules change together or not at all.** One install works at a time (a lock beside the folder, `<dir>.lock`). It copies the
+  program beside the old one, asks the copy two samples by the new rules (one harmless, one forbidden), switches the names of the tools to it
+  and then renames the rules into force. If a step fails, the old names and rules hold again and the message says what to do. The old program is deleted
+  last; one that Windows still runs is named and goes with the next install.
+- **An install that is killed half way** can leave the new program beside the old rules. That never allows more than before: it judges by
+  them, and refuses everything when it does not understand them. `run rules status` names it, and the repair line or the next `--landed` install ends it.
+- **A checkout installs what it holds,** so the install says which commit the program is from and whether the default branch has gone on
+  since. `run rules status` compares again and names the next step: one line for what is damaged, another one, with the git steps, for what is old.
+- **An agent's shell cannot install or remove** in `~/.devkit/front`, the folder that every session uses. This is against mistakes and no
+  wall. `--landed <commit>` is for the program that lands a change on the default branch; it also writes down which commit the program is from.
+
 ## Command rules for a coding agent
 
 A repository can say in `.agent-commands.toml` which commands a coding agent must not run, for example a force push. The file is read from the
@@ -120,7 +134,16 @@ branch can change the rules and an old worktree has the new ones. `run front ins
 - A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
   `wrapped-by`. The file gives each its `instead`.
 
-It guards against mistakes and is no wall: `run rules status` lists what nobody sees.
+It guards against mistakes and is no wall: `run rules status` lists what nobody sees, says when the rules or the program are not those of the
+default branch, and whether the settings call the hook. It ends with 1 when something is not in place.
+
+This entry in the settings of Claude Code (2.1.314 or newer) calls the hook. `<home>` is your home folder. A program that is missing, empty or
+crashes refuses too:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor|Edit|Write|NotebookEdit", "hooks": [{"type": "command", "timeout": 10, "onFailure": "block",
+  "command": "f='<home>/.devkit/front/run'; [ -x \"$f\" ] && [ -s \"$f\" ] && \"$f\" hook pre-tool-use && exit 0; echo \"$f is missing or does not work: install it again\" >&2; exit 2"}]}]}}
+```
 
 ## The short wait
 

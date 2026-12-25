@@ -26,7 +26,9 @@ mod record;
 pub(crate) mod resolve;
 pub(crate) mod settings;
 pub(crate) mod shim;
+pub(crate) mod tryout;
 
+use paddock_env::{There, there};
 pub(crate) use shim::{FRONTED, called_as, run};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +38,36 @@ pub fn in_home(home: &Path) -> PathBuf {
 }
 
 /// Whether `run front install` has put its files into `dir`.
-pub fn is_installed(dir: &Path) -> bool {
-    dir.join(settings::FILE).is_file()
+///
+/// # Errors
+///
+/// When that cannot be looked at, or something else has the name of the last file.
+pub fn is_installed(dir: &Path) -> std::io::Result<bool> {
+    match there(std::fs::metadata(dir.join(settings::FILE))) {
+        There::Yes(file) if file.is_file() => Ok(true),
+        There::Yes(_) => Err(std::io::Error::other(format!(
+            "{} is there and is no file",
+            settings::FILE
+        ))),
+        There::No => Ok(false),
+        There::NotKnown(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Something else under the name of the last file: an install was there, and nobody can say of what.
+    #[test]
+    fn a_last_file_that_is_none_does_not_mean_nothing_is_installed() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(!is_installed(t.path()).unwrap());
+        let file = t.path().join(settings::FILE);
+        std::fs::create_dir(&file).unwrap();
+        assert!(is_installed(t.path()).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert!(is_installed(t.path()).unwrap());
+    }
 }

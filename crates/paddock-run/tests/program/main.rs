@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 mod capture;
 mod front;
+mod install;
 mod leak;
 mod no_queue;
 mod places;

@@ -138,17 +138,53 @@ pub struct Next {
 }
 
 impl Next {
-    /// Puts them in force. The copy, and what stands in it now.
+    /// What the copy will say.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Writes them beside the copy in force and reads them back: the disk took them, and only a rename is left. Nothing has changed yet.
     ///
     /// # Errors
     ///
-    /// When the copy cannot be written or read again.
-    pub fn put(self) -> Result<(PathBuf, InForce), String> {
-        paddock_env::write_atomic(&self.copy, self.text.as_bytes(), false)
-            .map_err(|e| format!("cannot write {}: {e}", self.copy.display()))?;
-        let now =
-            read(&self.copy)?.ok_or_else(|| format!("{} is gone again", self.copy.display()))?;
-        Ok((self.copy, now))
+    /// When they cannot be written or read again.
+    pub fn beside(self) -> Result<Ready, String> {
+        let new = self.copy.with_extension("toml.next");
+        paddock_env::write_atomic(&new, self.text.as_bytes(), false)
+            .map_err(|e| format!("cannot write {}: {e}", new.display()))?;
+        let now = read(&new)?.ok_or_else(|| format!("{} is gone again", new.display()))?;
+        let copy = self.copy;
+        Ok(Ready { copy, new, now })
+    }
+}
+
+/// Rules that lie beside the copy in force. Dropped, they are gone, and the old ones hold.
+pub struct Ready {
+    copy: PathBuf,
+    new: PathBuf,
+    now: InForce,
+}
+
+impl Ready {
+    /// Puts them in force, in one step. Where the copy lies, how many rules hold now and the commit they are from.
+    ///
+    /// # Errors
+    ///
+    /// When the copy cannot be replaced; the old one holds then.
+    pub fn take(self) -> Result<(PathBuf, usize, String), String> {
+        std::fs::rename(&self.new, &self.copy)
+            .map_err(|e| format!("cannot replace {}: {e}", self.copy.display()))?;
+        Ok((
+            self.copy.clone(),
+            self.now.rules.len(),
+            self.now.commit.clone(),
+        ))
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.new);
     }
 }
 
@@ -237,11 +273,17 @@ mod tests {
         // What a branch says counts for nothing, committed or not.
         commit(&tree, &file("branch"));
         std::fs::write(here.join(SOURCE), "not a rules file").unwrap();
-        let (copy, first) = next(&tree).unwrap().put().unwrap();
+        let ready = next(&tree).unwrap().beside().unwrap();
+        assert!(read(&seen(&tree).copy()).unwrap().is_none(), "not yet");
+        drop(ready);
+        let ready = next(&tree).unwrap().beside().unwrap();
+        let (copy, rules, from) = ready.take().unwrap();
         assert_eq!(copy, seen(&here).copy());
+        let beside = std::fs::read_dir(copy.parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1, "nothing is left beside it");
         let text = std::fs::read_to_string(&copy).unwrap();
         assert!(text.contains("landed") && text.starts_with(FROM), "{text}");
-        assert_eq!((first.rules.len(), first.commit.len()), (1, 40));
+        assert_eq!((rules, from.len()), (1, 40));
 
         // A file this program does not understand is not taken: the old copy stays, and the error names the commit.
         commit(&server, &file("x").replace("built-in", "of-tomorrow"));

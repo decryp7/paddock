@@ -13,16 +13,9 @@ pub enum Cli {
         /// Wait this many seconds for a yes.
         max_wait: Option<f64>,
     },
-    /// `front install <dir> [names] [--rules <checkout>]`: put the front (`cargo`, `git`, ... as this program) into `<dir>`
-    /// ([`crate::front::install`]).
-    FrontInstall {
-        /// The folder of the front.
-        dir: String,
-        /// The tools to put there; none: those that are there already, else the usual ones.
-        names: Vec<String>,
-        /// The repository, by one of its checkouts, whose command rules are put in force as well ([`crate::rules::copy`]).
-        rules: Option<String>,
-    },
+    /// `front install <dir> [names] [--rules <checkout>] [--landed <commit>]`: put the front (`cargo`, `git`, ... as this program) into
+    /// `<dir>` ([`crate::front::install`]).
+    FrontInstall(Install),
     /// `front remove <dir>`: take the front out of `<dir>` again.
     FrontRemove {
         /// The folder of the front.
@@ -36,6 +29,19 @@ pub enum Cli {
     Help,
     /// `--version`.
     Version,
+}
+
+/// What `front install` is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Install {
+    /// The folder of the front.
+    pub dir: String,
+    /// The tools to put there, besides those that are there already; none, and none there: the usual ones.
+    pub names: Vec<String>,
+    /// The repository, by one of its checkouts, whose command rules are put in force as well ([`crate::rules::copy`]).
+    pub rules: Option<String>,
+    /// The commit that has just landed on the default branch, and that this program was built from: the landing asks, for everybody.
+    pub landed: Option<String>,
 }
 
 /// How a command is to be run.
@@ -74,7 +80,7 @@ pub fn usage(called: &str) -> String {
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
-         {called} front install <dir> [names] [--rules <checkout>]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running. --rules puts the command rules of that repository in force for coding agents, as they stand on the default branch of its `origin`)
+         {called} front install <dir> [names] [--rules <checkout>] [--landed <commit>]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running. --rules puts the command rules of that repository in force for coding agents, as they stand on the default branch of its `origin`. Program and rules change together or not at all. --landed is for the program that lands a change on that branch)
        \
          {called} front remove <dir>
 \
@@ -173,6 +179,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["front", "install", dir, ref names @ ..]
             if !dir.starts_with('-') && !words.contains(&"--") =>
         {
+            let (names, landed) = match names {
+                [names @ .., "--landed", commit] => (names, Some(commit.to_string())),
+                _ => (names, None),
+            };
             let (names, rules) = match names {
                 [names @ .., "--rules", checkout] => (names, Some(checkout.to_string())),
                 _ => (names, None),
@@ -184,18 +194,19 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
                 ));
             }
             let names = names.iter().map(ToString::to_string).collect();
-            return Ok(Cli::FrontInstall {
+            return Ok(Cli::FrontInstall(Install {
                 dir: dir.into(),
                 names,
                 rules,
-            });
+                landed,
+            }));
         }
         ["front", "remove", dir] if !dir.starts_with('-') => {
             return Ok(Cli::FrontRemove { dir: dir.into() });
         }
         ["front", ..] if !words.contains(&"--") => {
             return Err(
-                "usage: front install <dir> [names] [--rules <checkout>] | front remove <dir>"
+                "usage: front install <dir> [names] [--rules <checkout>] [--landed <commit>] | front remove <dir>"
                     .into(),
             );
         }
@@ -275,18 +286,27 @@ mod tests {
 
     #[test]
     fn front_install_takes_a_folder_and_the_names_it_has_a_front_for() {
-        let install = |names: &[&str]| Cli::FrontInstall {
-            dir: "/x/shims".into(),
-            names: names.iter().map(ToString::to_string).collect(),
-            rules: None,
+        let install = |names: &[&str]| {
+            Cli::FrontInstall(Install {
+                dir: "/x/shims".into(),
+                names: names.iter().map(ToString::to_string).collect(),
+                ..Install::default()
+            })
         };
         assert_eq!(p("front install /x/shims"), Ok(install(&[])));
-        let with_rules = Cli::FrontInstall {
+        let mut all = Install {
             dir: "/x".into(),
             names: vec!["ng".into()],
             rules: Some("/repo".into()),
+            landed: None,
         };
+        let with_rules = Cli::FrontInstall(all.clone());
         assert_eq!(p("front install /x ng --rules /repo"), Ok(with_rules));
+        all.landed = Some("abc".into());
+        assert_eq!(
+            p("front install /x ng --rules /repo --landed abc"),
+            Ok(Cli::FrontInstall(all))
+        );
         assert_eq!(
             p("front install /x/shims git ng"),
             Ok(install(&["git", "ng"]))
@@ -302,6 +322,7 @@ mod tests {
             "front install a b",
             "front install a run",
             "front install a --rules",
+            "front install a --landed",
             "front remove",
             "front",
             "front install --x",

@@ -71,7 +71,7 @@ fn a_process_with_no_home_finds_it_through_the_user_database() {
     let host = Host {
         os: Os::current(),
         user_home: &user_home,
-        read_file: &|p| fs::read_to_string(p).ok(),
+        read_file: &|p| fs::read_to_string(p).map(Some).map_err(|e| e.to_string()),
         ..Host::none()
     };
     let no_env = |_: &str| None;

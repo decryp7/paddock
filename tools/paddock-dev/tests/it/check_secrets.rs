@@ -61,6 +61,30 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
         let (code, said) = search(args);
         assert_eq!(code, Some(5), "{args:?}: {said}");
     }
+    // git makes a merge again to show what it adds. The command brings its own merge drivers for that: the ones this checkout is set to talk,
+    // as a `./dev` does that is built first, and gitleaks stops reading at any word.
+    git(&["config", "merge.lessons.driver", "echo 'dev: building' >&2; cat %B >> %A"]);
+    let commit = |file: &str, text: &str| {
+        std::fs::write(root.join(file), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", file]);
+    };
+    commit(".gitattributes", "notes.md merge=lessons\n");
+    git(&["branch", "before"]);
+    git(&["checkout", "-q", "-b", "side"]);
+    commit("notes.md", "of the side\n");
+    git(&["checkout", "-q", "-"]);
+    commit("notes.md", "of main\n");
+    git(&["merge", "-q", "--no-edit", "side"]);
+    let made_again = paddock_dev::git_env::git()
+        .args(["log", "-p", "--diff-merges=remerge", "before..HEAD"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let talk = String::from_utf8_lossy(&made_again.stderr);
+    assert!(talk.contains("dev: building"), "the control, the checkout's driver talks: {talk}");
+    let (code, said) = search(&["--range", "before..HEAD"]);
+    assert_eq!(code, Some(0), "{said}");
     let (code, said) = search(&["--range", "no-such-branch..HEAD"]);
     assert_eq!(code, Some(6), "{said}");
     assert!(

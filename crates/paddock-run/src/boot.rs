@@ -32,7 +32,10 @@ pub fn config_of(
 ) -> (Config, Vec<String>) {
     let host = Host::real(around);
     let (mut cfg, mut warnings) = Config::from_env(get, &host);
-    let file = settings(get, &host);
+    let file = settings(get, &host).unwrap_or_else(|why| {
+        warnings.push(why);
+        None
+    });
     let (wait, wrong) = crate::room::Limits::of(get, file.as_deref());
     warnings.extend(wrong);
     cfg.wait = wait;
@@ -45,29 +48,50 @@ pub fn config_of(
     (cfg, warnings)
 }
 
-/// The machine's settings file.
-fn settings(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Option<String> {
-    places::config_file(get, host).and_then(|file| (host.read_file)(&file))
+/// The text of the machine's settings file; `None`: there is none.
+fn settings(
+    get: &dyn Fn(&str) -> Option<String>,
+    host: &Host<'_>,
+) -> Result<Option<String>, String> {
+    let Some(file) = places::config_file(get, host) else {
+        return Ok(None);
+    };
+    (host.read_file)(&file).map_err(|e| {
+        format!(
+            "{}: {e}. None of its settings hold: the folders are the default ones, and no command is recorded",
+            file.display()
+        )
+    })
 }
 
 /// Whether this machine records commands: all that the front of a tool reads before the tool starts.
-pub fn records(get: &dyn Fn(&str) -> Option<String>) -> bool {
-    let file = || settings(get, &Host::real(&Around::default()));
-    records_here(get, file().as_deref())
+///
+/// # Errors
+///
+/// When its settings cannot be read, so that nobody knows.
+pub fn records(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, String> {
+    // Without the file, where it changes nothing.
+    if let Some(known) = said_by(get) {
+        return Ok(known);
+    }
+    let file = settings(get, &Host::real(&Around::default()))?;
+    Ok(records_here(get, file.as_deref()))
 }
 
 /// Whether a command's programs are recorded beside its run log: only where this machine's own settings say so ([`places::record_from_config`]),
 /// and for one call where [`crate::programs::RECORD_VAR`] is `1`, or not where it is `0`. In CI the launcher of the step records them, without
 /// the command line and without the names of other programs.
 fn records_here(get: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> bool {
+    said_by(get).unwrap_or_else(|| file.is_some_and(places::record_from_config))
+}
+
+/// The answer of the environment alone; `None` leaves it to the settings.
+fn said_by(get: &dyn Fn(&str) -> Option<String>) -> Option<bool> {
     if get("CI").is_some() {
-        return false;
+        return Some(false);
     }
-    match get(crate::programs::RECORD_VAR).as_deref() {
-        Some("1") => true,
-        Some(v) if !v.is_empty() => false,
-        _ => file.is_some_and(places::record_from_config),
-    }
+    let said = get(crate::programs::RECORD_VAR).filter(|v| !v.is_empty())?;
+    Some(said == "1")
 }
 
 /// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one, which no other run of this process

@@ -18,7 +18,7 @@ fn repo_root() -> PathBuf {
     clippy::disallowed_methods,
     reason = "a test starts the program under test (git, sh, bash); nothing here ends a process by pid"
 )]
-fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let st = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -433,7 +433,7 @@ pub(crate) fn install_cargo(shims: &Path, folder_rule: bool, build: impl FnOnce(
 
 /// The build folder a stand-in `cargo` was given: `--config build.target-dir='...'`, without the quotes.
 #[cfg(unix)]
-const BUILD_FOLDER: &str = "{flag:build.target-dir='|'}";
+pub(crate) const BUILD_FOLDER: &str = "{flag:build.target-dir='|'}";
 
 /// The tool a stand-in `cargo` "builds": answers `--version`, `self` (the hash it was built for, as the real tool shows) and
 /// otherwise prints `says` (a template the tool fills when it runs: write `{{env:NAME}}` for a variable).

@@ -364,10 +364,21 @@ id = "command-rules"
 path = "<git common dir>/devkit/agent-commands.toml (one file)"
 shared_by = "every worktree of the repository, by design: all of them obey the rules of the default branch, however old their files are"
 key = "one file per repository; its first line names the commit it is from"
-lock = "none needed: it is written beside its place and renamed, always from what origin's default branch says at that moment, so the last writer is right and a reader sees a whole file"
-owner = "`run front install <folder> --rules <checkout>` (crates/paddock-run/src/rules/copy.rs: Next::put), which `./dev land` runs after a landing that changed it"
+lock = "the lock of the front folder it is installed with (entry `run-front`); it is written beside its place and renamed, so a reader sees a whole file, and the old text comes back when the install fails"
+owner = "`run front install <folder> --rules <checkout>` (crates/paddock-run/src/rules/copy.rs: Ready::take), which `./dev land` runs after every landing"
 cap = "256 KiB, the largest rules file that is read"
 eviction = "each renewal replaces it; it dies with the clone"
+sites = []
+
+[[entry]]
+id = "run-front"
+path = "~/.devkit/front (the installed `run`: one copy `front-<hash>`, the names of the tools, `devkit-front.json`) and ~/.devkit/front.lock"
+shared_by = "every shell and every coding agent of this user, by design: they all start the same program"
+key = "the copy's name is the hash of its content; one folder per user"
+lock = "a kernel lock (paddock_env::held_lock::HeldLock) on `front.lock` from the first look to the last file of an install or a remove; a second one waits up to 120 s and then says so. A reader needs none: each name is switched by a rename"
+owner = "`run front install` and `run front remove` (crates/paddock-run/src/front/install.rs), started by a person or by `./dev land`; an agent's shell is refused"
+cap = "one copy of the program (about 36 MiB); on Windows also an older one that still runs"
+eviction = "each install deletes the copy before it, last of all; `run front remove` deletes the folder's own files. The empty lock file stays on purpose: deleting it would let two installs hold two locks"
 sites = []
 
 [[entry]]
