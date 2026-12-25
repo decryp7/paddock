@@ -1006,6 +1006,27 @@ fn without_an_installer_nothing_is_downloaded_or_installed_and_the_status_says_s
     );
 }
 
+/// "Can't be read" is told as that, not as "no longer there": the user looks for another cause.
+#[cfg(unix)]
+#[test]
+fn a_verified_file_that_cannot_be_read_is_told_and_nothing_is_installed() {
+    let installer = Arc::new(FakeInstaller::default());
+    let r = ready_rig(Some(installer.clone()), None);
+    for f in r.downloads() {
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(&f, &f).unwrap();
+    }
+    r.updater.install_on_quit(true).unwrap();
+    assert_eq!(
+        r.updater.install_at_exit(),
+        ExitAction::Failed { relaunch: false }
+    );
+    assert!(installer.calls.lock().unwrap().is_empty());
+    assert!(
+        matches!(r.phase(), UpdatePhase::Failed { error: UpdateError::InstallFailed { detail }, .. } if detail.contains("cannot be read"))
+    );
+}
+
 // ---- services across updates (rule 24) ----
 
 #[test]

@@ -783,6 +783,23 @@ fn the_wire_form_of_a_phase_is_tagged() {
 
 // ---- the record ----
 
+/// A link that leads to itself can be looked at by nobody, an administrator included.
+#[cfg(unix)]
+#[test]
+fn a_record_that_cannot_be_read_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(record::FILE);
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let store = RecordStore::new(Some(dir.path()));
+    assert_eq!(store.load(), Record::default());
+    let ((), saved) = store.update(|r| r.last_checked = Some(7));
+    assert!(saved.is_err(), "the caller hears that nothing was saved");
+    assert!(
+        path.symlink_metadata().unwrap().is_symlink(),
+        "what was there is still there"
+    );
+}
+
 #[test]
 fn the_record_survives_restarts_and_falls_back_to_defaults() {
     let dir = tempfile::tempdir().unwrap();

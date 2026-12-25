@@ -170,8 +170,10 @@ impl VerifyError {
 /// [`verify_file`] has passed** for that signature: the global signature it checks covers the comment. A caller that binds an
 /// update to a product through the signed `file:` field (paddock-setup's `apply-update`) reads it after the check.
 pub fn trusted_comment(signature: &str) -> Option<String> {
+    // conformance: dropped-error — after the check has passed it can be read; for any other text the caller refuses on `None`
     let text = decode_text(signature, "the signature").ok()?;
     Signature::decode(&text)
+        // conformance: dropped-error — as above
         .ok()
         .map(|s| s.trusted_comment().to_string())
 }
