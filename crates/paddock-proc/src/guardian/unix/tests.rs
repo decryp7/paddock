@@ -673,6 +673,7 @@ fn owner_killed(act_as_user: bool) {
     // N children cost N + 1 more processes: a keeper each and one guardian. Below the owner: 3 children, 3 grandchildren,
     // 3 keepers and the guardian.
     let helpers = crate::descendants_of(owner_id)
+        .unwrap()
         .len()
         .saturating_sub(ids.len());
     if !act_as_user && crate::sys::effective_uid() == 0 {
@@ -903,6 +904,9 @@ fn the_last_end_of_a_guarded_group_says_who_is_left() {
         fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
             RealOs.start_of(pid)
         }
+        fn exists(&self, pid: u32) -> crate::sys::Exists {
+            RealOs.exists(pid)
+        }
         fn end_group(&self, _: ProcessId) -> crate::Leftover {
             crate::Leftover::Nobody
         }
@@ -958,7 +962,7 @@ fn an_unreaped_group_without_an_identity_is_ended_and_says_so() {
     let mut leader = cmd.spawn().unwrap();
     let id = ProcessId::of(leader.id()).unwrap();
     let helper =
-        paddock_testkit::wait_for("the helper", || crate::descendants_of(id).first().copied());
+        paddock_testkit::wait_for("the helper", || crate::descendants_of(id)?.first().copied());
     let left = crate::end_unreaped_group(leader.id());
     leader.kill().unwrap();
     leader.wait().unwrap();
@@ -1488,6 +1492,9 @@ impl crate::tree::Os for Recorder {
     }
     fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
         crate::tree::RealOs.start_of(pid)
+    }
+    fn exists(&self, pid: u32) -> crate::sys::Exists {
+        crate::tree::RealOs.exists(pid)
     }
     fn end_group(&self, root: ProcessId) -> Leftover {
         self.0.lock().unwrap().push(root.pid());

@@ -1184,6 +1184,9 @@ mod tests {
             fn start_of(&self, _: u32) -> Option<crate::StartTime> {
                 None
             }
+            fn exists(&self, _: u32) -> crate::sys::Exists {
+                crate::sys::Exists::No
+            }
             fn end_group(&self, _: ProcessId) -> Leftover {
                 Leftover::Programs(vec![self.0], None)
             }
@@ -1225,6 +1228,9 @@ mod tests {
             }
             fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
                 tree::RealOs.start_of(pid)
+            }
+            fn exists(&self, pid: u32) -> crate::sys::Exists {
+                tree::RealOs.exists(pid)
             }
             fn end_group(&self, _: ProcessId) -> Leftover {
                 Leftover::Nobody

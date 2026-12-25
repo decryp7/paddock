@@ -370,7 +370,7 @@ pub(crate) mod tests {
             return vec![];
         };
         let mut members = vec![root];
-        members.extend(paddock_proc::descendants_of(root));
+        members.extend(paddock_proc::descendants_of(root).expect("who runs below the tool"));
         console_hosts_dropped(members)
     }
 

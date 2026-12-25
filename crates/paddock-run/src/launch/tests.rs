@@ -1137,7 +1137,7 @@ fn a_killed_test_leaves_no_program_behind() {
         .unwrap();
     let helper = read_pid_file(&file, "the helper").expect_running("the helper");
     let above = ProcessId::of(killed.id()).unwrap();
-    let mut all = paddock_proc::descendants_of(above);
+    let mut all = paddock_proc::descendants_of(above).unwrap();
     assert!(!all.is_empty());
     all.push(helper);
     killed.kill().unwrap();

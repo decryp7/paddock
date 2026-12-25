@@ -118,12 +118,14 @@ pub struct Capture {
     pub note: String,
 }
 
-/// `root` and its descendants, root first, at most [`MAX_PROCESSES`], each by identity (the pid is only read from an identity).
+/// `root` and its descendants, root first, at most [`MAX_PROCESSES`], each by identity (the pid is only read from an identity). `root` alone,
+/// with a line that says so, when it isn't known who runs below it.
 pub fn tree(root: ProcessId) -> Vec<ProcessId> {
-    std::iter::once(root)
-        .chain(paddock_proc::descendants_of(root))
-        .take(MAX_PROCESSES)
-        .collect()
+    let below = paddock_proc::descendants_of(root).unwrap_or_else(|| {
+        eprintln!("who runs below process {root} is not known; only its own stack is taken");
+        Vec::new()
+    });
+    std::iter::once(root).chain(below).take(MAX_PROCESSES).collect()
 }
 
 /// The tool the OS gives for stacks, for the note.

@@ -17,8 +17,8 @@ fn a_tree_is_ended_root_first_and_every_process_below_it_after() {
     let mut tree = Supervised::spawn(plain).unwrap();
     let root = tree.process().unwrap();
     // The condition the test needs: the shell has started its `sleep`.
-    paddock_testkit::lock::await_held("the shell has started its sleep", || !descendants_of(root).is_empty());
-    let below = descendants_of(root);
+    paddock_testkit::lock::await_held("the shell has started its sleep", || !descendants_of(root).unwrap().is_empty());
+    let below = descendants_of(root).unwrap();
     let ended = kill_tree(root).programs;
     assert_eq!(ended.first().map(|(id, _)| *id), Some(root), "the root is first: {ended:?}");
     assert_eq!(ended.len(), 1 + below.len(), "{ended:?}");

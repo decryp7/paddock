@@ -374,6 +374,7 @@ fn a_grandchild_that_left_the_group_is_found_by_the_marker_ended_and_reported() 
     let named = first_pid(&mut held, "grandchild");
     // Named by identity in a look at the table below the child (parent link and start times), never a bare pid taken late.
     let grandchild = paddock_proc::descendants_of(child)
+        .unwrap()
         .into_iter()
         .find(|id| id.pid() == named)
         .expect("the grandchild runs below the child");

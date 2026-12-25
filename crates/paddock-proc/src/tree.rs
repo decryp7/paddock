@@ -11,6 +11,7 @@
 
 use crate::Leftover;
 use crate::identity::{Ending, Holder, ProcessId, StartTime, holder, warn_not_ours};
+use crate::sys::Exists;
 use crate::usage::{self, Table};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
@@ -33,8 +34,10 @@ pub enum Terminated {
 pub(crate) trait Os {
     /// A fresh look at the process table.
     fn table(&self) -> Table;
-    /// When the process that holds `pid` now started; `None` when no process has it.
+    /// When the process that holds `pid` now started; `None` when no process has it, or when that can't be read ([`Os::exists`]).
     fn start_of(&self, pid: u32) -> Option<StartTime>;
+    /// Whether any process has `pid`, also one whose start can't be read.
+    fn exists(&self, pid: u32) -> Exists;
     /// Ends the process group `root` led (Unix). Called while the root is still its own process, or gone with no new holder
     /// of its pid: POSIX does not hand a pid on while a process group with that id exists, so a group by that id is still
     /// the root's (helpers that outlived it included). Nothing on Windows, where every member is ended by identity.
@@ -164,6 +167,10 @@ impl Os for RealOs {
         crate::sys::start_time(pid)
     }
 
+    fn exists(&self, pid: u32) -> Exists {
+        crate::sys::pid_exists(pid)
+    }
+
     fn names(&self) -> Names {
         read_names()
     }
@@ -243,6 +250,10 @@ impl Os for OnceRead {
 
     fn start_of(&self, pid: u32) -> Option<StartTime> {
         RealOs.start_of(pid)
+    }
+
+    fn exists(&self, pid: u32) -> Exists {
+        RealOs.exists(pid)
     }
 
     fn end_group(&self, root: ProcessId) -> Leftover {
@@ -350,11 +361,20 @@ pub(crate) fn kill_tree_on(
 ) -> Signalled {
     let kids = match members {
         Some(m) => Some(m.into_iter().filter(|p| p.pid() != root.pid()).collect()),
-        None => below_in(&os.table(), &[root]),
+        None => usage::descendants_by(
+            &os.table(),
+            root,
+            root_is_ours,
+            &|pid| os.start_of(pid),
+            &|pid| os.exists(pid),
+        ),
     };
     let unread = match &kids {
         Some(_) => Leftover::Nobody,
-        None => Leftover::NotKnown(NO_TABLE.into()),
+        None => Leftover::NotKnown(format!(
+            "who runs below process {}: the list of processes could not be read, or who has that number now",
+            root.pid()
+        )),
     };
     let kids: Vec<ProcessId> = kids.unwrap_or_default();
     // Read before anything is ended, while the processes still run.
@@ -397,15 +417,6 @@ pub(crate) fn kill_tree_on(
         group,
         unread,
     }
-}
-
-/// Why it is not known who is below a process.
-const NO_TABLE: &str = "the list of processes could not be read";
-
-/// Every process below any of `roots`; `None` when `table` was not read. This process is in each one that was.
-fn below_in(table: &Table, roots: &[ProcessId]) -> Option<Vec<ProcessId>> {
-    let below = |root: &ProcessId| usage::descendants(table, *root);
-    (!table.is_empty()).then(|| roots.iter().flat_map(below).collect())
 }
 
 /// The most looks at what is ended while nothing changes: the pauses add up to 0.9 s. A program that got its signal needs processor time to
@@ -802,14 +813,21 @@ pub fn end_unreaped_group(pid: u32) -> Leftover {
     ))
 }
 
-/// Every process below `root` (not including it), from a fresh look at the process table.
-pub fn descendants_of(root: ProcessId) -> Vec<ProcessId> {
+/// Every process below `root` (not including it), from a fresh look at the process table; `None` when that isn't known
+/// ([`usage::descendants`]).
+pub fn descendants_of(root: ProcessId) -> Option<Vec<ProcessId>> {
     usage::descendants(&usage::snapshot(), root)
 }
 
-/// Every process below any of `roots`, from one look at the process table; `None` when that could not be read.
+/// Every process below any of `roots`, from one look at the process table; `None` when that isn't known of one of them
+/// ([`usage::descendants`]).
 pub fn descendants_of_all(roots: &[ProcessId]) -> Option<Vec<ProcessId>> {
-    below_in(&usage::snapshot(), roots)
+    let table = usage::snapshot();
+    let below: Option<Vec<_>> = roots
+        .iter()
+        .map(|root| usage::descendants(&table, *root))
+        .collect();
+    below.map(|trees| trees.into_iter().flatten().collect())
 }
 
 /// Asks one process (not its group, which may contain the caller) to stop: SIGTERM, or a close request on Windows. Only
@@ -1456,6 +1474,12 @@ mod port_tests {
         fn start_of(&self, pid: u32) -> Option<StartTime> {
             self.running(pid)
         }
+        fn exists(&self, pid: u32) -> Exists {
+            match self.now.lock().unwrap().contains_key(&pid) {
+                true => Exists::Yes,
+                false => Exists::No,
+            }
+        }
         fn end_group(&self, root: ProcessId) -> Leftover {
             self.groups.lock().unwrap().push(root.pid());
             (self.on_group_end)(&mut self.now.lock().unwrap());
@@ -1528,6 +1552,9 @@ mod port_tests {
         }
         fn start_of(&self, pid: u32) -> Option<StartTime> {
             self.0.start_of(pid)
+        }
+        fn exists(&self, pid: u32) -> Exists {
+            self.0.exists(pid)
         }
         fn end_group(&self, root: ProcessId) -> Leftover {
             self.0.end_group(root)
@@ -1620,6 +1647,21 @@ mod port_tests {
         assert_eq!(gone.running(20), None, "the group was signalled");
     }
 
+    /// Rule 53: the root has ended, and who has its number now can't be read. The one that names the number as its parent may be a stranger's
+    /// child: it is left alone and the answer says "not known". The number of a root that isn't collected is nobody else's: its child is ended. The
+    /// root itself is ended by its owner's handle, never by a number.
+    #[test]
+    fn below_a_number_that_somebody_unknown_has_nobody_is_ended() {
+        for (uncollected, ended) in [(false, vec![]), (true, vec![11])] {
+            let os = FakeOs::new(&[(10, Some(1), 100), (11, Some(10), 200)], unchanged);
+            os.now.lock().unwrap().get_mut(&10).unwrap().started = None;
+            let end = kill_tree_on(&os, ProcessId::new(10, at(100)), uncollected, None);
+            assert_eq!(*os.killed.lock().unwrap(), ended, "{uncollected}");
+            let unread = matches!(end.unread, Leftover::NotKnown(_));
+            assert_eq!(unread, !uncollected, "{:?}", end.unread);
+        }
+    }
+
     #[test]
     fn a_log_line_names_the_program_and_its_parent_chain() {
         let names: Names = [
@@ -1696,6 +1738,9 @@ mod port_tests {
             fn start_of(&self, pid: u32) -> Option<StartTime> {
                 self.0.start_of(pid)
             }
+            fn exists(&self, pid: u32) -> Exists {
+                self.0.exists(pid)
+            }
             fn end_group(&self, root: ProcessId) -> Leftover {
                 self.0.end_group(root)
             }
@@ -1760,6 +1805,9 @@ mod port_tests {
             fn start_of(&self, _: u32) -> Option<StartTime> {
                 None
             }
+            fn exists(&self, _: u32) -> Exists {
+                Exists::No
+            }
             fn end_group(&self, _: ProcessId) -> Leftover {
                 self.0.clone()
             }
@@ -1803,6 +1851,9 @@ mod port_tests {
             }
             fn start_of(&self, _: u32) -> Option<StartTime> {
                 Some(at(1))
+            }
+            fn exists(&self, _: u32) -> Exists {
+                Exists::Yes
             }
             fn end_group(&self, _: ProcessId) -> Leftover {
                 Leftover::Nobody
@@ -2414,8 +2465,11 @@ mod tests {
         }
         let root = s.process().unwrap();
         let grand = ProcessId::of(grand.unwrap()).unwrap();
-        assert!(descendants_of(root).contains(&grand));
-        assert!(descendants_of(ProcessId::new(u32::MAX - 1, StartTime::from_micros(1))).is_empty());
+        assert!(descendants_of(root).unwrap().contains(&grand));
+        assert_eq!(
+            descendants_of(ProcessId::new(u32::MAX - 1, StartTime::from_micros(1))),
+            Some(vec![])
+        );
         let stale = ProcessId::new(
             grand.pid(),
             StartTime::from_micros(grand.started().as_micros() + 1),

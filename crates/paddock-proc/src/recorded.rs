@@ -139,8 +139,10 @@ pub fn child_of_this_test(pid: u32) -> Recorded {
 /// The identity of `pid`, read from a process list or a status (a `ps` row, a supervisor's report), verified to be a
 /// descendant of `root` in a fresh look at the process table: started after its parent, below `root` (`paddock_proc::
 /// descendants_of`, which reads the start times and parents once and is far cheaper than a full table read with command lines).
+/// Panics when it isn't known who runs below `root`: [`Recorded::Ended`] would say that the process has ended.
 pub fn descendant_of(root: ProcessId, pid: u32) -> Recorded {
     match crate::descendants_of(root)
+        .unwrap_or_else(|| panic!("whether process {pid} runs below {root} is not known"))
         .into_iter()
         .find(|id| id.pid() == pid)
     {
