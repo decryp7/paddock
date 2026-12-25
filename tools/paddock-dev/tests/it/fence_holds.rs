@@ -250,7 +250,6 @@ fn in_a_sticky_folder_the_files_of_others_cannot_be_deleted_or_renamed() {
         .flat_map(|p| all_of(p))
         .collect::<Vec<_>>();
     let said = text(&place.run(place.cmd("perl").args(["-e", ask]).arg(&sticky)));
-    println!("FENCE in a sticky folder: {}", said.trim().replace('\n', " | "));
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(lines.len(), 6, "NOT MEASURED: {said}");
     for (line, refused) in lines.iter().zip([false, false, true, true, true, false]) {
@@ -264,6 +263,7 @@ fn in_a_sticky_folder_the_files_of_others_cannot_be_deleted_or_renamed() {
         .flat_map(|p| all_of(p))
         .collect::<Vec<_>>();
     assert_eq!(after, before);
+    println!("FENCE in a sticky folder: {}", said.trim().replace('\n', " | "));
 }
 
 /// `make` prepares a folder; what `start` runs must change it when the account owns it and must leave it as it is when root does.

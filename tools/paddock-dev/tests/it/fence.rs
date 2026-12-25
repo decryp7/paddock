@@ -418,7 +418,7 @@ impl SharedCache {
 /// `ptmx`, by the number of the device.
 fn keeps_nothing(path: &Path) -> bool {
     let number = |p: &Path| std::fs::metadata(p).map(|m| m.rdev()).ok();
-    let known = ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts/ptmx"].map(|n| number(&Path::new("/dev").join(n)));
+    let known = ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts/ptmx"].map(|n| number(format!("/dev/{n}").as_ref()));
     number(path).is_some_and(|n| known.contains(&Some(n)))
 }
 
