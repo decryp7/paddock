@@ -14,7 +14,7 @@ use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
 use crate::log::Field;
 use crate::mask::Secrets;
-use crate::programs::RUN_ID_VAR;
+use crate::programs::{RECORD_VAR, RUN_ID_VAR};
 use crate::runner::{HELD_VAR, begin, mark, part_of};
 use crate::session::Session;
 use paddock_env::command::attached_command;
@@ -152,6 +152,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         }
     }
     let mut real = real_command(&real, argv0, args, &own);
+    let unknown = std::cell::Cell::new(false);
     let recorded_here = || {
         boot::records(&env_get).unwrap_or_else(|why| {
             eprintln!(
@@ -160,6 +161,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
                     "front: `{tool}` runs and is not recorded: {why}. Next: put that file right"
                 ))
             );
+            unknown.set(true);
             aside(move || note("a typed command is not recorded", &[("Error", &why)]));
             false
         })
@@ -169,6 +171,10 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         part_of(&env_get).is_some(),
         &|| records(tool) && recorded_here(),
     );
+    if unknown.get() {
+        // So nothing below it is recorded either, and no front there has to say it again.
+        real.env(RECORD_VAR, "0");
+    }
     if plan == Plan::Straight {
         return straight(real);
     }
