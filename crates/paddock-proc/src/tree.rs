@@ -290,10 +290,17 @@ pub struct TreeEnding {
 impl TreeEnding {
     /// Who still runs of the tree and of the root's group. It looks now, and waits for a moment while somebody does.
     pub fn left(self) -> Leftover {
+        self.left_after(None)
+    }
+
+    /// [`TreeEnding::left`] after the group or job that held the tree was ended as well: `held` is what that end said, and it is newer.
+    ///
+    /// The end of a group has the last word on it. Those it names may have ended since, and may have started others first.
+    pub(crate) fn left_after(self, held: Option<Leftover>) -> Leftover {
         let sent = |e: &Ending| matches!(e, Ending::Ended | Ending::Refused);
         let ids = self.programs.iter().filter(|(_, e)| sent(e));
         let left = Leftover::of(&ids.map(|(id, _)| *id).collect::<Vec<_>>());
-        left.and(self.group).now()
+        left.and(held.unwrap_or(self.group))
     }
 }
 
@@ -365,50 +372,90 @@ pub(crate) fn kill_tree_on(
     }
 }
 
-/// The most looks at what is ended. A program that starts others without an end can't hold it up: the pauses add up to 120 ms.
+/// The most looks at what is ended while nothing changes: the pauses add up to 120 ms.
 pub(crate) const LOOKS: u64 = 16;
+
+/// The most looks at a group that keeps changing, so that a program that starts others without an end can't hold up its own end. Measured on
+/// macOS with 24 such programs at once (25 December 2026): 480 ends needed 5 signals in the middle and 28 at most.
+#[cfg(unix)]
+const MOST_LOOKS: u64 = 500;
 
 /// The pause after look number `look`, the first being 0.
 pub(crate) fn pause_of(look: u64) -> Duration {
     Duration::from_millis(look)
 }
 
-/// The members of a group that were seen to have ended. One that ended only now may have started another first, which the list that named
-/// it doesn't have yet.
+/// What a look at a group that is being ended found.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Nobody is left, for good.
+    Over,
+    /// Somebody is left, and it isn't the same as at the look before.
+    Changed,
+    /// Nothing has changed, or the system didn't say.
+    Same,
+}
+
+/// What the looks at a group have seen so far.
 #[cfg(unix)]
 #[derive(Default)]
-struct SeenEnded(std::collections::BTreeSet<ProcessId>);
+struct Seen {
+    /// Who has ended. One that ended only now may have started another first, which the list that named it doesn't have yet.
+    ended: std::collections::BTreeSet<ProcessId>,
+    /// Who ran at the last look.
+    running: Vec<ProcessId>,
+}
 
 #[cfg(unix)]
-impl SeenEnded {
-    /// Whether a group is empty for good: whoever a new look lists had ended before it. Each is given by its identity (`None`: listed, but
-    /// gone since) and by whether it has ended. A system that doesn't answer (`None`) lists nobody, which is not "nobody is left".
-    fn everyone(&mut self, listed: Option<Vec<(Option<ProcessId>, bool)>>) -> bool {
-        // Each is taken in, so no early end.
-        listed.is_some_and(|l| {
-            l.into_iter().fold(true, |all, (id, ended)| {
-                all & id.is_some_and(|id| ended && !self.0.insert(id))
-            })
-        })
+impl Seen {
+    /// Takes in a new look. A group is over once whoever is listed had ended before that look. Each is given by its identity (`None`:
+    /// listed, but gone since) and by whether it has ended. A system that doesn't answer (`None`) lists nobody, which is not "over".
+    fn look(&mut self, listed: Option<Vec<(Option<ProcessId>, bool)>>) -> Look {
+        let Some(listed) = listed else {
+            return Look::Same;
+        };
+        let (mut running, mut news) = (Vec::new(), false);
+        for (id, ended) in listed {
+            match id {
+                Some(id) if ended => news |= self.ended.insert(id),
+                Some(id) => running.push(id),
+                None => news = true,
+            }
+        }
+        running.sort_unstable();
+        news |= running != self.running;
+        self.running = running;
+        match (news, self.running.is_empty()) {
+            (true, _) => Look::Changed,
+            (false, true) => Look::Over,
+            (false, false) => Look::Same,
+        }
     }
 }
 
-/// Signals a group with `signal`, again and again until `empty` says that nobody is left. macOS copies the list of a group's members and
+/// Signals a group with `signal`, again and again until `look` says that it is over. macOS copies the list of a group's members and
 /// signals them afterwards (`pgrp_iterate` in xnu's `kern_proc.c`), so a program that is being started at that moment is missed, and only
 /// the next signal reaches it. Linux ends such a start itself (`copy_process` in `kernel/fork.c`). A process that got the signal stays for a
-/// moment, so each look waits a little longer than the one before. False when somebody was left at the last look.
+/// moment, so each look waits a little longer than the one before. On a busy machine a program that keeps starting others is missed many times
+/// in a row, so only looks without a change count as useless. False when somebody was left at the last look.
 #[cfg(unix)]
 fn end_until(
-    mut empty: impl FnMut() -> bool,
+    mut look: impl FnMut() -> Look,
     mut signal: impl FnMut(),
     mut pause: impl FnMut(Duration),
 ) -> bool {
-    for look in 0..LOOKS {
-        if empty() {
-            return true;
+    let mut same = 0;
+    for _ in 0..MOST_LOOKS {
+        match look() {
+            Look::Over => return true,
+            Look::Changed => same = 0,
+            Look::Same if same == LOOKS => break,
+            Look::Same => {}
         }
         signal();
-        pause(pause_of(look));
+        pause(pause_of(same));
+        same += 1;
     }
     false
 }
@@ -424,20 +471,20 @@ fn handed_on(group: u32, leader: Option<ProcessId>) -> bool {
 /// Ends the process group `group`, which `leader` leads or led ([`handed_on`]), until nobody is left, and says who is.
 #[cfg(unix)]
 pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover {
-    let mut seen = SeenEnded::default();
-    let empty = || {
+    let mut seen = Seen::default();
+    let look = || {
         if handed_on(group, leader) {
-            return true;
+            return Look::Over;
         }
         let listed = crate::sys::group_pids(group).map(|pids| {
             let ids = pids.into_iter().map(ProcessId::of);
             ids.map(|id| (id, id.is_some_and(crate::own::has_ended)))
                 .collect()
         });
-        seen.everyone(listed)
+        seen.look(listed)
     };
     let done = end_until(
-        empty,
+        look,
         || {
             // Whether it reached somebody is what the next look says.
             crate::sys::signal_group(group, crate::sys::SIGKILL);
@@ -450,7 +497,7 @@ pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover
     }
     match left_in(group, leader) {
         Leftover::Nobody => Leftover::NotKnown(format!(
-            "process group {group} still changed after {LOOKS} signals"
+            "process group {group} was never seen empty twice, and nobody was in it at the last look"
         )),
         left => left,
     }
@@ -1041,32 +1088,41 @@ mod port_tests {
     #[test]
     fn a_group_is_empty_once_everyone_listed_had_ended_before() {
         let id = |pid| Some(ProcessId::new(pid, StartTime::from_micros(1)));
-        let mut seen = SeenEnded::default();
-        // Looks in their order: who is listed, whether it has ended, and whether the group is empty for good.
-        for (listed, empty) in [
-            (vec![(id(21), false), (id(22), false)], false),
+        let mut seen = Seen::default();
+        // Looks in their order: who is listed, whether it has ended, and what that says.
+        for (listed, says) in [
+            (vec![(id(21), false), (id(22), false)], Look::Changed),
+            (vec![(id(22), false), (id(21), false)], Look::Same),
             // Both have ended, but only now: each may have started another first.
-            (vec![(id(21), true), (id(22), true)], false),
+            (vec![(id(21), true), (id(22), true)], Look::Changed),
             // One did, and is gone again already; the others wait to be reaped.
-            (vec![(id(21), true), (id(22), true), (None, false)], false),
-            (vec![(id(21), true), (id(22), true)], true),
-            (vec![(id(21), true), (id(23), false)], false),
-            (vec![], true),
+            (
+                vec![(id(21), true), (id(22), true), (None, false)],
+                Look::Changed,
+            ),
+            (vec![(id(21), true), (id(22), true)], Look::Over),
+            (vec![(id(21), true), (id(23), false)], Look::Changed),
+            (vec![(id(21), true), (id(23), false)], Look::Same),
+            (vec![(id(24), false)], Look::Changed),
+            // The last one is gone; whom it started would be listed by the next look.
+            (vec![], Look::Changed),
+            (vec![], Look::Over),
         ] {
-            assert_eq!(seen.everyone(Some(listed.clone())), empty, "{listed:?}");
+            assert_eq!(seen.look(Some(listed.clone())), says, "{listed:?}");
         }
-        assert!(!seen.everyone(None), "the system didn't say");
+        assert_eq!(seen.look(None), Look::Same, "the system didn't say");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_group_is_signalled_until_it_is_empty_but_not_without_an_end() {
-        let run = |empty_at: u32| {
+        // `then` is what every look says before the one that finds the group empty.
+        let run = |empty_at: u64, then: Look| {
             let (mut looks, mut signals, mut waited) = (0, 0, Duration::ZERO);
             let done = end_until(
                 || {
                     looks += 1;
-                    looks > empty_at
+                    if looks > empty_at { Look::Over } else { then }
                 },
                 || signals += 1,
                 |rest| waited += rest,
@@ -1074,12 +1130,37 @@ mod port_tests {
             (done, signals, waited)
         };
         assert_eq!(
-            run(0),
+            run(0, Look::Same),
             (true, 0, Duration::ZERO),
             "nobody there, nobody signalled"
         );
-        assert_eq!(run(3), (true, 3, Duration::from_millis(3)));
-        assert_eq!(run(1000), (false, 16, Duration::from_millis(120)));
+        assert_eq!(run(3, Look::Same), (true, 3, Duration::from_millis(3)));
+        assert_eq!(
+            run(u64::MAX, Look::Same),
+            (false, 16, Duration::from_millis(120))
+        );
+        // As long as the group changes, the end is getting somewhere.
+        assert_eq!(run(400, Look::Changed), (true, 400, Duration::ZERO));
+        assert_eq!(run(u64::MAX, Look::Changed), (false, 500, Duration::ZERO));
+    }
+
+    /// One link of a chain is named, and it has ended since: whom it started before that is not known, so this is not "nobody".
+    #[test]
+    fn a_program_named_by_the_end_of_a_group_stays_named_after_it_ended() {
+        let gone = ProcessId::new(std::process::id(), StartTime::from_micros(1));
+        assert_eq!(Leftover::of(&[gone]), Leftover::Nobody);
+        let ending = |group| TreeEnding {
+            programs: Vec::new(),
+            group,
+        };
+        let named = || Leftover::Programs(vec![gone]);
+        assert_eq!(ending(named()).left(), named());
+        // The group was ended once more, and that end saw it empty.
+        assert_eq!(
+            ending(named()).left_after(Some(Leftover::Nobody)),
+            Leftover::Nobody
+        );
+        assert_eq!(ending(Leftover::Nobody).left_after(Some(named())), named());
     }
 
     impl Os for FakeOs {
