@@ -2096,25 +2096,30 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
 #[test]
 fn the_watcher_waits_for_the_end_without_a_look() {
     let target: Arc<dyn Target> = Arc::new(Errors::default());
+    let samples = |dir: &tempfile::TempDir| {
+        let lines = steps(dir.path(), "miss").into_iter().flat_map(|s| s.lines);
+        lines
+            .filter(|l| matches!(l.event, Event::Sample(_)))
+            .count()
+    };
     for asks in [true, false] {
-        let (dir, _ends, mut watcher) = watcher(&target, None);
-        // One with each look.
-        watcher.sample = Duration::ZERO;
+        // Each writes a sample with each look. The other one is asked nothing: once it has looked twice, a look of the first has had its time.
+        let (dir, _ends, mut first) = watcher(&target, None);
+        let (other_dir, _other_ends, mut other) = watcher(&target, None);
+        (first.sample, other.sample) = (Duration::ZERO, Duration::ZERO);
         let (ask, asked) = channel();
-        let watches = std::thread::spawn(move || watcher.watch(&asked));
         let (say, answer) = channel();
+        // Asked before it begins, so that it has not looked yet and would not wait before the next look.
         ask.send(Ask::Last(say)).unwrap();
-        answer.recv().unwrap();
-        let last = SystemClock.now_micros();
-        let late = |l: &Line| l.at > last && matches!(l.event, Event::Sample(_));
+        let watches = std::thread::spawn(move || first.watch(&asked));
+        paddock_testkit::wait::recv("the last look", &answer);
         if asks {
-            // clock: absence — a next look would come after a second, and write a sample
-            let looked =
-                paddock_testkit::wait::poll_until_within(Duration::from_millis(1500), || {
-                    let steps = steps(dir.path(), "miss");
-                    steps.iter().any(|s| s.lines.iter().any(late))
-                });
-            assert!(!looked, "it looked after the last look");
+            let (keep, nothing) = channel();
+            let looks = std::thread::spawn(move || other.watch(&nothing));
+            let twice = || samples(&other_dir) >= 2;
+            paddock_testkit::wait::wait_until("the other one has looked twice", twice);
+            drop(keep);
+            looks.join().unwrap();
             let end = Finish {
                 end: good(),
                 left: Vec::new(),
@@ -2130,7 +2135,7 @@ fn the_watcher_waits_for_the_end_without_a_look() {
                 panic!("one step")
             };
             step_end(step);
-            assert!(!step.lines.iter().any(late));
+            assert_eq!(samples(&dir), 0);
         }
         drop(ask);
         paddock_testkit::wait::wait_until("the watcher ends", || watches.is_finished());
