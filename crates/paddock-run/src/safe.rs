@@ -25,9 +25,13 @@ impl Safe {
         &self.0
     }
 
-    /// Its first `most` characters. It is masked before it is cut, so no half of a secret stays.
+    /// At most `most` characters of it: a text that loses some ends with "…". It is masked before it is cut, so no half of a secret stays.
     pub fn cut(self, most: usize) -> Safe {
-        Safe(self.0.chars().take(most).collect())
+        if self.0.chars().nth(most).is_none() {
+            return self;
+        }
+        let kept = self.0.chars().take(most.saturating_sub(1));
+        Safe(kept.chain((most > 0).then_some('…')).collect())
     }
 }
 

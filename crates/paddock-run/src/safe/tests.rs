@@ -257,9 +257,15 @@ fn a_value_this_machine_knows_is_hidden_everywhere() {
     assert_eq!(secrets.own(&format!("no {v} here")).as_str(), "no *** here");
     // Cut after it is masked.
     let long = secrets.command(&Argv::new(["cargo", "build", &v, "x"]));
-    for most in 0..long.as_str().len() {
-        assert!(long.as_str().starts_with(long.clone().cut(most).as_str()));
+    let all = long.as_str().chars().count();
+    for most in 1..all {
+        let cut = long.clone().cut(most);
+        assert_eq!(cut.as_str().chars().count(), most);
+        let kept = cut.as_str().strip_suffix('…').unwrap_or("");
+        assert_eq!(kept.chars().count() + 1, most, "{cut}");
+        assert!(long.as_str().starts_with(kept));
     }
+    assert_eq!(long.clone().cut(all), long);
 }
 
 #[test]
