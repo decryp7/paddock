@@ -383,8 +383,8 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.push(format!("  {reason}"));
         text.extend(
             log.zip(step)
-                .and_then(|(log, s)| command_of(log, s))
-                .map(|c| format!("  its command: {c}")),
+                .and_then(|(log, s)| script_of(log, s))
+                .map(|c| format!("  its script begins with: {c}")),
         );
         text.push(format!("  {before}"));
         for (t, how) in tests.iter().take(TESTS) {
@@ -427,10 +427,10 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     Ok((value, text.join("\n")))
 }
 
-/// The command of a step that failed as its job's log shows it: `::group::Run <the first line of its script>`, then the script. It is the last
-/// one before the runner's line about the exit code: the step's time holds lines of its neighbours too. `None` without that line. A comment
+/// How the script of a step that failed begins, as its job's log shows it: `::group::Run <its first line>`, then the script. Which of its lines
+/// failed the log does not say. It is the last script before the runner's line about the exit code: the step's time holds lines of its neighbours too. `None` without that line. A comment
 /// and a `set` of the shell's options say nothing of what ran, and are passed over.
-fn command_of(log: &str, step: &StepSpan) -> Option<String> {
+fn script_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
     let left = exit_line(&lines)?;
     let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;

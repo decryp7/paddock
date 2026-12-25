@@ -226,25 +226,25 @@ fn wanted(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_string()).collect()
 }
 
-/// A script that begins with an empty line has no command to show.
+/// A script that begins with an empty line has no line to show.
 #[test]
-fn a_step_without_a_first_line_shows_no_command() {
+fn a_step_without_a_first_line_shows_no_script() {
     let mut f = red_run();
-    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its command:");
+    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its script begins with:");
     assert!(shown(&mut f));
     f.log(1, &RED_LOG.replace("cargo build --locked", ""));
     assert!(!shown(&mut f));
 }
 
-/// The server's times are whole seconds, so the lines of the steps before and after stand in a step's own time. The command is that of the
+/// The server's times are whole seconds, so the lines of the steps before and after stand in a step's own time. The line shown is that of the
 /// script that left with a code; without the runner's line about it nobody knows which one that is.
 #[test]
-fn the_command_shown_is_the_one_that_failed_and_not_a_neighbours() {
+fn the_script_shown_is_the_one_that_failed_and_not_a_neighbours() {
     let mut f = red_run();
     let shown = |f: &mut Fake, log: &str| {
         f.log(1, log);
         let text = errors(&mut client(f), RUN, &[]).unwrap().1;
-        let mut lines = text.lines().filter_map(|l| l.trim().strip_prefix("its command: "));
+        let mut lines = text.lines().filter_map(|l| l.trim().strip_prefix("its script begins with: "));
         lines.next().map(String::from)
     };
     let log = format!(
@@ -258,7 +258,7 @@ fn the_command_shown_is_the_one_that_failed_and_not_a_neighbours() {
 
 /// Many scripts begin with a comment or with `set`: the command is the first line that does something.
 #[test]
-fn the_command_shown_is_no_comment_and_no_setting_of_the_shell() {
+fn the_line_shown_is_no_comment_and_no_setting_of_the_shell() {
     let mut f = red_run();
     let script = [
         "::group::Run # Why this step is here.",
@@ -270,7 +270,7 @@ fn the_command_shown_is_no_comment_and_no_setting_of_the_shell() {
     .join("\n");
     f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", &script));
     let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
-    assert!(text.contains("its command: cargo build --locked"), "{text}");
+    assert!(text.contains("its script begins with: cargo build --locked"), "{text}");
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
-         \x20 its command: cargo build --locked\n\
+         \x20 its script begins with: cargo build --locked\n\
          \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
@@ -351,7 +351,7 @@ fn the_failed_tests_of_a_recorded_stress_run_are_named_with_what_they_said() {
     }
     assert_eq!(value["failed"][0]["testsNotMeasured"], Value::Null);
     // The step before it ran in the same second; the server gives no finer time.
-    assert!(!text.contains("its command: ./.gitea/actions/host-tools"), "{text}");
+    assert!(!text.contains("its script begins with: ./.gitea/actions/host-tools"), "{text}");
     assert!(
         !text.contains("names neither") && !text.contains("not measured as a whole"),
         "{text}"
