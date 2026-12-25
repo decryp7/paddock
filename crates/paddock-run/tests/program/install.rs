@@ -4,6 +4,7 @@
 use crate::procutil::*;
 use paddock_env::winpath::real;
 use paddock_testkit::TestCommand;
+use paddock_testkit::path::under;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -45,7 +46,7 @@ impl Project {
         for dir in [&server, &w.path("home")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let front = w.path("home").join(".devkit/front");
+        let front = w.path("home/.devkit/front");
         // Before anything is written: this home is the test's own, and no folder of the person who runs it.
         let own = real(&w.path("")).unwrap();
         assert!(real(&w.path("home")).unwrap().starts_with(&own));
@@ -204,7 +205,7 @@ fn the_folder_in_the_line_has_its_real_name() {
     let out = p.command(Path::new(BIN), &["rules", "status"], "").output();
     let shown = all(&out.unwrap());
     let home = real(&p.w.path("home")).unwrap();
-    let front = home.join(".devkit").join("front");
+    let front = under(&home, ".devkit/front");
     let named = format!(" front install '{}'", front.display());
     assert!(shown.contains(&named), "{named}: {shown}");
 }
@@ -447,9 +448,9 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
         (out.status.success(), all(&out))
     };
     // Nothing is there yet, and the home has two names.
-    let other = real(&p.w.path("home")).unwrap().join(".devkit/front");
+    let other = under(real(&p.w.path("home")).unwrap(), ".devkit/front");
     // And a disk may know no difference between large and small letters.
-    let large = p.w.path("home").join(".DevKit/Front");
+    let large = p.w.path("home/.DevKit/Front");
     for folder in [front, other.to_str().unwrap(), large.to_str().unwrap()] {
         let (done, said) = ask(&["front", "install", folder]);
         assert!(!done && said.contains("a folder of your own"), "{said}");
