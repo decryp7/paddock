@@ -154,8 +154,7 @@ impl Guard {
         .map_err(|e| CallError::Unavailable(unavailable(&what, &e)))?;
         let cancel = CancelToken::new();
         let (clock, token) = (self.clock.clone(), cancel.clone());
-        // Without a timer thread (it could not start) the call simply runs unbudgeted.
-        let _timer = spawn("paddock-guard-timer", move || {
+        let timer = spawn("paddock-guard-timer", move || {
             if clock.wait(budget, &token).is_ok() {
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -164,6 +163,10 @@ impl Guard {
                 let _ = tx.send(Msg::Timeout);
             }
         });
+        // The call has begun, so it goes on; only the limit of its time is missing, and the log says so.
+        if let Err(e) = timer {
+            log::warn!("{what} runs without a time limit: its timer thread could not start: {e}");
+        }
         let abandon = || {
             let message =
                 format!("{what} did not finish within {budget:?}; the call was abandoned");
