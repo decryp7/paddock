@@ -95,6 +95,8 @@ pub fn link_folder(target: &Path, link: &Path) {
     #[cfg(windows)]
     {
         let mut c = TestCommand::new("cmd");
+        // With `\` alone: `mklink` takes what follows a `/` for a switch.
+        let [link, target] = [link, target].map(|p| p.components().collect::<PathBuf>());
         let out = c.args(["/C", "mklink", "/J"]).arg(link).arg(target);
         let out = out.output().unwrap();
         assert!(out.status.success(), "{out:?}");
