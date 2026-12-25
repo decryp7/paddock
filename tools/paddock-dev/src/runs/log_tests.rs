@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, warnings_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, red_jobs, warnings_of};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -958,4 +958,52 @@ fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {
     let kinds = file["kinds"].as_table().unwrap().values().flat_map(|l| l.as_array().unwrap());
     let missing: Vec<&str> = kinds.map(|p| p.as_str().unwrap()).filter(|p| !known.contains(p)).collect();
     assert_eq!(missing, ["bash", "pwsh"]);
+}
+
+/// Another reader takes the same facts typed, and the machine's fault with them: a list of runners that cannot be read excuses nothing.
+#[test]
+fn a_red_job_carries_whether_the_machine_was_at_fault() {
+    use crate::ci_runs::infra::Fault;
+    use crate::ci_runs::replay::dir_of;
+    const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    let faults = |f: &mut Fake, run| -> Vec<_> {
+        let run = red_jobs(&mut client(f), run, &[], None).unwrap();
+        run.red.into_iter().map(|j| j.fault).collect()
+    };
+    let mut own = red_run().with(RUNNERS, json!({"runners": []}));
+    assert_eq!(faults(&mut own, RUN), [Ok(Fault::Real)]);
+    let mut f = Fake::from_dir(&dir_of("runner-lost"), "example/paddock");
+    let lost = faults(&mut f, 10237);
+    assert!(lost.iter().any(|f| matches!(f, Ok(Fault::RunnerLost(_)))), "{lost:?}");
+    f.remove_json(RUNNERS);
+    f.error(RUNNERS, "HTTP 502");
+    let unread = faults(&mut f, 10237);
+    assert!(
+        unread
+            .iter()
+            .any(|f| matches!(f, Ok(Fault::RunnerNotKnown(why)) if why.contains("502"))),
+        "{unread:?}"
+    );
+}
+
+/// Twenty runs are read for one page: the caller has the list of failed jobs already, and gives the same answer without asking again.
+#[test]
+fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
+    let list = format!("{API}/jobs?status=failure&limit=50&page=1");
+    let mut f = red_run();
+    earlier(&mut f, &[(6, "crate (windows)", RED_LOG)]);
+    let asked = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap();
+    assert!(asked.red[0].seen_before.starts_with("SEEN BEFORE in 6"), "{asked:?}");
+    let day = |d| (crate::rfc3339::parse_ms(&format!("2026-12-{d}T00:00:00Z")).unwrap() * 1000.0) as i64;
+    let mut all = client(&mut f).failed_jobs_between(day("01"), day("24")).unwrap();
+    // One from before the days that are looked at.
+    let mut old = all[0].clone();
+    (old.run, old.times.id, old.times.created) = (5, 105, Some(day("10")));
+    f.log(105, RED_LOG);
+    all.push(old);
+    f.remove_json(&list);
+    let given = red_jobs(&mut client(&mut f), RUN, &[], Some(&Ok(all))).unwrap();
+    assert_eq!(given, asked);
+    let not = red_jobs(&mut client(&mut f), RUN, &[], Some(&Err("HTTP 502".into()))).unwrap();
+    assert_eq!(not.red[0].seen_before, "whether it was seen before is not measured: HTTP 502");
 }

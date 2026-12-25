@@ -86,9 +86,9 @@ fn base(name: &str) -> &str {
 }
 
 /// The failed jobs of earlier runs to compare the job `name` with, the newest first.
-pub fn candidates<'a>(all: &'a [ListedJob], run: u64, name: &str) -> Vec<&'a ListedJob> {
+pub fn candidates<'a>(all: impl IntoIterator<Item = &'a ListedJob>, run: u64, name: &str) -> Vec<&'a ListedJob> {
     let mut of: Vec<&ListedJob> = all
-        .iter()
+        .into_iter()
         .filter(|j| j.run < run && j.times.conclusion == "failure" && base(&j.times.name) == base(name))
         .collect();
     // A new attempt lists a job that did not run again once more, with its old start.
