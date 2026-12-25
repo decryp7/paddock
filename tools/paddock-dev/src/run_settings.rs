@@ -182,8 +182,6 @@ pub struct Settings {
     pub judge: JudgeMode,
     /// A step or an outside program with no progress for this long is hung.
     pub step_silence: Duration,
-    /// The same for a test.
-    pub test_silence: Duration,
     /// Processor time, not time, without output, reading or writing after which a program spins.
     pub spin_cpu: Duration,
     /// The variable that holds the id of the session a command on this machine belongs to; `None`: there is none.
@@ -299,7 +297,6 @@ impl Settings {
                 _ => return Err("`mode` in `[judge]` must be \"report\" or \"end\"".into()),
             },
             step_silence: minutes(judge.number("step_silence_min", 1..=240)?),
-            test_silence: minutes(judge.number("test_silence_min", 1..=240)?),
             spin_cpu: minutes(judge.number("spin_cpu_min", 1..=240)?),
             kinds: programs(&mut kinds)?,
             workflow: match why.take("workflow")? {
@@ -387,7 +384,7 @@ fn programs(section: &mut Section<'_>) -> Result<BTreeMap<String, Kind>, String>
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\nsession = \"AGENT_SESSION\"\ntools = [\"make\"]\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[warnings]\nhelpers = [\"no cache\"]\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
+    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\nsession = \"AGENT_SESSION\"\ntools = [\"make\"]\n[judge]\nmode = \"report\"\nstep_silence_min = 30\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[warnings]\nhelpers = [\"no cache\"]\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
 
     #[test]
     fn the_file_gives_the_settings_and_a_programs_kind() {
@@ -397,10 +394,7 @@ mod tests {
             (s.session.as_deref(), s.tools.as_slice()),
             (Some("AGENT_SESSION"), &["make".to_string()][..])
         );
-        assert_eq!(
-            (s.step_silence.as_secs(), s.test_silence.as_secs(), s.spin_cpu.as_secs()),
-            (1800, 900, 900)
-        );
+        assert_eq!((s.step_silence.as_secs(), s.spin_cpu.as_secs()), (1800, 900));
         assert_eq!(s.kind_of("make"), Some(Kind::Compile));
         assert_eq!(s.kind_of("Make.EXE"), Some(Kind::Compile));
         assert_eq!(s.kind_of("cc"), None);
