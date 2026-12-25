@@ -848,6 +848,8 @@ fn a_slow_history_is_there_after_the_end_of_a_run_that_a_test_started() {
     assert!(ended.is_none(), "it waited no longer: {}", g.said());
     let_go_on(&r, &history);
     assert!(g.finish().success());
+    // Reading what is still the pipe would never end.
+    assert!(history.is_file(), "not written: {}", g.said());
     let kept = r.w.read(&history);
     assert!(
         kept.contains("tests x"),
