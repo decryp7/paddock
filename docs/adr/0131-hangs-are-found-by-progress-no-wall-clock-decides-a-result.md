@@ -26,8 +26,7 @@
     silence limit of `./dev run` (its value is `step_silence_min` with `run`; `DEFAULT_SECS` is gone), `paddock_proc::SPIN` (15 minutes) and
     the three callers in the developer tools that take the 5 minutes of `Limits::hang_guarded`: `release_isolation/config.rs`,
     `repo_model/code.rs` and `worktree/procs.rs`;
-  - not built yet: a lock wait whose holder is alive but silent ends at its own bound (package 3d; the amendment to ADR 0118, steps 11 and
-    13).
+  - not built yet: a lock wait whose holder is alive but silent ends at its own bound (package 3d; the amendment to ADR 0118, step 11).
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
   of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (no check on main yet).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment
@@ -53,8 +52,9 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
 3. **Hang** (699, 707, 711): no progress for 30 minutes in a CI step or in a program the developer tools start.
    The values are settings (`docs/runs.toml`) and come down only with a measured longest silence beside them. **Spin:** 15 minutes of CPU,
    not of time, with no output and no reading or writing; on macOS it is only reported. A program an app starts keeps the 5 minutes of
-   `paddock_proc::STALL` until it is measured too. **A single test** is not watched for progress (1744): nextest ends it after 15 minutes of time. That is
-   there for a test that hangs, never as a speed limit: a healthy test that comes near it is made faster.
+   `paddock_proc::STALL` until it is measured too. **A single test** is not watched for progress (1744): nextest
+   ends it after 15 minutes of time. That limit is there for a test that hangs, never for speed: a healthy test that comes near it is made
+   faster.
 4. **No other wall clock decides a test's result** (711). Waits inside tests (Playwright `expect` and test timeouts, our own wait helpers) can
    only measure time, so they use one wide value for all, far above the slowest run measured on the busiest machine. No test sets its own
    shorter value. One shared "settle the event queue" helper replaces waits on Tauri Rust listeners (742 (b)).
@@ -85,7 +85,7 @@ value; numbers only, no names; [benchmarks](../benchmarks.md#longest-silence-of-
 5 minutes would have ended 15 good steps in eight days, and the machine was not to blame in any of the four. **The longest silence is not
 known:** the limit was 15 minutes on that day, so 864 s is the longest that it let through, and two waits for a lock were cut at 901 s: what those needed is known only as more than 901 s. 30
 minutes is twice the old limit; it is a start, not twice a measured maximum. A proven wait for a lock is judged `waiting`, not `silence`. The limits end nothing before they are proven:
-part F adds a check that refuses `mode = "end"` in `docs/runs.toml` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. A single test
+the reader of `docs/runs.toml` refuses `mode = "end"` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. A single test
 keeps the 15 minutes of time that C114 gives it. The launcher records the longest silence of every step; a value comes down with that
 number beside it.
 
