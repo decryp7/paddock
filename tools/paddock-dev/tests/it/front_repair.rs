@@ -216,9 +216,24 @@ impl Machine {
 }
 
 /// Every state that needs a person: the lines are typed as they are printed, one after the other, and none is named twice. At the end program
-/// and rules are the newest, or nothing but words is left.
+/// and rules are the newest, or nothing but words is left. In three parts, which run beside each other: a state takes about 4 seconds.
 #[test]
-fn no_step_leads_in_a_circle() {
+fn no_step_leads_in_a_circle_1() {
+    no_step_leads_in_a_circle(0);
+}
+
+#[test]
+fn no_step_leads_in_a_circle_2() {
+    no_step_leads_in_a_circle(1);
+}
+
+#[test]
+fn no_step_leads_in_a_circle_3() {
+    no_step_leads_in_a_circle(2);
+}
+
+/// Every third state, from the one with the number `part`.
+fn no_step_leads_in_a_circle(part: usize) {
     let m = Machine::new();
     m.with_a_server();
     let first = format!("cd '{}' && ./dev run front install ~/.devkit/front --rules .", m.tree.display());
@@ -257,7 +272,7 @@ fn no_step_leads_in_a_circle() {
             m.main_goes_on();
         }),
     ];
-    for (state, comes_about) in states {
+    for (state, comes_about) in states.into_iter().skip(part).step_by(3) {
         let said = m.types(&first);
         assert!(said.ok, "{state}: {}", said.text);
         comes_about();
