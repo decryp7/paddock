@@ -2711,7 +2711,7 @@ mod tests {
             let end = |exit, by| end_of(&over(exit, Some(by))).unwrap();
             assert_eq!(end(81, By::Still), ("hung: no output for 900 s".into(), Ending::Hung));
             let judged = By::Judge(paddock_run::launch::Finding {
-                what: paddock_run::programs::Judged::Silence,
+                what: Ok(paddock_run::programs::Judged::Silence),
                 after: Duration::from_secs(1800),
             });
             assert_eq!(end(81, judged).1, Ending::Hung);

@@ -74,7 +74,7 @@ impl Records for Stuck {
         Ok(Ended {
             status: None,
             by: By::Judge(launch::Finding {
-                what: paddock_run::programs::Judged::Silence,
+                what: Ok(paddock_run::programs::Judged::Silence),
                 after: Duration::from_secs(1800),
             }),
             quiet: None,

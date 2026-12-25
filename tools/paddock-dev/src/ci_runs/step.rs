@@ -470,7 +470,7 @@ mod tests {
         };
         let well = Some(std::process::ExitStatus::default());
         let found = paddock_run::launch::Finding {
-            what: paddock_run::programs::Judged::Silence,
+            what: Ok(paddock_run::programs::Judged::Silence),
             after: Duration::from_secs(1800),
         };
         assert_eq!(ended(By::Judge(found), well), paddock_run::exit::HUNG);

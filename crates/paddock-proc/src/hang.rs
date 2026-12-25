@@ -63,6 +63,8 @@ pub struct HangWatch {
     spun_us: u64,
     /// The longest quiet stretch so far.
     longest_us: u64,
+    /// The time since a look saw something move, whoever saw what of it and whatever excuses it.
+    lifeless_us: u64,
 }
 
 fn micros(d: Duration) -> u64 {
@@ -84,6 +86,7 @@ impl HangWatch {
             quiet_us: 0,
             spun_us: 0,
             longest_us: 0,
+            lifeless_us: 0,
         }
     }
 
@@ -137,6 +140,13 @@ impl HangWatch {
     pub fn unseen(&mut self, time: Duration) {
         self.quiet_us = self.quiet_us.saturating_sub(micros(time));
         self.spun_us = self.spun_us.saturating_sub(micros(time));
+        self.lifeless_us = self.lifeless_us.saturating_add(micros(time));
+    }
+
+    /// The time since a look saw something move, or since the start: unlike [`HangWatch::quiet`] with the time that nobody saw
+    /// ([`HangWatch::unseen`]) and the time that was excused. For a caller of [`HangWatch::look`].
+    pub fn since_life(&self) -> Duration {
+        Duration::from_micros(self.lifeless_us)
     }
 
     /// How long it has been quiet up to the last look.
@@ -190,13 +200,17 @@ impl HangWatch {
         self.progress = now.or(before);
         if bytes != self.bytes {
             self.bytes = bytes;
-            (self.quiet_us, self.spun_us) = (0, 0);
+            (self.quiet_us, self.spun_us, self.lifeless_us) = (0, 0, 0);
             return Verdict::Alive;
         }
         let Some(now) = now else {
             return Verdict::NotMeasured;
         };
         let passed = micros(passed);
+        self.lifeless_us = self.lifeless_us.saturating_add(passed);
+        if before.is_some_and(|b| b != now) {
+            self.lifeless_us = 0;
+        }
         let Some(before) = before.filter(|b| b.io_bytes == now.io_bytes) else {
             // The first reading, or bytes moved.
             (self.quiet_us, self.spun_us) = (0, 0);
@@ -272,6 +286,26 @@ mod tests {
             longest_seen >= Duration::from_secs(499) && longest_seen <= Duration::from_secs(501),
             "{longest_seen:?}"
         );
+    }
+
+    /// Seconds between two looks, seconds nobody saw, output, processor time: the time since the last sign of life after each look.
+    #[test]
+    fn the_time_since_a_sign_of_life_counts_what_nobody_saw_and_what_is_excused() {
+        let mut w = HangWatch::new(Duration::from_secs(100), 0);
+        for (passed, unseen, bytes, cpu, since, what) in [
+            (1, 0, 0, Some(5), 1, "the first reading shows no change"),
+            (1, 0, 0, Some(5), 2, "still"),
+            (0, 50, 0, None, 52, "not measured"),
+            (2, 30, 0, Some(5), 84, "a look that comes late"),
+            (1, 0, 0, Some(6), 0, "it used the processor"),
+            (1, 0, 0, Some(6), 1, "still"),
+            (0, 7, 1, None, 0, "it printed, and the rest is not known"),
+        ] {
+            w.unseen(Duration::from_secs(unseen));
+            w.look(Duration::from_secs(passed), bytes, cpu.map(Progress::from));
+            w.excuse();
+            assert_eq!(w.since_life(), Duration::from_secs(since), "{what}");
+        }
     }
 
     #[test]

@@ -191,7 +191,7 @@ words! {
 words! {
     /// What the judge found. In report mode the program goes on, so every word also stands beside an outcome of its own.
     Judged {
-        /// Working all the time.
+        /// A look saw it at work within the limit, and it was called nothing else before.
         Alive = "alive",
         /// No output, processor time, reading or writing for longer than the limit.
         Silence = "silence",
@@ -782,8 +782,8 @@ pub struct Looks {
 }
 
 /// The judge's own proof that it looked. All counts are 0 where nobody judges, and `Judged` says so: `run`'s judge looks at a step as a
-/// whole, not at each program below it. Without a finding `Judged` is no answer (`failed`) when half of the looks that were due, or more, saw
-/// nothing; a finding stays, because it was made from what was seen.
+/// whole, not at each program below it. Without a finding `Judged` is no answer (`failed`) when the last sign of life that
+/// a look saw is older than the limit; a finding stays, because it was made from what was seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judge {
     /// What it found.

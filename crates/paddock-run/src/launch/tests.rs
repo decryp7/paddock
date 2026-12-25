@@ -1876,7 +1876,7 @@ fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
         assert_eq!(ended.status.and_then(|s| s.code()), Some(0));
         assert_eq!(end.judge.found, Ok(found), "{prints}: {said}");
         assert_eq!(end.outcome, Outcome::Ok);
-        assert_eq!(said.matches("the judge only reports").count(), 1, "{said}");
+        assert_eq!(said.matches(line).count(), 1, "{said}");
         assert!(end.judge.looks <= end.judge.due, "{:?}", end.judge);
     }
     let (said, _, end) = still_step("at work\n", None, Some("at work"));
@@ -1908,11 +1908,9 @@ fn a_finished_child_that_nobody_reaps_does_not_blind_the_judge() {
     };
     let mut child = me("sleep").spawn().unwrap();
     let running = ProcessId::of(child.id()).unwrap();
-    // The first look saw the step itself use the processor.
-    assert_eq!(
-        (judge(running).found, judge(running).not_measured),
-        (Err(Unread::Failed), 4)
-    );
+    // The first look saw the step itself use the processor, a moment ago.
+    let runs = judge(running);
+    assert_eq!((runs.found, runs.not_measured), (Ok(Judged::Alive), 4));
     child.kill().unwrap();
     paddock_testkit::wait::wait_until("the child has ended", || running.has_ended());
     let over = judge(running);
@@ -2070,6 +2068,7 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     let kid = ProcessId::of(child.id()).unwrap();
     let listed = |_: &str| false;
     let name = |_: ProcessId| None;
+    let told = Mutex::new(String::new());
     // A program below the command, and the looks, each with the time since the one before in seconds, its processor time and whether the
     // command had ended.
     let run_with = |kid: TreeRow, looks: &[(u64, u64, bool)], ends: bool, held: bool| {
@@ -2105,13 +2104,14 @@ fn the_launcher_tells_the_judge_what_it_measured() {
             assert!(looked > before || elapsed == 0, "the next gap begins now");
         }
         slow.1.store(false, Ordering::SeqCst);
+        *told.lock().unwrap() = String::from_utf8(slow.0.0.lock().unwrap().clone()).unwrap();
         let rest = Rest {
             left: &[],
             still: &[],
             outcome: Outcome::Released,
         };
         let judge = tree.finish(1, 0, None, &good(), &rest).0.judge;
-        let ended = watcher.judged.get().map(|f| f.what);
+        let ended = watcher.judged.get().and_then(|f| f.what.ok());
         (judge.found, judge.due, ended)
     };
     let kid = row(kid, None, 1, Some(0), 5);
@@ -2124,10 +2124,12 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     // A machine that slept was not quiet for that long, and the looks that were due then did not come.
     let slept = [(0, 1, false), (60, 1, false)];
     assert_eq!(run(&slept, true, false), (Err(Unread::Failed), 61, None));
+    let line = "not known whether it is at work: no sign of life was seen for 60 s (the judge only reports)";
+    assert_eq!(told.lock().unwrap().matches(line).count(), 1);
     // After the end nothing is judged.
     let over = [(0, 1, false), (1, 1, true), (1, 1, true)];
     assert_eq!(run(&over, true, false), (Ok(Judged::Alive), 1, None));
-    assert_eq!(run(&still, true, true).0, Ok(Judged::Alive), "held");
+    assert_eq!(run(&still, true, true).0, Err(Unread::Failed), "held");
     // On macOS a spin ends nothing.
     let spin = (!cfg!(target_os = "macos")).then_some(Judged::Spin);
     assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
@@ -2228,7 +2230,7 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
     let (said, ended, end) = still_step("at work\n", Some(limits), None);
     assert!(said.contains("is not known: no answer"), "{said}");
     assert!(
-        matches!(ended.by, By::Judge(f) if f.what == Judged::Silence),
+        matches!(ended.by, By::Judge(f) if f.what == Ok(Judged::Silence)),
         "{ended:?}: {said}"
     );
     assert_eq!(
