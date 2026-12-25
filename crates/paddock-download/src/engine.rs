@@ -14,6 +14,7 @@ use crate::transport::{
     ByteRange, ContentRange, Get, Header, Response, Transport, is_identity, parse_content_range,
     parse_length, parse_retry_after, validator,
 };
+use paddock_env::{There, there};
 use paddock_jobs::time::Clock;
 use paddock_jobs::{CancelToken, HashingWriter, JobContext, Phase};
 use std::collections::BTreeMap;
@@ -237,6 +238,7 @@ impl Downloader {
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // conformance: dropped-error — asked to refuse early; a disk that is full stops the write with its own error
         let Ok(free) = (self.free_space)(dir) else {
             return Ok(());
         };
@@ -259,6 +261,10 @@ impl Downloader {
         let (tx, rx) = std::sync::mpsc::channel();
         let (net, r, c) = (self.net.clone(), req.clone(), ctl.clone());
         spawn(ctl, move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it fails only when the download was cancelled, and then nobody waits for the answer"
+            )]
             let _ = tx.send(contained(|| net.probe(&r, &c)));
         })?;
         loop {
@@ -351,14 +357,14 @@ impl Downloader {
                 state.hashed = size;
                 let out = self.finalize(ctx, req, ctl, done, have, peak, true);
                 if out.as_ref().is_err_and(DownloadError::keeps_partial) {
-                    let _ = state.save(&resume_path);
+                    not_kept(state.save(&resume_path));
                 }
                 out
             }
             Err(e) => {
                 ctl.stop();
                 if e.keeps_partial() {
-                    let _ = save_progress(&resume_path, &mut state, ctl);
+                    not_kept(save_progress(&resume_path, &mut state, ctl));
                 } else {
                     remove(&part);
                     remove(&resume_path);
@@ -423,6 +429,7 @@ impl Downloader {
     ) -> Result<Finished, DownloadError> {
         let mut saved = ctl.clock.monotonic();
         let mut watch = Watch::new(ctl);
+        let mut told = false;
         loop {
             if let Some(done) = lock(&ctl.outcome).take() {
                 return Ok(done);
@@ -444,7 +451,12 @@ impl Downloader {
                 });
             }
             if ctl.clock.monotonic().saturating_sub(saved) >= self.net.config.save_every {
-                let _ = tick();
+                // Tried again at the next turn; the log needs it once.
+                if let Err(e) = tick()
+                    && !std::mem::replace(&mut told, true)
+                {
+                    not_kept(Err(e));
+                }
                 saved = ctl.clock.monotonic();
             }
             ctl.wait(TICK);
@@ -693,6 +705,10 @@ impl Ctl {
     fn leave_out(&self, gap: Duration) {
         let now = self.now_ms();
         let gap = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the closure always gives a value, so the update cannot be refused"
+        )]
         let _ = self
             .last
             .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
@@ -720,6 +736,10 @@ impl Ctl {
 
     fn wait(&self, d: Duration) {
         let g = lock(&self.signal.0);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+        )]
         let _ = self.signal.1.wait_timeout(g, d);
     }
 
@@ -894,8 +914,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Deletes a partial file or its saved state. One that stays costs space and nothing else: a new download writes over it, and a
+/// saved state goes on only from bytes that are read and hashed again.
 fn remove(p: &Path) {
-    let _ = std::fs::remove_file(p);
+    if let There::NotKnown(e) = there(std::fs::remove_file(p)) {
+        log::warn!("download: a file that is not needed any more could not be deleted: {e}");
+    }
+}
+
+/// Logs that the place of a stopped download could not be saved. The bytes are there, so this costs a later try some time: it
+/// goes on from the place saved before, or starts over.
+fn not_kept(saved: io::Result<()>) {
+    if let Err(e) = saved {
+        log::warn!("download: its progress could not be saved: {e}");
+    }
 }
 
 fn save_progress(path: &Path, state: &mut ResumeState, ctl: &Ctl) -> io::Result<()> {
@@ -907,9 +939,11 @@ fn save_progress(path: &Path, state: &mut ResumeState, ctl: &Ctl) -> io::Result<
 fn sync_dir(dest: &Path) {
     #[cfg(unix)]
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty())
-        && let Ok(d) = File::open(dir)
+        && let Err(e) = File::open(dir).and_then(|d| d.sync_all())
     {
-        let _ = d.sync_all();
+        // The file is whole and in its place. Only after a power cut in the next moments its name may be gone, and then it is
+        // downloaded again.
+        log::debug!("download: the folder could not be written through to the disk: {e}");
     }
     #[cfg(not(unix))]
     let _ = dest;
@@ -1145,6 +1179,10 @@ impl Segments {
                 if b.pending.is_empty() && b.running.is_empty() {
                     break;
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+                )]
                 let _ = self.moved.wait_timeout(b, TICK * 2);
                 continue;
             }
@@ -1152,6 +1190,10 @@ impl Segments {
                 Next::Task(t) => self.run_task(id, &t),
                 Next::Wait => {
                     let b = lock(&self.board);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+                    )]
                     let _ = self.moved.wait_timeout(b, TICK);
                 }
                 Next::Done => break,
@@ -1243,6 +1285,10 @@ impl Segments {
         // One step down per throttled answer; when another connection stepped down at the same moment, that step counts.
         let l = self.limit.load(Ordering::Acquire);
         if l > 1 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it is refused when another connection stepped down in this moment, and that step counts"
+            )]
             let _ = self
                 .limit
                 .compare_exchange(l, l - 1, Ordering::AcqRel, Ordering::Acquire);

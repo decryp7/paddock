@@ -33,12 +33,15 @@ impl ResumeState {
         }
     }
 
-    /// The saved state, or `None` when it is missing, too big, corrupt or of another version.
+    /// The saved state, or `None` when it is missing, cannot be read, is too big, corrupt or of another version. The download
+    /// then starts over, which is always right and costs only time.
     pub fn load(path: &Path) -> Option<ResumeState> {
+        // conformance: dropped-error — without a state the download starts over
         let meta = std::fs::metadata(path).ok()?;
         if meta.len() > MAX_FILE {
             return None;
         }
+        // conformance: dropped-error — as above
         let s: ResumeState = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         (s.version == VERSION && s.hashed <= s.size).then_some(s)
     }

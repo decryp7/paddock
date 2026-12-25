@@ -8,6 +8,7 @@
 //! The last attempt time belongs **outside** the cache folder (a cleared cache must not allow an early fetch): [`FetchRecord`]
 //! is the small piece of state to keep there.
 
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -76,27 +77,34 @@ pub fn is_large_drop(old_entries: u64, new_entries: u64, keep_percent: u64, min_
             && new_entries.saturating_mul(100) < old_entries.saturating_mul(keep_percent))
 }
 
-/// Moves `from` over `to` (Windows cannot rename onto an existing file).
+/// Moves `from` over `to` in one step, so `to` is the old file or the new one at every moment (`std::fs::rename` replaces a file
+/// that is there on every system, Windows included).
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    if cfg!(windows) && to.exists() {
-        std::fs::remove_file(to)?;
-    }
     std::fs::rename(from, to)
 }
 
 /// Makes the verified file `staged` the current copy `current` in its folder: the copy that was current becomes `previous` (the
 /// one before it is dropped). Nothing is left half done: `staged` is moved last, with one rename. Both names are in one folder.
 pub fn swap_in(staged: &Path, current: &Path, previous: &Path) -> io::Result<()> {
-    if !staged.is_file() {
+    if !file_there(staged)? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "the staged file is missing",
         ));
     }
-    if current.is_file() {
+    if file_there(current)? {
         replace(current, previous)?;
     }
     replace(staged, current)
+}
+
+/// Whether a file is there; a path that cannot be looked at is an error, never a "no".
+fn file_there(path: &Path) -> io::Result<bool> {
+    match there(path.metadata()) {
+        There::Yes(meta) => Ok(meta.is_file()),
+        There::No => Ok(false),
+        There::NotKnown(why) => Err(why),
+    }
 }
 
 /// The path of the staging file for `current` in the same folder (`list.txt` gives `list.txt.staging`), where a download is
@@ -226,7 +234,26 @@ mod tests {
         let e = swap_in(&dir.path().join("none"), &cur, &dir.path().join("p")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
         assert_eq!(std::fs::read_to_string(&cur).unwrap(), "x");
-        assert!(!dir.path().join("p").exists());
+        assert!(!dir.path().join("p").try_exists().unwrap());
+    }
+
+    /// A link that leads to itself can be looked at by nobody, an administrator included.
+    #[cfg(unix)]
+    #[test]
+    fn a_current_copy_that_cannot_be_looked_at_stops_the_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cur = dir.path().join("a");
+        let st = staging_path(&cur);
+        std::fs::write(&st, "new").unwrap();
+        std::os::unix::fs::symlink(&cur, &cur).unwrap();
+        let e = swap_in(&st, &cur, &dir.path().join("p")).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        assert_eq!(
+            std::fs::read_to_string(&st).unwrap(),
+            "new",
+            "nothing was moved"
+        );
+        assert!(cur.symlink_metadata().unwrap().is_symlink());
     }
 
     #[test]

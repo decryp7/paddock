@@ -1,6 +1,7 @@
 //! The operating system's proxy settings, read by a short-lived system tool (`scutil --proxy` on macOS, `reg query` and
 //! `netsh winhttp show proxy` on Windows) and parsed by pure functions that tests feed with sample output. A tool that is missing,
-//! fails or takes longer than [`TOOL_TIMEOUT`] means "no system proxy". Passwords are not part of these settings.
+//! fails or takes longer than [`TOOL_TIMEOUT`] means "no system proxy", and the log says why: a download then goes direct and,
+//! where only the proxy leads out, fails with the address it could not reach. Passwords are not part of these settings.
 
 // The parsers compile and are tested on every platform; only one platform's are called.
 #![allow(dead_code)]
@@ -15,13 +16,13 @@ pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) fn system_rules() -> ProxyRules {
     #[cfg(target_os = "macos")]
     {
-        run("/usr/sbin/scutil", &["--proxy"])
+        output("/usr/sbin/scutil", &["--proxy"])
             .map(|t| parse_scutil(&t))
             .unwrap_or_default()
     }
     #[cfg(windows)]
     {
-        let ie = run(
+        let ie = output(
             "reg",
             &[
                 "query",
@@ -31,7 +32,7 @@ pub(crate) fn system_rules() -> ProxyRules {
         .map(|t| parse_windows_registry(&t))
         .unwrap_or_default();
         if ie.is_empty() {
-            run("netsh", &["winhttp", "show", "proxy"])
+            output("netsh", &["winhttp", "show", "proxy"])
                 .map(|t| parse_winhttp(&t))
                 .unwrap_or_default()
         } else {
@@ -44,9 +45,23 @@ pub(crate) fn system_rules() -> ProxyRules {
     }
 }
 
+/// What a tool says; `None`, with the reason in the log, when it cannot be asked.
+#[cfg(any(target_os = "macos", windows))]
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    match run(program, args) {
+        Ok(text) => Some(text),
+        Err(why) => {
+            log::warn!(
+                "The system's proxy settings are not known ({program}: {why}); downloads go direct"
+            );
+            None
+        }
+    }
+}
+
 /// Runs a tool and returns its output when it ends successfully within [`TOOL_TIMEOUT`] (killed otherwise).
 #[cfg(any(target_os = "macos", windows))]
-fn run(program: &str, args: &[&str]) -> Option<String> {
+fn run(program: &str, args: &[&str]) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::Instant;
@@ -56,27 +71,47 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take().ok_or("its output is not connected")?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = out.by_ref().take(256 * 1024).read_to_end(&mut buf);
-        buf
+        out.by_ref()
+            .take(256 * 1024)
+            .read_to_end(&mut buf)
+            .map(|_| buf)
     });
     let until = Instant::now() + TOOL_TIMEOUT;
-    let ok = loop {
+    let ended = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
+            Ok(Some(status)) if status.success() => break Ok(()),
+            Ok(Some(status)) => break Err(status.to_string()),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
+            Ok(None) => {
+                break Err(format!(
+                    "no answer in {} s{}",
+                    TOOL_TIMEOUT.as_secs(),
+                    end(&mut child)
+                ));
             }
+            Err(e) => break Err(format!("{e}{}", end(&mut child))),
         }
     };
-    let bytes = reader.join().ok()?;
-    ok.then(|| String::from_utf8_lossy(&bytes).into_owned())
+    // Not waited for when the tool did not end: what holds its output open would hold this thread too.
+    ended?;
+    let bytes = reader
+        .join()
+        .map_err(|_| "the thread that reads it panicked")?
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Ends the tool that was started here; the text to add when that fails.
+#[cfg(any(target_os = "macos", windows))]
+fn end(child: &mut std::process::Child) -> String {
+    match child.kill().and_then(|()| child.wait()) {
+        Ok(_) => String::new(),
+        Err(e) => format!(", and it could not be ended: {e}"),
+    }
 }
 
 /// `Key : Value` lines of `scutil --proxy`. `HTTPEnable`/`HTTPProxy`/`HTTPPort` and the `HTTPS` trio give the proxies,
@@ -196,6 +231,15 @@ fn windows_servers(servers: &str, bypass: &str) -> ProxyRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Why the settings are not known is said; before, each of these looked like "no proxy".
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tool_that_gives_no_settings_says_why() {
+        assert!(run("/usr/bin/false", &[]).unwrap_err().contains("exit"));
+        assert!(run("/nonexistent/tool", &[]).is_err());
+        assert_eq!(run("/bin/echo", &["a"]).unwrap(), "a\n");
+    }
 
     const SCUTIL: &str = "<dictionary> {
   ExceptionsList : <array> {

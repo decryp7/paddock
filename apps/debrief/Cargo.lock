@@ -5324,6 +5324,7 @@ version = "0.2.0"
 dependencies = [
  "fs4",
  "httpdate",
+ "log",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",

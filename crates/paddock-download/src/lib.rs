@@ -56,6 +56,7 @@
 //! The network is a port ([`Transport`]); `HttpTransport` (feature `http`, on by default) is ureq with rustls and the
 //! operating system's certificate store. The core has no Tauri dependency; the adapter is `paddock_download::tauri` behind the
 //! `tauri` feature.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod config;
 mod engine;

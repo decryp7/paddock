@@ -138,6 +138,7 @@ impl Request {
     /// (it then starts over), so this says "there is something to continue", for a "Resume" button or the text beside it.
     pub fn resumable(&self) -> Option<Resumable> {
         let state = ResumeState::load(&self.resume_path())?;
+        // conformance: dropped-error — without the bytes there is nothing to go on from, and a new start is always right
         let len = std::fs::metadata(self.part_path()).ok()?.len();
         (state.hashed > 0
             && len >= state.hashed
