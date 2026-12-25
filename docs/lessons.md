@@ -1539,8 +1539,8 @@ systemd 255) the base code with the real hardened unit, the real `dyno-helper se
 `disable` (the unit's `Result=` and `ExecMainStatus`); the elevated path taken instead of the daemon's (the app log's "turning the helper off" line).
 The fix makes every one of them visible: `unregister` fails with the tool's words or `StillPresent(inspection)` and logs the read-back, the self-removal
 ends in `ConfirmGone`, and the next lifecycle run (ADR 0054 L7) shows which it was. **Lesson (class: errors discarded at OS edges):** a removal is
-judged by what the OS says afterwards, never by the call's exit status or by a reply sent before the work; C93 (ADR 0054) lists the edge modules
-(`crates/wiring.toml`, `apps/dyno/wiring.toml`) and the `// silent:` hatches that remain are counted. The helper-log race (`68889a16e`, a log thread
+judged by what the OS says afterwards, never by the call's exit status or by a reply sent before the work; the check planned for it (C93) was
+never built; since roadmap 1719 C202 and the lints refuse a dropped error in the shared crates, with its reason beside every exception. The helper-log race (`68889a16e`, a log thread
 recreating `helper.log` between the unlink and the folder's removal) is on this line and its test passes.
 
 ## Retracted: A guessed fix made the missing menu-bar items worse; the measured cause was an activation gate (2026-11-05, Dyno 1.1.0, macOS 26)
