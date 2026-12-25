@@ -59,6 +59,45 @@ pub(crate) fn pids_with(query: impl FnOnce(&mut [u64]) -> Query) -> Option<Vec<u
     }
 }
 
+/// Who is in a job.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Members {
+    /// Those that could be looked at.
+    pub(crate) ids: Vec<crate::ProcessId>,
+    /// The pids of the others, and why they could not be.
+    pub(crate) unread: Vec<(u32, String)>,
+}
+
+impl Members {
+    /// These run, and of the others it is not known.
+    fn left(self) -> crate::Leftover {
+        let one =
+            |(pid, why): &(u32, String)| format!("process {pid} could not be looked at: {why}");
+        let others: Vec<String> = self.unread.iter().map(one).collect();
+        crate::Leftover::made(self.ids, (!others.is_empty()).then(|| others.join("; ")))
+    }
+}
+
+/// [`Job::members`] over the job's list and what looks at one of it. One that can't be looked at may just have been ending: it counts only
+/// if the job still lists it after that.
+fn members_of(
+    pids: impl Fn() -> Option<Vec<u32>>,
+    look_at: impl Fn(u32) -> io::Result<Option<crate::ProcessId>>,
+) -> Option<Members> {
+    let (mut ids, mut unread) = (Vec::new(), Vec::new());
+    for pid in pids()? {
+        match look_at(pid) {
+            Ok(found) => ids.extend(found),
+            Err(why) => unread.push((pid, why.to_string())),
+        }
+    }
+    if !unread.is_empty() {
+        let still = pids()?;
+        unread.retain(|(pid, _)| still.contains(pid));
+    }
+    Some(Members { ids, unread })
+}
+
 impl Job {
     /// The ids of the processes in the job (the child and every helper it started, even orphans), read from the job itself:
     /// no walk of the machine's process list. At most [`crate::MAX_TREE`] ids; `None` when the job cannot be queried.
@@ -87,23 +126,22 @@ impl Job {
 
     /// The members of the job by identity: each id of [`Job::pids`] whose process, opened by handle, is still in the job
     /// (a member that ended and whose pid was handed on is left out). `None` when the job cannot be queried.
-    pub(crate) fn members(&self) -> Option<Vec<crate::ProcessId>> {
+    pub(crate) fn members(&self) -> Option<Members> {
         let job = self.0.as_raw_handle();
-        Some(
-            self.pids()?
-                .into_iter()
-                .filter_map(|pid| crate::sys::identity_in_job(pid, job))
-                .collect(),
-        )
+        members_of(|| self.pids(), |pid| crate::sys::identity_in_job(pid, job))
     }
 
-    /// [`Job::members`] without the console hosts Windows itself put there.
-    pub(crate) fn programs(&self) -> Option<Vec<crate::ProcessId>> {
-        let found = self.members()?;
-        Some(crate::look::programs(
-            found,
-            crate::sys::process_list().as_deref(),
-        ))
+    /// Who is in the job now, without the console hosts Windows itself put there.
+    pub(crate) fn programs(&self) -> crate::Leftover {
+        let Some(found) = self.members() else {
+            return crate::Leftover::NotKnown("the system does not say who is in the job".into());
+        };
+        let listed = crate::sys::process_list();
+        Members {
+            ids: crate::look::programs(found.ids, |id| id.pid(), listed.as_deref()),
+            unread: crate::look::programs(found.unread, |u| u.0, listed.as_deref()),
+        }
+        .left()
     }
 
     /// Puts `child` into a new kill-on-close job. Processes it starts afterwards join the job too (nested jobs: Windows 8
@@ -234,8 +272,9 @@ impl Job {
             // pace: as for a process group; LOOKS bounds the wait
             std::thread::sleep(crate::tree::pause_of(look));
         }
-        match self.members() {
-            Some(ids) if !ids.is_empty() => crate::Leftover::Programs(ids, None),
+        // It was never seen empty, so that nobody is named now is no answer either.
+        match self.members().map(Members::left) {
+            Some(left) if left != crate::Leftover::Nobody => left,
             _ => crate::Leftover::NotKnown(
                 "the system does not say which programs are left in the job".into(),
             ),
@@ -253,6 +292,53 @@ mod tests {
         for (i, slot) in buf.iter_mut().skip(1).take(count).enumerate() {
             *slot = i as u64 + 1;
         }
+    }
+
+    /// A member that can't be looked at is said, unless it has left the job by then; one that is gone is nobody.
+    #[test]
+    fn a_member_that_cannot_be_looked_at_is_not_known_and_named() {
+        let id = |pid| crate::ProcessId::new(pid, crate::StartTime::from_micros(1));
+        let look_at = |pid| match pid {
+            1 => Ok(Some(id(1))),
+            2 => Ok(None),
+            _ => Err(io::Error::from_raw_os_error(5)),
+        };
+        let seen = |first: &[u32], then: &[u32]| {
+            let asked = std::cell::Cell::new(false);
+            let pids = || Some(if asked.replace(true) { then } else { first }.to_vec());
+            members_of(pids, look_at).unwrap().left()
+        };
+        use crate::Leftover;
+        assert_eq!(seen(&[2], &[2]), Leftover::Nobody);
+        assert_eq!(seen(&[1, 2], &[]), Leftover::Programs(vec![id(1)], None));
+        assert_eq!(seen(&[3], &[]), Leftover::Nobody);
+        let unread = seen(&[3], &[3]);
+        assert!(
+            matches!(&unread, Leftover::NotKnown(why) if why.contains("process 3 ")),
+            "{unread:?}"
+        );
+        let both = seen(&[1, 3], &[1, 3]);
+        assert!(
+            matches!(&both, Leftover::Programs(ids, Some(why)) if *ids == [id(1)] && why.contains("process 3 ")),
+            "{both:?}"
+        );
+    }
+
+    /// The system's own answers: nobody has the first number, this program is in no such job, and the system process says nothing to a user
+    /// without an administrator's rights.
+    #[test]
+    fn nobody_is_told_apart_from_one_that_cannot_be_looked_at() {
+        const SYSTEM: u32 = 4;
+        let job = Job::create(None).unwrap();
+        let look_at = |pid| crate::sys::identity_in_job(pid, job.0.as_raw_handle());
+        assert_eq!(look_at(u32::MAX - 7).unwrap(), None);
+        assert_eq!(look_at(std::process::id()).unwrap(), None);
+        let refused = crate::sys::pid_exists(SYSTEM) == crate::sys::Exists::Refused;
+        assert_eq!(look_at(SYSTEM).is_err(), refused);
+        // Whatever rights this program has: asked about something that is no job, the system has no answer.
+        let no_job = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let answer = crate::sys::identity_in_job(std::process::id(), no_job.as_raw_handle());
+        assert!(answer.is_err(), "{answer:?}");
     }
 
     #[test]

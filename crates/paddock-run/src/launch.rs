@@ -39,7 +39,7 @@ use crate::mask::Secrets;
 use crate::programs::{
     About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
     Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
-    Start, Title, Unread, Used, Work, file_of, read,
+    Start, StillRuns, Title, Unread, Used, Work, file_of, read,
 };
 pub use judge::{Finding, Limits};
 use judge::{Since, Wait};
@@ -569,10 +569,12 @@ fn told_of(leftover: &Leftover) -> Option<String> {
 fn recorded_of(leftover: Leftover) -> (Option<Fact>, Vec<ProcessId>) {
     match leftover {
         Leftover::Nobody => (None, Vec::new()),
-        // At least so many: the record has no word for those of whom it is not known.
-        Leftover::Programs(ids, _) => {
-            let count = u64::try_from(ids.len()).unwrap_or(u64::MAX);
-            (Some(Fact::Leftover(Ok(count))), ids)
+        Leftover::Programs(ids, others) => {
+            let still = StillRuns {
+                programs: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+                others_unknown: others.is_some(),
+            };
+            (Some(Fact::Leftover(Ok(still))), ids)
         }
         Leftover::NotKnown(_) => (Some(Fact::Leftover(Err(Unread::Failed))), Vec::new()),
     }

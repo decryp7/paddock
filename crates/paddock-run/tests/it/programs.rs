@@ -589,16 +589,22 @@ fn a_value_that_was_not_read_needs_its_reason_and_nothing_else_has_one() {
 /// Who is left of an ended step is a number or not known, and never "0": nobody left has no line.
 #[test]
 fn who_is_left_of_an_ended_step_reads_back_and_nobody_is_refused() {
-    for programs in [Ok(2), Err(Unread::Failed)] {
+    let two = |others_unknown| {
+        Ok(StillRuns {
+            programs: 2,
+            others_unknown,
+        })
+    };
+    for still in [two(false), two(true), Err(Unread::Failed)] {
         let told = FactLine {
             at: 1_770_000_000_000_000,
-            fact: Fact::Leftover(programs),
+            fact: Fact::Leftover(still),
         };
         assert_eq!(FactLine::parse(told.text().as_bytes()), Ok(told));
     }
     let text = FactLine {
         at: 1_770_000_000_000_000,
-        fact: Fact::Leftover(Ok(2)),
+        fact: Fact::Leftover(two(false)),
     }
     .text();
     let nobody = text.replace("\"Programs\":2", "\"Programs\":0");

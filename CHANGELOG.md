@@ -16,12 +16,24 @@ Conventional Commits; one semver tag for the whole repo.
 - `run_bounded` and its variants keep the ended program open until they return. While a helper still held its output, Windows could give its number to another program before; the end at the time limit could then have ended that program's children. On macOS and Linux nothing changes.
 - A run whose waiting thread is lost is still an error, now with a test.
 
+### `paddock-proc`: on Windows a program of a step that can't be looked at is said
+
+- Who is left of a step on Windows is asked of its job. A program of the job that the system lets nobody look at was left out, as if it had ended. Now the answer names its number and says that it is not known of it. One that has left the job by the second look is not counted.
+
+### `paddock-run`: the record says that it is not known of others too
+
+- The `leftover` line of a step that was ended says how many of its programs surely run. New: `OthersUnknown` is true when it isn't known of others, so the number is "at least". Before, only the person at the screen was told that.
+
+### `paddock-run`: a command rule refuses also when nobody reads the errors
+
+- When whoever read the errors of the front of a tool was gone, its own line ended it with code 101. Now a refusal is code 77 there too, a missing tool 127, and a command that no rule could judge runs.
+
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
 - `Supervised::left_behind` answers "not known" in the same case and names nobody of that group: a launcher ends whom it names.
 - Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
-- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change anything.
+- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change for that. But in Pitcrew and Spotter nobody hears that a group was left alone: Pitcrew doesn't ask `kill_tree` for it, and Spotter hands it to a log that it doesn't have. No signal goes to a stranger there either.
 
 ### `paddock-env`: the warning about an unreadable variable no longer ends the program
 

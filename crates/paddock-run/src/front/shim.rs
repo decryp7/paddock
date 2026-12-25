@@ -4,7 +4,7 @@
 //! whoever waits for it sees how the tool itself ended. Windows has no such call: there the front waits for the tool in the same console and
 //! leaves a Ctrl-C to it, which is what those proxies do there.
 
-use crate::boot::{self, env_get};
+use crate::boot::{self, env_get, to_errors};
 use crate::clock::SystemClock;
 use crate::exit;
 use crate::front::judge;
@@ -138,7 +138,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             "front: no real `{tool}` found on PATH, only fronts of it or nothing in: {}. Next: install {tool}, or put its folder on PATH after the shims folder",
             looked.join(", ")
         );
-        eprintln!("{}", hidden(&why));
+        to_errors(&hidden(&why));
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -147,14 +147,14 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     match judged {
         Ok(None) => {}
         Ok(Some(denial)) => {
-            eprintln!("{}", judge::refusal(tool, &denial));
+            to_errors(&judge::refusal(tool, &denial));
             let folder = cwd.display().to_string();
             let what = [("Rule", &*denial.rule), ("Tool", tool), ("Folder", &folder)];
             note("a command rule refused a typed command", &what);
             return exit::NOT_ALLOWED;
         }
         Err(why) => {
-            eprintln!("{}", hidden(&judge::unjudged(tool, &why)));
+            to_errors(&hidden(&judge::unjudged(tool, &why)));
             aside(move || {
                 note("no command rule judged a typed command", &[("Error", &why)]);
             });
@@ -215,16 +215,19 @@ fn real_command(real: &Path, argv0: &OsStr, args: &[OsString], own: &Own) -> Com
     cmd
 }
 
+/// The line about a tool that didn't start.
+fn cannot_run(cmd: &Command, why: &std::io::Error) -> String {
+    let real = cmd.get_program().display();
+    format!("front: cannot run {real}: {why}. Next: check that the file is executable")
+}
+
 /// The real tool with nothing in between. On Unix the shim becomes the tool (`exec`): the same process, signals and exit status.
 fn straight(mut cmd: Command) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let e = cmd.exec();
-        eprintln!(
-            "front: cannot run {}: {e}. Next: check that the file is executable",
-            cmd.get_program().display()
-        );
+        to_errors(&cannot_run(&cmd, &e));
         exit::NOT_RUNNABLE
     }
     #[cfg(not(unix))]
@@ -240,10 +243,7 @@ fn straight(mut cmd: Command) -> i32 {
         match cmd.status() {
             Ok(s) => exit::describe_status(Some(s)).0,
             Err(e) => {
-                eprintln!(
-                    "front: cannot run {}: {e}. Next: check that the file is executable",
-                    cmd.get_program().display()
-                );
+                to_errors(&cannot_run(&cmd, &e));
                 exit::NOT_RUNNABLE
             }
         }

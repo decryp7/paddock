@@ -117,7 +117,8 @@ impl Looker {
         let source = OsSource::default();
         #[cfg(windows)]
         if let Some(members) = self.job.as_ref().and_then(|j| j.members()) {
-            return job_rows(&source, members, crate::sys::process_list().as_deref());
+            // One that can't be looked at has no row: nothing of it is known. The end of the step asks the job again, and says so.
+            return job_rows(&source, members.ids, crate::sys::process_list().as_deref());
         }
         let mut roots = vec![self.root];
         roots.extend(known.iter().filter(|k| **k != self.root));
@@ -160,7 +161,11 @@ pub(crate) fn is_console_host(name: &[u16]) -> bool {
 
 /// The members of a job that are programs, by a listing taken after them: one it does not name has ended since. All of them without one.
 #[cfg(any(windows, test))]
-pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Vec<ProcessId> {
+pub(crate) fn programs<T>(
+    members: Vec<T>,
+    pid: impl Fn(&T) -> u32,
+    listed: Option<&[Listed]>,
+) -> Vec<T> {
     let Some(listed) = listed else {
         return members;
     };
@@ -171,7 +176,7 @@ pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Ve
         .collect();
     members
         .into_iter()
-        .filter(|m| named.contains(&m.pid()))
+        .filter(|m| named.contains(&pid(m)))
         .collect()
 }
 
@@ -182,7 +187,7 @@ fn job_rows(
     members: Vec<ProcessId>,
     listed: Option<&[Listed]>,
 ) -> Vec<TreeRow> {
-    let members = programs(members, listed);
+    let members = programs(members, |m| m.pid(), listed);
     let of: std::collections::HashMap<u32, Listed> = listed
         .unwrap_or_default()
         .iter()
@@ -351,7 +356,7 @@ mod tests {
         // 3 is the host of 2; 5 is not listed any more.
         let listed = listing(&[(2, 1, false), (3, 2, true), (4, 2, false)]);
         assert_eq!(
-            programs(all.clone(), Some(&listed)),
+            programs(all.clone(), |m| m.pid(), Some(&listed)),
             [id(2, 10), id(4, 30)],
             "what is left behind"
         );
