@@ -206,9 +206,13 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
         run.take(Id::new(trace).as_ref(), file, || unzip_one(zip, name, MAX_BYTES as u64));
     }
     let mut out = view(&run);
-    let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
-    let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
-    if let Some(m) = record.and_then(|r| r.metrics) {
+    let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)));
+    if let Err(why) = &record {
+        out.unrecorded.push(Gap::Unrecorded(format!(
+            "the job's own record, which says whether its memory was full: {why}"
+        )));
+    }
+    if let Some(m) = record.ok().and_then(|r| r.metrics) {
         out.out_of_memory = reused::out_of_memory(&m);
         out.at_end = [
             reused::named(&m, "tools", "tools"),
@@ -505,10 +509,15 @@ mod unrecorded_tests {
     #[test]
     fn a_step_without_a_record_is_said_to_be_not_measured() {
         let zip = crate::ci_runs::testutil::zip_of("ci-3-1-parts/unrecorded-7-9.txt", b"Test the parts: no thread\nmore", false);
+        let gaps = of_zip(&zip).unwrap().unrecorded;
         assert_eq!(
-            of_zip(&zip).unwrap().unrecorded,
-            [Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())]
+            gaps[0],
+            Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())
         );
+        // Nor is it known then whether the system ended programs because its memory was full.
+        assert!(gaps[1].why().contains("whether its memory was full"), "{gaps:?}");
+        let damaged = crate::ci_runs::testutil::zip_of(RECORD_FILE, b"{\"version\":", false);
+        assert_eq!(of_zip(&damaged).unwrap().unrecorded.len(), 1);
         // A sum over the steps that are there would leave that one out.
         assert!(matches!(of_zip(&zip).unwrap().compile_ms(), Measured::Not(_)));
     }

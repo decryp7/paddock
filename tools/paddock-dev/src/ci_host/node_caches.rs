@@ -15,6 +15,7 @@ use crate::ci_isolation::home;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::PADDOCK_WORKSPACE;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -106,11 +107,12 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
         .filter(|_| os != "Linux" && step.var(paddock_run::programs::RECORD_VAR) == Some("1"))
         .map(PathBuf::from);
     let note = |name: &str, folder: &str| {
-        // The isolation's own marks begin with a dot and are in every kept folder.
-        let filled = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'));
-        let held = std::fs::read_dir(folder).is_ok_and(|mut all| all.any(filled));
         if let Some(temp) = &kept {
-            note_cache(temp, name, held);
+            let noted = note_cache(temp, name, holds(Path::new(folder)));
+            // It costs the job nothing but this note.
+            if let Err(why) = noted {
+                eprintln!("node-caches: whether the {name} cache was kept is not in the job's record: {why}");
+            }
         }
     };
     note("npm", &npm_cache);
@@ -227,16 +229,35 @@ fn isolation_failed(step: &mut Step<'_>, text: &str) -> i32 {
 /// The lines the job's cache steps wrote (`conformance/ci/cache-report.sh` and [`note_cache`]), beside the record.
 pub const CACHES_FILE: &str = "cache-reports.txt";
 
-/// Notes what a kept folder of this machine held when a step came to it, for the job's record. `temp`: the job's temp folder. A note that
-/// cannot be written costs nothing but itself.
-pub fn note_cache(temp: &Path, name: &str, held: bool) {
+/// Whether a kept folder holds more than the isolation's own marks, which begin with a dot and are in every one.
+fn holds(folder: &Path) -> std::io::Result<bool> {
+    let list = match there(std::fs::read_dir(folder)) {
+        There::Yes(list) => list,
+        There::No => return Ok(false),
+        There::NotKnown(why) => return Err(why),
+    };
+    for entry in list {
+        if !entry?.file_name().to_string_lossy().starts_with('.') {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Notes what a kept folder of this machine held when a step came to it, for the job's record, which shows any outcome it does not know as not
+/// measured. `temp`: the job's temp folder.
+pub fn note_cache(temp: &Path, name: &str, held: std::io::Result<bool>) -> std::io::Result<()> {
     use std::io::Write as _;
     let dir = temp.join(super::sccache_stats::METRICS_DIR);
-    let outcome = if held { "exact" } else { "miss" };
+    let outcome = match held {
+        Ok(true) => "exact",
+        Ok(false) => "miss",
+        Err(_) => "unread",
+    };
     let line = format!("cache-report: name={name} outcome={outcome} saved=n/a key=kept-folder\n");
-    let file =
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().append(true).create(true).open(dir.join(CACHES_FILE)));
-    let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
+    std::fs::create_dir_all(&dir)?;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(dir.join(CACHES_FILE))?;
+    file.write_all(line.as_bytes())
 }
 
 #[cfg(test)]
@@ -257,6 +278,22 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect()
+    }
+
+    /// A kept folder that cannot be read (here a file stands in its place) is no empty one.
+    #[test]
+    fn a_kept_folder_that_cannot_be_read_is_no_miss() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |name: &str| d.path().join(name);
+        std::fs::create_dir_all(at("marked/.slot")).unwrap();
+        std::fs::create_dir_all(at("full/_cacache")).unwrap();
+        std::fs::write(at("file"), "").unwrap();
+        for name in ["none", "marked", "full", "file"] {
+            note_cache(d.path(), name, holds(&at(name))).unwrap();
+        }
+        let said = std::fs::read_to_string(at(super::super::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();
+        let outcomes: Vec<&str> = said.lines().filter_map(|l| l.split(' ').nth(2)).collect();
+        assert_eq!(outcomes, ["outcome=miss", "outcome=miss", "outcome=exact", "outcome=unread"]);
     }
 
     fn go(env: &HashMap<String, String>, win: bool, angular: &str, links: &dyn Links) -> (i32, String) {

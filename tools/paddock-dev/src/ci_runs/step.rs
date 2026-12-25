@@ -216,14 +216,23 @@ fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
         let Some(asked) = Asked::new(pattern).or_else(|| Asked::new(&format!("pattern {}", n + 1))) else {
             continue;
         };
-        let found = crate::ci_host::kept_clone::glob_expand(root, pattern);
-        if found.is_empty() {
-            launch::say(&format!("this step made no file {pattern}"));
-            out.push(Made::Missed {
-                asked: asked.clone(),
-                why: Missing::NotThere,
-            });
-        }
+        let found = match crate::ci_host::kept_clone::glob_expand(root, pattern) {
+            Ok(found) if !found.is_empty() => found,
+            none => {
+                let why = match none {
+                    Ok(_) => {
+                        launch::say(&format!("this step made no file {pattern}"));
+                        Missing::NotThere
+                    }
+                    Err(why) => {
+                        launch::say(&format!("whether this step made {pattern} is not measured: {why}"));
+                        Missing::Unread
+                    }
+                };
+                out.push(Made::Missed { asked, why });
+                continue;
+            }
+        };
         files.extend(found.into_iter().map(|file| (asked.clone(), file)));
     }
     let sum = |file: &Path| -> Sum {
@@ -546,7 +555,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("out")).unwrap();
         std::fs::write(dir.path().join("out/a#b.bin"), "x").unwrap();
-        let patterns = ["out/*.bin", "out/none-*"].map(String::from);
+        std::fs::write(dir.path().join("out/plain"), "x").unwrap();
+        // A path that no system can look at, and a file where a folder would have to be.
+        let patterns = ["out/*.bin", "out/none-*", "out/\0/*", "out/plain/*"].map(String::from);
         let got = made(dir.path(), &patterns, Instant::now() + paddock_testkit::HANG_GUARD);
         let missed = |asked: &str, why| Made::Missed {
             asked: Asked::new(asked).unwrap(),
@@ -554,7 +565,12 @@ mod tests {
         };
         assert_eq!(
             got,
-            [missed("out/none-*", Missing::NotThere), missed("out/*.bin", Missing::NameRefused)]
+            [
+                missed("out/none-*", Missing::NotThere),
+                missed("pattern 3", Missing::Unread),
+                missed("out/plain/*", Missing::NotThere),
+                missed("out/*.bin", Missing::NameRefused)
+            ]
         );
     }
 

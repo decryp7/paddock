@@ -36,6 +36,7 @@ use paddock_ci_config::settings::{
     PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN, PADDOCK_KEPT_CLONE_TIMEOUT_CREATE, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH, PADDOCK_KEPT_CLONE_TIMEOUT_LINK,
     PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE, PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY,
 };
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -336,30 +337,43 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
 }
 
 /// The paths under `base` that `pattern` (folder names, `*` inside a name) names and that exist (`compgen -G`).
-pub fn glob_expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
-    let mut found = vec![base.to_path_buf()];
+///
+/// # Errors
+///
+/// When a place on the way cannot be read: a path that is not found then may be there.
+pub fn glob_expand(base: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    /// What stands at `path`; nothing below a file.
+    fn found<T>(path: &Path, look: std::io::Result<T>) -> Result<Option<T>, String> {
+        match there(look) {
+            There::Yes(found) => Ok(Some(found)),
+            There::No => Ok(None),
+            There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
+            There::NotKnown(why) => Err(format!("{} cannot be read: {why}", path.display())),
+        }
+    }
+    let mut paths = vec![base.to_path_buf()];
     for seg in pattern.split('/').filter(|s| !s.is_empty()) {
         let mut next = Vec::new();
-        for dir in &found {
+        for dir in &paths {
             if seg.contains('*') {
-                let Ok(rd) = std::fs::read_dir(dir) else { continue };
-                let mut names: Vec<String> = rd
-                    .flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| segment_matches(seg, n))
-                    .collect();
+                let Some(list) = found(dir, std::fs::read_dir(dir))? else {
+                    continue;
+                };
+                let names: std::io::Result<Vec<_>> = list.map(|e| Ok(e?.file_name())).collect();
+                let mut names = names.map_err(|why| format!("{} cannot be read: {why}", dir.display()))?;
+                names.retain(|n| segment_matches(seg, &n.to_string_lossy()));
                 names.sort();
                 next.extend(names.into_iter().map(|n| dir.join(n)));
             } else {
                 let p = dir.join(seg);
-                if std::fs::symlink_metadata(&p).is_ok() {
+                if found(&p, std::fs::symlink_metadata(&p))?.is_some() {
                     next.push(p);
                 }
             }
         }
-        found = next;
+        paths = next;
     }
-    found
+    Ok(paths)
 }
 
 /// The keys of `git config --local --list` output that this step did not write: the first one, lower-cased (empty when there is none).
@@ -1070,7 +1084,7 @@ impl Flow {
         // git clean leaves untracked files outside the sparse patterns alone (git 2.34+), so a file a job wrote into an excluded folder
         // would stay for ever: the excluded paths are removed by name.
         for p in &self.excludes {
-            for d in glob_expand(&self.stable, p) {
+            for d in glob_expand(&self.stable, p)? {
                 self.kc.remove(&self.stable, &d)?;
             }
         }
@@ -1097,8 +1111,10 @@ impl Flow {
             return fail(format!("the tree is not clean: {} ", first.join(" ")));
         }
         for p in &self.excludes {
-            if !glob_expand(&self.stable, p).is_empty() {
-                return fail(format!("excluded path {p} exists"));
+            match glob_expand(&self.stable, p) {
+                Ok(found) if found.is_empty() => {}
+                Ok(_) => return fail(format!("excluded path {p} exists")),
+                Err(why) => return fail(format!("whether the excluded path {p} exists is not measured: {why}")),
             }
         }
         Ok(())

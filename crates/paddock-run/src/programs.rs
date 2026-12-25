@@ -946,6 +946,8 @@ words! {
         NotThere = "not there",
         /// Its name cannot stand in a record, so it is not measured.
         NameRefused = "name refused",
+        /// A folder on its way could not be read, so nobody knows whether it is there.
+        Unread = "unread",
     }
 }
 

@@ -46,6 +46,10 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
             }
             Fact::Output(Made::Missed { asked, why }) => out.push(match why {
                 Missing::NotThere => format!("made: asked for {}, not there", asked.as_str()),
+                Missing::Unread => format!(
+                    "made: whether {} is there is not measured: a folder on its way could not be read",
+                    asked.as_str()
+                ),
                 Missing::NameRefused => format!(
                     "made: a file of {} is not measured: its name cannot stand in a record",
                     asked.as_str()
