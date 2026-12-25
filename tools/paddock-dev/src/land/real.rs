@@ -2567,6 +2567,13 @@ a7\trefs/heads/main
         assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
         assert!(matches!(r.renew_front(&other, &rules).unwrap(), Front::NotThere(_)));
         assert!(!calls.exists());
+        // The disk behind the folder is away: not "nothing is installed".
+        std::os::unix::fs::symlink(logs.path().join("away"), &front).unwrap();
+        for (from, to) in [(&old, &other), (&other, &rules)] {
+            let why = r.renew_front(from, to).unwrap_err();
+            assert!(why.contains("leads to nothing"), "{why}");
+        }
+        std::fs::remove_file(&front).unwrap();
         std::fs::create_dir_all(&front).unwrap();
         std::fs::write(front.join("devkit-front.json"), "{}").unwrap();
         for (from, to) in [(&old, &other), (&other, &rules), (&rules, &program)] {

@@ -513,6 +513,33 @@ fn a_folder_that_cannot_be_told_is_refused() {
     mode(0o700).unwrap();
 }
 
+/// The disk behind `~/.devkit` is away: nobody can say what is installed there, and no line is named that would be refused.
+#[test]
+fn a_disk_that_is_away_does_not_mean_nothing_is_installed() {
+    let p = Project::new();
+    let (disk, away) = (p.w.path("disk"), p.w.path("away"));
+    link_folder(&disk, &p.w.path("home/.devkit"));
+    p.installed(Path::new(BIN));
+    let status = || {
+        let out = p.command(Path::new(BIN), &["rules", "status"], "").output();
+        let shown = all(&out.unwrap());
+        let line = shown.lines().find(|l| l.contains("the installed program"));
+        line.expect("a line about the program").to_string()
+    };
+    std::fs::rename(&disk, &away).unwrap();
+    let line = status();
+    assert!(
+        line.contains("is not known") && line.contains("leads to nothing"),
+        "{line}"
+    );
+    assert!(
+        line.contains("Next: ") && !line.contains(" front install "),
+        "{line}"
+    );
+    std::fs::rename(&away, &disk).unwrap();
+    assert!(!status().contains("leads to nothing"));
+}
+
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.
 #[test]
 fn the_checkout_may_be_a_dot_and_the_age_is_said_at_once() {

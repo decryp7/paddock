@@ -30,11 +30,57 @@ pub(crate) mod tryout;
 
 use paddock_env::{There, there};
 pub(crate) use shim::{FRONTED, called_as, run};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The usual folder of the fronts, for the home folder `home`.
 pub fn in_home(home: &Path) -> PathBuf {
     home.join(".devkit/front")
+}
+
+/// The folder `dir` as the system knows it: in full, links followed, and what is not there yet behind the last part that is. On macOS a second
+/// name of a disk (`/System/Volumes/Data`) stays, and what is not there keeps its large and small letters.
+///
+/// # Errors
+///
+/// When the system cannot say which folder it is. By its spelling alone nobody could.
+pub(crate) fn real_name(dir: &Path) -> Result<PathBuf, String> {
+    let whole = std::path::absolute(dir).map_err(|e| {
+        format!(
+            "{}: the folder that this runs in is not known: {e}",
+            dir.display()
+        )
+    })?;
+    let untold = |part: &Path, why: String| {
+        let (dir, part) = (dir.display(), part.display());
+        format!("it cannot be told which folder {dir} is: {part} {why}")
+    };
+    for part in whole.ancestors() {
+        match there(part.symlink_metadata()) {
+            There::No => {}
+            There::NotKnown(e) => return Err(untold(part, format!("cannot be looked at: {e}"))),
+            There::Yes(_) => {
+                let real = match there(paddock_env::winpath::real(part)) {
+                    There::Yes(real) => real,
+                    There::No => {
+                        return Err(untold(part, "is a link that leads to nothing".into()));
+                    }
+                    There::NotKnown(e) => {
+                        return Err(untold(part, format!("cannot be followed: {e}")));
+                    }
+                };
+                let rest = whole.strip_prefix(part).unwrap_or(Path::new(""));
+                if rest.components().any(|c| c == Component::ParentDir) {
+                    return Err(untold(
+                        part,
+                        "is there, but not all that stands before a `..`".into(),
+                    ));
+                }
+                // One by one: `join` with nothing would add a separator.
+                return Ok(rest.iter().fold(real, |at, name| at.join(name)));
+            }
+        }
+    }
+    Err(untold(&whole, "has no part that is there".into()))
 }
 
 /// Whether `run front install` has put its files into `dir`.
@@ -49,7 +95,8 @@ pub fn is_installed(dir: &Path) -> std::io::Result<bool> {
             "{} is there and is no file",
             settings::FILE
         ))),
-        There::No => Ok(false),
+        // "Not there" is also the answer when a link on the way leads nowhere, such as to a disk that is away.
+        There::No => real_name(dir).map(|_| false).map_err(std::io::Error::other),
         There::NotKnown(e) => Err(e),
     }
 }

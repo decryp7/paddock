@@ -14,7 +14,7 @@ use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -179,56 +179,23 @@ fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     (exe, front)
 }
 
-/// The folder `dir` under its one real name: in full, links followed, and what is not there yet behind the last part that is. Every folder that
-/// this file compares or locks comes through here or from [`own_place`], so one that is reached through a link is not taken for another.
-///
-/// # Errors
-///
-/// When the system cannot say which folder it is, with the next step. By its spelling alone nobody could.
+/// The folder `dir` under its [real name](crate::front::real_name), or why not, with the next step. Every folder that this file compares or
+/// locks comes through here or from [`own_place`], so one that is reached through a link is not taken for another.
 fn in_full(dir: &str) -> Result<PathBuf, String> {
-    use paddock_env::{There, there};
-    let whole = std::path::absolute(dir).map_err(|e| {
-        format!("{dir}: the folder that this runs in is not known: {e}. Next: give the full path")
-    })?;
-    let untold = |part: &Path, why: String| {
-        format!(
-            "it cannot be told which folder {dir} is: {} {why}. Next: put that right, or give another folder",
-            part.display()
-        )
-    };
-    for part in whole.ancestors() {
-        match there(part.symlink_metadata()) {
-            There::No => {}
-            There::NotKnown(e) => return Err(untold(part, format!("cannot be looked at: {e}"))),
-            There::Yes(_) => {
-                let real = match there(paddock_env::winpath::real(part)) {
-                    There::Yes(real) => real,
-                    There::No => {
-                        return Err(untold(part, "is a link that leads to nothing".into()));
-                    }
-                    There::NotKnown(e) => {
-                        return Err(untold(part, format!("cannot be followed: {e}")));
-                    }
-                };
-                let rest = whole.strip_prefix(part).unwrap_or(Path::new(""));
-                if rest.components().any(|c| c == Component::ParentDir) {
-                    return Err(untold(
-                        part,
-                        "is there, but not all that stands before a `..`".into(),
-                    ));
-                }
-                // One by one: `join` with nothing would add a separator.
-                return Ok(rest.iter().fold(real, |at, name| at.join(name)));
-            }
-        }
-    }
-    Err(untold(&whole, "has no part that is there".into()))
+    crate::front::real_name(Path::new(dir))
+        .map_err(|why| format!("{why}. Next: put that right, or give another folder"))
 }
 
 /// The usual folder of the fronts, for this user, as the home folder spells it.
 fn usual_front() -> Option<PathBuf> {
     let home = env_get("HOME").or_else(|| env_get("USERPROFILE"))?;
     Some(crate::front::in_home(Path::new(&home)))
+}
+
+/// The same under its real name, or why nobody can say which folder that is.
+fn usual_in_full() -> Result<PathBuf, String> {
+    let usual = usual_front().ok_or("the home folder is not known")?;
+    crate::front::real_name(&usual)
 }
 
 /// The checkout in which the caller calls this program as `called`; `None` for a program that is called by its own name anywhere.
@@ -253,13 +220,18 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
 /// The next steps with the installed program, or with this one. A checkout that builds the program is the first choice for the
 /// [`repair_line`], because that works without anything in the folder of the fronts.
 fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
-    let real = |dir: PathBuf| paddock_env::winpath::real_or_given(&dir);
-    let dir = own_place()
-        .1
-        .or_else(|| usual_front().map(real))
-        .unwrap_or_default();
+    let told = own_place().1.map_or_else(usual_in_full, Ok);
+    let spelled = || usual_front().unwrap_or_default();
+    let dir = told.clone().unwrap_or_else(|_| spelled());
     // The hook knows the project as the session names it, the status as the system does: one line for both.
-    ways_of(around, &dir, &paddock_env::winpath::real_or_given(rules))
+    let mut ways = ways_of(around, &dir, &paddock_env::winpath::real_or_given(rules));
+    if let Err(why) = told {
+        // Each line would be refused.
+        ways.renew = format!(
+            "Next: the folder of the fronts is not known ({why}): put that right first, then ask again"
+        );
+    }
+    ways
 }
 
 /// [`ways`] for the folder of the fronts `dir`.
