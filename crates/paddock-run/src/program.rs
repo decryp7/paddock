@@ -863,7 +863,7 @@ mod tests {
     fn a_checkout_that_cannot_be_read_is_named_with_the_reason() {
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join(".git"), "no name of a folder").unwrap();
-        let line = renew_step("./dev run", t.path(), Path::new("/f"), Path::new("/r"));
+        let line = renew_step("./dev run", t.path(), t.path(), t.path());
         assert!(
             line.contains("is a checkout is not known")
                 && line.contains("does not name a git folder"),

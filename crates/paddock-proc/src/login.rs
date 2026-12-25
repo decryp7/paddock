@@ -153,7 +153,7 @@ mod tests {
         assert!(!is_shell(&std::env::temp_dir()));
         assert!(!is_shell(&std::env::temp_dir().join("no such shell")));
         assert_eq!(crate::testchild::log_lines(), Vec::<String>::new());
-        assert!(!is_shell(Path::new("/bin/z\0sh")));
+        assert!(!is_shell(&std::env::temp_dir().join("z\0sh")));
         let said = crate::testchild::log_lines().join("\n");
         assert!(said.contains("cannot be looked at"), "{said}");
     }
