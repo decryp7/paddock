@@ -844,7 +844,8 @@ fn a_slow_history_is_there_after_the_end_of_a_run_that_a_test_started() {
     let mut g = run_env(&r.w, &args, &[("DEVKIT_RUN_ROW", "tests x")]);
     wait_until("the command has made the file", || history.exists());
     // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits outside a test
-    std::thread::sleep(Duration::from_secs(3));
+    let ended = g.wait(Duration::from_secs(3));
+    assert!(ended.is_none(), "it waited no longer: {}", g.said());
     let_go_on(&r, &history);
     assert!(g.finish().success());
     let kept = r.w.read(&history);
