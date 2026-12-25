@@ -1300,7 +1300,7 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
     let line = format!(
         "{0}/run' front install '{0}' --rules '{1}'",
         paddock_env::winpath::real(&r.shims).unwrap().display(),
-        r.proj.display()
+        paddock_env::winpath::real(&r.proj).unwrap().display()
     );
     for (tool, copy) in [("Bash", None), ("Write", None), ("Bash", Some("damaged"))] {
         if let Some(copy) = copy {

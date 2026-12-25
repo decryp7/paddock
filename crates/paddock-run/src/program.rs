@@ -14,7 +14,7 @@ use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -179,14 +179,53 @@ fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     (exe, front)
 }
 
-/// The folder `dir` in full, for a relative one from where this program runs.
+/// The folder `dir` under its one real name: in full, links followed, and what is not there yet behind the last part that is. Every folder that
+/// this file compares or locks comes through here or from [`own_place`], so one that is reached through a link is not taken for another.
+///
+/// # Errors
+///
+/// When the system cannot say which folder it is, with the next step. By its spelling alone nobody could.
 fn in_full(dir: &str) -> Result<PathBuf, String> {
-    std::path::absolute(dir).map_err(|e| {
+    use paddock_env::{There, there};
+    let whole = std::path::absolute(dir).map_err(|e| {
         format!("{dir}: the folder that this runs in is not known: {e}. Next: give the full path")
-    })
+    })?;
+    let untold = |part: &Path, why: String| {
+        format!(
+            "it cannot be told which folder {dir} is: {} {why}. Next: put that right, or give another folder",
+            part.display()
+        )
+    };
+    for part in whole.ancestors() {
+        match there(part.symlink_metadata()) {
+            There::No => {}
+            There::NotKnown(e) => return Err(untold(part, format!("cannot be looked at: {e}"))),
+            There::Yes(_) => {
+                let real = match there(paddock_env::winpath::real(part)) {
+                    There::Yes(real) => real,
+                    There::No => {
+                        return Err(untold(part, "is a link that leads to nothing".into()));
+                    }
+                    There::NotKnown(e) => {
+                        return Err(untold(part, format!("cannot be followed: {e}")));
+                    }
+                };
+                let rest = whole.strip_prefix(part).unwrap_or(Path::new(""));
+                if rest.components().any(|c| c == Component::ParentDir) {
+                    return Err(untold(
+                        part,
+                        "is there, but not all that stands before a `..`".into(),
+                    ));
+                }
+                // One by one: `join` with nothing would add a separator.
+                return Ok(rest.iter().fold(real, |at, name| at.join(name)));
+            }
+        }
+    }
+    Err(untold(&whole, "has no part that is there".into()))
 }
 
-/// The usual folder of the fronts, for this user.
+/// The usual folder of the fronts, for this user, as the home folder spells it.
 fn usual_front() -> Option<PathBuf> {
     let home = env_get("HOME").or_else(|| env_get("USERPROFILE"))?;
     Some(crate::front::in_home(Path::new(&home)))
@@ -214,8 +253,13 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
 /// The next steps with the installed program, or with this one. A checkout that builds the program is the first choice for the
 /// [`repair_line`], because that works without anything in the folder of the fronts.
 fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
-    let dir = own_place().1.or_else(usual_front).unwrap_or_default();
-    ways_of(around, &dir, rules)
+    let real = |dir: PathBuf| paddock_env::winpath::real_or_given(&dir);
+    let dir = own_place()
+        .1
+        .or_else(|| usual_front().map(real))
+        .unwrap_or_default();
+    // The hook knows the project as the session names it, the status as the system does: one line for both.
+    ways_of(around, &dir, &paddock_env::winpath::real_or_given(rules))
 }
 
 /// [`ways`] for the folder of the fronts `dir`.
@@ -238,9 +282,7 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
         let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
         return Ways {
             repair: repair_line(&quoted(&program), None, dir, rules),
-            renew: "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing there \
-                    does that too"
-                .into(),
+            renew: ONCE_MORE.into(),
         };
     };
     Ways {
@@ -249,12 +291,19 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
     }
 }
 
+/// The step where no checkout of the program is known.
+const ONCE_MORE: &str = "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing \
+                         there does that too";
+
 /// How the newest program and rules get into `dir`, from the checkout `tree`: a sentence with the line to type. The main checkout stays as it
-/// is, so for that one, or where nobody can tell, it asks for a worktree. Every text that brings a checkout to a newer commit takes it from here.
+/// is, so for that one it asks for a worktree; it names no git step where nobody can tell which one it is. Every text that brings a checkout to a newer commit takes it from here.
 pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String {
     use crate::rules::copy::{Checkout, quoted};
     let line = repair_line(called, None, dir, rules);
-    if !Checkout::of(tree).is_ok_and(|c| c.is_some_and(|c| !c.main)) {
+    let Ok(Some(found)) = Checkout::of(tree) else {
+        return ONCE_MORE.into();
+    };
+    if found.main {
         return format!(
             "Next: {} is the main checkout, which stays as it is. Make a worktree of the newest commit (there `git fetch origin`, then \
              `git worktree add --detach <new folder> origin/HEAD`) and type in that folder, in a normal terminal: `{line}`",
@@ -280,14 +329,11 @@ pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String
 /// trying a branch's program there, where it would judge every session from then on; an agent that wants to gets past it.
 fn not_for_agents(dir: &Path) -> Option<String> {
     env_get(crate::rules::AGENT_VAR)?;
-    // Its folder may be a link, and it need not be there yet.
-    let real = |p: &Path| {
-        let parent = p.parent().unwrap_or(p);
-        paddock_env::winpath::real_or_given(parent).join(p.file_name().unwrap_or_default())
-    };
-    let usual = usual_front();
-    if usual.as_ref().is_some_and(|u| real(u) != real(dir)) {
-        return None;
+    match usual_front().map(|usual| in_full(&usual.to_string_lossy())) {
+        Some(Ok(usual)) if usual != dir => return None,
+        // It may be this one.
+        Some(Err(why)) => return Some(why),
+        _ => {}
     }
     Some(format!(
         "{} judges the commands of every session, so an agent does not change it: a landing renews it. Next: try the program in a folder of \
@@ -346,10 +392,16 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
     let rules = match from.as_deref().map(crate::rules::copy::next).transpose() {
         Ok(rules) => rules,
         Err(why) => {
-            let renew = from.map(|from| ways_of(around, &dir, &from).renew);
+            use crate::rules::{copy::Checkout, status::A_CHECKOUT};
+            let from = from.unwrap_or_default();
+            // The folder itself is wrong: named again, the step would lead back here.
+            if matches!(Checkout::of(&from), Ok(None)) {
+                let line = ways_of(around, &dir, Path::new(A_CHECKOUT)).repair;
+                return refused(format!("{why}. Next: name one: `{line}`"));
+            }
             return refused(format!(
                 "{why}. If the rules are newer than this program, it must be the newest too. {}",
-                renew.unwrap_or_default()
+                ways_of(around, &dir, &from).renew
             ));
         }
     };
@@ -408,7 +460,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         commit,
     };
     // The installed program that installs itself again, as one way back does, is still the one from there.
-    let itself = own.is_some_and(|own| own == paddock_env::winpath::real_or_given(&dir));
+    let itself = own.is_some_and(|own| own == dir);
     if let Some(earlier) = earlier.filter(|_| itself) {
         let known = earlier.commit.filter(|_| earlier.program == left.program);
         left = Left {

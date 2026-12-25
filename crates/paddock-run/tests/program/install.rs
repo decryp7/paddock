@@ -12,7 +12,7 @@ const RULE: &str = "[[rule]]\nid='no-force-push'\nkind='built-in'\ninstead='x'\n
 const ONE_MORE: &str = "[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n";
 const COPY: &str = ".git/devkit/agent-commands.toml";
 
-/// A home with the usual folder of the fronts in it, and a clone of a server whose default branch holds rules.
+/// A home with the usual folder of the fronts in it, and a clone of a server whose default branch holds rules; all of it behind a link.
 struct Project {
     w: World,
     server: PathBuf,
@@ -40,15 +40,15 @@ fn started(command: TestCommand) -> Guard {
 
 impl Project {
     fn new() -> Project {
-        let w = World::new();
+        let w = World::linked();
         let (server, here) = (w.path("server"), w.path("here"));
         for dir in [&server, &w.path("home")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let front = real(&w.path("home")).unwrap().join(".devkit/front");
+        let front = w.path("home").join(".devkit/front");
         // Before anything is written: this home is the test's own, and no folder of the person who runs it.
         let own = real(&w.path("")).unwrap();
-        assert!(front.starts_with(&own), "{front:?}");
+        assert!(real(&w.path("home")).unwrap().starts_with(&own));
         assert!(Some(own) != std::env::home_dir().and_then(|h| real(&h).ok()));
         git(&server, &["init", "-q", "-b", "trunk"]);
         let here_text = here.to_str().unwrap().to_string();
@@ -319,7 +319,7 @@ fn rules_of_tomorrow_change_nothing() {
     p.lands(&RULE.replace("built-in", "of-tomorrow"));
     let (done, said) = p.install(&p.newer());
     assert!(!done && said.contains("of-tomorrow"), "{said}");
-    // The checkout here is a main one, which no named step moves.
+    // Nothing was installed from a checkout here, so none is named and no git step for one.
     assert!(
         said.contains("must be the newest too. Next: ") && !said.contains("git checkout"),
         "{said}"
@@ -327,6 +327,50 @@ fn rules_of_tomorrow_change_nothing() {
     assert!(p.judges_with(Path::new(BIN)));
     assert!(p.hook("git push --force").contains("no-force-push"));
     p.tidy();
+}
+
+/// A folder outside a repository holds no rules: the step does not name that folder once more.
+#[test]
+fn rules_from_no_checkout_name_another_folder() {
+    let p = Project::new();
+    let elsewhere = p.w.path("home");
+    let elsewhere = elsewhere.to_str().unwrap();
+    let front = p.front.to_str().unwrap();
+    let args = ["front", "install", front, "--rules", elsewhere];
+    let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+    let said = all(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("is in no git checkout"), "{said}");
+    let step = said.split_once("Next: ").expect("a next step").1;
+    assert!(
+        step.contains("--rules '<a checkout of the project>'"),
+        "{said}"
+    );
+    assert!(!step.contains(&format!("--rules '{elsewhere}")), "{said}");
+}
+
+/// "The main checkout" is said only of one that is known to be: a folder without a repository, or with one that cannot be read, is none.
+#[test]
+fn only_a_main_checkout_is_called_so() {
+    let p = Project::new();
+    let step = |tree: &Path| paddock_run::program::renew_step("run", tree, &p.front, tree);
+    let main = step(&p.here);
+    assert!(main.contains("is the main checkout"), "{main}");
+    let other = p.w.path("home");
+    for git_file in [None, Some("no repository")] {
+        if let Some(text) = git_file {
+            std::fs::write(other.join(".git"), text).unwrap();
+        }
+        let said = step(&other);
+        assert!(
+            said.contains("install it once more from a checkout"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("main checkout") && !said.contains("`git "),
+            "{said}"
+        );
+    }
 }
 
 /// Many at once, of two builds: each ends well, and the pair that is there belongs together.
@@ -390,8 +434,12 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
         let out = p.command(Path::new(BIN), args, "1").output().unwrap();
         (out.status.success(), all(&out))
     };
-    let (done, said) = ask(&p.install_args());
-    assert!(!done && said.contains("a folder of your own"), "{said}");
+    // Nothing is there yet, and the home has two names.
+    let other = real(&p.w.path("home")).unwrap().join(".devkit/front");
+    for folder in [front, other.to_str().unwrap()] {
+        let (done, said) = ask(&["front", "install", folder]);
+        assert!(!done && said.contains("a folder of your own"), "{said}");
+    }
     assert!(!p.front.exists() && !p.here.join(COPY).exists());
     assert!(ask(&["front", "install", own]).0);
     assert!(ask(&["front", "remove", own]).0);
@@ -401,6 +449,68 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     assert!(!done && p.run().exists(), "{said}");
     let mut person = p.command(Path::new(BIN), &["front", "remove", front], "");
     assert!(person.output().unwrap().status.success() && !p.front.exists());
+}
+
+/// The folder of the fronts may be a link to another disk: it is one folder, with one lock, by both of its names.
+#[test]
+fn a_linked_folder_of_the_fronts_is_one_folder() {
+    let p = Project::new();
+    let far = p.w.path("far");
+    std::fs::create_dir_all(p.front.parent().unwrap()).unwrap();
+    link_folder(&far, &p.front);
+    let args = ["front", "install", far.to_str().unwrap()];
+    let out = p.command(Path::new(BIN), &args, "1").output().unwrap();
+    assert!(!out.status.success(), "an agent: {}", all(&out));
+    p.installed(Path::new(BIN));
+    let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+    assert!(out.status.success(), "{}", all(&out));
+    let locks = [
+        far.with_file_name("far.lock"),
+        p.front.with_file_name("front.lock"),
+    ];
+    assert_eq!(locks.map(|l| l.exists()), [true, false]);
+    assert_eq!(p.hook("ls"), "");
+}
+
+/// Which folder it is cannot be told: a link on the way leads nowhere (a disk that is away), a folder cannot be read, or `..` follows a name
+/// that is not there. Then nobody changes it, under none of its names.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_told_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let (home, away) = (p.w.path("home"), p.w.path("away/devkit"));
+    std::os::unix::fs::symlink(&away, home.join(".devkit")).unwrap();
+    let ask = |what: &str, folder: &Path, agent: &str| {
+        let args = ["front", what, folder.to_str().unwrap()];
+        let out = p.command(Path::new(BIN), &args, agent).output().unwrap();
+        assert!(!out.status.success(), "{what} {folder:?}: {}", all(&out));
+        all(&out)
+    };
+    // The folder of all sessions by the name that it will have: only the look at the usual one can tell.
+    let said = ask("install", &away.join("front"), "1");
+    assert!(said.contains("leads to nothing"), "{said}");
+    for (what, agent) in [("install", ""), ("remove", ""), ("install", "1")] {
+        let said = ask(what, &p.front, agent);
+        assert!(
+            said.contains(".devkit") && said.contains("Next: "),
+            "{said}"
+        );
+        assert!(said.contains("leads to nothing"), "{said}");
+    }
+    assert!(!away.exists());
+    let said = ask("install", &home.join("none/../other"), "");
+    assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
+    let shut = home.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    // No right stops the user of a container.
+    if std::fs::read_dir(&shut).is_err() {
+        let said = ask("install", &shut.join("in/front"), "");
+        assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+    }
+    mode(0o700).unwrap();
 }
 
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.

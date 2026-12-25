@@ -27,6 +27,9 @@ const GAPS: &[&str] = &[
     "the shell and file tools of an MCP server",
 ];
 
+/// Stands in a line where nobody knows which checkout to name.
+pub(crate) const A_CHECKOUT: &str = "<a checkout of the project>";
+
 /// What all is compared with. Nothing is fetched for it, so the text says so.
 const MAIN: &str = "origin's default branch (as fetched last)";
 
@@ -309,7 +312,7 @@ pub fn here(front: Option<&Path>, ways: &dyn Fn(&Path) -> Ways) -> (Vec<String>,
     let get = crate::boot::env_get;
     let dir = std::env::current_dir().unwrap_or_default();
     let root = Checkout::of(&dir).ok().flatten().map(|here| here.root);
-    let root = root.unwrap_or_else(|| "<a checkout of the project>".into());
+    let root = root.unwrap_or_else(|| A_CHECKOUT.into());
     // Claude Code reads the settings of the session's project, and the user's own.
     let project = get("CLAUDE_PROJECT_DIR").map_or_else(|| root.clone(), PathBuf::from);
     let home = get("HOME").or_else(|| get("USERPROFILE"));

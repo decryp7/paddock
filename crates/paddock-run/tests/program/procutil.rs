@@ -83,6 +83,22 @@ pub use paddock_testkit::wait_until;
 /// A scratch world: the state folder, a flag file, an output file, a home folder.
 pub struct World {
     pub dir: tempfile::TempDir,
+    /// What every path of it begins with.
+    base: PathBuf,
+}
+
+/// Makes the folder `target` reachable as `link` too; on Windows by a junction, which needs no right.
+pub fn link_folder(target: &Path, link: &Path) {
+    std::fs::create_dir_all(target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut c = TestCommand::new("cmd");
+        let out = c.args(["/C", "mklink", "/J"]).arg(link).arg(target);
+        let out = out.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
 }
 
 /// A test that ends, by a panic too, releases every holder of its world and shows that none is left: nothing started with this world's
@@ -114,17 +130,25 @@ impl Drop for World {
 
 impl World {
     pub fn new() -> World {
-        World {
-            dir: tempfile::tempdir().expect("tempdir"),
-        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().to_path_buf();
+        World { dir, base }
+    }
+    /// The same behind a link, as `/tmp`, `/var` on macOS or a home on another disk is: each folder has two spellings.
+    pub fn linked() -> World {
+        let mut w = World::new();
+        let base = w.path("linked");
+        link_folder(&w.path("place"), &base);
+        w.base = base;
+        w
     }
     pub fn root(&self) -> PathBuf {
-        let p = self.dir.path().join("state");
+        let p = self.path("state");
         let _ = std::fs::create_dir_all(&p);
         p
     }
     pub fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        self.base.join(name)
     }
     pub fn out(&self) -> String {
         std::fs::read_to_string(self.path("out")).unwrap_or_default()
