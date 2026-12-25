@@ -540,9 +540,8 @@ fn end_until(
 }
 
 /// Whose the number of a group is.
-#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Number {
+pub(crate) enum Number {
     /// The group's, as long as it has a member or its leader isn't reaped.
     Its,
     /// Another process's by now, so the group is over.
@@ -554,8 +553,7 @@ enum Number {
 
 /// Whose the number is that `leader` had. `now` is who has it as far as that can be read, `there` whether anybody has it. `leader` is `None`
 /// for a child that isn't reaped and whose start time couldn't be read: nobody else can have its number.
-#[cfg(unix)]
-fn whose(
+pub(crate) fn whose(
     leader: Option<ProcessId>,
     now: Option<ProcessId>,
     there: impl FnOnce() -> crate::sys::Exists,
