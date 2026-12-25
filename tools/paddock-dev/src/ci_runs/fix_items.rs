@@ -122,6 +122,40 @@ pub fn note_path(root: &Path) -> std::path::PathBuf {
     crate::git::state_dir(root).join("fix-notes").join("fix-items.md")
 }
 
+/// The flaky tests of the note file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Noted {
+    /// Each test with the run it was seen in.
+    pub tests: Vec<(String, u64)>,
+    /// The lines that are not as [`lessons_entry`] writes them, by number: a test may be missing with each.
+    pub unread: Vec<String>,
+}
+
+/// Reads the text of the note file back.
+pub fn noted(text: &str) -> Noted {
+    let mut out = Noted::default();
+    let mut run = None;
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with("  Next: ") {
+            continue;
+        }
+        if let Some(head) = line.strip_prefix("- **From the full ") {
+            run = head
+                .split_once(" run ")
+                .and_then(|(_, r)| r.split_once(' '))
+                .and_then(|(id, _)| id.parse().ok());
+            if run.is_some() {
+                continue;
+            }
+        } else if let (Some(run), Some((test, _))) = (run, line.strip_prefix("  `").and_then(|l| l.split_once("` (job "))) {
+            out.tests.push((test.to_string(), run));
+            continue;
+        }
+        out.unread.push(format!("line {} of the note is no line of a landing", n + 1));
+    }
+    out
+}
+
 /// `text` (the note file) with `entry` added, then cut to [`NOTE_CAP_BYTES`] by dropping whole bullets from the start.
 fn append_note(text: &str, entry: &str, cap: usize) -> String {
     let mut out = crate::registers::append_entry(text, entry);
@@ -221,6 +255,28 @@ mod tests {
     }
 
     const SHA: &str = "b3c254a2d50f1f21e4ce1be3721994e8070e6be5";
+
+    #[test]
+    fn a_note_is_read_back_as_it_was_written_and_a_damaged_line_is_named() {
+        let mut text = append_note("", &lessons_entry("ci.yml", 7, SHA, &[item(1, "p a::b"), item(2, "p c::d")]), 4096);
+        text = append_note(&text, &lessons_entry("debrief.yml", 8, SHA, &[item(3, "p a::b")]), 4096);
+        let test = |name: &str, run| (name.to_string(), run);
+        let all = [test("p a::b", 7), test("p c::d", 7), test("p a::b", 8)];
+        assert_eq!(
+            noted(&text),
+            Noted {
+                tests: all.to_vec(),
+                unread: vec![]
+            }
+        );
+        assert_eq!(noted(""), Noted::default());
+        // Its beginning was lost: the first tests have no run.
+        let (_, cut) = text.split_once("\n  `").unwrap();
+        let read = noted(&format!("  `{cut}written by hand\n"));
+        assert_eq!(read.tests, all[2..]);
+        assert_eq!(read.unread.len(), 3, "{read:?}");
+        assert!(read.unread[0].starts_with("line 1 of the note"), "{read:?}");
+    }
 
     #[test]
     fn the_entry_has_the_shape_of_the_earlier_fix_item_blocks_and_is_added_once() {
