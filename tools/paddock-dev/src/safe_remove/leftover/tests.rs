@@ -467,7 +467,7 @@ fn a_build_folder_in_another_place_or_with_a_protected_name_stays() {
     for name in PROTECTED
         .map(String::from)
         .into_iter()
-        .chain(["runner-1", "Sccache", ".hidden", "a/b"].map(String::from))
+        .chain(["runner-1", "Sccache-old", ".hidden", "a/b"].map(String::from))
     {
         let at = w.root.join(&name);
         // `wt`, `tt` and `gen-check` are there and hold no output of cargo at their top; one below each is no direct child.
