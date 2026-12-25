@@ -1,7 +1,9 @@
 //! Registry reads and deletes (native glue: no decisions).
 
 use super::wide::{from_wide, to_wide};
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE,
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -43,14 +45,14 @@ impl Drop for Key {
     }
 }
 
-/// Opens `path` under `root` with `access` (a mask from `windows_sys`).
-pub fn open(root: Root, path: &str, view: View, access: u32) -> Option<Key> {
+/// Opens `path` under `root` with `access` (a mask from `windows_sys`): `None` when the key is not there, `Err` when it is not known.
+fn try_open(root: Root, path: &str, view: View, access: u32) -> Result<Option<Key>, u32> {
     // S1: a mapped HKLM has one view; the 32-bit one is empty (seams.rs `HKLM_MAPPED`).
     #[cfg(feature = "test-seams")]
     if matches!((root, view), (Root::Machine, View::Narrow))
         && crate::seams::HKLM_MAPPED.load(std::sync::atomic::Ordering::Relaxed)
     {
-        return None;
+        return Ok(None);
     }
     let root = match root {
         Root::Machine => HKEY_LOCAL_MACHINE,
@@ -60,7 +62,30 @@ pub fn open(root: Root, path: &str, view: View, access: u32) -> Option<Key> {
     let mut out: HKEY = std::ptr::null_mut();
     // SAFETY: `wide` is NUL-terminated and `out` is a valid out pointer.
     let rc = unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, access | view_flag(view), &mut out) };
-    (rc == ERROR_SUCCESS).then_some(Key(out))
+    match rc {
+        ERROR_SUCCESS => Ok(Some(Key(out))),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        e => Err(e),
+    }
+}
+
+/// The key at `path` for reading, `None` when there is none; `Err` when that is not known.
+pub fn look(root: Root, path: &str, view: View) -> Result<Option<Key>, String> {
+    try_open(root, path, view, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS)
+        .map_err(|e| format!("a registry key could not be opened (error {e})"))
+}
+
+/// The names of the account hives that are loaded.
+pub fn user_hives() -> Result<Vec<String>, String> {
+    look(Root::Users, "", View::Wide)?
+        .ok_or("the registry has no account hives")?
+        .subkeys()
+}
+
+/// Opens a key that the caller cannot go on without: a key that is missing and one that cannot be opened end alike.
+fn open(root: Root, path: &str, view: View, access: u32) -> Option<Key> {
+    // conformance: dropped-error — every caller refuses, or counts a failure, without the key
+    try_open(root, path, view, access).ok().flatten()
 }
 
 /// Opens for reading.
@@ -80,7 +105,7 @@ pub fn open_write(root: Root, path: &str, view: View) -> Option<Key> {
 
 impl Key {
     /// The names of the subkeys (at most 4096).
-    pub fn subkeys(&self) -> Vec<String> {
+    pub fn subkeys(&self) -> Result<Vec<String>, String> {
         let mut names = Vec::new();
         for index in 0..4096u32 {
             let mut buf = [0u16; 256];
@@ -98,12 +123,14 @@ impl Key {
                     std::ptr::null_mut(),
                 )
             };
-            if rc != ERROR_SUCCESS {
-                break;
+            match rc {
+                ERROR_SUCCESS => {}
+                ERROR_NO_MORE_ITEMS => break,
+                e => return Err(format!("the registry keys could not be listed (error {e})")),
             }
             names.push(from_wide(&buf[..len as usize]));
         }
-        names
+        Ok(names)
     }
 
     /// A string value (`REG_SZ` or `REG_EXPAND_SZ`, not expanded).
@@ -142,7 +169,7 @@ impl Key {
     }
 
     /// Every string value as (name, data), at most 1024.
-    pub fn string_values(&self) -> Vec<(String, String)> {
+    pub fn string_values(&self) -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
         for index in 0..1024u32 {
             let mut name = [0u16; 16384];
@@ -163,12 +190,16 @@ impl Key {
                     &mut data_len,
                 )
             };
-            if rc != ERROR_SUCCESS {
-                // ERROR_NO_MORE_ITEMS ends; ERROR_MORE_DATA skips the value.
-                if rc == windows_sys::Win32::Foundation::ERROR_MORE_DATA {
-                    continue;
+            match rc {
+                ERROR_SUCCESS => {}
+                ERROR_NO_MORE_ITEMS => break,
+                // Longer than any path: it cannot name a program of ours.
+                ERROR_MORE_DATA => continue,
+                e => {
+                    return Err(format!(
+                        "the registry values could not be listed (error {e})"
+                    ));
                 }
-                break;
             }
             if kind == REG_SZ || kind == REG_EXPAND_SZ {
                 let text = from_wide(&data);
@@ -181,7 +212,7 @@ impl Key {
                 out.push((from_wide(&name[..name_len as usize]), text));
             }
         }
-        out
+        Ok(out)
     }
 
     /// Deletes a value; `true` when it is gone.
@@ -191,11 +222,6 @@ impl Key {
         // SAFETY: NUL-terminated name.
         unsafe { RegDeleteValueW(self.0, wide.as_ptr()) == ERROR_SUCCESS }
     }
-}
-
-/// Whether the key exists.
-pub fn exists(root: Root, path: &str, view: View) -> bool {
-    open(root, path, view, KEY_QUERY_VALUE).is_some()
 }
 
 /// `ExpandEnvironmentStringsW` (the text unchanged when it cannot be expanded).

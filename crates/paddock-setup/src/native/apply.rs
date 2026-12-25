@@ -122,7 +122,7 @@ impl UpdatePort for Real<'_> {
         made.map_err(|e| {
             self.log
                 .line("apply-update", &format!("folder not usable: {e}"));
-            Refusal::InstallDir
+            Refusal::UpdatesFolder
         })
     }
 
@@ -134,7 +134,17 @@ impl UpdatePort for Real<'_> {
             .map_err(|e| squat(&mut self.log, "installer lock", e))?;
         let tried = mutex::wait(&lock, Some(std::time::Duration::ZERO));
         // Admission looks only at objects inside the private namespace, which no standard user can hold or make.
-        let verdict = handoff::admit(tried, mutex::handoff_pending(&ns, &self.identifier));
+        let pending = match mutex::handoff_pending(&ns, &self.identifier) {
+            Ok(pending) => Some(pending),
+            Err(e) => {
+                self.log.line(
+                    "apply-update",
+                    &format!("not known whether another install is starting (error {e})"),
+                );
+                None
+            }
+        };
+        let verdict = handoff::admit(tried, pending);
         if verdict != Admit::Go
             && matches!(
                 tried,
@@ -332,8 +342,14 @@ impl UpdatePort for Real<'_> {
         });
         drop(out);
         drop(src);
-        if result.is_err() {
-            let _ = std::fs::remove_file(dest);
+        if result.is_err()
+            && let Err(e) = std::fs::remove_file(dest)
+        {
+            // It is never started: only a copy that was written whole and verified is. The next run's clean-up takes it.
+            self.log.line(
+                "apply-update",
+                &format!("the unfinished copy of the update could not be deleted: {e}"),
+            );
         }
         result
     }

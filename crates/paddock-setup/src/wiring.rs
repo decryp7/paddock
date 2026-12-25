@@ -186,7 +186,7 @@ mod tests {
             "The setup program failed; the reason is in setup.log."
         );
         // 2, 3, 11 and 12 belong to guard, check-dir, stop-all and check-version, and 2 to 5 are also the installer's error levels.
-        for code in [1, 2, 3, 11, 12, 32, -1] {
+        for code in [1, 2, 3, 6, 11, 12, 33, -1] {
             assert_eq!(SetupFacts.sentence(code), None, "exit {code}");
         }
     }

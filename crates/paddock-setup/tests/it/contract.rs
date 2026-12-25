@@ -57,6 +57,7 @@ fn documented_codes_never_change() {
         (Exit::BadDir, 3),
         (Exit::Usage, 4),
         (Exit::Failed, 5),
+        (Exit::UpdatesUnsafe, 6),
         (Exit::StillRunning, 11),
         (Exit::Refused(Refusal::NoKey), 20),
         (Exit::Refused(Refusal::Busy), 21),
@@ -69,6 +70,8 @@ fn documented_codes_never_change() {
         (Exit::Refused(Refusal::StartFailed), 28),
         (Exit::Refused(Refusal::WrongProduct), 29),
         (Exit::Refused(Refusal::Squatted), 30),
+        (Exit::Refused(Refusal::InstallerEnded), 31),
+        (Exit::Refused(Refusal::UpdatesFolder), 32),
     ];
     for (exit, code) in table {
         assert_eq!(exit.code(), code, "{exit:?}");

@@ -138,20 +138,27 @@ pub fn create_handoff(_ns: &Namespace, identifier: &str) -> Result<Owned, Create
         return Err(CreateError::Os(handle::last_error()));
     }
     let event = Owned(h);
-    reset(&event);
+    reset(&event)?;
     Ok(event)
 }
 
 /// Whether a hand-over event exists in the namespace and is not set: `apply-update` has started an installer that has not
-/// yet taken the lock.
-pub fn handoff_pending(_ns: &Namespace, identifier: &str) -> bool {
+/// yet taken the lock. `Err` (the Windows error) when it could not be looked at.
+pub fn handoff_pending(_ns: &Namespace, identifier: &str) -> Result<bool, u32> {
     let name = to_wide(&handoff_name(identifier));
     // SAFETY: NUL-terminated name.
     let h = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
     if h.is_null() {
-        return false;
+        return match handle::last_error() {
+            ERROR_FILE_NOT_FOUND => Ok(false),
+            e => Err(e),
+        };
     }
-    wait(&Owned(h), Some(Duration::ZERO)) == WaitOutcome::TimedOut
+    match wait(&Owned(h), Some(Duration::ZERO)) {
+        WaitOutcome::TimedOut => Ok(true),
+        WaitOutcome::Released | WaitOutcome::Abandoned => Ok(false),
+        WaitOutcome::Failed => Err(handle::last_error()),
+    }
 }
 
 /// Opens an existing hand-over event for setting it (`None` when there is none: an install started by hand).
@@ -182,7 +189,7 @@ pub fn create_signal(identifier: &str) -> Result<Owned, CreateError> {
     if err == ERROR_ALREADY_EXISTS && !trusted_owner(&owned) {
         return Err(CreateError::Squatted);
     }
-    reset(&owned);
+    reset(&owned)?;
     Ok(owned)
 }
 
@@ -193,9 +200,13 @@ fn trusted_owner(h: &Owned) -> bool {
     )
 }
 
-fn reset(event: &Owned) {
+/// An event that stays set would say that an install is over while it runs.
+fn reset(event: &Owned) -> Result<(), CreateError> {
     // SAFETY: a valid event handle opened with modify access.
-    unsafe { ResetEvent(event.0) };
+    if unsafe { ResetEvent(event.0) } == 0 {
+        return Err(CreateError::Os(handle::last_error()));
+    }
+    Ok(())
 }
 
 /// Sets an event (the install is over, or the hand-over happened).

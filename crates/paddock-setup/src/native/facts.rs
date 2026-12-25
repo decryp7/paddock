@@ -54,12 +54,13 @@ pub struct Machine {
 }
 
 impl InstallFacts for Machine {
-    fn machine_key_exists(&self) -> bool {
-        registry::exists(
+    fn machine_key_exists(&self) -> Result<bool, String> {
+        let key = registry::look(
             Root::Machine,
             &format!(r"{UNINSTALL}\{}", self.product),
             View::Wide,
-        )
+        )?;
+        Ok(key.is_some())
     }
     fn installer_account(&self) -> Option<String> {
         handle::current_account()
@@ -67,20 +68,18 @@ impl InstallFacts for Machine {
     fn desktop_user(&self) -> Option<String> {
         desktop_user()
     }
-    fn hku_subkeys(&self) -> Vec<String> {
-        registry::open_read(Root::Users, "", View::Wide)
-            .map(|k| k.subkeys())
-            .unwrap_or_default()
+    fn hku_subkeys(&self) -> Result<Vec<String>, String> {
+        registry::user_hives()
     }
-    fn uninstall_key(&self, sid: &str) -> Option<UninstallEntry> {
-        let key = registry::open_read(
+    fn uninstall_key(&self, sid: &str) -> Result<Option<UninstallEntry>, String> {
+        let key = registry::look(
             Root::Users,
             &format!(r"{sid}\{UNINSTALL}\{}", self.product),
             View::Wide,
         )?;
-        Some(UninstallEntry {
-            uninstall_string: key.string("UninstallString"),
-        })
+        Ok(key.map(|k| UninstallEntry {
+            uninstall_string: k.string("UninstallString"),
+        }))
     }
     fn local_app_data(&self, sid: &str) -> Option<String> {
         let shell = registry::open_read(
@@ -129,6 +128,7 @@ fn program_files_roots() -> Vec<String> {
         .filter_map(|n| key.string(n))
         .filter_map(|p| {
             handle::open_for_query(&p)
+                // conformance: dropped-error — a root that cannot be opened is left out, and then the folders in it are refused
                 .ok()
                 .and_then(|h| handle::final_path(&h))
         })

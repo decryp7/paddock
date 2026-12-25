@@ -59,6 +59,13 @@ impl DirRefusal {
     }
 }
 
+/// What the installer shows when `updates\` in the accepted folder `dir` could not be made safe: what is wrong, and the way out.
+pub fn updates_message(app: &str, dir: &str, why: &str) -> String {
+    format!(
+        "{app} was not installed. The folder {dir}\\updates could not be made safe: {why}. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more."
+    )
+}
+
 /// Proof that `check` passed for this folder: the only way to open the setup log ([`crate::log::SetupLog::open`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedDir {
@@ -239,6 +246,14 @@ mod tests {
                 owner_sid: owner.map(String::from),
             }),
         }
+    }
+
+    #[test]
+    fn the_message_about_the_updates_folder_names_it_the_cause_and_the_way_out() {
+        assert_eq!(
+            updates_message("Dyno", r"C:\Program Files\Dyno", "error 32"),
+            r"Dyno was not installed. The folder C:\Program Files\Dyno\updates could not be made safe: error 32. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more."
+        );
     }
 
     #[test]

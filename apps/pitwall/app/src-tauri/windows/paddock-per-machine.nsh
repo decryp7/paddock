@@ -35,13 +35,13 @@
 ; and says so instead (above).
 ;
 ; Command line contract with paddock-setup.exe (exit 0 = done unless stated):
-;   check-dir --dir <dir>                                       3 = refused
+;   check-dir --dir <dir>                                       3 = refused, 6 = allowed, but its updates folder could not be made safe
 ;   guard --product <name> --main <exe> --dir <dir> [--update] [--restart]
 ;                                                               2 = blocked: stdout is the message on the first line and,
 ;                                                               when the old copy is to be started again, a last line
 ;                                                               RESTART:<full path of the per-user program>
 ;   stop-all --dir <dir> --images <a.exe,b.exe,...>             11 = a listed program still runs
-;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same
+;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same, 5 = not known
 ;   clean-run --dir <dir> --scope <machine|all>
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
 ;   hold-installing                                             stays running until the installer exits
@@ -56,7 +56,7 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "10"
+!define PADDOCK_INCLUDE_VERSION "11"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
 !ifndef PADDOCK_TEST_HARNESS ; Tauri's template sets VIProductVersion; the harness has none
   VIAddVersionKey "PaddockInclude" "${PADDOCK_INCLUDE_VERSION}"
@@ -284,7 +284,9 @@ Var PaddockTrusted
 ; Refuses a folder outside Program Files (ADR 2.2). First check of PREINSTALL, after PADDOCK_INSTALLING.
 !macro PADDOCK_CHECK_DIR
   !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
-  ${If} $0 != 0
+  ${If} $0 == 6
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed. The folder $INSTDIR\updates could not be made safe. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more." ${PADDOCK_LEVEL_BAD_DIR} ""
+  ${ElseIf} $0 != 0
     !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder $INSTDIR is not allowed." ${PADDOCK_LEVEL_BAD_DIR} ""
   ${EndIf}
   ; The uninstaller trusts only the textual form "$PROGRAMFILES64\<one name>" (_PADDOCK_TRUST_FOLDER), so the installer accepts only
@@ -307,6 +309,11 @@ Var PaddockTrusted
 ; the install folder unless the folder is accepted, in a place that cannot abort (the uninstaller). PREINSTALL has PADDOCK_CHECK_DIR.
 !macro PADDOCK_DIR_ACCEPTED
   !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
+  ; 6: the install folder passed and only its updates folder did not. Nothing is written there then, and the programs of the install
+  ; folder may run: an uninstall that skipped them would leave the app's service behind.
+  ${If} $0 == 6
+    StrCpy $0 0
+  ${EndIf}
 !macroend
 
 ; The per-user guard (ADR 5): a fresh install only, i.e. no HKLM uninstall key.
@@ -409,7 +416,8 @@ Var PaddockTrusted
 
 ; A manual upgrade or a same-version "Uninstall" runs the old uninstaller in place (_?=): that is a reinstall, not an
 ; uninstall (ADR 2.4). First check of PREUNINSTALL after PADDOCK_INSTALLING; the template reads $UpdateMode after the hook.
-; Without paddock-setup.exe the two folders are compared here (the same answer for the common case; NSIS compares without case).
+; Without paddock-setup.exe, or when it does not know, the two folders are compared here (the same answer for the common case; NSIS
+; compares without case).
 !macro PADDOCK_REINSTALL_AS_UPDATE
   ${If} $PaddockHaveSetup == 1
     !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"'
@@ -419,8 +427,12 @@ Var PaddockTrusted
       !insertmacro _PADDOCK_TEST_LOG "NOTE reinstall: treated as an update"
     ${EndIf}
   ${EndIf}
-  ; The tool was never there or vanished before the call ($0 is "nosetup"): never let a reinstall run as a full uninstall.
+  ; The tool was never there, vanished before the call ($0 is "nosetup") or has no answer: never let a reinstall run as a full uninstall.
   ${If} $PaddockHaveSetup != 1
+    StrCpy $0 "nosetup"
+  ${EndIf}
+  ${If} $0 != 0
+  ${AndIf} $0 != 1
     ${If} $EXEDIR == $INSTDIR
       StrCpy $UpdateMode 1
       DetailPrint "reinstall: treated as an update (folders compared by the installer itself)"
