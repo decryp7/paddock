@@ -305,7 +305,7 @@ impl Patience {
         };
         let after_stop = match stopped {
             Some(stop) => left(stop, AFTER_STOP)
-                .ok_or_else(|| "nobody could wait until the disk had taken it".to_string())?,
+                .ok_or_else(|| "the disk had not taken it 2 s after the stop".to_string())?,
             None => Duration::MAX,
         };
         left(self.moved, self.stuck)
@@ -694,7 +694,10 @@ mod tests {
             paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
             // clock: absence — the end waits out a stuck disk although the run is stopped
             let end = shared.finished(never);
-            assert!(end.why.is_some_and(|w| w.contains("nobody could wait")));
+            assert!(
+                end.why
+                    .is_some_and(|w| w.contains("had not taken it 2 s after the stop"))
+            );
             drop(go);
         });
         assert!(lost.bytes > 0);
@@ -710,7 +713,7 @@ mod tests {
         let stuck = Duration::from_micros(5 * stop);
         // clock: data — a moment of the table, nothing waits
         let micros = |n: u64| Ok(Duration::from_micros(n));
-        let stopped = || Err("nobody could wait until the disk had taken it".to_string());
+        let stopped = || Err("the disk had not taken it 2 s after the stop".to_string());
         let took_nothing = || Err("the disk took nothing for 10 s".to_string());
         // The looks at a disk (when, and how much it had taken), when the run was stopped, and the answer to the last look.
         type Row<'a> = (&'a [(u64, u64)], Option<u64>, Result<Duration, String>);
@@ -771,7 +774,7 @@ mod tests {
         shared.lock().let_go = None;
         stop.join().unwrap();
         let why = end.why.unwrap();
-        assert!(why.contains("nobody could wait"), "{why}");
+        assert!(why.contains("had not taken it 2 s after the stop"), "{why}");
     }
 
     /// The end of a stuck log is waited for once: what is let go of the log afterwards waits no second time.

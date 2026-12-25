@@ -118,10 +118,10 @@ impl Logger {
     }
 
     /// Does another small write into the state folder without holding the run ([`crate::disk`]).
-    pub fn on_disk<T: Send + 'static>(
+    pub(crate) fn on_disk<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, crate::disk::NoAnswer> {
         self.disk.run(work)
     }
 
@@ -169,7 +169,8 @@ impl Logger {
         let line = Value::Object(m).to_string();
         if let Some(path) = &self.file {
             let (path, line) = (path.clone(), line.clone());
-            self.on_disk(move || {
+            // Said once at the end of the run ([`Logger::is_silent`]).
+            let _ = self.on_disk(move || {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }

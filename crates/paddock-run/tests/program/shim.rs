@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A shims folder (written by `run front install`), a folder with the stand-in `cargo`, and a project folder with a `.git`.
 struct Rig {
@@ -784,7 +784,10 @@ fn a_silent_troubleshooting_log_does_not_hold_a_step() {
     assert!(made.unwrap().success());
     let env = [("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
     let err = a_step_with_a_silent_file(&r, &log, "exit 0", &env);
-    assert!(err.contains("does not answer"), "{err}");
+    assert!(err.contains("not in its troubleshooting log"), "{err}");
+    // The mark that says "this step runs" waits its turn behind the log and not in the step's way. Its lock is free, so nobody is shown it.
+    let marks = std::fs::read_dir(r.w.root().join("running")).unwrap();
+    assert_eq!(marks.count(), 1);
 }
 
 /// The record ends without the facts of the tools, and the step after 10 s and not after 70.
@@ -796,8 +799,14 @@ fn a_silent_file_of_facts_does_not_hold_a_step() {
         paddock_run::programs::FACTS_FILE_VAR,
     );
     let env = [("DEVKIT_RECORD", "1")];
+    let begun = Instant::now();
     let err = a_step_with_a_silent_file(&r, &r.w.path("silent"), &line, &env);
-    assert!(err.contains("its disk does not answer"), "{err}");
+    let all = begun.elapsed().as_secs_f64();
+    assert!(err.contains("its end was not written within 10 s"), "{err}");
+    // The 10 s are no time of the command: nowhere on the screen, and so not in the history either.
+    let ran = err.split("summary: exit 0, ").nth(1).unwrap();
+    let ran: f64 = ran.split(' ').next().unwrap().parse().unwrap();
+    assert!(ran + 10.0 <= all, "{ran} s of {all} s: {err}");
 }
 
 /// What a step teaches the next one is not worth waiting for.
@@ -808,7 +817,7 @@ fn a_silent_history_does_not_hold_a_step() {
     let line = r#"rm -f "$SILENT"; mkfifo "$SILENT""#;
     let env = [("DEVKIT_RUN_ROW", "tests x")];
     let err = a_step_with_a_silent_file(&r, &history, line, &env);
-    assert!(err.contains("does not answer"), "{err}");
+    assert!(err.contains("not in its troubleshooting log"), "{err}");
 }
 
 /// ssh and git ask at the terminal, whatever their input is.

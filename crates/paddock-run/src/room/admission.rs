@@ -9,7 +9,7 @@ use crate::running::RunMark;
 use crate::session::Session;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What is known of a step before it starts.
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,27 +30,13 @@ pub struct Asks<'a> {
     pub alone: Option<&'a str>,
 }
 
-/// How a step starts.
-#[derive(Debug)]
+/// How a step starts. The default: it asks nobody, and is let go now.
+#[derive(Debug, Default)]
 pub struct Admission {
     room: Option<Arc<Room>>,
     settled: bool,
     /// The number of threads, and the command line with it; `None`: the command takes no number.
     threads: Option<(u32, Option<Vec<String>>)>,
-    /// When the wait was over.
-    over: Instant,
-}
-
-impl Default for Admission {
-    /// A step that asks nobody, let go now.
-    fn default() -> Admission {
-        Admission {
-            room: None,
-            settled: false,
-            threads: None,
-            over: Instant::now(),
-        }
-    }
 }
 
 impl Admission {
@@ -68,13 +54,7 @@ impl Admission {
             settled: waits.is_none() || heavy,
             threads: threads.map(|n| (n, with_threads(asks.words, n))),
             room,
-            over: Instant::now(),
         }
-    }
-
-    /// How long ago it let the step go: how long the step has run, without its wait.
-    pub fn ago(&self) -> Duration {
-        self.over.elapsed()
     }
 
     /// Whether it waited or looked, so that what comes after it does not.
@@ -394,33 +374,33 @@ mod tests {
         assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
     }
 
-    /// The time of a step begins when its wait is over: a wait of 10 minutes is none of the 3 seconds that a command ran.
+    /// What a step needed of the memory is written on the way of the run's disk: one that does not answer is not waited for a second time.
     #[test]
-    fn a_step_begins_after_its_wait() {
+    fn the_memory_of_a_step_is_written_on_the_way_of_the_disk() {
         let dir = tempfile::tempdir().unwrap();
         let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
         cfg.root = dir.path().to_path_buf();
         let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
         let load = Arc::new(crate::machine::FakeLoad::new(1.0));
-        load.set_idle(Some(0.0));
-        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false)
-            .waiting(paddock_testkit::HANG_GUARD);
-        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
-        let words = ["cargo", "build"].map(String::from);
-        let asks = Asks {
-            words: &words,
-            ..Asks::default()
-        };
-        // It waits, and is let go by its stop at the third question.
-        let asked = Mutex::new(Vec::new());
-        let stopped = || {
-            let mut asked = asked.lock().unwrap();
-            asked.push(Instant::now());
-            asked.len() > 2
-        };
-        let step = Admission::of(Some(&h), &asks, &stopped);
-        assert!(step.has_looked(), "the control: it waited");
-        assert!(step.over >= *asked.lock().unwrap().last().unwrap());
+        // clock: expires — the disk does not answer
+        let moment = Duration::from_millis(1);
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let h = Session::new(
+            cfg,
+            clock,
+            load,
+            Arc::new(log.waiting(moment)),
+            Arc::new(|_: &str| {}),
+        );
+        let (go, wait) = channel::<()>();
+        assert!(h.log.on_disk(move || wait.recv().is_err()).is_err());
+        let why = learn(&h, "tests x", Some(5)).unwrap_err().to_string();
+        assert!(why.contains("a write before it still waits"), "{why}");
+        assert!(!memory(&h).path().exists());
+        drop(go);
+        paddock_testkit::wait::wait_until("it is written when the disk answers", || {
+            memory(&h).path().exists()
+        });
     }
 
     /// One that is stopped, or fails, leaves the look to the next.
@@ -478,7 +458,6 @@ mod tests {
             })),
             settled: true,
             threads: Some((1, line.map(words))),
-            over: Instant::now(),
         };
         let services = |a: &Admission| -> Vec<String> {
             let of = |f: &Fact| match f {

@@ -80,6 +80,7 @@ impl Records for Stuck {
             quiet: None,
             peak: None,
             silent: false,
+            took: std::time::Duration::ZERO,
         })
     }
 }

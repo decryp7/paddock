@@ -69,7 +69,7 @@ impl Gap {
             Gap::Unrecorded(what) => what.clone(),
             Gap::Cut(why) => format!("the record is not whole: {why}"),
             Gap::Dropped(n) => format!(
-                "{n} lines are not in this record (the disk was too slow, or a tool wrote one that cannot be read)"
+                "{n} lines are not in this record (the disk was too slow, or what belongs in them could not be read; the output of the step says which)"
             ),
             Gap::EndUnread => "the end of a program was not read".into(),
         }

@@ -73,6 +73,28 @@ impl Work {
     }
 }
 
+/// What one look saw of a program and everything below it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sum {
+    work: Work,
+    bytes: u64,
+    /// Something of a program in it could not be read, so there is more than this.
+    partly: bool,
+}
+
+impl Sum {
+    fn add(&mut self, part: &Sum) {
+        self.work.add(part.work);
+        self.bytes = self.bytes.saturating_add(part.bytes);
+        self.partly |= part.partly;
+    }
+
+    /// The memory, when all of it was read: a part of it would teach the next run to ask for too little.
+    fn memory(&self) -> Option<u64> {
+        (!self.partly).then_some(self.bytes)
+    }
+}
+
 /// What the looks at one program and everything below it add up to.
 #[derive(Debug, Clone)]
 struct Sums {
@@ -221,15 +243,16 @@ impl Known {
     }
 }
 
-/// Whether every program of the look was read. One that has ended, and that nobody has reaped, has nothing left to read.
-fn all_read(look: &Look<'_>) -> bool {
-    let unread: Vec<ProcessId> = look
-        .rows
-        .iter()
-        .filter(|r| r.sample.is_none())
-        .map(|r| r.id)
-        .collect();
-    unread.is_empty() || (look.gone)(&unread).len() == unread.len()
+/// Those of the look of which something could not be read. One that has ended, and that nobody has reaped, has nothing left to read.
+fn unread(look: &Look<'_>) -> BTreeSet<ProcessId> {
+    let read = |r: &&TreeRow| r.memory.is_some() && r.sample.is_some_and(|s| s.io.is_some());
+    let open = look.rows.iter().filter(|r| !read(r));
+    let open: Vec<ProcessId> = open.map(|r| r.id).collect();
+    if open.is_empty() {
+        return BTreeSet::new();
+    }
+    let gone = (look.gone)(&open);
+    open.into_iter().filter(|id| !gone.contains(id)).collect()
 }
 
 /// No tree of programs is deeper; a walk up ends here whatever the rows say.
@@ -401,14 +424,15 @@ impl<'a> Tree<'a> {
                 self.forget(id);
             }
         }
-        let sums = self.below(look.rows);
+        let unread = unread(look);
+        let sums = self.below(look.rows, &unread);
         for r in look.rows {
             let Some(k) = self.known.get_mut(&r.id) else {
                 continue;
             };
-            let (work, memory) = sums.get(&r.id).copied().unwrap_or_default();
-            let work = r.sample.map(|_| work);
-            k.sums.take(work, true, r.memory.map(|_| memory), 0, seen);
+            let sum = sums.get(&r.id).copied().unwrap_or_default();
+            let work = r.sample.map(|_| sum.work);
+            k.sums.take(work, true, r.memory.and(sum.memory()), 0, seen);
             // Again at the second look: a shell or a starter may have become its program meanwhile.
             if k.sums.looks <= 2 {
                 k.name = (self.name)(r.id).or(k.name.take());
@@ -418,10 +442,12 @@ impl<'a> Tree<'a> {
         let whole = sums.get(&self.root).copied().unwrap_or_default();
         self.step.read.0 |= own.is_some_and(|r| r.sample.is_some());
         self.step.read.1 |= own.is_some_and(|r| r.sample.is_some_and(|s| s.io.is_some()));
+        let counted = |r: &TreeRow| r.sample.is_some() || !unread.contains(&r.id);
+        let counted = look.rows.iter().all(counted);
         let used = self.step.take(
-            own.and_then(|r| r.sample).map(|_| whole.0),
-            self.unsure.is_empty() && all_read(look),
-            own.and_then(|r| r.memory).map(|_| whole.1),
+            own.and_then(|r| r.sample).map(|_| whole.work),
+            self.unsure.is_empty() && counted,
+            own.and_then(|r| r.memory).and(whole.memory()),
             look.output,
             seen,
         );
@@ -562,31 +588,31 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Of each process of the look the sum over itself and everything below it: its work and its memory.
-    fn below(&self, rows: &[TreeRow]) -> BTreeMap<ProcessId, (Work, u64)> {
-        let mut sums: BTreeMap<ProcessId, (Work, u64)> = BTreeMap::new();
+    /// Of each process of the look the sum over itself and everything below it: its work and its memory. `unread`: of these something is missing.
+    fn below(&self, rows: &[TreeRow], unread: &BTreeSet<ProcessId>) -> BTreeMap<ProcessId, Sum> {
+        let mut sums: BTreeMap<ProcessId, Sum> = BTreeMap::new();
         for r in rows {
             let Some(k) = self.known.get(&r.id) else {
                 continue;
             };
             let mut work = k.own;
             work.add(k.gone);
-            let memory = r.memory.unwrap_or(0);
+            let part = Sum {
+                work,
+                bytes: r.memory.unwrap_or(0),
+                partly: unread.contains(&r.id),
+            };
             let mut at = Some(r.id);
             // One without a known parent was started by the step.
             let mut reached = false;
             for _ in 0..DEEPEST {
                 let Some(id) = at else { break };
-                let sum = sums.entry(id).or_default();
-                sum.0.add(work);
-                sum.1 = sum.1.saturating_add(memory);
+                sums.entry(id).or_default().add(&part);
                 reached |= id == self.root;
                 at = self.known.get(&id).and_then(|k| k.parent);
             }
             if !reached {
-                let sum = sums.entry(self.root).or_default();
-                sum.0.add(work);
-                sum.1 = sum.1.saturating_add(memory);
+                sums.entry(self.root).or_default().add(&part);
             }
         }
         sums

@@ -238,6 +238,61 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A look in which a program that still runs could not be read whole is not a measurement: its memory would be too little, and the next run
+/// would ask for too little. One that has ended has nothing left to read.
+#[test]
+fn a_look_with_an_unread_program_is_no_whole_measurement() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("node".to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let (one, two) = (
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    );
+    let no_memory = TreeRow {
+        memory: None,
+        ..two
+    };
+    let no_bytes = TreeRow {
+        sample: two.sample.map(|s| CpuSample { io: None, ..s }),
+        ..two
+    };
+    let nothing = TreeRow {
+        memory: None,
+        sample: None,
+        ..two
+    };
+    let mut wrong = Vec::new();
+    for (what, kid_row, runs, want) in [
+        ("all read", two, true, (Some(2 * MIB), 0)),
+        ("no memory", no_memory, true, (Some(MIB), 1)),
+        ("no bytes", no_bytes, true, (Some(MIB), 1)),
+        ("nothing", nothing, true, (Some(MIB), 1)),
+        ("ended, not reaped", nothing, false, (Some(MIB), 0)),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+        look(&mut tree, 1, &[one], 0);
+        tree.look(&Look {
+            at: 2_000_000,
+            since: SECOND,
+            gone: &|ids| if runs { Vec::new() } else { ids.to_vec() },
+            ..one_look(&[one, kid_row])
+        });
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        let peak = tree.peak();
+        let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        let got = (peak, step.looks.not_measured);
+        if got != want {
+            wrong.push(format!("{what}: {got:?}, not {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
 #[test]
 fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {
@@ -907,6 +962,16 @@ fn child() {
             paddock_testkit::wait::wait_until("two samples of the folder that is gone", || {
                 samples() >= then + 2
             });
+            0
+        }
+        "nothing" => 0,
+        "facts that cannot be opened" => {
+            let file = std::env::var(FACTS_FILE_VAR).unwrap();
+            // A way that leads to itself, and on Windows a folder: neither can be opened, by an administrator either.
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&file, &file).unwrap();
+            #[cfg(windows)]
+            std::fs::create_dir(&file).unwrap();
             0
         }
         "deaf" => {
@@ -1865,6 +1930,183 @@ fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
     assert_eq!(std::fs::read(&path).unwrap(), b"");
 }
 
+/// A record of the run `trace` that asks for nothing but itself.
+fn plain_record(folder: &Path, trace: &str) -> Record {
+    Record {
+        folder: folder.to_path_buf(),
+        trace: Id::new(trace).unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    }
+}
+
+/// What a record should have and has not is counted in it and said with its reason: the facts of the tools that cannot be opened, a key
+/// whose thread stopped, and the file of the command line.
+#[test]
+fn what_a_record_has_not_is_counted_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = |trace: &str, what: &str, change: &dyn Fn(&mut Record)| {
+        let target = Arc::new(Errors::default());
+        let mut record = plain_record(dir.path(), trace);
+        change(&mut record);
+        let step = Step {
+            target: target.clone(),
+            ..Step::new(me(what), "cc", title("build"), Work::Test)
+        };
+        assert!(run(step, Some(record), &mut || None).is_ok(), "{trace}");
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let left = steps(dir.path(), trace)[0].clone();
+        (left.dropped, said)
+    };
+    let (none, said) = ran("whole", "nothing", &|_| ());
+    assert_eq!((none, said.as_str()), (0, ""));
+    let (one, said) = ran("facts", "facts that cannot be opened", &|_| ());
+    assert!(
+        one == 1 && said.contains("tools could not be read: "),
+        "{one}, {said}"
+    );
+    let (one, said) = ran("key", "nothing", &|r| {
+        r.key = Some(Box::new(|| panic!("a key")))
+    });
+    assert!(
+        one == 1 && said.contains("key of its result was not worked out: its thread"),
+        "{one}, {said}"
+    );
+    // The file of the command line is no part of the record, so nothing is missing in that. Where it should be made, one stands already.
+    let own = ProcessId::of(std::process::id()).unwrap();
+    let first: u32 = next_span(own)
+        .as_str()
+        .rsplit('-')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::fs::create_dir(dir.path().join("local")).unwrap();
+    for n in first..first + 500 {
+        let file = local_file_of(dir.path(), &Id::new("local").unwrap(), &Span::step(own, n));
+        std::fs::write(file, "").unwrap();
+    }
+    let (none, said) = ran("local", "nothing", &|r| {
+        r.local = Some(LocalCommand {
+            shown: "cc".into(),
+            repeat: crate::safe::Repeat::Masked,
+        });
+    });
+    assert!(
+        none == 0 && said.contains("no file of its command line"),
+        "{none}, {said}"
+    );
+}
+
+/// A target whose output fails with this, and whose errors come through.
+struct Fails(std::io::ErrorKind, Errors);
+
+impl Target for Fails {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.1.err(piece)
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
+/// `run -- command > file` on a full disk: the command succeeds and a part of the file is missing. That is said. A reader that has closed
+/// wanted no more, and that is not.
+#[test]
+fn output_that_could_not_be_passed_on_is_said() {
+    use std::io::ErrorKind::{BrokenPipe, StorageFull};
+    for (kind, is_said) in [(StorageFull, true), (BrokenPipe, false)] {
+        let target = Arc::new(Fails(kind, Errors::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let step = Step {
+            target: target.clone(),
+            ..Step::new(me("facts"), "cc", title("build"), Work::Test)
+        };
+        let record = plain_record(dir.path(), "one");
+        assert!(run(step, Some(record), &mut || None).is_ok());
+        let said = String::from_utf8(target.1.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            said.contains("printed is lost"),
+            is_said,
+            "{kind:?}: {said}"
+        );
+    }
+}
+
+/// What a step made can take longer to measure than its end may take: that is no silent disk, the record is whole, and the time is not the
+/// step's.
+#[test]
+fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = plain_record(dir.path(), "one");
+    let begun = Instant::now();
+    let at = Arc::new(OnceLock::new());
+    let measures = Arc::clone(&at);
+    record.made = Some(Box::new(move |_| {
+        measures.set(begun.elapsed()).unwrap();
+        let since = Instant::now();
+        paddock_testkit::wait::wait_until("the limit of the end is over", || {
+            since.elapsed() > LAST_LINES * 2
+        });
+        Vec::new()
+    }));
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+    };
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    assert!(!ended.silent && said.is_empty(), "{said}");
+    assert!(steps(dir.path(), "one")[0].whole());
+    assert!(ended.took < *at.get().unwrap(), "{ended:?}");
+}
+
+/// A watcher that gave no answer once is waited for again only shortly, and what is said is what was seen.
+#[test]
+fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = plain_record(dir.path(), "one");
+    let over = Arc::new(AtomicBool::new(false));
+    let lets_go = Arc::clone(&over);
+    // The key is asked for before the first look, on the way of the watcher.
+    let watcher = Arc::new(AtomicBool::new(false));
+    record.listed = Arc::new(move |_| {
+        // The name as typed is asked for by the launcher, before the step runs.
+        if watcher.swap(true, Ordering::SeqCst) {
+            paddock_testkit::wait::wait_until("the step is over", || {
+                lets_go.load(Ordering::SeqCst)
+            });
+        }
+        true
+    });
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+    };
+    let ended = run(step, Some(record), &mut || None);
+    over.store(true, Ordering::SeqCst);
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let want = "its end was not written within 2 s (a slow disk or a busy machine)";
+    assert!(ended.silent && said.contains(want), "{said}");
+}
+
 /// The launcher's own loop fails while the step runs: the step's result is still the step's.
 #[test]
 fn a_fault_of_the_launcher_does_not_change_the_result() {
@@ -1977,8 +2219,13 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
             assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
         }
         let said = std::fs::read_to_string(&log).unwrap();
-        let why = "the record of this step is not whole: its first lines could not be written";
-        assert!(said.contains(why), "{disk}: {said}");
+        let why = if disk == local::faults::STALLS {
+            "its first lines were not written within 10 s"
+        } else {
+            "the part that writes it stopped before its first line"
+        };
+        let why = format!("the record of this step is not whole: {why}");
+        assert!(said.contains(&why), "{disk}: {said}");
     }
     // The thread that still waits there ends.
     local::faults::ANSWER.store(true, Ordering::SeqCst);

@@ -48,8 +48,10 @@ use local::Local;
 pub(crate) use local::faults;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
+pub(crate) use output::cut_by;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
+use paddock_env::{There, there};
 use paddock_proc::{
     FailedStart, Leftover, Looker, Presence, ProcessId, RunState, Supervised, TreeRow, TreeTotals,
     kill_tree, pass_on, program_name, run_state, tree_progress,
@@ -174,6 +176,8 @@ pub struct Ended {
     pub status: Option<ExitStatus>,
     /// Why it did not end by itself.
     pub by: By,
+    /// From its start to its own end: without the wait for the rest of its output, for the last look and for its record.
+    pub took: Duration,
     /// The longest time without a sign of life; `None` when nobody asked or it could not be read.
     pub quiet: Option<Duration>,
     /// The most memory it and its programs used at once, in bytes, as far as the looks saw; `None` without a record.
@@ -438,6 +442,11 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             "the system did not say whether the command had ended: {why}"
         ));
     }
+    if let Some(why) = output.cut() {
+        tell(&format!(
+            "a part of what this step printed is lost, and its own result says nothing of it: {why}"
+        ));
+    }
     if let Some(names) = names {
         tell(&names);
     }
@@ -477,6 +486,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     Ok(Ended {
         status,
         by,
+        took,
         quiet,
         peak,
         silent,
@@ -1083,6 +1093,16 @@ struct Watch {
     ask: Mutex<Sender<Ask>>,
     /// Set once the watcher has written its first lines and looks.
     looks: Arc<AtomicBool>,
+    /// Why the system gave it no thread.
+    no_thread: Option<String>,
+}
+
+/// What was not done within `most`. Whether the disk or the machine was slow, nobody can see from here.
+fn late(what: &str, most: Duration) -> String {
+    format!(
+        "{what} within {} s (a slow disk or a busy machine)",
+        most.as_secs_f64()
+    )
 }
 
 impl Watch {
@@ -1093,14 +1113,15 @@ impl Watch {
         let begun = Arc::clone(&looks);
         // Without the thread nobody answers, and the end says so.
         let thread = std::thread::Builder::new().name("launch-look".into());
-        drop(thread.spawn(move || {
+        let thread = thread.spawn(move || {
             let watcher = watcher();
             begun.store(true, Ordering::SeqCst);
             watcher.watch(&asked);
-        }));
+        });
         Watch {
             ask: Mutex::new(ask),
             looks,
+            no_thread: thread.err().map(|e| e.to_string()),
         }
     }
 
@@ -1125,7 +1146,23 @@ impl Watch {
     /// [`Watch::last_look`] came before this, so a watcher that does not look yet has had that long for its first lines.
     fn finish(self, end: Finish, silent: bool) -> (Result<(), String>, bool) {
         if !self.looks.load(Ordering::SeqCst) {
-            return (Err("its first lines could not be written".into()), false);
+            // Asked for what it would answer anyway: one that is still there would hear it.
+            let there = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
+            let there = there.send(Ask::Last(channel().0)).is_ok();
+            return match self.no_thread {
+                Some(why) => (
+                    Err(format!("there is no thread that could write it: {why}")),
+                    false,
+                ),
+                None if there => (
+                    Err(late("its first lines were not written", LAST_LINES * 2)),
+                    true,
+                ),
+                None => (
+                    Err("the part that writes it stopped before its first line".into()),
+                    false,
+                ),
+            };
         }
         let (say, answer) = channel();
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1138,7 +1175,7 @@ impl Watch {
         }
         match said {
             Ok(whole) => (whole.unwrap_or(Ok(())), false),
-            Err(RecvTimeoutError::Timeout) => (Err("its disk does not answer".into()), true),
+            Err(RecvTimeoutError::Timeout) => (Err(late("its end was not written", most)), true),
             Err(_) => (Err("the part that writes it has stopped".into()), false),
         }
     }
@@ -1174,7 +1211,15 @@ impl Watcher {
                 ..record.about
             },
         ));
-        let local = record.local;
+        let local = record.local.and_then(|c| {
+            Local::start(&files.local, &c, &folder, at)
+                .map_err(|e| {
+                    let what =
+                        "this step has no file of its command line and of what else was busy";
+                    say_to(&*printed.target, &format!("{what}: {e}"));
+                })
+                .ok()
+        });
         Watcher {
             looker,
             program: files.named,
@@ -1187,7 +1232,7 @@ impl Watcher {
             facts: files.facts,
             key: record.key,
             writer,
-            local: local.and_then(|c| Local::start(&files.local, &c, &folder, at)),
+            local,
             folder,
             made: record.made,
         }
@@ -1214,7 +1259,7 @@ impl Watcher {
     fn watch(mut self, asked: &Receiver<Ask>) {
         let key = self.key.take().map(|of| {
             let (say, answer) = channel();
-            // Without the thread there is no key.
+            // Without the thread nobody answers, and the end says so.
             let thread = std::thread::Builder::new().name("launch-key".into());
             drop(thread.spawn(move || say.send(of())));
             answer
@@ -1267,8 +1312,20 @@ impl Watcher {
             wait = Wait::after(begun.elapsed());
         };
         let (end, say) = finish;
-        if let Some(key) = key.and_then(|k| k.recv_timeout(LAST_LINES / 2).ok().flatten()) {
-            self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
+        match key.map(|k| k.recv_timeout(LAST_LINES / 2)) {
+            Some(Ok(Some(key))) => {
+                self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
+            }
+            // Nobody asked, or there is none: the one who works it out knows why.
+            None | Some(Ok(None)) => {}
+            Some(Err(why)) => self.missing(&match why {
+                RecvTimeoutError::Timeout => {
+                    late("the key of its result was not worked out", LAST_LINES / 2)
+                }
+                RecvTimeoutError::Disconnected => {
+                    "the key of its result was not worked out: its thread stopped".into()
+                }
+            }),
         }
         self.take_facts();
         for fact in &end.facts {
@@ -1295,6 +1352,10 @@ impl Watcher {
         };
         let (step, said) = tree.finish(at, output, end.totals, &end.end, &rest);
         self.write(said);
+        if let Some(why) = self.local.as_ref().and_then(Local::fault) {
+            let what = "a line is not in this step's own file of what else was busy";
+            say_to(&*self.printed.target, &format!("{what}: {why}"));
+        }
         let last = Line {
             at,
             place: self.place,
@@ -1376,17 +1437,26 @@ impl Watcher {
     }
 
     /// The facts of the step's tools, and their file away.
+    /// A line that the record should have and does not: counted in it, and said why.
+    fn missing(&mut self, what: &str) {
+        self.writer.lost(1);
+        say_to(&*self.printed.target, what);
+    }
+
     fn take_facts(&mut self) {
         let mut bytes = Vec::new();
         let most = u64::try_from(MAX_BYTES)
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        let Ok(file) = std::fs::File::open(&self.facts) else {
-            return;
+        let read = match there(std::fs::File::open(&self.facts)) {
+            // No tool wrote one.
+            There::No => return,
+            There::Yes(file) => file.take(most).read_to_end(&mut bytes),
+            There::NotKnown(why) => Err(why),
         };
-        if let Err(e) = file.take(most).read_to_end(&mut bytes) {
-            say(&format!(
-                "the facts of this step's tools cannot be read: {e}"
+        if let Err(e) = read {
+            self.missing(&format!(
+                "the facts of this step's tools could not be read: {e}"
             ));
         }
         if bytes.len() > MAX_BYTES {

@@ -4,7 +4,7 @@ use crate::programs::{Line, Room, Share};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 /// Makes the step's file, which must not be there yet: a launcher never writes into the file of another.
@@ -101,9 +101,12 @@ impl Writer {
         let event = self.room.end();
         self.line(&Line { event, ..line });
         drop(self.lines);
-        self.done
-            .recv_timeout(most)
-            .unwrap_or_else(|_| Err(format!("its disk took longer than {} s", most.as_secs())))
+        self.done.recv_timeout(most).unwrap_or_else(|why| {
+            Err(match why {
+                RecvTimeoutError::Timeout => super::late("it was not written", most),
+                RecvTimeoutError::Disconnected => "the thread that writes it has stopped".into(),
+            })
+        })
     }
 }
 

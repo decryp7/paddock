@@ -21,7 +21,7 @@ use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Options of one run.
@@ -102,7 +102,7 @@ pub fn run_nested(
     // To be part of a step says nothing about the wait: the step hands that on by itself, and one that needed none leaves it to what it starts.
     let room = Admission::of(Some(h), &asks(args, &opts), &|| stop().is_some());
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
-    let took = room.ago();
+    let took = ended.took();
     close(h, name, args, &ended, took, run_log.as_ref());
     let code = ended.code();
     (h.say)(&format!(
@@ -282,11 +282,12 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
     let mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
     let over = run_into(h, req, given, opts, stop, run_log, &room);
-    h.log.on_disk(move || drop(mark));
+    // Its lock ends with this process at the latest, so a mark that stays misleads nobody.
+    let _ = h.log.on_disk(move || drop(mark));
     if h.log.is_silent() {
         let root = h.cfg.root.display();
         (h.say)(&format!(
-            "the disk of {root} does not answer: what happened in this run is not in its troubleshooting log. The command itself is not affected"
+            "a write into {root} was not done in time (a slow disk or a busy machine): a part of what happened in this run is not in its troubleshooting log. The command itself is not affected"
         ));
     }
     over
@@ -387,7 +388,7 @@ fn run_into(
     let name = &req.name;
     let args = &given.argv.clone();
     let ended = exec(h, given, opts, stop, false, run_log.clone(), room);
-    let took = room.ago();
+    let took = ended.took();
     let ran = took.as_secs();
     let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
     let end = close(h, name, args, &ended, took, run_log.as_ref());
@@ -402,7 +403,11 @@ fn run_into(
         && let Err(e) = learn(
             h,
             row,
-            end.seconds - held.as_secs_f64(),
+            // The log can hold the last output longer than the command ran: then that is not known apart, and all of its time counts.
+            took.checked_sub(held)
+                .filter(|t| !t.is_zero())
+                .unwrap_or(took)
+                .as_secs_f64(),
             launched.and_then(|l| l.peak),
         )
     {
@@ -509,6 +514,11 @@ impl Ended {
             Ended::NotStarted(_, why) => why,
             Ended::Ran(ran) => &ran.end.desc,
         }
+    }
+
+    /// How long the command ran; one that never started took no time.
+    fn took(&self) -> Duration {
+        self.launched().map_or(Duration::ZERO, |l| l.took)
     }
 
     fn launched(&self) -> Option<&launch::Ended> {
@@ -656,6 +666,7 @@ fn exec(
         on: given.target,
         log: run_log.clone(),
         tail: h.cfg.stderr_tail.then(Mutex::default),
+        cut: OnceLock::new(),
     });
     let agent = run_log.as_ref().map(|l| l.agent());
     let (mut command, told) = ((given.command)(args.raw()), given.started);
@@ -1014,7 +1025,7 @@ mod tests {
         // machine's matter. A run that was not let go waits for the disk until that "took nothing".
         let said = said.lock().unwrap().join("\n");
         assert!(
-            said.contains("nobody could wait until the disk had taken it"),
+            said.contains("had not taken it 2 s after the stop"),
             "{said}"
         );
         paddock_testkit::wait::wait_until("everything it started is gone", || {
@@ -1043,7 +1054,10 @@ mod tests {
         assert_eq!(over.end.exit, 3);
         // Which limit ended the wait for the log says it, not a clock: one that nobody cut short "took nothing for 10 s".
         let said = held.said.lock().unwrap().join("\n");
-        assert!(said.contains("nobody could wait"), "{said}");
+        assert!(
+            said.contains("had not taken it 2 s after the stop"),
+            "{said}"
+        );
     }
 
     /// The person at the screen has read a line before the log makes its writer wait.
@@ -1070,6 +1084,7 @@ mod tests {
             on: Arc::clone(&screen) as Arc<dyn Target>,
             log: Some(Arc::clone(&log)),
             tail: None,
+            cut: OnceLock::new(),
         });
         let writes = Arc::clone(&passed);
         let given = Arc::new(AtomicU64::new(0));
@@ -1113,6 +1128,7 @@ mod tests {
             on: Arc::new(Closed),
             log: None,
             tail: Some(Mutex::default()),
+            cut: OnceLock::new(),
         };
         for piece in said.chunks(8192) {
             passed.err(piece).unwrap();
