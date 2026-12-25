@@ -33,7 +33,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
 - `Supervised::left_behind` answers "not known" in the same case and names nobody of that group: a launcher ends whom it names.
 - Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
-- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change anything.
+- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change for that. But in Pitcrew and Spotter nobody hears that a group was left alone: Pitcrew doesn't ask `kill_tree` for it, and Spotter hands it to a log that it doesn't have. No signal goes to a stranger there either.
 
 ### `paddock-env`: the warning about an unreadable variable no longer ends the program
 
