@@ -176,7 +176,14 @@ fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
 
 /// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
 pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
-    let mark = RunMark::make(&h.cfg.root, name);
+    let mark = RunMark::make(&h.cfg.root, name).map_err(|why| {
+        h.log.warn(
+            "run.run",
+            "this step is not among the running ones: one that waits does not name it",
+            &[("Error", Field::from(h.own(&why.to_string())))],
+        );
+    });
+    let running = RunMark::running(&h.cfg.root);
     h.log.info(
         "run.run",
         "step starts",
@@ -188,12 +195,16 @@ pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
             ),
             (
                 "RunningSteps",
-                Field::from(RunMark::running(&h.cfg.root).len()),
+                Field::from(running.as_ref().ok().map(Vec::len)),
+            ),
+            (
+                "RunningNotMeasured",
+                Field::from(running.err().map(|why| h.own(&why.to_string()))),
             ),
             ("Load", Field::from(h.own(&load_now(h)))),
         ],
     );
-    mark
+    mark.ok()
 }
 
 /// The load averages as text.
@@ -287,6 +298,14 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
         let root = h.cfg.root.display();
         (h.say)(&format!(
             "the disk of {root} does not answer: what happened in this run is not in its troubleshooting log. The command itself is not affected"
+        ));
+    } else if let Some(why) = h.log.fault() {
+        let file = h
+            .log
+            .file()
+            .map_or_else(String::new, |f| f.display().to_string());
+        (h.say)(&format!(
+            "the troubleshooting log of this run is not whole: {file}: {why}. The command itself is not affected"
         ));
     }
     over

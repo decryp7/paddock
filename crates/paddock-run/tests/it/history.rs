@@ -95,6 +95,11 @@ fn the_history_reads_damage_as_no_history_and_never_as_quick() {
         None,
         "a file over the read limit is not ours"
     );
+    // It is not written anew with one line either: what it holds may be read another time.
+    let why = h.record(&"b".into(), 5.0, 1).unwrap_err().to_string();
+    assert!(why.contains("Next: remove it"), "{why}");
+    assert_eq!(std::fs::metadata(h.path()).unwrap().len(), 300 * 1024);
+    std::fs::remove_file(h.path()).unwrap();
     // A key with a tab or a line break cannot forge a line.
     h.record(&"a\tb\nc".into(), 5.0, 1).unwrap();
     assert_eq!(h.len(), 1);

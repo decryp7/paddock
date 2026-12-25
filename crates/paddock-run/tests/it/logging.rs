@@ -36,6 +36,22 @@ fn every_line_is_clef_with_the_run_id_as_session_id() {
     assert_eq!(file.lines().count(), lines.len());
 }
 
+/// Other messages send the reader to this log, so it does not go missing without a word.
+#[test]
+fn a_log_that_cannot_be_written_is_said_once_at_the_end() {
+    let rig = Rig::new();
+    let a = rig.agent(11);
+    let args = Argv::new(["true"]);
+    let told = || a.said().matches("is not whole").count();
+    assert_eq!(run(&a.h, req("A"), &args, RunOpts::default(), &|| None), 0);
+    assert_eq!(told(), 0, "the control");
+    // A folder stands where the log should be.
+    std::fs::remove_file(rig.root().join("log-11.clef")).unwrap();
+    std::fs::create_dir(rig.root().join("log-11.clef")).unwrap();
+    assert_eq!(run(&a.h, req("A"), &args, RunOpts::default(), &|| None), 0);
+    assert_eq!(told(), 1, "{}", a.said());
+}
+
 #[test]
 fn the_end_of_the_command_carries_its_duration() {
     let rig = Rig::new();

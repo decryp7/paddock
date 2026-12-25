@@ -4,9 +4,11 @@
 //! `<epoch seconds>\t<milliseconds>\t<row key>`. Bounded (ER-51): at most [`KEEP_PER_ROW`] lines per row and [`MAX_LINES`] in all; a write
 //! drops the oldest lines first. A row's key is the caller's name for it plus its workspace (`DEVKIT_RUN_ROW`, for example
 //! `clippy apps/shop`), never the run's own name, which differs every run. The file is a hint: a writer that loses a race loses a
-//! line, and a missing or unreadable file means "no history", which never makes a row quick (ER-33).
+//! line, and a missing or unreadable file means "no history", which never makes a row quick (ER-33). One that is there and cannot be read is
+//! never written anew.
 
 use crate::safe::Safe;
+use paddock_env::{There, there};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -108,11 +110,16 @@ impl History {
 
     /// Every line, oldest first: the file's own, and those of the earlier files that it does not have.
     fn read(&self) -> Vec<Line> {
-        let mut lines = Self::read_file(&self.path);
+        self.with_earlier(Self::read_file(&self.path).unwrap_or_default())
+    }
+
+    /// `lines` of the file with those of the earlier files. One of these that cannot be read now is read with the next record.
+    fn with_earlier(&self, mut lines: Vec<Line>) -> Vec<Line> {
         for file in &self.earlier {
             let mut there: std::collections::HashSet<Line> = lines.iter().cloned().collect();
             lines.extend(
                 Self::read_file(file)
+                    .unwrap_or_default()
                     .into_iter()
                     .filter(|l| there.insert(l.clone())),
             );
@@ -123,18 +130,23 @@ impl History {
         lines
     }
 
-    fn read_file(path: &Path) -> Vec<Line> {
-        let Ok(meta) = fs::metadata(path) else {
-            return Vec::new();
+    /// The lines of one file; none of one that is not there.
+    fn read_file(path: &Path) -> std::io::Result<Vec<Line>> {
+        let len = match there(fs::metadata(path)) {
+            There::Yes(meta) => meta.len(),
+            There::No => return Ok(Vec::new()),
+            There::NotKnown(why) => return Err(why),
         };
-        if meta.len() > READ_MAX {
-            return Vec::new();
+        if len > READ_MAX {
+            return Err(std::io::Error::other(format!(
+                "{} holds {len} bytes, more than a history can: it is damaged or not ours. Next: remove it",
+                path.display()
+            )));
         }
-        let Ok(text) = fs::read_to_string(path) else {
-            return Vec::new();
-        };
+        let text = fs::read_to_string(path)?;
         // skip-ok: a statistical sample (the slowest of the last runs); a torn line from two appenders only thins it, and no history falls back.
-        text.lines()
+        let lines = text
+            .lines()
             .filter_map(|l| {
                 let mut it = l.splitn(3, '\t');
                 let epoch = it.next()?.parse().ok()?;
@@ -142,7 +154,8 @@ impl History {
                 let key = it.next()?.to_string();
                 (!key.is_empty()).then_some((epoch, ms, key))
             })
-            .collect()
+            .collect();
+        Ok(lines)
     }
 
     /// How long the row usually runs, in seconds: the slowest of its last [`SAMPLES`] runs; `None` when it has no history.
@@ -166,7 +179,8 @@ impl History {
         last.iter().max().copied()
     }
 
-    /// Adds a finished run and trims the file (oldest first). Err: the file could not be written; the run is not affected.
+    /// Adds a finished run and trims the file (oldest first). Err: the file could not be written, or is there and could not be read, and is as it
+    /// was; the run is not affected.
     pub fn record(&self, key: &Safe, secs: f64, epoch: u64) -> std::io::Result<()> {
         if !secs.is_finite() || secs < 0.0 {
             return Ok(());
@@ -180,7 +194,7 @@ impl History {
         if key.is_empty() {
             return Ok(());
         }
-        let mut lines = self.read();
+        let mut lines = self.with_earlier(Self::read_file(&self.path)?);
         lines.push((epoch, value, key));
         let kept = trimmed(lines);
         let body: String = kept

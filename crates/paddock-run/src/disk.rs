@@ -62,7 +62,11 @@ impl Disk {
         let (say, answer) = channel();
         let work = Box::new(move || drop(say.send(work())));
         state.waiting.fetch_add(1, Ordering::SeqCst);
-        self.way()?.send(work).ok()?;
+        if !self.way().is_some_and(|way| way.send(work).is_ok()) {
+            // The system gives no thread. It is not done here instead: nothing would end the wait for a disk that does not answer.
+            state.waiting.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
         if self.is_silent() {
             return answer.try_recv().ok();
         }
@@ -136,6 +140,19 @@ mod tests {
         });
         assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
         assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Some(7));
+    }
+
+    /// Without a thread each write that was left out still counted as one that waits, so that in the end every later one was left out too.
+    #[test]
+    fn a_write_that_found_no_thread_is_not_one_that_waits() {
+        let disk = Disk::waiting(paddock_testkit::HANG_GUARD);
+        // A way that leads nowhere, as one whose thread is gone.
+        *disk.way.lock().unwrap() = Some(channel().0);
+        for _ in 0..MOST + 5 {
+            assert_eq!(disk.run(|| ()), None);
+        }
+        *disk.way.lock().unwrap() = None;
+        assert_eq!(disk.run(|| 7), Some(7), "there are threads again");
     }
 
     #[test]
