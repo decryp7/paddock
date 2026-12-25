@@ -346,6 +346,7 @@ impl Runs {
         let folder = (NEAR.folder)(&tree).unwrap();
         crate::kept_folders::record_owner(&folder, "dev:gen-check", &tree).unwrap();
         std::fs::create_dir_all(folder.join("root/debug")).unwrap();
+        std::fs::write(folder.join("root/.rustc_info.json"), "{}").unwrap();
         folder
     }
 }
@@ -436,4 +437,30 @@ fn the_build_folder_of_a_run_that_crashed_goes_with_the_next_push() {
     let me = std::process::id();
     let started = paddock_proc::ProcessId::of(me).unwrap().started().as_micros();
     assert!(super::super::run_may_be_alive(me, started) && !super::super::run_may_be_alive(me, started - 3_600_000_000));
+}
+
+thread_local!(static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+/// It goes the one way of every build folder: moved away first, asked about again, and put back when somebody uses it by then. So a push
+/// that is killed while it deletes leaves a test leftover with its record, which the daily clean finds.
+#[test]
+fn a_pushs_build_folder_goes_the_way_of_every_build_folder() {
+    let runs = Runs::new();
+    let (run, folder) = runs.start(NEAR);
+    let tree = run.path.clone();
+    std::mem::forget(run);
+    let used_later = Builds {
+        open: || {
+            ASKED.set(ASKED.get() + 1);
+            if ASKED.get() == 1 {
+                Ok(Vec::new())
+            } else {
+                Err("the second list".into())
+            }
+        },
+        ..NEAR
+    };
+    let said = remove_tree(&runs.main(), &tree, used_later);
+    assert!(said.len() == 1 && said[0].contains("the second list"), "{said:?}");
+    assert!(folder.join("root/debug").exists());
 }

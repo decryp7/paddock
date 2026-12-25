@@ -401,6 +401,14 @@ mod tests {
             };
             assert_eq!(decide(NOW, &s), want, "{done:?} {started:?}");
         }
+        // A stamp from the future: the clock was ahead then. An hour is no fault of a clock worth a clean.
+        for (ahead, want) in [(3_600, Verdict::RecentAttempt), (3_601, Verdict::Due(Why(None)))] {
+            let s = Stamps {
+                done: Some(NOW + ahead),
+                started: Some(NOW + ahead),
+            };
+            assert_eq!(decide(NOW, &s), want, "{ahead}");
+        }
     }
 
     #[cfg(unix)]

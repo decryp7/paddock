@@ -690,6 +690,38 @@ fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
     assert!(w.remove(RECORDED).is_ok(), "the control: nobody holds it");
 }
 
+/// A folder in daily use is left alone before anything in it is locked, so no build ever waits for the clean there; and nothing is made in it.
+#[test]
+fn a_folder_in_use_is_passed_over_without_a_lock() {
+    let w = world("land-1");
+    for kind in [TARGET, ORPHAN, RECORDED] {
+        let debug = w.at(kind).join("debug");
+        let build = locked(&debug.join(LOCK_FILES[1]));
+        put(&debug.join("new"), "x");
+        assert_eq!(w.remove(kind), Err(Stays::Young), "{kind}");
+        drop(build);
+    }
+}
+
+/// The delete takes minutes: by then a build and a landing have the folder and its worktree again.
+#[test]
+fn nothing_is_held_any_more_when_the_delete_begins() {
+    let w = world("land-1");
+    let looked = Cell::new(0);
+    for kind in [TARGET, RECORDED] {
+        let lock = w.at(kind).join("debug").join(LOCK_FILES[1]);
+        let gone = w.remove_with(kind, &|| Ok(Vec::new()), &|p| {
+            // `it` is told twice: before the last question and before its delete. By then the place of the parts is known.
+            if p.ends_with("it") && looked.replace(looked.get() + 1) % 2 == 1 {
+                assert!(matches!(lanes::hold(&w.wt()), Ok(lanes::Hold::Taken(_))), "{kind}: the slot");
+                drop(locked(&lock));
+            }
+        });
+        assert!(gone.is_ok(), "{kind}: {gone:?}");
+    }
+    assert_eq!(looked.get(), 4);
+}
+
 // The paths of the table are Unix's.
 #[cfg(unix)]
 #[test]

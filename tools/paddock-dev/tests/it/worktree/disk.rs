@@ -161,6 +161,49 @@ fn age_all(dir: &Path) {
     age(dir);
 }
 
+/// The night of 24 December 2026: a program that a test started cleaned folders of the machine, which the environment had named to it (`./dev
+/// throttle` names the real ones to every command). Here the folder outside the temp folder is made up and holds one old build folder, so
+/// nothing real could go even without the guard.
+#[cfg(unix)]
+#[test]
+fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it() {
+    let fx = Fixture::new();
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let targets = outside.path().join("dev-targets");
+    let build = targets.join("old-build");
+    std::fs::create_dir_all(build.join("debug/deps")).unwrap();
+    std::fs::write(build.join("CACHEDIR.TAG"), "Signature").unwrap();
+    std::fs::write(build.join("debug/deps/lib.rlib"), "x").unwrap();
+    let mut record = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, "implementer:t");
+    record.last_used = 1;
+    paddock_dev::disk::record::write(&build, &record).unwrap();
+    age_all(&targets);
+    paddock_testkit::StandIn::new(outside.path(), "df")
+        .answers(Actions::new().stdout("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1000 990 10 99% /\n"))
+        .install()
+        .unwrap();
+    let (root, index) = (targets.clone(), outside.path().join("index.sqlite"));
+    for args in [
+        &["disk", "clean", "--apply"][..],
+        &["disk", "clean", "--apply", "--scheduled"],
+        &["disk", "clean", "--apply", "--root", s(&root), "--index", s(&index)],
+        &["health", "check"],
+    ] {
+        let mut cmd = fx.cmd(&fx.primary, args);
+        cmd.env("PADDOCK_DEV_TARGETS", &targets)
+            .env("PADDOCK_DF", outside.path().join("df"));
+        let r = super::run_of(cmd.output().unwrap());
+        assert!(build.join("debug/deps/lib.rlib").exists(), "{args:?}: {} {}", r.json, r.err);
+        assert!(!index.exists() && !targets.join("tt").exists(), "{args:?}: {} {}", r.json, r.err);
+        assert!(
+            format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
+            "{args:?}: {} {}",
+            r.json,
+            r.err
+        );
+    }
+}
+
 #[test]
 fn a_worktree_an_agent_still_owns_is_live_even_when_unlocked() {
     let fx = Fixture::new();
