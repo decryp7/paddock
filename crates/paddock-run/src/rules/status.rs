@@ -11,8 +11,9 @@ use std::path::Path;
 /// The first Claude Code that takes a hook which fails for a refusal (`onFailure`, <https://code.claude.com/docs/en/hooks>).
 const HOOKS_BLOCK: [u32; 3] = [2, 1, 295];
 
-/// The tools whose front judges a command. Not git: its front costs too much, so its rules hold in the hook and at the push.
-const JUDGED: &[&str] = &["cargo", "npm", "npx", "node", "playwright", "ng", "rustup"];
+/// The tools whose front judges a command. Not git: its front costs too much, so its rules hold in the hook and at the push. Not ng: it has
+/// no front unless somebody names it, and what it starts goes through `node`.
+const JUDGED: &[&str] = &["cargo", "npm", "npx", "node", "playwright", "rustup"];
 
 /// What nobody sees.
 const GAPS: &[&str] = &[
@@ -57,7 +58,7 @@ impl Status {
         }
         if !bare.is_empty() {
             out.push(format!(
-                "NOT judged when a script starts them: {bare}. Next: put the folder of the fronts first on PATH, in the last line of the shell's start file"
+                "NOT judged when a script starts them: {bare}. Next: put the folder of the fronts first on PATH, in the last line of the shell's start file; a tool that has no front there yet gets one with `run front install <that folder> <tool>`"
             ));
         }
         out.push(match &self.copy {
@@ -202,6 +203,14 @@ mod tests {
             let (said, whole) = status.text("run front install x --rules");
             assert!(!whole && said.join("\n").contains(part), "{part}: {said:?}");
         }
+    }
+
+    /// An install without names puts all in place, but for a playwright that is there as a program of its own.
+    #[test]
+    fn the_usual_install_leaves_no_usual_tool_unjudged() {
+        let usual = crate::front::install::DEFAULT_NAMES;
+        let more: Vec<_> = JUDGED.iter().filter(|t| !usual.contains(t)).collect();
+        assert_eq!(more, [&"playwright"]);
     }
 
     #[test]
