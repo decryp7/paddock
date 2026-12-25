@@ -237,8 +237,8 @@ fn an_open_file_times_and_rights_are_not_covered_and_a_program_gets_no_open_file
         place.cmd("sh").args(["-c", "for f in /proc/$$/fd/*; do readlink $f; done; true"]),
     );
     let held = String::from_utf8_lossy(&o.stdout).into_owned();
-    println!("FENCE a program behind it holds: {}", held.replace('\n', ", "));
     assert!(o.status.success() && held.lines().count() >= 3, "NOT MEASURED: {}", text(&o));
+    println!("FENCE a program behind it holds: {}", held.replace('\n', ", "));
     for h in held.lines() {
         assert!(h.starts_with("pipe:") || h == "/dev/null", "a program behind the fence holds {h}");
     }
@@ -312,10 +312,10 @@ fn the_machines_own_folders_are_closed_too() {
         .filter_map(|l| l.split(' ').next_back())
         .filter(|p| p.starts_with('/'))
         .collect();
-    println!("FENCE sockets with a path: {sockets:?}");
     for p in ["/var/run/docker.sock", "/run/docker.sock"] {
         assert!(!Path::new(p).exists(), "NOT MEASURED: {p} is within reach");
     }
+    println!("FENCE sockets with a path: {sockets:?}");
 }
 
 /// `make` prepares a folder; `words` must change it without the fence and must leave it as it is behind it.
@@ -372,8 +372,9 @@ fn git_and_our_own_program_change_nothing_outside() {
     );
     assert!(made.status.success(), "NOT MEASURED: git cannot work inside: {}", text(&made));
 
+    let program = env!("CARGO_BIN_EXE_paddock-dev");
     let ours = |args: &[&str]| {
-        let mut c = place.cmd(env!("CARGO_BIN_EXE_paddock-dev"));
+        let mut c = place.cmd(program);
         c.args(args)
             .current_dir(place.open.join("inside"))
             .env("PADDOCK_WORKTREE_ROOT", place.open.join("wt"))
