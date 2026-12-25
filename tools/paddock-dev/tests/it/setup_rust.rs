@@ -170,7 +170,11 @@ fn write_shim(path: &Path, calls: &Path, fail: Fail) {
     let mut shim = StandIn::new(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap())
         .exact_name()
         .answers(base())
-        .when_args(&["--version"], base().stdout("sccache 0.22.0"));
+        .when_args(&["--version"], base().stdout("sccache 0.22.0"))
+        .when_args(
+            &["--start-server"],
+            base().writes_with(&calls.with_file_name("server-env").display().to_string(), "{environ}"),
+        );
     if let Fail::On(first) = fail {
         shim = shim.when_args(&[first], base().exit(1));
     }
@@ -876,6 +880,43 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
     // The server's own start sees the conf too (the client's wait is read there, from the file named by SCCACHE_CONF).
     let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap();
     assert!(!start.trim_end().ends_with("conf="), "the start call has SCCACHE_CONF: {start}");
+}
+
+/// The server of a job outlives the step that starts it, with the store or without: it does not stop by itself, and it has none of the marks
+/// by which a step, a test or the runner ends what it started.
+#[test]
+fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
+    let r = Runner::new(Some(Fail::Never));
+    let marks = [
+        ("PADDOCK_SCOPE_1_2_3", "1"),
+        ("PADDOCK_REAPER_ID", "mark"),
+        (paddock_env::lifeline::VAR, "1"),
+        ("RUNNER_TRACKING_ID", "mark"),
+    ];
+    let redis = Input {
+        backend: "redis",
+        endpoint: "redis://192.0.2.10:6379",
+        db: "",
+        tauri: false,
+    };
+    for input in [&LOCAL, &redis] {
+        let rs = r.rust(input, &marks);
+        let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap();
+        assert!(start.contains(" idle=0 "), "{start}");
+        assert!(
+            rs.env.contains("SCCACHE_IDLE_TIMEOUT=0\n"),
+            "a later step's own start neither: {}",
+            rs.env
+        );
+        let had = std::fs::read_to_string(r.root.join("server-env")).unwrap();
+        assert!(
+            had.contains("SCCACHE_IDLE_TIMEOUT"),
+            "positive control: the server's variables were written down: {had}"
+        );
+        for (mark, _) in marks {
+            assert!(!had.contains(mark), "{mark} reached the server: {had}");
+        }
+    }
 }
 
 #[test]

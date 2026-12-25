@@ -1721,3 +1721,37 @@ no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	make > {SCRATCH}/x*.log
 -	-	sub	{WT}	Bash	rm -f *.log
 -	-	sub	{WT}	Bash	cat {SCRATCH}/*.log
 -	-	sub	{WT}	Bash	cp {SCRATCH}/*.log {SCRATCH}/mine/
+# The shared scratch folder itself, or a pattern over the folders in it
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}/	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}/*	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}/*/	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}/a*	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -r {SCRATCH}/{a,b}*	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH}/.	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	cd {SCRATCH} && rm -rf *	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	cd {SCRATCH} && rm -rf .	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	cd {SCRATCH}/mine && rm -rf ..	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	S={SCRATCH}; rm -rf "$S"/*	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	S={SCRATCH}; rm -rf $S	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm -rf {SCRATCH-TMP}/*	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	rm --recursive --force {SCRATCH}	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	for d in {SCRATCH}/*; do rm -rf "$d"; done	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	sudo rm -rf {SCRATCH}	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH} -delete	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH} -mindepth 1 -delete	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH}/* -delete	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	cd {SCRATCH} && find . -name "*.log" -delete	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH} -name "*.log" -exec rm {} +	it removes the folders of every agent; that happened on 31 October 2026
+no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH} -maxdepth 1 -exec rm -rf {} \\;	it removes the folders of every agent; that happened on 31 October 2026
+-	-	sub	{WT}	Bash	rm -rf {SCRATCH}/mine
+-	-	sub	{WT}	Bash	rm -rf {SCRATCH}/mine/
+-	-	sub	{WT}	Bash	rm -rf {SCRATCH}/mine/*
+-	-	sub	{WT}	Bash	cd {SCRATCH}/mine && rm -rf *
+-	-	sub	{WT}	Bash	find {SCRATCH}/mine -delete
+-	-	sub	{WT}	Bash	find {SCRATCH} -name "*.log"
+-	-	sub	{WT}	Bash	find {SCRATCH} -name "*.log" -exec wc -l {} +
+-	-	sub	{WT}	Bash	rm -rf /private/tmp/claude-1/r5
+-	-	sub	{WT}	Bash	rm -rf /private/tmp/other*
+-	-	sub	{WT}	Bash	rm -rf target/*
+-	-	sub	{WT}	Bash	ls {SCRATCH}/*

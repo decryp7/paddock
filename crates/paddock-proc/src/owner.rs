@@ -1,4 +1,4 @@
-//! Start, hold, watch, end (ER-51, ADR 0112): the one small trait every owner of a started thing implements, and the pure rule
+//! Start, hold, watch, end (ER-51, ADR 0112): the one small trait every owner of a started thing implements, and the rule
 //! that says which processes of a table belong to one unit of work.
 //!
 //! - [`Owned`]: what an owner offers once it holds the handles of what it started: [`Owned::wait`] ends at its bound with an
@@ -6,16 +6,18 @@
 //!   the held handles. A test's `Reaper`, the job ledger and the slot holder implement it.
 //! - [`Unit`]: what an owner knows about its processes, held by identity ([`ProcessId`]: pid plus start time, rule 53): the roots
 //!   it started, the descendants it saw, the groups it made by their leader's identity, a marker its children carry in their
-//!   environment, folders it made, when it began, and identities it must spare.
-//! - [`members`]: the pure rule over one read of the process table ([`Seen`] rows). It reads no process and signals none.
+//!   environment, folders it made, and when it began.
+//! - [`members`]: the rule over one read of the process table ([`Seen`] rows). It signals no process, and asks only for a group's leader
+//!   that the table doesn't show.
 //!
 //! A process is a member only if it started at or after the unit began (except roots and descendants the owner saw itself), runs
 //! as this user, and is a root, a recorded descendant, a member of a live group of the unit, a carrier of its marker, or an
 //! orphan (or a child of the owner) whose command line names a folder of the unit. Anything else is left alone, whatever its
 //! command line says. A group counts only while its leader is the process seen leading it, or while no process holds the leader's
-//! pid (a group keeps its id while it has members).
+//! pid (a group keeps its id while it has members). "It can't be read who holds it" isn't "nobody".
 
 use crate::own::{Seen, look};
+use crate::tree::{Number, whose};
 use crate::{ProcessId, StartTime};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -79,7 +81,6 @@ pub struct Unit {
     roots: Vec<ProcessId>,
     below: BTreeSet<ProcessId>,
     groups: BTreeSet<ProcessId>,
-    spared: BTreeSet<ProcessId>,
     marker: Option<(String, String)>,
     folders: Vec<String>,
 }
@@ -94,7 +95,6 @@ impl Unit {
             roots: Vec::new(),
             below: BTreeSet::new(),
             groups: BTreeSet::new(),
-            spared: BTreeSet::new(),
             marker: None,
             folders: Vec::new(),
         }
@@ -127,11 +127,6 @@ impl Unit {
         self.marker = Some((name.to_owned(), value.to_owned()));
     }
 
-    /// Never a member, whatever it carries (a slot holder that leaves its group by design).
-    pub fn spare(&mut self, id: ProcessId) {
-        self.spared.insert(id);
-    }
-
     /// When the unit began: only a process that started at or after it can be a member.
     pub fn since(&self) -> StartTime {
         self.since
@@ -162,23 +157,46 @@ impl Unit {
     }
 }
 
-/// The rows of `table` that belong to `unit`, each once, with the first reason that holds. Pure: no process is read or signalled.
+/// The rows of `table` that belong to `unit`, each once, with the first reason that holds. No process is signalled.
+///
+/// A table leaves out whoever can't be read, so a leader that isn't in it is asked for again ([`whose`]). While it isn't known who has its
+/// number, nobody is chosen for being in that group, and a warning says so (rule 53).
 pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
+    chosen(table, unit, |leader| {
+        let pid = leader.pid();
+        whose(Some(leader), ProcessId::of(pid), || {
+            crate::sys::pid_exists(pid)
+        })
+    })
+}
+
+/// [`members`] with `number` for whose the number of a leader is that isn't in `table`.
+fn chosen(table: &[Seen], unit: &Unit, number: impl Fn(ProcessId) -> Number) -> Vec<Member> {
+    let has_members = |group: u32| table.iter().any(|r| r.group == Some(group));
+    let is_its = |leader: ProcessId| match table.iter().find(|r| r.id.pid() == leader.pid()) {
+        Some(r) => r.id == leader,
+        None => match number(leader) {
+            Number::Its => true,
+            Number::Others => false,
+            Number::NotKnown => {
+                log::warn!(
+                    "Nobody is ended for being in the process group {}: who has the number of its leader now can't be read",
+                    leader.pid()
+                );
+                false
+            }
+        },
+    };
     let groups: BTreeSet<u32> = unit
         .groups
         .iter()
-        .filter(
-            |leader| match table.iter().find(|r| r.id.pid() == leader.pid()) {
-                Some(r) => r.id == **leader,
-                None => true,
-            },
-        )
+        .filter(|leader| has_members(leader.pid()) && is_its(**leader))
         .map(|leader| leader.pid())
         .collect();
     let mut out = Vec::new();
     for row in table
         .iter()
-        .filter(|r| !r.zombie && r.id.pid() != unit.owner && !unit.spared.contains(&r.id))
+        .filter(|r| !r.zombie && r.id.pid() != unit.owner)
     {
         let since = row.id.started() >= unit.since;
         let ours = row.same_user || cfg!(windows);
@@ -203,4 +221,70 @@ pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unit that recorded `leader`'s group, and one of that group, started later by this user.
+    fn a_group_without_its_leader(leader: ProcessId) -> (Unit, Seen) {
+        let mut unit = Unit::new(StartTime::from_micros(1_000), 42);
+        unit.add_group(leader);
+        let member = Seen {
+            id: ProcessId::new(12, StartTime::from_micros(3_000)),
+            parent: Some(500),
+            group: Some(leader.pid()),
+            same_user: true,
+            zombie: false,
+            carries: false,
+            names: false,
+        };
+        (unit, member)
+    }
+
+    /// Rule 53: the table leaves out who can't be read, so "the leader isn't in it" doesn't say that nobody has its number. In a group
+    /// that may be a stranger's nobody is chosen.
+    #[test]
+    fn a_group_whose_number_somebody_unknown_has_is_not_the_units() {
+        let leader = ProcessId::new(10, StartTime::from_micros(2_000));
+        let (unit, member) = a_group_without_its_leader(leader);
+        for (whose, ours) in [
+            (Number::Its, true),
+            (Number::Others, false),
+            (Number::NotKnown, false),
+        ] {
+            let found = chosen(std::slice::from_ref(&member), &unit, |_| whose);
+            assert_eq!(!found.is_empty(), ours, "{whose:?}: {found:?}");
+        }
+    }
+
+    /// The question is asked: this very process has the leader's number, and the table doesn't show it.
+    #[test]
+    fn a_leader_that_the_table_leaves_out_is_looked_for() {
+        let leader = ProcessId::new(std::process::id(), StartTime::from_micros(2_000));
+        let (unit, member) = a_group_without_its_leader(leader);
+        assert_eq!(members(&[member], &unit), []);
+    }
+
+    /// A leader that has ended and isn't collected still has its number, and its start can be read: its group stays the unit's, or what it
+    /// left behind would never be ended.
+    #[cfg(unix)]
+    #[test]
+    fn an_ended_leader_that_is_not_collected_keeps_its_group() {
+        let mut started = crate::command(std::env::current_exe().unwrap());
+        started
+            .args(["--exact", "no test has this name"])
+            .stdout(std::process::Stdio::null());
+        crate::own::own_group(&mut started);
+        let mut child = started.spawn().unwrap();
+        let leader = ProcessId::of(child.id()).unwrap();
+        paddock_testkit::wait_for("the leader's end", || {
+            crate::own::has_ended(leader).then_some(())
+        });
+        let (unit, member) = a_group_without_its_leader(leader);
+        let found = members(&[member], &unit);
+        child.wait().unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
 }

@@ -246,7 +246,9 @@ fn a_load_the_network_service_lost_names_the_restart() {
         let service = paddock_proc::ProcessId::of(pid).expect("the network service is running");
         let browser_id = paddock_proc::ProcessId::of(browser).expect("the browser is running");
         assert!(
-            paddock_proc::descendants_of(browser_id).contains(&service),
+            paddock_proc::descendants_of(browser_id)
+                .expect("who runs below the browser")
+                .contains(&service),
             "the network service {pid} is a process of the test's browser {browser}"
         );
         paddock_proc::end(service);

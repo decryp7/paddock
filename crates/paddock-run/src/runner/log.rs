@@ -2,12 +2,12 @@
 
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::tail_text as tail_of;
-use crate::launch::{Record, Target};
+use crate::launch::{Record, Target, cut_by};
 use crate::log::{Field, Level};
 use crate::programs::Id;
 use crate::safe::{Argv, Safe};
 use crate::session::Session;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
@@ -30,6 +30,7 @@ pub(super) fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
         parent: h.cfg.parent.clone(),
         job: None,
         sample: SAMPLE,
+        judge: Some(h.cfg.judge),
         // Every name may stand here: the record stays on this machine.
         listed: Arc::new(|_| true),
         key: None,
@@ -155,9 +156,18 @@ pub(super) struct Passed {
     pub log: Option<Arc<RunLog>>,
     /// The end of the errors, when it is asked for.
     pub tail: Option<Mutex<Vec<u8>>>,
+    /// Why the caller did not get all of it.
+    pub cut: OnceLock<String>,
 }
 
 impl Passed {
+    /// A caller that reads no more costs its own copy only: the log goes on. Any other reason is said at the end.
+    fn passed_on(&self, written: std::io::Result<()>) {
+        if let Some(why) = written.err().and_then(|e| cut_by(&e)) {
+            let _ = self.cut.set(why);
+        }
+    }
+
     fn keep(&self, from: Stream, piece: &[u8]) {
         if let Some(l) = &self.log {
             l.write(from, piece);
@@ -165,15 +175,14 @@ impl Passed {
     }
 }
 
-/// A caller that reads no more costs its own copy only: the log goes on.
 impl Target for Passed {
     fn out(&self, piece: &[u8]) -> std::io::Result<()> {
-        let _ = self.on.out(piece);
+        self.passed_on(self.on.out(piece));
         self.keep(Stream::Out, piece);
         Ok(())
     }
     fn err(&self, piece: &[u8]) -> std::io::Result<()> {
-        let _ = self.on.err(piece);
+        self.passed_on(self.on.err(piece));
         if let Some(Ok(mut t)) = self.tail.as_ref().map(Mutex::lock) {
             t.extend_from_slice(piece);
             let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
@@ -185,6 +194,9 @@ impl Target for Passed {
     /// The log tells the two apart.
     fn one_place(&self) -> bool {
         false
+    }
+    fn cut(&self) -> Option<String> {
+        self.cut.get().cloned().or_else(|| self.on.cut())
     }
     fn held(&self) -> Duration {
         self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
@@ -239,6 +251,42 @@ mod tests {
             lines[0].contains("Warning") && lines[0].contains("could not start"),
             "{lines:?}"
         );
+    }
+
+    /// A caller that takes nothing, for the reason it has.
+    struct Refuses(std::io::ErrorKind);
+    impl Target for Refuses {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+        fn err(&self, _: &[u8]) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+
+    /// The command goes on when its caller takes nothing, and the reason is kept; a caller that reads no more wanted no more.
+    #[test]
+    fn why_the_caller_did_not_get_all_of_it_is_kept() {
+        use std::io::ErrorKind::{BrokenPipe, StorageFull};
+        let to = |on: Arc<dyn Target>| Passed {
+            on,
+            log: None,
+            tail: None,
+            cut: OnceLock::new(),
+        };
+        for (why, said) in [(StorageFull, true), (BrokenPipe, false)] {
+            for errors in [false, true] {
+                let one = Arc::new(to(Arc::new(Refuses(why))));
+                let sent = if errors { one.err(b"a") } else { one.out(b"a") };
+                assert!(sent.is_ok());
+                assert_eq!(one.cut().is_some(), said, "{why:?}, errors: {errors}");
+                // The caller can be such a one itself.
+                assert_eq!(to(one).cut().is_some(), said, "{why:?}, errors: {errors}");
+            }
+        }
     }
 
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.

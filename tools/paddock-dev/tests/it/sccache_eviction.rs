@@ -9,6 +9,8 @@
 //! it, survives, so the test can tell eviction from a file that was never there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use paddock_dev::ci_tool::ToolCall;
+use paddock_dev::local_sccache::start_server;
 use paddock_env::{Os, winpath};
 use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
@@ -44,14 +46,14 @@ fn port_is_unusable(stderr: &str) -> bool {
 }
 
 /// sccache with its own server on a private port, a 1 MiB cap and `cache_dir` as its folder; the server stops with the value.
-struct Cache {
+pub(crate) struct Cache {
     cache_dir: PathBuf,
     port: u16,
     work: PathBuf,
 }
 
 impl Cache {
-    fn command(&self, program: &str) -> TestCommand {
+    pub(crate) fn command(&self, program: &str) -> TestCommand {
         let mut c = TestCommand::new_in(program, &self.work);
         // Every config file sccache reads is named, inside the test's own folder (they need not exist: a missing file is the
         // default config), so it never reads the machine's (ER-14). sccache still asks the OS for its folders elsewhere (the disk
@@ -63,6 +65,8 @@ impl Cache {
             .env("SCCACHE_CACHE_SIZE", "1M")
             .env("SCCACHE_SERVER_PORT", self.port.to_string())
             .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
+            // The server of a test that was killed ends by itself, instead of after sccache's own ten minutes.
+            .env("SCCACHE_IDLE_TIMEOUT", "60")
             .env("RUSTUP_AUTO_INSTALL", "0");
         c
     }
@@ -71,7 +75,7 @@ impl Cache {
     /// `cache_dir`. A port some other sccache already serves answers with another folder, and is skipped without stopping that
     /// server (it is not ours); after five tries the test fails rather than run on a server it does not own. The failure names, for
     /// every try, the port, both exit codes, what sccache printed, the server's own log and who listens on the port (ER-27).
-    fn start(cache_dir: &Path, work: &Path) -> Cache {
+    pub(crate) fn start(cache_dir: &Path, work: &Path) -> Cache {
         let mut tries = Vec::new();
         for _ in 0..5 {
             let c = Cache {
@@ -81,29 +85,21 @@ impl Cache {
             };
             let log = c.work.join(format!("sccache-server-{}.log", c.port));
             let started = c
-                .command("sccache")
-                .env("SCCACHE_ERROR_LOG", &log)
-                .env("SCCACHE_LOG", "debug")
-                .arg("--start-server")
-                .output()
+                .start_first(&log)
                 .expect("sccache is on PATH (the CI image has it): not measured otherwise");
             let stats = c.command("sccache").arg("--show-stats").output().unwrap();
-            let ours = String::from_utf8_lossy(&stats.stdout)
-                .lines()
-                .any(|l| l.starts_with("Cache location") && location_names(l, cache_dir, paddock_env::Os::current()));
-            if started.status.success() && ours {
+            if started.success && c.is_named_in(&stats.stdout) {
                 return c;
             }
             // Only the port itself is worth another try: one that is taken or refused, or a server that started here but answers with
             // another folder. Any other failure (a panic, a storage error) fails now.
-            let taken = port_is_unusable(&String::from_utf8_lossy(&started.stderr)) || started.status.success();
+            let taken = port_is_unusable(&started.stderr) || started.success;
             tries.push(format!(
-                "port {port}: --start-server {s1}, stdout {o1:?}, stderr {e1:?}; --show-stats {s2}, location {loc:?}, stderr {e2:?}; \
+                "port {port}: --start-server {s1}, output {e1:?}; --show-stats {s2}, location {loc:?}, stderr {e2:?}; \
                  listener: {who}; server log ({log}): {tail}",
                 port = c.port,
-                s1 = started.status,
-                o1 = tail(&started.stdout),
-                e1 = tail(&started.stderr),
+                s1 = started.how,
+                e1 = tail(started.stderr.as_bytes()),
                 s2 = stats.status,
                 loc = String::from_utf8_lossy(&stats.stdout)
                     .lines()
@@ -137,23 +133,79 @@ impl Cache {
         );
     }
 
-    /// One cacheable compile: a miss that inserts an entry and so makes the cache fill its cap.
-    fn compile_one_crate(&self) {
+    /// Where sccache is: a child of a test does not find it on its own path.
+    pub(crate) fn program(&self) -> PathBuf {
+        self.command("sccache").into_parts().0.get_program().into()
+    }
+
+    /// Starts the server the way `./dev` does, before any step, with this cache's settings.
+    fn start_first(&self, log: &Path) -> Result<paddock_dev::ci_tool::Ran, String> {
+        let text = |s: std::ffi::OsString| s.into_string().unwrap();
+        let env = self
+            .command("sccache")
+            .env("SCCACHE_ERROR_LOG", log)
+            .env("SCCACHE_LOG", "debug")
+            .environment();
+        let env = env.into_iter().map(|(k, v)| (text(k), text(v))).collect();
+        let program = self.program();
+        let call = |arg: &str| {
+            ToolCall::new(program.to_string_lossy())
+                .args([arg])
+                .pass(["SCCACHE_*", "RUSTUP_*"])
+                .cwd(&self.work)
+        };
+        start_server(call, &self.work.join("start.log"), |c| c.run(&env, &mut std::io::sink()))
+    }
+
+    /// Whether `stats` are of a server with this cache's folder.
+    fn is_named_in(&self, stats: &[u8]) -> bool {
+        String::from_utf8_lossy(stats)
+            .lines()
+            .any(|l| l.starts_with("Cache location") && location_names(l, &self.cache_dir, Os::current()))
+    }
+
+    /// How many compiles this cache's server was asked for since it started; `None` when nobody listens on its port. Asking starts nothing.
+    pub(crate) fn asked(&self) -> Option<u64> {
+        let at = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        // clock: expires — a port of this machine that nobody listens on
+        std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_secs(5)).ok()?;
+        let stats = self.command("sccache").arg("--show-stats").output().unwrap();
+        assert!(self.is_named_in(&stats.stdout), "another server: {}", tail(&stats.stdout));
+        let text = String::from_utf8_lossy(&stats.stdout).into_owned();
+        let count = text.lines().find_map(|l| l.strip_prefix("Compile requests ")?.trim().parse().ok());
+        Some(count.unwrap_or_else(|| panic!("no count in {text}")))
+    }
+
+    /// Ends the server.
+    pub(crate) fn stop(&self) {
+        let _ = self.command("sccache").arg("--stop-server").output();
+    }
+
+    /// Writes one small crate; what `sccache` is told to compile it.
+    pub(crate) fn one_crate(&self) -> Vec<String> {
         std::fs::create_dir_all(self.work.join("out")).unwrap();
         std::fs::write(self.work.join("x.rs"), "pub fn f() -> u8 { 1 }\n").unwrap();
-        let out_dir = format!("--out-dir={}", self.work.join("out").display());
-        let source = self.work.join("x.rs");
+        [
+            "rustc",
+            "--crate-type=lib",
+            "--crate-name=x",
+            "--edition=2021",
+            "--emit=dep-info,link",
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain([
+            format!("--out-dir={}", self.work.join("out").display()),
+            self.work.join("x.rs").display().to_string(),
+        ])
+        .collect()
+    }
+
+    /// One cacheable compile: a miss that inserts an entry and so makes the cache fill its cap.
+    fn compile_one_crate(&self) {
         let out = self
             .command("sccache")
-            .args([
-                "rustc",
-                "--crate-type=lib",
-                "--crate-name=x",
-                "--edition=2021",
-                "--emit=dep-info,link",
-            ])
-            .arg(out_dir)
-            .arg(source)
+            .args(self.one_crate())
             .output()
             .expect("rustc is on PATH: not measured otherwise");
         assert!(out.status.success(), "the compile failed: {}", String::from_utf8_lossy(&out.stderr));
@@ -201,7 +253,7 @@ fn listener(port: u16) -> String {
 
 impl Drop for Cache {
     fn drop(&mut self) {
-        let _ = self.command("sccache").arg("--stop-server").output();
+        self.stop();
     }
 }
 

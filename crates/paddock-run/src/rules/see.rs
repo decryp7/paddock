@@ -89,7 +89,13 @@ impl See for Machine {
         let agent = self
             .agent(&table)
             .ok_or("which process this session is could not be found")?;
-        if !paddock_proc::descendants(&table, agent).contains(&id) {
+        let below = paddock_proc::descendants(&table, agent).ok_or_else(|| {
+            format!(
+                "which programs this session started isn't known: who has its number {} now can't be read",
+                agent.pid()
+            )
+        })?;
+        if !below.contains(&id) {
             return Err(format!("process {pid} was not started from this session"));
         }
         let folder = folder_of(id)

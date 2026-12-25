@@ -35,6 +35,20 @@ impl Repo {
         })
     }
 
+    /// Whether `from` is in the primary checkout, by what git says: a linked worktree has a git folder of its own inside the common one.
+    pub fn is_primary(from: &Path) -> Result<bool, GitError> {
+        let args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
+        let out = git_at(from).text(&args)?;
+        let mut folders = out.lines();
+        match (folders.next(), folders.next()) {
+            (Some(own), Some(common)) => Ok(canonical(Path::new(own)) == canonical(Path::new(common))),
+            _ => Err(GitError {
+                args: args.join(" "),
+                stderr: format!("it named no two folders: {out:?}"),
+            }),
+        }
+    }
+
     /// Git in the primary checkout.
     pub fn git(&self) -> Git<'static> {
         git_at(&self.primary)

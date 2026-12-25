@@ -7,7 +7,8 @@ pub const ORDER: u32 = 20;
 
 /// Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits
 /// until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it
-/// running. Run it by hand, never from a gate or a check.
+/// running. Run it by hand, never from a gate or a check. In the main checkout it also makes every worktree use this tool's wrapper and
+/// starter; in another worktree those stay as they are.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The longest to wait for the server to be idle, for example 10m.

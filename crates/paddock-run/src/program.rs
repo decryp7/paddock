@@ -34,8 +34,12 @@ pub struct Around {
     pub earlier: Vec<PathBuf>,
     /// The variable in which the program that starts the commands (an agent, an editor) keeps the id of its session.
     pub session_var: Option<String>,
+    /// When a step counts as stuck, when the program around it has settings of its own for that.
+    pub judge: Option<crate::launch::Limits>,
     /// Variables the command gets on top of the caller's own.
     pub set: Vec<(String, OsString)>,
+    /// The one wait for room of all steps ([`job`]) that get this value or a copy of it: a push and its rows wait once.
+    pub wait: Arc<crate::room::Once>,
 }
 
 impl Default for Around {
@@ -46,7 +50,9 @@ impl Default for Around {
             runs: None,
             earlier: Vec::new(),
             session_var: None,
+            judge: None,
             set: Vec::new(),
+            wait: Arc::default(),
         }
     }
 }
@@ -589,8 +595,8 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
-        if let Some(secs) = r.max_wait {
-            cfg.wait.longest = std::time::Duration::from_secs_f64(secs);
+        if let Some(time) = r.max_wait {
+            cfg.wait.longest = time;
         }
     }
     if matches!(parsed, Cli::Dir) {
@@ -613,12 +619,13 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     }
 }
 
-/// `--look`: whether a step that compiles or tests would start now, or within `max_wait` seconds. The exit code: 0 yes, 1 no, 2 when neither
+/// `--look`: whether a step that compiles or tests would start now, or within `max_wait`. The exit code: 0 yes, 1 no, 2 when neither
 /// the processor nor the memory can be read.
-fn look(h: &Session, max_wait: Option<f64>) -> i32 {
+fn look(h: &Session, max_wait: Option<std::time::Duration>) -> i32 {
     let mut limits = h.cfg.wait;
     // One look at the least: a longest wait of nothing means no wait at all.
-    limits.longest = std::time::Duration::from_secs_f64(max_wait.unwrap_or(0.0).max(0.001));
+    let least = std::time::Duration::from_millis(1);
+    limits.longest = max_wait.unwrap_or_default().max(least);
     let signals = Signals::hear();
     let stop = || signals.code();
     let room = crate::room::Ask {
@@ -676,14 +683,17 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
     cfg.stdin_inherit = false;
     let args = given.argv.clone();
     if opts.stall.is_none() {
-        opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
+        opts.stall = crate::quiet::resolve(cfg.stall, cfg.judge.silence);
     }
     let run_id = boot::run_id(&env, &SystemClock, std::process::id());
     let target = Arc::clone(&given.target);
     let say = move |m: &str| {
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
     };
-    let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(say));
+    let h = Session {
+        wait: Arc::clone(&around.wait),
+        ..boot::session_with(cfg, &warnings, &run_id, Arc::new(say))
+    };
     let cwd = (given.command)(args.raw())
         .get_current_dir()
         .map(Path::to_path_buf);
@@ -754,15 +764,14 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
     let stop = move || signals.code();
     let opts = RunOpts {
         low: r.low,
-        run_max: r.run_max.map(std::time::Duration::from_secs_f64),
-        // The flag wins over DEVKIT_RUN_STALL; with neither, the class default of the command applies (decision 411).
+        run_max: r.run_max,
+        // The flag wins over DEVKIT_RUN_STALL; with neither, the usual limit applies (decision 411).
         stall: crate::quiet::resolve(
             match r.stall {
-                Some(0.0) => crate::quiet::Stall::Off,
-                Some(s) => crate::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
+                Some(time) => crate::quiet::Stall::of(time),
                 None => h.cfg.stall,
             },
-            crate::quiet::classify(command.raw()),
+            h.cfg.judge.silence,
         ),
         threads: r.threads,
         no_wait: r.no_wait,

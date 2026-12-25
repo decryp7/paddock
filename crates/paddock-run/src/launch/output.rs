@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Output that may still come after the command's end is waited for this long at a time, and [`LAST_OUTPUT`] in all: a helper that keeps
@@ -47,6 +47,10 @@ pub trait Target: Send + Sync {
     }
     /// The step is being ended: nothing of it is worth a wait any more.
     fn let_go(&self) {}
+    /// Why a piece is lost although [`Target::out`] or [`Target::err`] did not say so: a target that writes to two places goes on with one.
+    fn cut(&self) -> Option<String> {
+        None
+    }
 }
 
 /// One line of the launcher's own in this process's errors. Where nobody reads it any more it is dropped.
@@ -186,6 +190,13 @@ struct Stream {
     writing: AtomicBool,
     /// No more comes: the pipe is closed, or nobody reads what is passed on.
     over: AtomicBool,
+    /// Why the rest of it is not where it should be.
+    cut: OnceLock<String>,
+}
+
+/// Why a piece of the output is lost; `None` when its reader has closed, which is his own choice.
+pub(crate) fn cut_by(e: &std::io::Error) -> Option<String> {
+    (e.kind() != ErrorKind::BrokenPipe).then(|| e.to_string())
 }
 
 impl Stream {
@@ -198,14 +209,18 @@ impl Stream {
                 Ok(0) => break,
                 Ok(n) => &buf[..n],
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(e) => {
+                    let _ = cut_by(&e).map(|why| self.cut.set(why));
+                    break;
+                }
             };
             self.writing.store(true, Ordering::SeqCst);
             let written = write(piece);
             // Counted before it stops writing, so that nobody sees it idle with a piece that is not counted.
             self.bytes.fetch_add(piece.len() as u64, Ordering::SeqCst);
             self.writing.store(false, Ordering::SeqCst);
-            if written.is_err() {
+            if let Err(e) = written {
+                let _ = cut_by(&e).map(|why| self.cut.set(why));
                 break;
             }
         }
@@ -270,6 +285,16 @@ impl Output {
     pub fn is_writing(&self) -> bool {
         let of = |s: &Arc<Stream>| s.writing.load(Ordering::SeqCst);
         self.streams.iter().any(of)
+    }
+
+    /// Why a part of the output is not where it should be, although its reader was there: a full disk behind `> file`. The command's own
+    /// result says nothing of it.
+    pub fn cut(&self) -> Option<String> {
+        let of = |s: &Arc<Stream>| s.cut.get().cloned();
+        self.streams
+            .iter()
+            .find_map(of)
+            .or_else(|| self.target.cut())
     }
 
     /// The bytes passed on so far.
@@ -377,6 +402,7 @@ mod tests {
             bytes: AtomicU64::new(0),
             writing: AtomicBool::new(true),
             over: AtomicBool::new(false),
+            cut: OnceLock::new(),
         });
         let output = Output {
             streams: vec![Arc::clone(&stream)],
@@ -399,6 +425,7 @@ mod tests {
             bytes: AtomicU64::new(0),
             writing: AtomicBool::new(true),
             over: AtomicBool::new(false),
+            cut: OnceLock::new(),
         });
         let output = Output {
             streams: vec![stream],

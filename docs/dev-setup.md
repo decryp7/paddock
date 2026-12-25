@@ -175,7 +175,7 @@ Agents' builds use one local sccache 0.22.0 (the CI pin and checksums, `tools/pa
 tools and never by your shell profile (user decision 2026-11-16; docs/research/sccache-basedirs-2026-11-16.md):
 
 - **The switch from 0.20.1 to 0.22.0 (decision 826 of 2026-12-20).** The running server keeps its release until `./dev sccache restart`.
-  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/launch`, a copy of the tool that pins the
+  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/<key>/launch`, a copy of the tool that pins the
   release), the file `launcher` and the shared configuration (`<worktree root>/.cargo/config.toml`) on the pinned release, so a compile
   that arrives while the server is down starts the pinned release and not the one the main checkout pins. It asks and stops the running
   server with the program it runs (a 0.22.0 client cannot read a 0.20.1 server's `--show-adv-stats`: exit 2), waits for compiles in flight,
@@ -190,8 +190,14 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
 - `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.22.0/` (never
   `~/.cargo`), starts the one server on the default port 4226, and prints `export RUSTC_WRAPPER=...` lines for that shell. Run it
   once per machine to install; the push gates and `./dev gen check` then use the installed copy by themselves and never download.
+- **A branch never changes what the others use.** Each text of the shim has a folder of its own, `<tools>/sccache/<version>/<key>/`, named
+  after the hash of that text. The gates of a worktree use the shim of their own tool. What all worktrees share (the configuration below and
+  the file `launcher`) stays as long as the shim or program it names is there, whoever runs `./dev sccache env`; only `./dev sccache
+  restart` in the main checkout moves it. In another worktree the same command restarts the server and leaves these files as they are.
+  So run it once from the main checkout after a change of the shim has landed, and also after a change of the code that starts the
+  server: the program `launch` beside the shim is a copy of the tool, and only this command replaces it.
 - **Always on, in any shell.** Agents' Bash tool starts a fresh shell for every command, so an `eval` per shell never held (2026-11-26:
-  the live server had 0 compile requests in three hours of builds). `./dev sccache env` therefore also writes
+  the live server had 0 compile requests in three hours of builds). `./dev sccache env` therefore also writes, when there is none that works,
   `<worktree root>/.cargo/config.toml` (first line marks it as this tool's; a file of somebody else's is never touched) with
   `[build] rustc-wrapper = "<shim>"`. Cargo reads the `.cargo/config.toml` of every folder above where it runs, so every cargo in every
   worktree, `./dev`'s own build included, compiles through the shim in any shell; the environment's `RUSTC_WRAPPER` still wins (cargo's
@@ -226,10 +232,13 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   start, or a server on the port uses another cache. The server runs in its own short folder (`<tool cache>/sccache-run`, also its `TMPDIR`, working folder and error log
   `sccache.log`; short because macOS caps socket paths at 104 bytes), never in a job's or an agent's scratch folder, which a job deletes. It
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
-  with one that has the build's environment. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
+  with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
+  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
+  every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
+  starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off
   and names the log in the warning. It is off without a warning in CI (`CI`, `GITHUB_ACTIONS`), with
-  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` is already set.
+  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` names a wrapper that is not ours.
 - The build folder goes in as `--config build.target-dir=...` in every tool (see AGENTS.md, "Build folders").
 - **One setting picks the backend, `PADDOCK_SCCACHE_BACKEND`:** `auto` (the default, user decision 2026-11-21: the local disk first
   with the shared RustFS store behind it, as CI's `s3` backend, when `~/.config/paddock/sccache-s3.env` (below) is there and the store
@@ -405,7 +414,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
 - **The sccache shim (ER-47).** cc-rs puts `RUSTC_WRAPPER` in front of the C compiler when its file name is `sccache`, cargo hands that
   variable to every build script, and sccache 0.19 cannot probe `clang-cl` (it reads `/Users/...` as `/U` options), so every
   `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.11 has no switch for one target, so `./dev sccache env` (and the
-  gates, `./dev gen check`) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/shim/sccache`, a shell
+  gates, `./dev gen check`) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/<key>/shim/sccache`, a shell
   program named `sccache` that runs `clang-cl`/`cl` (or a compiler with `--target=...-windows-msvc`) directly and everything else
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`
   only (a gate with no shim turns the wrapper off and says so). Policy: `local_sccache::shim_text`; measured: docs/benchmarks.md.
@@ -429,7 +438,7 @@ folder and a `throttle` settings folder are read by older worktrees only and can
 
 **How many at a time.** As many as the machine has room for. A run waits once, before its first compile or test step, while every processor is
 in use or too little memory is free, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
-says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 900` waits for a yes): ask it before starting
+says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 15m` waits for a yes): ask it before starting
 another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
 a folder that all its jobs share, else each job looks for itself.
 

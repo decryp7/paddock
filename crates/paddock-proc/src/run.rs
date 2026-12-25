@@ -12,7 +12,7 @@
 use crate::identity::ProcessId;
 use crate::tree::kill_tree;
 use std::io::Read;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -187,7 +187,8 @@ struct Captured {
 }
 
 enum Event {
-    Exit(std::io::Result<ExitStatus>),
+    /// The program has ended. Its `Child` comes along, see `status` in [`run_bounded_inner`].
+    Exit(std::io::Result<ExitStatus>, Child),
     Cap,
     Drained,
 }
@@ -299,8 +300,8 @@ pub fn run_bounded_with_input_noting(
 /// defaults, and only the tests of this file build another.
 #[derive(Clone, Copy)]
 struct Seams {
-    /// How long the waiter thread holds back before it reads the child's status.
-    waiter_delay: Duration,
+    /// How long the waiter thread holds back before it reads the child's status; `None`: it is lost without one.
+    waiter_delay: Option<Duration>,
     /// How long, after the tree was ended, the run waits for the pipes (a status that is certain to come is waited for apart).
     pipe_grace: Duration,
 }
@@ -308,7 +309,7 @@ struct Seams {
 impl Default for Seams {
     fn default() -> Self {
         Self {
-            waiter_delay: Duration::ZERO,
+            waiter_delay: Some(Duration::ZERO),
             pipe_grace: PIPE_GRACE,
         }
     }
@@ -368,12 +369,15 @@ fn run_bounded_inner(
     });
     let waiter = tx.clone();
     std::thread::spawn(move || {
-        if !seams.waiter_delay.is_zero() {
-            std::thread::sleep(seams.waiter_delay);
+        let Some(delay) = seams.waiter_delay else {
+            return;
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
         }
         // silent: the receiver is gone once the run has ended (the tree was killed), and nothing waits for the event then
         #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-        let _ = waiter.send(Event::Exit(child.wait()));
+        let _ = waiter.send(Event::Exit(child.wait(), child));
     });
     drop(tx);
 
@@ -391,7 +395,9 @@ fn run_bounded_inner(
             .map(|c| c.lock().unwrap_or_else(|p| p.into_inner()).seen)
             .sum::<u64>()
     };
-    let mut status: Option<std::io::Result<ExitStatus>> = None;
+    // The `Child` is kept with its status until the run returns, whatever the way out. On Windows its open handle keeps the program's number
+    // from being given out again, so the ends below can't meet a stranger's tree. On Unix it guarantees nothing: the wait has given the number back.
+    let mut status: Option<(std::io::Result<ExitStatus>, Child)> = None;
     let mut stopped: Option<Outcome> = None;
     let mut killed_at: Option<Instant> = None;
     // The program had ended before the limit was read, only the waiter had not yet read its status: that status is certain to come, so
@@ -414,7 +420,7 @@ fn run_bounded_inner(
             }
         };
         match rx.recv_timeout(wait) {
-            Ok(Event::Exit(s)) => status = Some(s),
+            Ok(Event::Exit(s, child)) => status = Some((s, child)),
             Ok(Event::Drained) => pipes -= 1,
             Ok(Event::Cap) => {
                 if killed_at.is_none() {
@@ -478,8 +484,8 @@ fn run_bounded_inner(
     }
     let outcome = match (stopped, status) {
         (Some(o), _) => o,
-        (None, Some(Ok(s))) => Outcome::Exited(s),
-        (None, Some(Err(e))) => return Err(RunError::Wait(name, e)),
+        (None, Some((Ok(s), _))) => Outcome::Exited(s),
+        (None, Some((Err(e), _))) => return Err(RunError::Wait(name, e)),
         // The waiter vanished without a status: report it as a wait failure.
         (None, None) => {
             return Err(RunError::Wait(
@@ -730,7 +736,7 @@ mod tests {
             },
             Seams {
                 // clock: data — a seam length, not a verdict: the waiter is held back and the grace is nil, so the grace always runs out first
-                waiter_delay: Duration::from_millis(300),
+                waiter_delay: Some(Duration::from_millis(300)),
                 pipe_grace: Duration::ZERO,
             },
         )
@@ -820,7 +826,7 @@ mod tests {
         let (id, running) = told[0].expect("the start time of a child of this test is readable");
         assert!(running, "the program ran when the caller was told: {id:?}");
         // The run returns when the pipes closed and the status arrived; Windows still lists an ended process while any handle to it is
-        // open (the run's own waiter thread drops its `Child` a moment after it reports), so "gone" is awaited on the signal Windows
+        // open (the run's own `Child` is dropped as it returns, or later by its waiter thread), so "gone" is awaited on the signal Windows
         // documents, the process handle (WaitForSingleObject), with a hang guard: never read once, right after the return.
         assert!(
             crate::statewait::wait_exited(id, paddock_testkit::HANG_GUARD),
@@ -1099,6 +1105,54 @@ mod tests {
         assert_eq!(o.outcome, Outcome::TimedOut);
         assert!(o.truncated);
         assert_eq!(o.stdout.len(), 1000, "never more than the cap is kept");
+    }
+
+    /// A waiter thread that is gone without a status is an error of the run, never a program that ended.
+    #[test]
+    fn a_run_whose_waiter_is_lost_is_an_error() {
+        let seams = Seams {
+            waiter_delay: None,
+            ..Seams::default()
+        };
+        let e = run_bounded_inner(child(Mode::Exit3), limits(), None, &|_| {}, seams).unwrap_err();
+        assert!(matches!(e, RunError::Wait(..)), "{e}");
+    }
+
+    /// While a helper holds the pipes of a program that has ended, the limit can still end that program's tree. So its number has to stay its
+    /// own until the run returns. That a number is given out again can't be forced; what is looked at is that it still names the program.
+    #[cfg(windows)]
+    #[test]
+    fn an_ended_program_keeps_its_number_while_the_run_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut leaves = crate::testchild::with_ready_file(Mode::Leave, &ready);
+        leaves.env(crate::testchild::LIVES, "50");
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let run = s.spawn(move || {
+                run_bounded_noting(leaves, limits(), &|id| {
+                    ready_gate(&ready, id, true);
+                    let id = id.unwrap();
+                    tx.send((id, crate::descendants_of(id).unwrap())).unwrap();
+                })
+            });
+            let (id, below) = rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
+            // The run can't have returned: the helper holds the pipes, and the limit is far off.
+            // conformance: expiry-under-test — the number must not be lost in it; without the kept `Child` it is within a moment
+            let lost = paddock_testkit::poll_until_within(Duration::from_secs(2), || {
+                ProcessId::of(id.pid()) != Some(id)
+            });
+            for helper in &below {
+                crate::end(*helper);
+            }
+            let o = run.join().unwrap().unwrap();
+            assert!(o.success(), "{:?}", o.outcome);
+            assert!(!below.is_empty(), "the helper was not found");
+            assert!(
+                !lost,
+                "the number of {id} was given back while the run went on"
+            );
+        });
     }
 
     // Windows has no process group to reach a helper whose parent already exited (no job object yet).

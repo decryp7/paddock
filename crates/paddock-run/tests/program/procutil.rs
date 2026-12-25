@@ -51,7 +51,7 @@ impl Held {
     }
 
     pub fn kill(&mut self) {
-        self.child.kill();
+        drop(self.child.kill());
     }
 }
 

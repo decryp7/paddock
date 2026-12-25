@@ -26,7 +26,7 @@
 
 use crate::ci_isolation::{self, Ctx, Sinks, home};
 use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
-use crate::local_sccache::server_env;
+use crate::local_sccache::{server_env, start_server};
 use crate::log_text::error_line;
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
@@ -228,6 +228,11 @@ pub fn lane_s3_dir(mount: &str, lane: &str) -> String {
 /// The S3 tier beside any job-private sccache folder.
 pub(crate) fn s3_tier_of(plain: &str) -> String {
     format!("{plain}{S3_TIER_SUFFIX}")
+}
+
+/// The folder that `dir` is the S3 tier of ([`s3_tier_of`]); any other `dir` itself.
+pub(crate) fn plain_of(dir: &str) -> &str {
+    dir.strip_suffix(S3_TIER_SUFFIX).unwrap_or(dir)
 }
 
 /// The longest the timeout guard may take to report its port.
@@ -961,7 +966,7 @@ impl Step<'_> {
             let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
-            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, s3, &s3_keys)
+            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, &s3_keys)
         };
         if let Ok(r) = self.run(&call("--version")) {
             let v = r.stdout.trim().to_string();
@@ -969,8 +974,7 @@ impl Step<'_> {
         }
         // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
         let _ = self.run(&call("--stop-server"));
-        // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached. The server outlives this step and
-        // would hold a pipe open, so its starter writes to a file.
+        // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached.
         let mut cause = "start-failed-twice";
         let mut answers = false;
         for attempt in 0..2 {
@@ -981,8 +985,7 @@ impl Step<'_> {
             let log = self
                 .temp_base()
                 .join(format!("paddock-sccache-start-{}-{}.log", std::process::id(), nanos()));
-            let started = self.run(&call("--start-server").output(Output::File(log.clone())));
-            let _ = std::fs::remove_file(&log);
+            let started = start_server(call, &log, |c| self.run(c));
             let up = matches!(&started, Ok(r) if r.success);
             answers = up && matches!(self.run(&call("--show-stats")), Ok(r) if r.success);
             if answers {
@@ -1015,6 +1018,10 @@ impl Step<'_> {
         let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), release_run(&CtxVars(&self.ctx)).is_some());
         if incremental {
             self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
+        }
+        // The start call has them too ([`server_env`]); with the store the settings hold them already ([`s3_build_settings`]).
+        if server_settings.is_none() {
+            settings.extend(paddock_ci_config::settings::sccache::survival_vars(false));
         }
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }

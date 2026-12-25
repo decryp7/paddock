@@ -310,7 +310,7 @@ pub fn graceful_stop(pid: u32, session: Option<u32>) -> Result<(), String> {
 pub fn kill_child_tree(pid: u32) {
     match paddock_proc::ProcessId::of(pid) {
         Some(id) => kill_tree(id),
-        None => paddock_proc::end_unreaped_group(pid),
+        None => paddock_proc::end_unreaped_group(pid).logged("a runner"),
     }
 }
 

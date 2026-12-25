@@ -4,7 +4,7 @@ use crate::programs::{Line, Room, Share};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 /// Makes the step's file, which must not be there yet: a launcher never writes into the file of another.
@@ -89,6 +89,14 @@ impl Writer {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Puts the test in the place of the thread that says how the writing went.
+    #[cfg(test)]
+    pub fn answered_by_another(&mut self) -> std::sync::mpsc::SyncSender<Result<(), String>> {
+        let (say, done) = sync_channel(1);
+        self.done = done;
+        say
+    }
+
     /// The step's last line and the record's. Waits up to `most` for the disk.
     #[cfg(test)]
     pub fn end(mut self, line: Line, most: Duration) -> Result<(), String> {
@@ -101,9 +109,12 @@ impl Writer {
         let event = self.room.end();
         self.line(&Line { event, ..line });
         drop(self.lines);
-        self.done
-            .recv_timeout(most)
-            .unwrap_or_else(|_| Err(format!("its disk took longer than {} s", most.as_secs())))
+        self.done.recv_timeout(most).unwrap_or_else(|why| {
+            Err(match why {
+                RecvTimeoutError::Timeout => super::late("it was not written", most),
+                RecvTimeoutError::Disconnected => "the thread that writes it has stopped".into(),
+            })
+        })
     }
 }
 

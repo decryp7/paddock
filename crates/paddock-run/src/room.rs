@@ -6,6 +6,7 @@
 
 mod admission;
 
+pub use admission::Once;
 pub use admission::{Admission, Asks, learn};
 
 use crate::clock::Clock;
@@ -158,6 +159,35 @@ pub trait Line {
     fn front(&self) -> Front;
     /// Whether work that goes first waits.
     fn first_waits(&self) -> bool;
+    /// Tells the others that work that goes first waits, for as long as the answer is held. One try.
+    fn announce(&self) -> Announced;
+}
+
+/// What [`Line::announce`] got.
+#[derive(Debug)]
+pub enum Announced {
+    /// The others see it until this is dropped. `None` in a test that has no file.
+    Held(Option<HeldLock>),
+    /// Not yet, and why.
+    NotYet(Unheard),
+}
+
+/// Why the others do not know of work that goes first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheard {
+    /// Another one asked just then whether such work waits, for which it takes the same lock for a moment.
+    Asked,
+    /// The lock cannot be had, and why.
+    NoLock(String),
+}
+
+impl std::fmt::Display for Unheard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unheard::Asked => f.write_str("another step was asking at that moment"),
+            Unheard::NoLock(why) => f.write_str(why),
+        }
+    }
 }
 
 /// What [`Line::front`] got.
@@ -198,11 +228,6 @@ impl Files {
             .write(true)
             .open(path)
     }
-
-    /// Says, for as long as it is held, that work that goes first waits.
-    pub fn as_first(&self) -> Option<HeldLock> {
-        HeldLock::try_lock(Files::open(&self.first).ok()?, Mode::Shared).ok()?
-    }
 }
 
 impl Line for Files {
@@ -215,6 +240,14 @@ impl Line for Files {
     }
     fn first_waits(&self) -> bool {
         Files::open(&self.first).is_ok_and(|f| is_held(f, Mode::Exclusive).unwrap_or(false))
+    }
+    fn announce(&self) -> Announced {
+        match Files::open(&self.first).and_then(|f| HeldLock::attempt(f, Mode::Shared)) {
+            Ok(Attempt::Held(lock)) => Announced::Held(Some(lock)),
+            // Others that go first hold it as this one does, so only [`Files::first_waits`] can be in the way.
+            Ok(Attempt::Busy(_)) => Announced::NotYet(Unheard::Asked),
+            Err(e) => Announced::NotYet(Unheard::NoLock(e.to_string())),
+        }
     }
 }
 
@@ -232,7 +265,7 @@ pub struct World<'a> {
     pub first: bool,
     /// Whether the caller was asked to stop.
     pub stopped: &'a dyn Fn() -> bool,
-    /// Told what is missing: at once and then every minute.
+    /// Told what is missing, at once and then every minute, and why others do not know that this work goes first.
     pub say: &'a dyn Fn(&str),
 }
 
@@ -249,6 +282,8 @@ pub struct Room {
     pub late: Option<Why>,
     /// Why nobody else is seen: everyone looks for itself.
     pub alone: Option<String>,
+    /// Why the others did not know until the end that this work goes first.
+    pub unheard: Option<Unheard>,
     /// The right to look, to be kept for [`Limits::apart`].
     lock: Option<HeldLock>,
 }
@@ -266,7 +301,26 @@ pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
     let waited = || world.clock.passed().saturating_sub(begun);
     let mut room = Room::default();
     let mut said: Option<Duration> = None;
+    // Held until the wait is over.
+    let mut told: Option<Announced> = None;
     loop {
+        // Tried again in each round: a single try is lost when another one asks at that moment.
+        if world.first && told.is_none() {
+            match world.line.announce() {
+                held @ Announced::Held(_) => {
+                    told = Some(held);
+                    room.unheard = None;
+                }
+                Announced::NotYet(why) => {
+                    if room.unheard.as_ref() != Some(&why) {
+                        (world.say)(&format!(
+                            "others do not know yet that this work goes first: {why}; it tries again"
+                        ));
+                    }
+                    room.unheard = Some(why);
+                }
+            }
+        }
         let why = if !world.first && world.line.first_waits() {
             room.lock = None;
             Some(Why::First)
@@ -376,7 +430,6 @@ impl Ask<'_> {
             return Room::default();
         }
         let line = Files::of(self.root);
-        let _first = self.first.then(|| line.as_first());
         let world = World {
             load: self.load,
             clock: self.clock,
@@ -412,9 +465,15 @@ impl Room {
         };
         let alone = self.alone.as_ref();
         let alone = alone.map(|why| format!("other waiting steps are not seen: {why}"));
+        // One that found room at its first look had nobody to tell.
+        let unheard = self.unheard.as_ref().filter(|_| self.why.is_some());
+        let unheard = unheard.map(|why| format!("others never knew that it goes first: {why}"));
         let unread = self.seen.idle.is_none() || self.seen.memory_mb.is_none();
         let unread = (unread && self.seen != Seen::default()).then(|| self.seen.text());
-        let all: Vec<String> = [over, alone, unread].into_iter().flatten().collect();
+        let all: Vec<String> = [over, alone, unheard, unread]
+            .into_iter()
+            .flatten()
+            .collect();
         (!all.is_empty()).then(|| all.join("; "))
     }
 

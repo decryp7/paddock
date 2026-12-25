@@ -26,9 +26,13 @@ pub fn local_file_of(folder: &Path, trace: &Id, span: &Span) -> PathBuf {
 /// The open file and what the machine's processes had used at the last look.
 pub(super) struct Local {
     file: File,
-    system: Option<sysinfo::System>,
-    before: Table,
+    /// Every program of the machine; an empty list when they could not be read.
+    list: Box<dyn FnMut() -> Table + Send>,
+    /// `None`: it could not be read, so the next one has nothing to be compared with.
+    before: Option<Table>,
     at: Instant,
+    /// Why a line is not in it, the first time.
+    fault: Option<String>,
 }
 
 /// Each process by its number and start, with its name, its processor time in milliseconds and its memory in bytes.
@@ -47,26 +51,45 @@ pub struct LocalCommand {
 }
 
 impl Local {
-    /// Makes the file and writes the command into it; `None` when it cannot.
-    pub fn start(path: &Path, command: &LocalCommand, folder: &Path, at: u64) -> Option<Local> {
+    /// Makes the file and writes the command into it.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be made.
+    pub fn start(
+        path: &Path,
+        command: &LocalCommand,
+        folder: &Path,
+        at: u64,
+    ) -> std::io::Result<Local> {
         #[cfg(test)]
         faults::at(path);
         let mut new = File::options();
         let mut local = Local {
-            file: new.write(true).create_new(true).open(path).ok()?,
-            system: sysinfo::System::new().ok(),
-            before: Table::new(),
+            file: new.write(true).create_new(true).open(path)?,
+            list: programs_of_the_machine(),
+            before: None,
             at: Instant::now(),
+            fault: None,
         };
+        #[cfg(test)]
+        faults::fill(&mut local.file, path);
         local.line(at, command_line(command, folder));
         local.before = local.table();
-        Some(local)
+        Ok(local)
+    }
+
+    /// Why a line is not in it.
+    pub fn fault(&self) -> Option<&str> {
+        self.fault.as_deref()
     }
 
     /// A lost line costs only itself.
     fn line(&mut self, at: u64, mut line: Value) {
         line["@t"] = json!(rfc3339_micros(at));
-        let _ = writeln!(self.file, "{line}");
+        if let Err(e) = writeln!(self.file, "{line}") {
+            self.fault.get_or_insert_with(|| e.to_string());
+        }
     }
 
     /// Writes which other programs were the busiest since the last time, when it is time for that. `own` are the step's.
@@ -77,25 +100,41 @@ impl Local {
         }
         let now = self.table();
         self.at = Instant::now();
-        if now.is_empty() {
-            return;
-        }
+        let (before, now) = match (self.before.take(), now) {
+            (Some(before), Some(now)) => (before, now),
+            // Without both lists nobody knows who worked in between.
+            (_, now) => {
+                self.before = now;
+                self.line(at, json!({"Event": "busiest not measured"}));
+                return;
+            }
+        };
         let own: HashSet<u32> = own
             .iter()
             .map(|id| id.pid())
             .chain([std::process::id()])
             .collect();
-        let (cores, memory) = busiest(&self.before, &now, &own, passed);
+        let (cores, memory) = busiest(&before, &now, &own, passed);
         self.line(
             at,
             json!({"Event": "busiest", "Cores": cores, "Bytes": memory}),
         );
-        self.before = now;
+        self.before = Some(now);
     }
 
-    fn table(&mut self) -> Table {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        let Some(system) = &mut self.system else {
+    /// Every program of the machine; `None` when they could not be read: this process is in every list that was.
+    fn table(&mut self) -> Option<Table> {
+        let all = (self.list)();
+        (!all.is_empty()).then_some(all)
+    }
+}
+
+/// The reader of [`Local::list`].
+fn programs_of_the_machine() -> Box<dyn FnMut() -> Table + Send> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = sysinfo::System::new().ok();
+    Box::new(move || {
+        let Some(system) = system.as_mut() else {
             return Table::new();
         };
         let what = ProcessRefreshKind::nothing().with_cpu().with_memory();
@@ -110,7 +149,7 @@ impl Local {
                 )
             })
             .collect()
-    }
+    })
 }
 
 /// The first line of a local file.
@@ -235,21 +274,35 @@ pub fn read_local(text: &str) -> LocalFacts {
 /// A disk that a test makes: files below a folder of one of these names.
 #[cfg(test)]
 pub(crate) mod faults {
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::fs::File;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     /// What is done there panics.
     pub const PANICS: &str = "a-folder-that-panics";
-    /// Nothing there answers until [`ANSWER`].
+    /// Nothing below such a folder answers until [`answer`].
     pub const STALLS: &str = "a-folder-that-stalls";
-    pub static ANSWER: AtomicBool = AtomicBool::new(false);
+    /// A new file there takes no line.
+    pub const FULL: &str = "a-folder-that-is-full";
+    static ANSWERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// From now on what lies below `folder` answers: another test's folder doesn't.
+    pub fn answer(folder: &Path) {
+        ANSWERS.lock().unwrap().push(folder.into());
+    }
+
+    pub fn fill(file: &mut File, path: &Path) {
+        if path.iter().any(|part| part == FULL) {
+            *file = File::open(path).unwrap();
+        }
+    }
 
     pub fn at(path: &Path) {
         let below = |name: &str| path.iter().any(|part| part == name);
         assert!(!below(PANICS), "the test's own panic");
         if below(STALLS) {
             paddock_testkit::wait::wait_until("the test lets the folder answer", || {
-                ANSWER.load(Ordering::SeqCst)
+                ANSWERS.lock().unwrap().iter().any(|a| path.starts_with(a))
             });
         }
     }
@@ -308,7 +361,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !local.before.is_empty(),
+            local.before.is_some(),
             "this machine's processes can be listed"
         );
         local.at = Instant::now().checked_sub(EVERY).unwrap_or(local.at);
@@ -320,6 +373,22 @@ mod tests {
             1,
             "not before it is time again"
         );
+        // A list that could not be read is said, and the next one is not compared with nothing: every program would seem to have worked since.
+        for read in [false, true] {
+            local.list = if read {
+                programs_of_the_machine()
+            } else {
+                Box::new(Table::new)
+            };
+            local.at = Instant::now().checked_sub(EVERY).unwrap_or(local.at);
+            local.look(8, &[]);
+            assert_eq!(local.before.is_some(), read);
+            assert!(local.fault().is_none());
+        }
+        let all = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(all.matches("busiest not measured").count(), 2, "{all}");
+        assert_eq!(all.matches("\"busiest\"").count(), 1, "{all}");
+        assert_eq!(read_local(&all).bytes, read_local(&text).bytes);
         let read = read_local(&text);
         assert_eq!(read.command.as_deref(), Some("cargo test --token ***"));
         assert_eq!(read.folder.as_deref(), dir.path().to_str());
@@ -334,7 +403,7 @@ mod tests {
                 dir.path(),
                 5
             )
-            .is_none(),
+            .is_err(),
             "never into a file that is there"
         );
     }

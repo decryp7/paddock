@@ -7,12 +7,17 @@
 //! environment as text.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 
 /// The variables of this process whose name and value are both valid Unicode; a pair that is not is skipped with a warning on
 /// standard error that names the variable.
 pub fn vars() -> impl Iterator<Item = (String, String)> {
     vars_skipping(std::env::vars_os(), |name| {
-        eprintln!("warning: the environment variable {name:?} is not valid Unicode and is skipped");
+        // Not `eprintln!`, which ends the program when nobody reads its errors any more: then nobody is left to tell.
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "warning: the environment variable {name:?} is not valid Unicode and is skipped"
+        );
     })
 }
 
@@ -63,6 +68,29 @@ mod tests {
             ]
         );
         assert_eq!(named.len(), 2, "{named:?}");
+    }
+
+    /// Not a test by itself: with [`BAD`] set it is the program that the next one starts.
+    #[test]
+    fn child() {
+        if std::env::var_os(BAD).is_some() {
+            assert!(vars().all(|(name, _)| name != BAD));
+        }
+    }
+
+    const BAD: &str = "PADDOCK_ENV_TEST_BAD";
+
+    /// The one who read our errors can be gone. This is asked while steps run, so it must not end the program.
+    #[test]
+    fn a_warning_that_nobody_reads_does_not_end_the_program() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut again = crate::command::command(std::env::current_exe().unwrap());
+        again
+            .args(["--exact", "process_vars::tests::child", "--nocapture"])
+            .env(BAD, not_unicode())
+            .stderr(writer);
+        assert!(again.status().unwrap().success());
     }
 
     #[test]

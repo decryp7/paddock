@@ -34,6 +34,7 @@ pub mod safe;
 pub mod session;
 pub mod timefmt;
 mod userdb;
+pub mod warnings;
 
 /// What the tests in `tests/` need beyond what a user of this crate may name (rule 99).
 #[cfg(any(test, feature = "test-support"))]

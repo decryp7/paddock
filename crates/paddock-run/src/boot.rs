@@ -45,6 +45,7 @@ pub fn config_of(
     cfg.about = About::of(get, around.session_var.as_deref(), &secrets);
     cfg.secrets = secrets;
     cfg.set.clone_from(&around.set);
+    cfg.judge = around.judge.unwrap_or_default();
     (cfg, warnings)
 }
 
@@ -115,6 +116,13 @@ pub fn lines_of(who: &str, line: &str) -> String {
     }
 }
 
+/// Writes a line to this program's errors. Whoever read them can be gone (a closed pipe): then nobody is left to tell, so the error is
+/// dropped. `eprintln!` would end this program there, in the middle of a step it has to see to.
+pub(crate) fn to_errors(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 /// A run over the real ports: its troubleshooting log under the state folder, `warnings` said and logged, and its lines on stderr
 /// prefixed `who`.
 pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str) -> Session {
@@ -122,7 +130,7 @@ pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str
         cfg,
         warnings,
         run_id,
-        Arc::new(move |m: &str| eprintln!("{}", lines_of(who, m))),
+        Arc::new(move |m: &str| to_errors(&lines_of(who, m))),
     )
 }
 
@@ -142,6 +150,7 @@ pub fn session_with(
         Some(cfg.log_path(&crate::timefmt::day_text(clock.now_secs()))),
         cfg.verbose,
     ));
+    crate::warnings::belong_to(&log, &cfg.secrets, &say);
     for w in warnings {
         say(w);
         log.warn("run.config", cfg.secrets.own(w), &[]);

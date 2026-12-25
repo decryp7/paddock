@@ -65,6 +65,7 @@ pub mod installed;
 mod instance;
 #[cfg(windows)]
 mod job;
+mod leftover;
 mod login;
 mod look;
 pub mod own;
@@ -128,6 +129,7 @@ pub use instance::{
     Claim, HeldState, InstanceError, InstanceLock, ThreadPace, held_state, is_held_now,
     is_held_settled,
 };
+pub use leftover::Leftover;
 pub use login::{
     MAX_PATH_LEN, SHELL_TIMEOUT, ask_shell, login_path, merge_path, parse_probe_output,
     probe_script, shell_candidates,

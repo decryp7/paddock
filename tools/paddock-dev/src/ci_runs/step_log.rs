@@ -16,6 +16,7 @@
 //! 5. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
 
 use crate::log_text::plain;
+use crate::nextest_log::without_passing_output;
 
 /// One step of a job, as the jobs API lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +49,8 @@ fn second(s: &str) -> Option<&str> {
     shaped.then(|| &s[..19])
 }
 
-/// The lines of `log` stamped within `step`'s start and end, without stamps and colours. A line without a stamp (a continuation)
-/// belongs to the stamped line before it. `None` when the step has no usable times or the log holds no line in its range.
+/// The lines of `log` stamped within `step`'s start and end, without stamps, colours and what passed tests printed. A line without a stamp
+/// (a continuation) belongs to the stamped line before it. `None` when the step has no usable times or the log holds no line in its range.
 pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
     let start = second(step.started.as_deref()?)?;
     let end = second(step.completed.as_deref()?)?;
@@ -63,6 +64,10 @@ pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
             out.push(plain(raw));
         }
     }
+    // Behind the exit line stand lines of the next step.
+    let after = out.split_off(exit_line(&out).unwrap_or(out.len()));
+    let mut out = without_passing_output(out);
+    out.extend(after);
     (!out.is_empty()).then_some(out)
 }
 
@@ -199,6 +204,34 @@ mod tests {
                    2026-12-09T01:00:03.0Z ::error::failed (exit 101): cargo clippy\n\
                    2026-12-09T01:00:04.0Z ##[error]Process completed with exit code 1.\n";
         assert_eq!(first_error(Some(own), Some(&s)), "icons: the pin is 1.2.3. Fix: rebuild the image");
+    }
+
+    /// Run 12214: the runner takes the indent from an `::error::`, so what a passed test printed is known by nextest's next line.
+    #[test]
+    fn what_a_passed_test_printed_is_no_error_of_the_step_and_what_the_step_says_after_the_tests_is() {
+        let s = step("Tests", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let shown = |lines: &[&str]| {
+            let log: String = lines.iter().map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let pass = "        PASS [   0.010s] (1/2) shop::it cart::refuses";
+        let control = ["  stderr ───", "::error::a control", "    more of it", ""];
+        let summary = "     Summary [   0.100s] 1 test run: 1 passed, 0 skipped";
+        let (own, exit) = ("::error::the folder is gone", "##[error]Process completed with exit code 1.");
+        let block = [&[pass][..], &control].concat();
+        let red = "error: test run failed (step \"Tests\" exited with code 1)";
+        assert_eq!(shown(&[&block[..], &[summary, "error: test run failed", exit]].concat()), red);
+        // The step's own words: after the sum, after a run that was cut, and between two runs.
+        for after in [
+            &[summary, own][..],
+            &[own],
+            &[own, "    Starting 1 test across 1 binary", pass, summary],
+        ] {
+            assert_eq!(shown(&[&block[..], after, &[exit]].concat()), "the folder is gone", "{after:?}");
+        }
+        // What a failed test printed stays.
+        let failed = pass.replace("PASS", "FAIL");
+        assert_eq!(shown(&[&failed, "::error::why", summary, exit]), "why");
     }
 
     /// Run 11862: PowerShell puts the place and its own words for it below the error, and the last of them says nothing of the cause.

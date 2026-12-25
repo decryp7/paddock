@@ -4673,6 +4673,7 @@ dependencies = [
  "aho-corasick",
  "ctrlc",
  "libc",
+ "log",
  "paddock-env",
  "paddock-proc",
  "paddock-run",

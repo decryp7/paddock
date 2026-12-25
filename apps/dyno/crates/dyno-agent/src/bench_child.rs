@@ -332,7 +332,7 @@ impl ChildProcess for ProcessChild {
             u.stop();
         }
         self.stdin = None;
-        self.sup.kill();
+        self.sup.kill().logged("the benchmark");
     }
 
     fn exit_note(&mut self) -> String {

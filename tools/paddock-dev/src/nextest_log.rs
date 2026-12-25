@@ -196,6 +196,36 @@ pub fn is_own_line(line: &str) -> bool {
     is_status_line(line) || SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line)
 }
 
+/// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
+/// between a pass and nextest's next line. When none follows, only what nextest indented is known to be the test's: the rest can be the step's own.
+pub fn without_passing_output(lines: Vec<String>) -> Vec<String> {
+    fn end_of_indented(open: Option<usize>, out: &mut Vec<String>) {
+        if let Some(at) = open {
+            let last = out[at..].iter().rposition(|l| l.starts_with("    "));
+            out.drain(at..last.map_or(at, |last| at + last + 1));
+        }
+    }
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    // Where the output of a passed test begins in `out`.
+    let mut open = None;
+    for line in lines {
+        let end = ended(&line);
+        if end.is_some() || is_own_line(&line) {
+            out.truncate(open.take().unwrap_or(out.len()));
+        } else if STARTING.is_match(&line) {
+            // Another run: between the two the step can have spoken.
+            end_of_indented(open.take(), &mut out);
+        }
+        out.push(line);
+        open = match end.map(|e| e.last) {
+            Some(Last::Passed | Last::PassedOnRetry) => Some(out.len()),
+            _ => open,
+        };
+    }
+    end_of_indented(open, &mut out);
+    out
+}
+
 #[derive(Default)]
 struct Block {
     started: u64,

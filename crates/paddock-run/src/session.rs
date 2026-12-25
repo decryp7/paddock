@@ -24,6 +24,8 @@ pub struct Session {
     pub say: Arc<dyn Fn(&str) + Send + Sync>,
     /// Whether a signal to stop has arrived since this was asked last; a caller that cannot tell answers no.
     pub signalled: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The one wait for room of all its steps.
+    pub(crate) wait: Arc<crate::room::Once>,
 }
 
 /// What a request to run is.
@@ -73,6 +75,7 @@ impl Session {
             log,
             say,
             signalled: Arc::new(|| false),
+            wait: Arc::default(),
         }
     }
 

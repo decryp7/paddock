@@ -191,17 +191,19 @@ words! {
 words! {
     /// What the judge found. In report mode the program goes on, so every word also stands beside an outcome of its own.
     Judged {
-        /// Working all the time.
+        /// Less than the limit has passed since the last sign of life, or since the start, at least one look could read it, and it was called
+        /// nothing else before.
         Alive = "alive",
         /// No output, processor time, reading or writing for longer than the limit.
         Silence = "silence",
         /// Processor time over the limit with no output, reading or writing.
         Spin = "spin",
-        /// Silent for longer than the limit, and proven to wait for a lock. A proof is one of two things that still hold at the look:
-        /// `run`'s own status says that the program waits in its queue, or the last thing the program printed is cargo's line
-        /// "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason
-        /// to end the program: the job's own limit ends a wait that never does.
+        /// Silent for longer than the limit, and proven to wait for a lock: the last thing the step printed is cargo's line "Blocking
+        /// waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason to end the
+        /// program: the job's own limit ends a wait that never does.
         Waiting = "waiting",
+        /// Silent for longer than the limit, and a program of the step is paused (`kill -STOP`, App Tamer): it may go on when that one does.
+        Paused = "paused",
     }
 }
 
@@ -223,6 +225,8 @@ words! {
         EndedByJudge = "ended by judge",
         /// Still running after its step succeeded, and left to run.
         Released = "released",
+        /// Told to end with its step, and still running at the launcher's last look.
+        NotEnded = "not ended",
     }
 }
 
@@ -230,7 +234,11 @@ impl Outcome {
     /// Who ended it (`EndedBy`); `None` when it ended by itself or still runs.
     pub fn ended_by(self) -> Option<&'static str> {
         match self {
-            Outcome::Ok | Outcome::Failed | Outcome::NotKnown | Outcome::Released => None,
+            Outcome::Ok
+            | Outcome::Failed
+            | Outcome::NotKnown
+            | Outcome::Released
+            | Outcome::NotEnded => None,
             Outcome::Cancelled => Some("cancel"),
             Outcome::SteppedDown => Some("failed step"),
             Outcome::EndedByJudge => Some("judge"),
@@ -245,7 +253,7 @@ impl Outcome {
             Outcome::Ok => left == Left::Code(0),
             Outcome::Failed => !matches!(left, Left::Code(0) | Left::Unread(_)),
             Outcome::NotKnown => matches!(left, Left::Unread(_)) && !still,
-            Outcome::Released => still,
+            Outcome::Released | Outcome::NotEnded => still,
             // Ended from here: whatever it left, it does not run any more.
             Outcome::Cancelled | Outcome::SteppedDown | Outcome::EndedByJudge => !still,
         }
@@ -774,7 +782,9 @@ pub struct Looks {
     pub not_measured: u64,
 }
 
-/// The judge's own proof that it looked. All counts are 0 while it is switched off, and `Judged` says so.
+/// The judge's own proof that it looked. All counts are 0 where nobody judges, and `Judged` says so: `run`'s judge looks at a step as a
+/// whole, not at each program below it. Without a finding `Judged` is no answer (`failed`) when the last sign of life, or the
+/// start, is longer ago than the limit; a finding stays, because it was made from what was seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judge {
     /// What it found.
@@ -916,6 +926,9 @@ pub enum Fact {
     Build(Build),
     /// `output`.
     Output(Made),
+    /// `leftover`: how many programs of a step that was ended still run, at least. `Err` when it could not be found out; nothing is written
+    /// when nobody is left. Each program that could be named has its own end too ([`Outcome::NotEnded`]).
+    Leftover(Reading<u64>),
 }
 
 /// A file the step made for others (an installer, a package), or one it was asked for and that the record cannot hold (ER-33).
@@ -1103,7 +1116,9 @@ impl Line {
             }
             // The launcher waits for the step's own command, so that one is never left to run.
             "step.end" => match End::read(&mut k)? {
-                e if e.outcome == Outcome::Released => return Err(Refusal::Value("Outcome")),
+                e if matches!(e.outcome, Outcome::Released | Outcome::NotEnded) => {
+                    return Err(Refusal::Value("Outcome"));
+                }
                 e => Event::StepEnd(e),
             },
             "program.end" => Event::ProgramEnd(End::read(&mut k)?),
@@ -1266,6 +1281,7 @@ impl Fact {
             Fact::Service(_) => "service",
             Fact::Build(_) => "build",
             Fact::Output(_) => "output",
+            Fact::Leftover(_) => "leftover",
         }
     }
 
@@ -1314,6 +1330,7 @@ impl Fact {
                 o.text("Asked", asked.as_str());
                 o.text("Missing", why.word());
             }
+            Fact::Leftover(programs) => o.reading("Programs", *programs),
         }
     }
 
@@ -1362,6 +1379,10 @@ impl Fact {
                     sha256: k.word_reading("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
                 }
             })),
+            "leftover" => match k.reading("Programs")? {
+                Ok(0) => Err(Refusal::Value("Programs")),
+                programs => Ok(Fact::Leftover(programs)),
+            },
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }

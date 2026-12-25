@@ -95,6 +95,7 @@ impl Reaper {
                 .spawn(move || {
                     let mut pause = SAMPLE_FIRST;
                     while !stop.load(Ordering::Relaxed) {
+                        // Below whom it wasn't known matters only at the last look, which says so.
                         sample(&unit);
                         std::thread::park_timeout(pause);
                         pause = (pause * 2).min(SAMPLE_EVERY);
@@ -177,6 +178,7 @@ impl Reaper {
     /// Looks at the process table now (the sampler does so on its own; a test calls this right before a step that ends a parent,
     /// so a grandchild it started is known).
     pub fn observe(&self) {
+        // Below whom it wasn't known matters only at the last look, which says so.
         sample(&self.unit);
     }
 
@@ -212,13 +214,17 @@ impl Reaper {
         };
         let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]);
         let mine = seen.iter().find(|s| s.id == id);
-        let below_by_table = roots
+        // Each root with whether `id` is below it; `None`: not known.
+        let below_by_table: Vec<(u32, Option<bool>)> = roots
             .iter()
-            .flat_map(|r| paddock_proc::descendants(&table, *r))
-            .any(|d| d == id);
+            .map(|r| {
+                let below = paddock_proc::descendants(&table, *r);
+                (r.pid(), below.map(|b| b.contains(&id)))
+            })
+            .collect();
         Some(format!(
             "reaper ({}): MISS: pid {} (started {:?}) is running but is not a candidate\n  \
-             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {below_by_table}\n  \
+             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {below_by_table:?}\n  \
              own::look row: {mine:?}\n  group_of: {:?}; confirmed_running: {}; table rows: {}, own::look rows: {}\n  \
              reaper record: since {since:?}; id in recorded descendants: {recorded}; roots: {:?}; group leaders: {groups:?}\n  \
              candidates: {:?}",
@@ -271,7 +277,12 @@ impl Reaper {
             s.thread().unpark();
             let _ = s.join();
         }
-        sample(&self.unit);
+        for root in sample(&self.unit) {
+            eprintln!(
+                "reaper ({}): who runs below {root} is not known at the end of the test; only what an earlier look, the token, a group or a folder names is ended",
+                self.what
+            );
+        }
         let todo = self.candidates();
         for e in &todo {
             if e.how == "child" {
@@ -387,17 +398,21 @@ impl Drop for Reaper {
     }
 }
 
-/// Adds every running descendant of every running child to `seen.below`, and the group of each one that leads a group of its own.
-fn sample(unit: &Mutex<Unit>) {
+/// Adds every running descendant of every running child to `seen.below`, and the group of each one that leads a group of its own. Returns the
+/// children below whom it isn't known who runs.
+fn sample(unit: &Mutex<Unit>) -> Vec<ProcessId> {
     let roots = unit
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .roots()
         .to_vec();
-    let mut found = Vec::new();
+    let (mut found, mut unknown) = (Vec::new(), Vec::new());
     for root in roots {
         if root.confirmed_running() {
-            found.extend(paddock_proc::descendants_of(root));
+            match paddock_proc::descendants_of(root) {
+                Some(below) => found.extend(below),
+                None => unknown.push(root),
+            }
         }
     }
     let leaders: Vec<ProcessId> = found
@@ -410,6 +425,7 @@ fn sample(unit: &Mutex<Unit>) {
     for leader in leaders {
         unit.add_group(leader);
     }
+    unknown
 }
 
 /// A token no other reaper on the machine has: this process's pid, the time and a counter, as hex.
@@ -827,7 +843,7 @@ mod tests {
         }
         let sleep = sleep.expect("the test under the fake runner printed its child's pid");
         // The runner's timeout: SIGKILL to the test's group, which this test made for its own child.
-        paddock_proc::end_unreaped_group(test.id());
+        drop(paddock_proc::end_unreaped_group(test.id()));
         let _ = test.wait();
         // conformance: hang-guard — 30 s only stops a sleep that escaped the group (it ends by itself after 60 s)
         let gone =

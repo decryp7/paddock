@@ -82,7 +82,7 @@ fn a_process_with_an_unrelated_parent_is_not_a_descendant() {
         entry(HELPER, Some(CHROME), MB),
         entry(STRANGER, Some(777), MB),
     ]);
-    assert_eq!(descendants(&t, id(CHROME)), vec![id(HELPER)]);
+    assert_eq!(descendants(&t, id(CHROME)), Some(vec![id(HELPER)]));
 }
 
 /// Control (passes): the job-member path counts exactly the listed pids, so a stranger that never joined the job is not
@@ -96,7 +96,7 @@ fn the_job_member_list_never_counts_a_stranger() {
 /// Table walk (`kill_tree`, `descendants_of`, the `snapshot()` / sysinfo fallbacks all end here).
 #[test]
 fn descendants_skip_a_stranger_older_than_its_claimed_parent() {
-    let mut kids = descendants(&machine(), id(CHROME));
+    let mut kids = descendants(&machine(), id(CHROME)).unwrap();
     kids.sort_unstable();
     assert_eq!(
         kids,
