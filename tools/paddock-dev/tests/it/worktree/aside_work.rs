@@ -3,6 +3,7 @@
 use super::Fixture;
 use super::aside::{as_if, command, disk, dropped, folder, id, only, pushed, s, said};
 use super::removal_rules::{age_tree, long_ago};
+use paddock_testkit::stand_in::{Actions, Case, Exec};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,7 @@ fn head(fx: &Fixture, dir: &Path) -> String {
 #[test]
 fn a_set_aside_worktree_somebody_worked_in_is_not_deleted() {
     type Work = fn(&Fixture, &Path);
-    let rows: [(&str, Work); 4] = [
+    let rows: [(&str, Work); 5] = [
         ("a commit", |fx, at| fx.commit_in(at, "new.txt")),
         ("a branch with a commit", |fx, at| {
             fx.git(at, &["switch", "-q", "-c", "mine"]);
@@ -28,6 +29,10 @@ fn a_set_aside_worktree_somebody_worked_in_is_not_deleted() {
         }),
         ("a changed file", |_, at| std::fs::write(at.join("mine.txt"), "changed\n").unwrap()),
         ("a new file", |_, at| std::fs::write(at.join("new.txt"), "new\n").unwrap()),
+        ("a lock of his own", |fx, at| {
+            fx.git(&fx.primary, &["worktree", "unlock", s(at)]);
+            fx.git(&fx.primary, &["worktree", "lock", "--reason", "mine", s(at)]);
+        }),
     ];
     for (what, work) in rows {
         let fx = Fixture::new();
@@ -93,6 +98,37 @@ fn a_way_back_that_stopped_is_finished_by_the_next_one() {
     assert!(!at(&item).parent().unwrap().exists());
 }
 
+/// Git renamed it and then failed, as on a full disk, before it wrote its link or half way: it gets its place back, and git knows it there.
+#[test]
+fn a_rename_that_git_did_not_finish_is_taken_back() {
+    for cut in [false, true] {
+        let fx = Fixture::new();
+        let w = pushed(&fx);
+        let script = "for a; do from=$to; to=$a; done; mv \"$from\" \"$to\"";
+        let mut half = Actions::new().runs(&Exec::program("sh").args(["-c", script, "sh"]));
+        if cut {
+            half = half.writes(&fx.primary.join(".git/worktrees/w/gitdir"), "");
+        }
+        let half = half.stderr("fatal: no space left on device").exit(128);
+        let git = fx.fake_git(
+            "half",
+            Actions::new(),
+            vec![(Case::new().args_text_contains("worktree move"), half)],
+        );
+        let out = fx.cmd(&fx.primary, &["worktree", "drop", s(&w)]).path_first(&git).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && text.contains("no space left"), "{cut}: {text}");
+        assert!(w.join("notes.local").is_file(), "{cut}: {text}");
+        assert!(
+            fx.porcelain().contains(&format!("worktree {}\n", s(&w))),
+            "{cut}: {}",
+            fx.porcelain()
+        );
+        assert_eq!(fx.git(&w, &["branch", "--show-current"]), "w", "{cut}");
+        assert_eq!(disk(&fx, &["aside"]).json["items"], serde_json::json!([]), "{cut}");
+    }
+}
+
 /// Letting go of the branch failed, or was stopped: the worktree still has it, and no other one does.
 #[test]
 fn a_worktree_that_kept_its_branch_comes_back_with_it() {
@@ -111,7 +147,7 @@ fn a_worktree_that_kept_its_branch_comes_back_with_it() {
     }
 }
 
-/// A process inside keeps it, and then nothing about it is changed: its folders open and close as before.
+/// What keeps it changes nothing about it: its folders open and close as before.
 #[test]
 fn what_stays_keeps_its_rights() {
     use std::os::unix::fs::PermissionsExt;
@@ -130,6 +166,11 @@ fn what_stays_keeps_its_rights() {
     let got = said(&fx, &["clean", "--apply"]);
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();
+    assert_eq!(debug.metadata().unwrap().permissions().mode() & 0o777, 0o500, "{got}");
+    // Nor when a new file keeps it, which is looked for last.
+    std::fs::write(at(&item).join("new"), "x").unwrap();
+    let got = said(&fx, &["clean", "--apply"]);
+    assert!(got.contains("written in the last 7 days"), "{got}");
     assert_eq!(debug.metadata().unwrap().permissions().mode() & 0o777, 0o500, "{got}");
 }
 

@@ -454,8 +454,8 @@ fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &
     }
 }
 
-/// `clean`: sets the worktrees aside that [`keep_reason`] frees, and deletes their merged branch. With `landed`, only the worktrees that
-/// landing names are looked at, and a lock does not keep them.
+/// `clean`: sets the worktrees aside that [`keep_reason`] frees, and deletes their branch, which is merged or pushed. With `landed`,
+/// only the worktrees that landing names are looked at, and a lock does not keep them.
 pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
     clean_in(repo, base, dry_run, landed, caller, procs::process_folders())
 }

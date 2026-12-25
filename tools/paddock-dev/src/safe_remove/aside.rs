@@ -12,7 +12,7 @@
 
 use super::made_again::made_again;
 use super::rules::NoAge;
-use super::{Did, Reason, Rest, Seen, in_use, rules};
+use super::{Did, Reason, Rest, Seen, in_use, rules, step};
 use crate::release_isolation::identity::object_of;
 use crate::worktree::expiry::says_absent;
 use crate::worktree::git::Repo;
@@ -53,6 +53,8 @@ pub struct Note {
     pub named: Option<u64>,
     /// How much it holds, measured when it was set aside.
     pub bytes: Option<u64>,
+    /// Of a worktree: git was told to end it, so what is left of its entry may be half ([`pool::forget`]).
+    pub ending: bool,
 }
 
 impl Note {
@@ -69,6 +71,7 @@ impl Note {
             ("head", self.head.clone()),
             ("named", self.named.map_or_else(String::new, format_utc)),
             ("bytes", self.bytes.map_or_else(String::new, |b| b.to_string())),
+            ("ending", if self.ending { "yes" } else { "" }.to_string()),
         ] {
             if !value.is_empty() {
                 out.push_str(&format!("{key} = {}\n", crate::disk::record::toml_string(&value)));
@@ -97,6 +100,7 @@ impl Note {
             head: s("head"),
             named: t.contains_key("named").then(|| time("named")).transpose()?,
             bytes: s("bytes").parse().ok(),
+            ending: s("ending") == "yes",
         })
     }
 }
@@ -278,13 +282,16 @@ impl Home {
             return Err("its path is no valid text, so the note of where it stood cannot be written; rename it".into());
         }
         let id = self.slot(path)?;
+        step("slot");
         let dir = self.dir.join(&id);
         let to = dir.join(name);
         let rename = |from: &Path, to: &Path| match repo {
             Some(repo) => pool::rename(repo, from, to),
             None => std::fs::rename(from, to).map_err(|e| format!("it could not be renamed ({e})")),
         };
-        let done = write_note(&dir, note).and_then(|()| rename(path, &to)).and_then(|()| {
+        let noted = write_note(&dir, note).inspect(|()| step("noted"));
+        let done = noted.and_then(|()| rename(path, &to)).and_then(|()| {
+            step("renamed");
             if object_of(&to).is_ok_and(|now| now == looked) {
                 return Ok(());
             }
@@ -316,6 +323,7 @@ fn write_note(dir: &Path, note: &Note) -> Result<(), Reason> {
 fn tidy(dir: &Path) {
     let gone = std::fs::remove_file(dir.join(NOTE))
         .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        .inspect(|()| step("note gone"))
         .and_then(|()| std::fs::remove_dir(dir));
     if let Err(e) = gone {
         eprintln!(
@@ -335,6 +343,7 @@ pub(super) fn delete_now(item: &Item) -> Result<Did, Reason> {
         weigh(item);
         return Ok(Did::SetAside(item.id.clone()));
     }
+    step("going");
     delete(&Item::read(&item.home, &item.id))
 }
 
@@ -345,18 +354,27 @@ fn delete(item: &Item) -> Result<Did, Reason> {
         return Err("it is not being deleted".into());
     };
     let going = item.dir().join(GOING);
-    if let Some(repo) = repo_of(note)?
-        && let Err(why) = pool::forget(&repo, &item.dir(), &going, &note.head)
-    {
-        let own = item.dir().join(note.from.file_name().unwrap_or_default());
-        return Err(match std::fs::rename(&going, own) {
-            Ok(()) => why,
-            Err(e) => format!("{why}; it is called {} now ({e})", going.display()),
-        });
+    let write = |ending| write_note(&item.dir(), &Note { ending, ..note.clone() });
+    if let Some(repo) = repo_of(note)? {
+        match pool::forget(&repo, &item.dir(), &going, note, || write(true)) {
+            Ok(()) => {}
+            Err(pool::Stays::Begun(why)) => return Ok(Did::Partly(Rest { at: going, why })),
+            Err(pool::Stays::Whole(why)) => {
+                let own = item.dir().join(note.from.file_name().unwrap_or_default());
+                // The mark first: with it the next clean would not ask again.
+                let named = write(false).and_then(|()| std::fs::rename(&going, own).map_err(|e| e.to_string()));
+                return Err(match named {
+                    Ok(()) => why,
+                    Err(e) => format!("{why}; it is called {} now ({e})", going.display()),
+                });
+            }
+        }
     }
+    step("forgotten");
     if let Err(why) = super::delete_in_place(&going) {
         return Ok(Did::Partly(Rest { at: going, why }));
     }
+    step("deleted");
     tidy(&item.dir());
     Ok(Did::Deleted)
 }
@@ -372,26 +390,39 @@ fn repo_of(note: &Note) -> Result<Option<Repo>, Reason> {
         .map_err(|e| format!("its repository {} cannot be read ({e})", note.repo))
 }
 
-/// What a note without its thing still stands for: nothing (`Ok`), or a worktree that git lists. `Err` says what to do then.
+/// Where the worktree of `note` stands, which is not in `item` any more; `None`: git lists none, and none lies where it was. It is
+/// at the place git names, or where it stood when git was stopped on the way back.
+fn stands(repo: &Repo, item: &Item, note: &Note) -> Result<Option<PathBuf>, Reason> {
+    let there = |p: &Path| p.symlink_metadata().is_ok();
+    let entry = pool::entry_of(repo, &item.dir())?.map(|e| PathBuf::from(e.path));
+    if let Some(at) = entry.as_ref().filter(|at| there(at)) {
+        return Ok(Some(at.clone()));
+    }
+    if pool::half_moved(repo, &note.from) {
+        return Ok(Some(note.from.clone()));
+    }
+    let Some(at) = entry else { return Ok(None) };
+    let git = format!("git -C {}", note.repo);
+    Err(format!(
+        "it is not there, and git still lists it. If you moved it, run `{git} worktree repair <where it is>` and then {}; if you \
+         deleted it, run `{git} worktree remove --force --force {}`",
+        pool::way_back(&item.dir()),
+        at.display()
+    ))
+}
+
+/// What a note without its thing still stands for: nothing (`Ok`), or a worktree. `Err` says what to do then.
 fn nobody_has_it(item: &Item, note: Option<&Note>) -> Result<(), Reason> {
     let Some(note) = note else { return Ok(()) };
     let Some(repo) = repo_of(note)? else { return Ok(()) };
-    let Some(entry) = pool::entry_of(&repo, &item.dir())? else {
-        return Ok(());
-    };
-    let back = pool::way_back(&item.dir());
-    if Path::new(&entry.path).symlink_metadata().is_ok() {
-        return Err(format!(
-            "it stands at {} and has not its branch back yet: {back} finishes that",
-            entry.path
-        ));
+    match stands(&repo, item, note)? {
+        None => Ok(()),
+        Some(at) => Err(format!(
+            "it stands at {} and is not all back yet: {} finishes that",
+            at.display(),
+            pool::way_back(&item.dir())
+        )),
     }
-    let git = format!("git -C {}", note.repo);
-    Err(format!(
-        "it is not there, and git still lists it. If you moved it, run `{git} worktree repair <where it is>` and then {back}; if you \
-         deleted it, run `{git} worktree remove --force --force {}`",
-        entry.path
-    ))
 }
 
 /// Whether the owner of what `note` is about had his week, `written` being its newest file. `Err` says what it waits for.
@@ -423,8 +454,14 @@ fn may_go(item: &Item, note: &Note, at: &Path, seen: &Seen<'_>, apply: bool) -> 
         },
     )?;
     if let Some(repo) = repo_of(note)?
-        && pool::untouched(&repo, &item.dir(), at, &note.head)?.is_none()
+        && pool::untouched(&repo, &item.dir(), at, note)?.is_none()
     {
+        if pool::half_moved(&repo, at) {
+            return Err(format!(
+                "git was stopped while it moved it: {} brings it back",
+                pool::way_back(&item.dir())
+            ));
+        }
         return Err(
             "git does not list it any more, so whether somebody worked in it is not known; look into it, and delete it by hand".into(),
         );
@@ -475,7 +512,7 @@ pub fn finish(item: &Item, seen: &Seen<'_>, apply: bool) -> Finished {
             let going = item.dir().join(GOING);
             // The delete itself asks this, and gives the thing its name back; a look only says it.
             let asked = || match repo_of(note)? {
-                Some(repo) => pool::untouched(&repo, &item.dir(), &going, &note.head).map(|_| ()),
+                Some(repo) => pool::untouched(&repo, &item.dir(), &going, note).map(|_| ()),
                 None => Ok(()),
             };
             if !apply && let Err(why) = asked() {
@@ -513,6 +550,7 @@ pub fn finish(item: &Item, seen: &Seen<'_>, apply: bool) -> Finished {
                 .map_err(|e| format!("it could not be renamed, so something may use it ({e})"))?,
             _ => {}
         }
+        step("going");
         Ok(Item::read(&item.home, &item.id))
     });
     match going {
@@ -587,12 +625,8 @@ pub fn back(item: &Item, to: Option<&Path>) -> Result<Back, Reason> {
     let repo = repo_of(&note)?;
     let path = match (&at, &repo) {
         (None, Some(repo)) => {
-            let entry = pool::entry_of(repo, &item.dir())?.ok_or("it is not there any more")?;
-            let stands = PathBuf::from(&entry.path);
-            if stands.symlink_metadata().is_err() {
-                let why = nobody_has_it(item, Some(&note)).err();
-                return Err(why.unwrap_or_else(|| "it is not there any more".into()));
-            }
+            let stands = stands(repo, item, &note)?.ok_or("it is not there any more")?;
+            pool::relink(repo, &stands)?;
             stands
         }
         _ => to.map_or_else(|| note.from.clone(), Path::to_path_buf),
@@ -609,10 +643,13 @@ pub fn back(item: &Item, to: Option<&Path>) -> Result<Back, Reason> {
     match (&repo, &at) {
         (None, Some(at)) => {
             std::fs::rename(at, &path).map_err(|e| format!("it could not be renamed to {} ({e})", path.display()))?;
+            step("back");
         }
         (Some(repo), at) => {
             if let Some(at) = at {
+                pool::relink(repo, at)?;
                 pool::rename(repo, at, &path)?;
+                step("back");
             }
             match pool::take_up(repo, &path, &note.branch, &note.head) {
                 Ok(()) if note.branch.is_empty() => {}
@@ -624,6 +661,7 @@ pub fn back(item: &Item, to: Option<&Path>) -> Result<Back, Reason> {
     }
     // It counts as used now, so the next clean leaves it alone.
     crate::disk::record::touch(&path);
+    step("touched");
     if path.is_dir()
         && let Err(e) = paddock_env::file_time::set_modified(&path, std::time::SystemTime::now())
     {

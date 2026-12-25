@@ -968,5 +968,14 @@ fn owner_may_write(dir: &Path) {
     }
 }
 
+/// Named after everything a set-aside, a way back or a delete did, and before git does something of several parts: the table in `stops.rs`
+/// stops at each, as a power cut would.
+#[cfg(not(test))]
+pub(crate) fn step(_: &'static str) {}
+#[cfg(test)]
+pub(crate) use stops::step;
+
+#[cfg(test)]
+mod stops;
 #[cfg(test)]
 mod tests;

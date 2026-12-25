@@ -2,7 +2,7 @@
 //! worktree is always locked with an owner note and bound to its agent, and no cleanup removes a locked one.
 //!
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
-//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
+//! - [`inventory`]: `list` and `clean` (only unlocked, clean, unused worktrees whose commits are on a remote, which are set aside; the one
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
 //! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
