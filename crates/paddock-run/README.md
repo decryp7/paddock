@@ -136,8 +136,8 @@ branch can change the rules and an old worktree has the new ones. `run front ins
 - **A refusal** names the rule, the reason and what to do instead. The front ends with 77 and starts nothing.
 - **Not known is refused by the hook:** no copy, a damaged one, a call without its command or path, or a line that cannot be read. A line
   counts as not read when `sudo`, `timeout`, a shell or another program that starts one has an option that `src/rules/starters.rs` does not
-  list. Without a copy the front lets a command run, because it stands before a person's tools too, and says so in the
-  troubleshooting log.
+  list. The front stands before a person's tools too, so it lets such a command run and says so, to the agent in one line on
+  the error output and in the troubleshooting log. A repository with no copy has no rules for it, and it says nothing.
 - A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
   `wrapped-by`. The file gives each its `instead`.
 

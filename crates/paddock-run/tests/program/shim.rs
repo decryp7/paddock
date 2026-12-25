@@ -1189,6 +1189,24 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     });
 }
 
+/// With no standard output nobody hears the refusal, so the exit code says it.
+#[cfg(unix)]
+#[test]
+fn a_refusal_with_the_output_closed_is_an_exit_code() {
+    let r = rig();
+    let mut c = TestCommand::new("sh");
+    base_env(&mut c, &r.w);
+    c.env("CLAUDE_PROJECT_DIR", &r.proj);
+    c.args(["-c", "echo '{}' | \"$0\" hook pre-tool-use >&-"]);
+    let out = c.arg(r.shims.join("run")).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("could not read this call") && said.contains("it is closed"),
+        "{said}"
+    );
+}
+
 /// What an agent's settings start: the rules in force judge the call, wherever its command runs; without them nothing is allowed, and the line
 /// that is named puts them back.
 #[test]
