@@ -1445,6 +1445,19 @@ fn kill_tree_of_a_guarded_child_ends_the_helper_it_left_in_its_group() {
     assert_eq!(s.kill(), Leftover::Nobody);
 }
 
+/// A guarded child is not the leader of its group, and it is still nobody that it left behind.
+#[test]
+fn a_guarded_child_that_runs_alone_leaves_nobody_behind() {
+    enable_in_test_binary(ENTRY);
+    let _acting = ActAsUser::here();
+    let mut s = Supervised::spawn(crate::testchild::child(crate::testchild::Mode::Sleep)).unwrap();
+    let (guarded, runs) = (s.guard.is_some(), s.is_running());
+    let left = s.left_behind();
+    assert_eq!(s.kill(), Leftover::Nobody);
+    assert!(guarded && runs);
+    assert_eq!(left, Leftover::Nobody);
+}
+
 /// The control: a child the map does not know keeps its helper through `kill_tree` (its pid names no group), and the
 /// owner's release (`wait`) ends it through the keeper.
 #[test]

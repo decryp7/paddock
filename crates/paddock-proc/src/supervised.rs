@@ -844,6 +844,15 @@ mod tests {
         crate::end(grand);
     }
 
+    /// Who is left beside a child that still runs is asked about the others.
+    #[test]
+    fn a_child_that_runs_alone_leaves_nobody_behind() {
+        let mut s = Supervised::spawn_in(&Registry::new(), child(Mode::Sleep), None).unwrap();
+        assert!(s.is_running());
+        assert_eq!(s.left_behind(), Leftover::Nobody);
+        assert_eq!(s.kill(), Leftover::Nobody);
+    }
+
     /// A child that is paused has not ended: macOS answers the question for ended children with a stopped one too. The child pauses
     /// itself, and a helper of its own lets it go on when the file is there, after 40 s at the latest.
     #[cfg(unix)]
