@@ -1350,13 +1350,32 @@ fn a_really_mounted_volume_keeps_the_folder() {
         let got = paddock_proc::command("/usr/bin/hdiutil").args(args).output().unwrap();
         assert!(got.status.success(), "hdiutil {args:?}: {got:?}");
     };
-    run(&["create", "-size", "10m", "-fs", "HFS+", "-volname", "leftovers1762", image.to_str().unwrap()]);
-    run(&["attach", "-nobrowse", "-noautoopen", "-mountpoint", on.to_str().unwrap(), image.to_str().unwrap()]);
+    run(&[
+        "create",
+        "-size",
+        "10m",
+        "-fs",
+        "HFS+",
+        "-volname",
+        "leftovers1762",
+        image.to_str().unwrap(),
+    ]);
+    run(&[
+        "attach",
+        "-nobrowse",
+        "-noautoopen",
+        "-mountpoint",
+        on.to_str().unwrap(),
+        image.to_str().unwrap(),
+    ]);
     let _detach = Detach(on.clone());
     put(&on.join("theirs"), "theirs");
     age(&on, 8);
     let got = w.remove(ORPHAN);
     println!("the clean says: {got:?}");
     assert!(on.join("theirs").exists(), "the volume was emptied: {got:?}");
-    assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("another volume is mounted at")), "{got:?}");
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("another volume is mounted at")),
+        "{got:?}"
+    );
 }
