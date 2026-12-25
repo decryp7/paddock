@@ -14,15 +14,36 @@ session = "CLAUDE_CODE_SESSION_ID"
 tools = ["cargo", "cargo-nextest", "node", "rustc"]
 
 [judge]
-# "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started.
+# "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started. It works at once in the
+# worktree that sets it, so this file is refused with "end" as long as one of the four proofs below is missing or too small. Each is a
+# section, for example:
+#   [judge.proof.T5]
+#   runs = [12051]   # the CI runs the numbers come from; T4 needs three
+#   cases = 60       # what must be left alone: T4 all steps, T5 slow healthy programs, T6 paused and unreadable, T7 ended runs
+#   wrong = 0        # of them called stuck or ended, or for T7 with something left behind
+#   planted = 1      # faults put there on purpose; T4 has none
+#   found = 1        # of them found
+# T4 also has looks_due, looks_taken (at least 90 % of them) and looks_unread (at most 5 % of those taken).
+#
+# What the judge does not see, or does not call stuck:
+# - work outside the step's own programs, such as a compile behind the cache's server: a silence;
+# - a wait for another lock than cargo's (npm, git, dpkg): a silence; a wait for cargo's lock hides whatever else is stuck in the step;
+# - a program that only asks for something again and again: alive, until its processor time makes a spin;
+# - a step with a program it cannot read (one of another user, such as root): a silence of the others is not known while that one lives;
+# - a paused program on Windows, where we do not ask (its threads have the wait reason "Suspended"): a silence (on macOS and Linux it is
+#   excused, and a line says so when it lasts for the whole limit);
+# - output that nobody takes: excused, and no line can say so;
+# - a command without a record, which is the normal case on a developer's machine: it has no judge, only the limit of `./dev run`.
 mode = "report"
 # No output, processor time, reading or writing for this long: hung. A value comes down only with a measured longest silence here.
 # Measured 2026-12-23 on 4,355 local steps since 2026-12-15 (docs/benchmarks.md, "Longest silence of a heavy step"): 17 were silent for
 # over 5 minutes and 15 of them ended well, the longest after 750 s. The limit was 15 minutes then, and two steps that only waited for
 # cargo's lock were ended at 901 s: the longest silence is not known.
-# Until the judge runs, `run`'s own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-run/src/quiet.rs.
+# `./dev run` ends a silent command after this time today, also while the mode is "report" (`--stall` changes it for one call).
 step_silence_min = 30
-# Tests: not measured yet. 15 is the limit the test runner has today (C114).
+# Tests: the longest silence of a single test is not measured, so 15 is no more than the limit the test runner has today (C114). The 864 s
+# in the table are no test: a `cargo clippy` on a busy Mac (load 145 on 14 cores) that waited for the locks of other cargos and then
+# built. Only reported until trial T4 of ADR 0131's judge has the longest silence of a test, which then stands here.
 test_silence_min = 15
 # Processor time (not time) without output, reading or writing: spinning. On macOS it is only reported. The same as paddock_proc::SPIN,
 # which stays for the programs an app starts.

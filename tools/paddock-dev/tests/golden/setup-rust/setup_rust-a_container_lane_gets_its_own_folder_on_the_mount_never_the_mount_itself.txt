@@ -9,13 +9,14 @@ SCCACHE_SERVER_UDS=<root>/temp/paddock-sccache.sock
 SCCACHE_DIR=<root>/mount/sccache-s3
 SCCACHE_CACHE_SIZE=10G
 SCCACHE_CONF=<root>/temp/paddock-sccache.toml
+SCCACHE_IDLE_TIMEOUT=0
 path:
 calls:
 --version port= uds= io= dir= size= redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=
---version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s3 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
 == call 2
 code: 0
 env:
@@ -27,13 +28,14 @@ SCCACHE_SERVER_UDS=<root>/temp/paddock-sccache.sock
 SCCACHE_DIR=<root>/mount/sccache-s2
 SCCACHE_CACHE_SIZE=10G
 SCCACHE_CONF=<root>/temp/paddock-sccache.toml
+SCCACHE_IDLE_TIMEOUT=0
 path:
 calls:
 --version port= uds= io= dir= size= redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=
---version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/mount/sccache-s2 size=10G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
 == call 3
 code: 0
 env:
@@ -45,10 +47,11 @@ SCCACHE_SERVER_UDS=<root>/temp/paddock-sccache.sock
 SCCACHE_DIR=<root>/temp/sccache
 SCCACHE_CACHE_SIZE=20G
 SCCACHE_CONF=<root>/temp/paddock-sccache.toml
+SCCACHE_IDLE_TIMEOUT=0
 path:
 calls:
 --version port= uds= io= dir= size= redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=
---version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
---show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--version port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--stop-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--start-server port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml
+--show-stats port= uds=<root>/temp/paddock-sccache.sock io=1 dir=<root>/temp/sccache size=20G redis= db= chain= bucket= idle=0 meta= key= secret= errlog= endpoint= ssl= conf=<root>/temp/paddock-sccache.toml

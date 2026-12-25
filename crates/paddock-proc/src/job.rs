@@ -224,6 +224,23 @@ impl Job {
             );
         }
     }
+
+    /// Who is left in the job after [`Job::terminate`]: a process that is ended stays in the list for a moment.
+    pub(crate) fn left(&self) -> crate::Leftover {
+        for look in 0..crate::tree::LOOKS {
+            if self.pids().is_some_and(|pids| pids.is_empty()) {
+                return crate::Leftover::Nobody;
+            }
+            // pace: as for a process group; LOOKS bounds the wait
+            std::thread::sleep(crate::tree::pause_of(look));
+        }
+        match self.members() {
+            Some(ids) if !ids.is_empty() => crate::Leftover::Programs(ids, None),
+            _ => crate::Leftover::NotKnown(
+                "the system does not say which programs are left in the job".into(),
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

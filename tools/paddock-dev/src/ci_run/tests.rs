@@ -42,7 +42,10 @@ impl Repo {
             &args,
             &e,
             &Arc::new(AtomicBool::new(false)),
-            &|get, _| get(NO_ROOM).map(|_| Box::new(NoRoom) as Box<dyn Records>),
+            &|get, _| match get(RECORDER)?.as_str() {
+                NO_ROOM => Some(Box::new(NoRoom) as Box<dyn Records>),
+                _ => Some(Box::new(Stuck)),
+            },
             &mut out,
             &mut Vec::new(),
         );
@@ -50,8 +53,9 @@ impl Repo {
     }
 }
 
-/// Set: the recorder of these lines is [`NoRoom`].
-const NO_ROOM: &str = "TEST_NO_ROOM";
+/// Who records these lines: [`NO_ROOM`] or [`Stuck`]; nobody when it is not set.
+const RECORDER: &str = "TEST_RECORDER";
+const NO_ROOM: &str = "no room";
 
 /// A recorder whose disk takes no record.
 struct NoRoom;
@@ -62,11 +66,40 @@ impl Records for NoRoom {
     }
 }
 
+/// A recorder whose judge ended the line.
+struct Stuck;
+
+impl Records for Stuck {
+    fn run(&self, _: Step, _: &[String], _: &Path, _: Stop<'_>) -> Result<Ended, NotRun> {
+        Ok(Ended {
+            status: None,
+            by: By::Judge(launch::Finding {
+                what: Ok(paddock_run::programs::Judged::Silence),
+                after: Duration::from_secs(1800),
+            }),
+            quiet: None,
+            peak: None,
+            silent: false,
+            took: std::time::Duration::ZERO,
+        })
+    }
+}
+
+/// It was stuck and not too long at work, and the log says which, with the code that `ci step` and `run` have for it.
+#[test]
+fn a_line_that_the_judge_ended_is_hung_and_not_timed_out() {
+    let r = Repo::new("ui", &json(&["true"]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[(RECORDER, "stuck")]);
+    assert_eq!(code, paddock_run::exit::HUNG, "{log}");
+    assert!(log.contains("hung: stuck? nothing printed") && log.contains("for 1800 s"), "{log}");
+    assert!(!log.contains("timed out"), "{log}");
+}
+
 /// A record is about a line and never decides whether it runs.
 #[test]
 fn a_line_that_cannot_be_recorded_still_runs() {
     let r = Repo::new("ui", &json(&["echo ran > here", "exit 7"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[(NO_ROOM, "1")]);
+    let (code, log) = r.run("ui", "checks", |_| {}, &[(RECORDER, NO_ROOM)]);
     assert_eq!(code, 7, "{log}");
     assert!(r.root().join("here").exists(), "{log}");
 }

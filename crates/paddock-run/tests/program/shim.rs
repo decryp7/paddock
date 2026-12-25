@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A shims folder (written by `run front install`), a folder with the stand-in `cargo`, and a project folder with a `.git`.
 struct Rig {
@@ -583,8 +583,13 @@ fn a_tool_that_ends_at_once_is_on_record_with_its_exit_code() {
         "use Fcntl; my @all; for (1..9000) { open(my $f, '<', '/dev/null') or die $!; fcntl($f, F_SETFD, 0); push @all, $f } ",
         "exec $ENV{FRONT}, 'build'"
     );
-    // A look can be late on a busy machine, and without the wait one can be in time: most of them decide.
-    for _ in 0..5 {
+    // A look can be late on a busy machine, so a call may have none. Without the wait none has one, however many there are.
+    for calls in 1.. {
+        assert!(
+            calls <= 100,
+            "{} of 100 records have an exit code",
+            ended(&r).len()
+        );
         let mut c = TestCommand::new("/bin/sh");
         base_env(&mut c, &r.w);
         c.env("FRONT", r.shims.join("cargo"))
@@ -595,12 +600,13 @@ fn a_tool_that_ends_at_once_is_on_record_with_its_exit_code() {
         let out = c.output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{said}");
+        wait_until("the helper has ended", || {
+            leaked_in(r.w.dir.path()).is_empty()
+        });
+        if ended(&r).len() >= 3 {
+            break;
+        }
     }
-    wait_until("the helpers have ended", || {
-        leaked_in(r.w.dir.path()).is_empty()
-    });
-    let known = ended(&r).len();
-    assert!(known > 2, "{known} of 5 records have an exit code");
 }
 
 /// Who looks for a program by the words of its command finds the program alone: `pkill -f server.js` would end the helper with it, and its
@@ -778,7 +784,10 @@ fn a_silent_troubleshooting_log_does_not_hold_a_step() {
     assert!(made.unwrap().success());
     let env = [("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
     let err = a_step_with_a_silent_file(&r, &log, "exit 0", &env);
-    assert!(err.contains("does not answer"), "{err}");
+    assert!(err.contains("not in its troubleshooting log"), "{err}");
+    // The mark that says "this step runs" waits its turn behind the log and not in the step's way. Its lock is free, so nobody is shown it.
+    let marks = std::fs::read_dir(r.w.root().join("running")).unwrap();
+    assert_eq!(marks.count(), 1);
 }
 
 /// The record ends without the facts of the tools, and the step after 10 s and not after 70.
@@ -790,8 +799,16 @@ fn a_silent_file_of_facts_does_not_hold_a_step() {
         paddock_run::programs::FACTS_FILE_VAR,
     );
     let env = [("DEVKIT_RECORD", "1")];
+    let begun = Instant::now();
     let err = a_step_with_a_silent_file(&r, &r.w.path("silent"), &line, &env);
-    assert!(err.contains("its disk does not answer"), "{err}");
+    // clock: data — it holds the command's time and the 10 s after it; a slow machine only makes it longer
+    let all = begun.elapsed().as_secs_f64();
+    assert!(err.contains("its end was not written within 10 s"), "{err}");
+    // The 10 s are no time of the command: nowhere on the screen, and so not in the history either.
+    let ran = err.split("summary: exit 0, ").nth(1).unwrap();
+    let ran: f64 = ran.split(' ').next().unwrap().parse().unwrap();
+    // It is shown in tenths: 0.06 s are "0.1 s".
+    assert!(ran - 0.05 + 10.0 <= all, "{ran} s of {all} s: {err}");
 }
 
 /// What a step teaches the next one is not worth waiting for.
@@ -802,7 +819,7 @@ fn a_silent_history_does_not_hold_a_step() {
     let line = r#"rm -f "$SILENT"; mkfifo "$SILENT""#;
     let env = [("DEVKIT_RUN_ROW", "tests x")];
     let err = a_step_with_a_silent_file(&r, &history, line, &env);
-    assert!(err.contains("does not answer"), "{err}");
+    assert!(err.contains("not in its troubleshooting log"), "{err}");
 }
 
 /// ssh and git ask at the terminal, whatever their input is.

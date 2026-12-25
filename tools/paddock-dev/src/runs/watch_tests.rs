@@ -49,6 +49,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         parent: None,
         job: None,
         sample: Duration::from_secs(5),
+        judge: None,
         listed: Arc::new(|_| true),
         key: None,
         about: About::default(),

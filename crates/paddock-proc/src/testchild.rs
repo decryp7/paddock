@@ -11,6 +11,13 @@ const MODE: &str = "PADDOCK_PROC_MODE";
 /// the pipe, [`Mode::Tree`] and [`Mode::Leave`] after the line that names the grandchild's pid is. A [`Mode::Sleep`] child (the
 /// grandchild too, it inherits the variable) writes `<file>.lived` when [`LIFETIME`] runs out: a test sees that nothing ended it.
 const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
+/// How many links a [`Chain`] still starts, the file that tells it to stop, and the second of the epoch at which it ends by itself.
+const LEFT: &str = "PADDOCK_PROC_LEFT";
+const STOP: &str = "PADDOCK_PROC_STOP";
+const UNTIL: &str = "PADDOCK_PROC_UNTIL";
+/// How many seconds a sleeper lives instead of [`LIFETIME`].
+#[cfg(windows)]
+pub const LIVES: &str = "PADDOCK_PROC_LIVES";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -37,6 +44,8 @@ pub enum Mode {
     /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
     /// that file.
     Endless,
+    /// One link of a [`Chain`]: add a point to its file, start the next link, and end.
+    Chain,
     /// Print the environment.
     PrintEnv,
     /// Print a line, then exit with code 3.
@@ -76,6 +85,7 @@ impl Mode {
             Mode::Tree => "tree",
             Mode::Leave => "leave",
             Mode::Endless => "endless",
+            Mode::Chain => "chain",
             Mode::PrintEnv => "print_env",
             Mode::Exit3 => "exit3",
             Mode::Works => "works",
@@ -128,6 +138,160 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
     c
 }
 
+/// A step whose programs each start the next one and end. It goes on until it is told to stop: only [`TOTAL`] links and 60 s end it before.
+pub struct Chain {
+    /// Each link adds a point, the one that ends the chain by itself an `E`, and one that can't start the next an `X` with the reason.
+    links: std::path::PathBuf,
+    stop: std::path::PathBuf,
+    until: u64,
+}
+
+/// The most links of one chain. On Linux a shell starts about 12,000 a second.
+const TOTAL: u32 = 200_000;
+
+impl Chain {
+    fn new(dir: &std::path::Path, name: &str) -> Chain {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        Chain {
+            links: dir.join(name),
+            stop: dir.join(format!("{name}.stop")),
+            until: (now + paddock_testkit::HANG_GUARD / 5).as_secs(),
+        }
+    }
+
+    /// Tells `first` how the chain goes on, and gives it the piped output that closes when no link is left.
+    pub fn give(&self, first: &mut Command) {
+        first
+            .env(READY_FILE, &self.links)
+            .env(STOP, &self.stop)
+            .env(UNTIL, self.until.to_string())
+            .env(LEFT, TOTAL.to_string())
+            .stdout(std::process::Stdio::piped());
+    }
+
+    fn links(&self) -> u64 {
+        std::fs::metadata(&self.links).map_or(0, |m| m.len())
+    }
+
+    /// How the chain ended when nobody ended it.
+    fn own_end(&self) -> Option<String> {
+        let links = std::fs::read_to_string(&self.links).unwrap();
+        links.find(['E', 'X']).map(|at| links[at..].to_string())
+    }
+}
+
+/// Ends chains while they run, `rounds` times, and sees that nobody goes on once that is done. `start` starts one.
+pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::Supervised) {
+    // In a container nobody else may collect the links. They stay listed, and an end reads all of them before its first signal: with 12,000 it
+    // took 6 s, and the chain was over by itself (run 12029).
+    crate::own::become_child_subreaper();
+    let dir = tempfile::tempdir().unwrap();
+    let mut begin = |name: &str| {
+        let chain = Chain::new(dir.path(), name);
+        let mut step = start(&chain);
+        let mut output = step.take_stdout().unwrap();
+        // Read all the time: a link of a full pipe would wait.
+        let reader = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        // The step's own two are collected by its end.
+        let own = [step.group_leader(), step.process()].map(|id| id.unwrap().pid());
+        let closed = std::thread::spawn(move || {
+            while !reader.is_finished() {
+                collect_group(own);
+                // pace: how often the ended links are collected
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            collect_group(own);
+            reader.join().unwrap()
+        });
+        paddock_testkit::wait_for("the chain to run", || (chain.links() > 1).then_some(()));
+        (chain, step, closed)
+    };
+    // Whether the chain goes on from here. One link may have written while it was ended; a chain that was missed goes on past that.
+    let on = |chain: &Chain, closed: &std::thread::JoinHandle<_>| {
+        let then = chain.links();
+        let goes_on = || chain.links() > then + 1;
+        paddock_testkit::wait_for("the end of the chain, or its next links", || {
+            (closed.is_finished() || goes_on()).then_some(())
+        });
+        goes_on()
+    };
+    for round in 0..rounds {
+        let (chain, mut step, closed) = begin(&round.to_string());
+        let (before, asked) = (chain.links(), std::time::Instant::now());
+        let left = step.kill();
+        let took = asked.elapsed();
+        println!(
+            "round {round}: the end took {took:?}, from {before} links to {}",
+            chain.links()
+        );
+        let missed = on(&chain, &closed);
+        std::fs::write(&chain.stop, "").unwrap();
+        closed.join().unwrap().unwrap();
+        assert!(
+            !missed,
+            "round {round}: goes on after its end, which said {left:?}"
+        );
+        assert_eq!(left, crate::Leftover::Nobody, "round {round}");
+        assert_eq!(
+            chain.own_end(),
+            None,
+            "round {round}: over before its end, which shows nothing"
+        );
+    }
+    println!("{rounds} of {rounds} chains were cut on their way");
+    // Positive control: a chain that nobody ends goes on until it is told to stop, and the same look sees it.
+    let (chain, mut step, closed) = begin("control");
+    assert!(on(&chain, &closed), "{:?}", chain.own_end());
+    std::fs::write(&chain.stop, "").unwrap();
+    let end = paddock_testkit::wait_for("its own end", || chain.own_end());
+    assert_eq!(end, "E");
+    drop(step.kill());
+    closed.join().unwrap().unwrap();
+}
+
+/// Linux: collects the ended orphans of a group, which are this process's since it became their reaper. `own` are the group's leader and the
+/// child: a [`crate::Supervised`] holds them and wants their end itself.
+fn collect_group(own: [u32; 2]) {
+    #[cfg(target_os = "linux")]
+    for id in crate::sys::group_pids(own[0]).unwrap() {
+        if !own.contains(&id)
+            && let Some(id) = crate::ProcessId::of(id)
+        {
+            crate::own::reap_zombie(id);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _: [u32; 2] = own;
+}
+
+/// The log lines of this thread since the last call, each as `LEVEL text`. From the first call on they are kept.
+pub fn log_lines() -> Vec<String> {
+    use std::cell::RefCell;
+    thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    struct PerThread;
+    impl log::Log for PerThread {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            let line = format!("{} {}", record.level(), record.args());
+            // A thread that is ending has nobody left who asks.
+            let _ = LINES.try_with(|l| l.borrow_mut().push(line));
+        }
+        fn flush(&self) {}
+    }
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        log::set_logger(&PerThread).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+    LINES.take()
+}
+
 /// The payload of the lines a child printed.
 pub fn lines(text: &str) -> Vec<&str> {
     // libtest starts the first line with "test name ... ", so the prefix is searched for, not required at the start.
@@ -143,7 +307,10 @@ fn say(line: &str) {
 }
 
 fn sleep_out() {
-    std::thread::sleep(LIFETIME);
+    let lives = LIFETIME;
+    #[cfg(windows)]
+    let lives = std::env::var(LIVES).map_or(lives, |s| Duration::from_secs(s.parse().unwrap()));
+    std::thread::sleep(lives);
     // Nothing ended it in time: say so, for a test that asserts its limit really ended the tree.
     if let Some(ready) = std::env::var_os(READY_FILE) {
         let _ = std::fs::write(lived_marker(std::path::Path::new(&ready)), b"lived");
@@ -188,6 +355,30 @@ fn helper_main() {
                     .map(|()| std::fs::write(ready, b"ready"));
             }
             while out.write_all(&block).is_ok() {}
+        }
+        "chain" => {
+            let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+            let (left, until) = (number(LEFT).unwrap_or(0), number(UNTIL).unwrap_or(0));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(u64::MAX, |d| d.as_secs());
+            let told = std::env::var_os(STOP).is_none_or(|f| std::path::Path::new(&f).exists());
+            let over = left == 0 || now >= until || told;
+            let mark = |text: &str| {
+                if let Some(links) = std::env::var_os(READY_FILE) {
+                    let mut file = std::fs::File::options();
+                    file.append(true).create(true);
+                    // silent: the test counts the links
+                    let _ = file
+                        .open(links)
+                        .and_then(|mut f| f.write_all(text.as_bytes()));
+                }
+            };
+            mark(if over { "E" } else { "." });
+            if !over && let Err(why) = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn()
+            {
+                mark(&format!("X {why}"));
+            }
         }
         "print_env" => {
             for (k, v) in paddock_env::vars() {

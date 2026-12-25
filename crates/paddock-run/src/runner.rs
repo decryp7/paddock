@@ -21,7 +21,7 @@ use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Options of one run.
@@ -102,7 +102,7 @@ pub fn run_nested(
     // To be part of a step says nothing about the wait: the step hands that on by itself, and one that needed none leaves it to what it starts.
     let room = Admission::of(Some(h), &asks(args, &opts), &|| stop().is_some());
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
-    let took = room.ago();
+    let took = ended.took();
     close(h, name, args, &ended, took, run_log.as_ref());
     let code = ended.code();
     (h.say)(&format!(
@@ -162,10 +162,10 @@ pub fn announce(
     next: &str,
 ) {
     let line = secrets.own(&failure_line(run_id, log, code, cause, next));
-    eprintln!(
-        "{}",
-        crate::boot::lines_of("run", &failure_words(ci, line.as_str()))
-    );
+    crate::boot::to_errors(&crate::boot::lines_of(
+        "run",
+        &failure_words(ci, line.as_str()),
+    ));
 }
 
 fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
@@ -298,7 +298,7 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
     if h.log.is_silent() {
         let root = h.cfg.root.display();
         (h.say)(&format!(
-            "the disk of {root} does not answer: what happened in this run is not in its troubleshooting log. The command itself is not affected"
+            "a write into {root} was not done in time (a slow disk or a busy machine): a part of what happened in this run is not in its troubleshooting log. The command itself is not affected"
         ));
     } else if let Some(why) = h.log.fault() {
         let file = h
@@ -343,7 +343,7 @@ fn close(
     run_log: Option<&Arc<RunLog>>,
 ) -> capture::RunEnd {
     let launched = ended.launched();
-    let hung = launched.is_some_and(|l| l.by == By::Still);
+    let hung = launched.is_some_and(|l| matches!(l.by, By::Still | By::Judge(_)));
     let held = run_log.map_or(Duration::ZERO, |l| l.held());
     let summary = h.own(&format!(
         "run: {name} summary: exit {}, {:.1} s, {}{}{}",
@@ -418,7 +418,7 @@ fn run_into(
     let name = &req.name;
     let args = &given.argv.clone();
     let ended = exec(h, given, opts, stop, false, run_log.clone(), room);
-    let took = room.ago();
+    let took = ended.took();
     let ran = took.as_secs();
     let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
     let end = close(h, name, args, &ended, took, run_log.as_ref());
@@ -431,7 +431,9 @@ fn run_into(
     if code == 0
         && let Some(row) = &req.row
     {
-        let secs = end.seconds - held.as_secs_f64();
+        // The log can hold the last output longer than the command ran: then that is not known apart, and all of its time counts.
+        let apart = took.checked_sub(held).filter(|t| !t.is_zero());
+        let secs = apart.unwrap_or(took).as_secs_f64();
         learn(h, row, secs, launched.and_then(|l| l.peak));
     }
     let t3 = h.now();
@@ -533,6 +535,11 @@ impl Ended {
         }
     }
 
+    /// How long the command ran; one that never started took no time.
+    fn took(&self) -> Duration {
+        self.launched().map_or(Duration::ZERO, |l| l.took)
+    }
+
     fn launched(&self) -> Option<&launch::Ended> {
         match self {
             Ended::NotStarted(..) => None,
@@ -552,8 +559,13 @@ struct EndWords {
     said: Option<String>,
 }
 
-/// [`EndWords`] of the end `ran` of a command of the kind `class`, started with `opts`.
-fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) -> EndWords {
+/// [`EndWords`] of the end `ran` of a command of the kind `class`, started with `opts`; `usual` is the limit without options.
+fn end_words(
+    ran: &launch::Ended,
+    opts: &RunOpts,
+    class: crate::quiet::Class,
+    usual: Duration,
+) -> EndWords {
     let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
     let of = |code, desc: String, said| EndWords { code, desc, said };
     match (ran.by, ran.status) {
@@ -569,7 +581,7 @@ fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) ->
                 class.name()
             );
             let basis = crate::quiet::BASIS;
-            let usual = crate::quiet::default_limit(class).as_secs();
+            let usual = usual.as_secs();
             of(
                 exit::HUNG,
                 format!("{what}, {basis}), so it was ended"),
@@ -577,6 +589,10 @@ fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) ->
                     "{what}, default {usual} s, {basis}); ended the command and everything it started"
                 )),
             )
+        }
+        (By::Judge(found), _) => {
+            let what = found.text(true);
+            of(exit::HUNG, format!("hung: {what}"), Some(what))
         }
         (By::Limit, _) => {
             let limit = secs(opts.run_max);
@@ -669,6 +685,7 @@ fn exec(
         on: given.target,
         log: run_log.clone(),
         tail: h.cfg.stderr_tail.then(Mutex::default),
+        cut: OnceLock::new(),
     });
     let agent = run_log.as_ref().map(|l| l.agent());
     let (mut command, told) = ((given.command)(args.raw()), given.started);
@@ -721,10 +738,10 @@ fn exec(
             return Ended::NotStarted(exit::NOT_RUNNABLE, why);
         }
     };
-    let end = end_words(&ran, &opts, class);
+    let end = end_words(&ran, &opts, class, h.cfg.judge.silence);
     if let Some(said) = &end.said {
         (h.say)(said);
-        if ran.by == By::Still {
+        if matches!(ran.by, By::Still | By::Judge(_)) {
             let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
             h.log.warn(
                 "run.hang",
@@ -1098,7 +1115,7 @@ mod tests {
         // machine's matter. A run that was not let go waits for the disk until that "took nothing".
         let said = said.lock().unwrap().join("\n");
         assert!(
-            said.contains("nobody could wait until the disk had taken it"),
+            said.contains("had not taken it 2 s after the stop"),
             "{said}"
         );
         paddock_testkit::wait::wait_until("everything it started is gone", || {
@@ -1123,11 +1140,14 @@ mod tests {
             &Admission::default(),
         );
         drop(held.go);
-        crate::launch::faults::ANSWER.store(true, Ordering::SeqCst);
+        crate::launch::faults::answer(held.dir.path());
         assert_eq!(over.end.exit, 3);
         // Which limit ended the wait for the log says it, not a clock: one that nobody cut short "took nothing for 10 s".
         let said = held.said.lock().unwrap().join("\n");
-        assert!(said.contains("nobody could wait"), "{said}");
+        assert!(
+            said.contains("had not taken it 2 s after the stop"),
+            "{said}"
+        );
     }
 
     /// The person at the screen has read a line before the log makes its writer wait.
@@ -1154,6 +1174,7 @@ mod tests {
             on: Arc::clone(&screen) as Arc<dyn Target>,
             log: Some(Arc::clone(&log)),
             tail: None,
+            cut: OnceLock::new(),
         });
         let writes = Arc::clone(&passed);
         let given = Arc::new(AtomicU64::new(0));
@@ -1197,6 +1218,7 @@ mod tests {
             on: Arc::new(Closed),
             log: None,
             tail: Some(Mutex::default()),
+            cut: OnceLock::new(),
         };
         for piece in said.chunks(8192) {
             passed.err(piece).unwrap();

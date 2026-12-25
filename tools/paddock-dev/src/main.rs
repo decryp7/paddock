@@ -2,6 +2,7 @@
 fn main() {
     // This program run again as the guard of a step's programs: it does that and nothing else.
     paddock_proc::guardian::run_if_requested();
+    paddock_run::warnings::hear();
     let argv: Vec<_> = std::env::args_os().collect();
     // Called by the name of a tool it stands in front of, or as `run`: it is that and nothing of ./dev's, so no folder, setting, log or
     // repository is looked at.

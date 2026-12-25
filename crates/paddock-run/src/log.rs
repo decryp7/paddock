@@ -211,7 +211,7 @@ impl Logger {
         }
         if self.verbose {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
-            eprintln!("run[{}] {msg} {}", self.run_id, extra.join(" "));
+            crate::boot::to_errors(&format!("run[{}] {msg} {}", self.run_id, extra.join(" ")));
         }
         if let Ok(mut mem) = self.mem.lock() {
             if mem.len() >= MEM_LINES {

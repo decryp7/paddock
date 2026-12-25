@@ -98,6 +98,61 @@ fn a_command_runs_with_its_exit_code_and_its_log_in_the_dev_targets_folder() {
     assert_eq!((code, out.trim()), (0, dt.join("run").to_str().unwrap()));
 }
 
+/// The compile cache's server is up before the command of a typed step starts, so no compile of the step starts one below it. Where no
+/// sccache is installed the step runs without a word about it.
+#[cfg(unix)]
+#[test]
+fn a_typed_step_starts_after_the_compile_caches_server() {
+    let (order, said) = typed_step(true);
+    assert_eq!(order, "server\nstep\n", "{said}");
+    let (order, said) = typed_step(false);
+    assert_eq!(order, "step\n", "{said}");
+    assert!(!said.contains("sccache"), "{said}");
+}
+
+/// What a typed step did in which order, and what was said, with a stand-in sccache `installed` or none.
+#[cfg(unix)]
+fn typed_step(installed: bool) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let repo = d.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    paddock_dev::git::git_text(&repo, &["init", "-q"]).unwrap();
+    let order = d.path().join("order").display().to_string();
+    let at = d
+        .path()
+        .join("home/tools/sccache")
+        .join(paddock_dev::ci_setup_rust::SCCACHE_VERSION);
+    if installed {
+        std::fs::create_dir_all(&at).unwrap();
+        StandIn::new(&at, "sccache")
+            .stdout(&format!("sccache {}", paddock_dev::ci_setup_rust::SCCACHE_VERSION))
+            .when_args(&["--start-server"], Actions::new().appends_with(&order, "server\n"))
+            .install()
+            .unwrap();
+    }
+    let step = StandIn::new(d.path(), "built")
+        .answers(Actions::new().appends_with(&order, "step\n"))
+        .install()
+        .unwrap();
+    let port = paddock_testkit::net::HeldPort::refusing();
+    let out = crate::dev_bin::command()
+        .args(["run", "--"])
+        .arg(step.program())
+        .current_dir(&repo)
+        .env("PADDOCK_DEV_TARGETS", d.path().join("dt"))
+        // The wrapper is on, with a home, a cache folder and a port of the test's own: never the machine's server.
+        .env(crate::dev_bin::OFF.0, "on")
+        .env("PADDOCK_DEV_HOME", d.path().join("home"))
+        .env("PADDOCK_SCCACHE_BACKEND", "local")
+        .env("SCCACHE_DIR", d.path().join("cache"))
+        .env("SCCACHE_SERVER_PORT", port.port().to_string())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    (std::fs::read_to_string(&order).unwrap(), said.into_owned())
+}
+
 #[test]
 fn a_line_that_is_none_and_a_name_that_is_gone_say_what_to_type() {
     let d = tempfile::tempdir().unwrap();

@@ -4,6 +4,33 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-proc`: who runs below a program can be "not known" (breaking)
+
+- `descendants` and `descendants_of` now return `Option<Vec<ProcessId>>`, as `descendants_of_all` already did. `None` means "not known": the list of processes could not be read, or a program names the asked one's number as its parent and who has that number now can't be read. Before, such a program counted as a child, and `kill_tree` ended it, although it may be a stranger's. This matters most on Windows, where a program keeps the number of a parent that has ended.
+- `kill_tree` leaves such a program alone, and its answer says "not known" with the reason. A child that this process started and hasn't collected keeps its tree: nobody else can have its number.
+- `own::members` asks again for the leader of a group that the list doesn't show. A group whose leader's number somebody unknown has isn't taken for the unit's.
+- The apps work as before. Only a test in Pitcrew had to take the new answer.
+
+### `paddock-proc`: on Windows a program that has ended keeps its number until its run returns
+
+- `run_bounded` and its variants keep the ended program open until they return. While a helper still held its output, Windows could give its number to another program before; the end at the time limit could then have ended that program's children. On macOS and Linux nothing changes.
+- A run whose waiting thread is lost is still an error, now with a test.
+
+### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
+
+- `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
+- `Supervised::left_behind` answers "not known" in the same case and names nobody of that group: a launcher ends whom it names.
+- Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
+- It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change anything.
+
+### `paddock-env`: the warning about an unreadable variable no longer ends the program
+
+- `vars` warns of a variable that is not valid Unicode. When nobody reads the errors any more, that ended the program with code 101, also while it saw to a running step.
+
+### `paddock-proc`: who still runs is said together with who could not be looked at
+
+- `Leftover::Programs` has a second part: why it is not known of others, or `None`. Before, one program that surely ran hid all those of whom it is not known. Two reasons why something is not known are both kept.
+
 ### `paddock-run`: a fault in the recording never stops a typed command
 
 - On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
@@ -12,7 +39,10 @@ Conventional Commits; one semver tag for the whole repo.
 - `front install` without names no longer puts `git` in the folder: its front costs each call about 7 ms, over the limit of 5. `front install <dir> git` still does.
 - A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
 - Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
-- A step whose record stalls or fails once the command runs is no longer ended by it. After the command, all its disks together hold the end for about 20 s at most: the first silent one costs 10 s, each further one 2 s. A log on a slow disk that still takes something is waited for, as before. The troubleshooting log and the history had no limit until now, and the record 70 s.
+- `run` goes on when nobody reads its errors any more (`run … 2>&1 | head`): a line of its own ended it there with code 101.
+- After a stop, one look for the programs below the command that failed is said at the end, also when the next look worked.
+- The memory a look has read counts for the peak, also when a part of that look could not be read.
+- A step whose record stalls or fails once the command runs is no longer ended by it. After the command, all its disks together hold the end for about 20 s at most: the first silent one costs 10 s, each further one 2 s. A CI step that measures what it made can take up to 65 s more. A log on a slow disk that still takes something is waited for, as before. The troubleshooting log and the history had no limit until now, and the record 70 s.
 - When output of a stopped run is missing in its log, the screen and the troubleshooting log say that nobody could wait for the disk; on Windows they could say that the disk had taken nothing for 10 s.
 - A state folder whose disk does not answer is said on the screen, once at the end.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.

@@ -716,7 +716,7 @@ impl Chromium {
             }
             Err(e) => {
                 stop.cancel();
-                lock(&process).kill();
+                lock(&process).kill().logged("the browser");
                 cleanup(&dir, throwaway);
                 Err(e)
             }
@@ -945,7 +945,7 @@ impl Chromium {
                 self.close_answered
             );
         }
-        self.proc().kill();
+        self.proc().kill().logged("the browser");
         if self.throwaway {
             end_leftovers(&self.dir);
         }
@@ -1071,7 +1071,7 @@ impl Chromium {
     /// Ends the browser tree at once.
     pub fn kill(&mut self) {
         self.stop.cancel();
-        self.proc().kill();
+        self.proc().kill().logged("the browser");
     }
 }
 
@@ -1151,7 +1151,7 @@ fn watchdog(
                 log::warn!("The browser reached its time limit ({max:?}) and is ended");
                 timed_out.store(true, Ordering::Release);
                 // Through the Supervised: the tree and, on Windows, its kill-on-close job.
-                lock(&process).kill();
+                lock(&process).kill().logged("the browser");
             }
         });
 }

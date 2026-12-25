@@ -1,13 +1,12 @@
-//! The hang detector's default limit per command class (decision 411, ER-12).
+//! What kind of command a run is (decision 411, ER-12).
 //!
 //! Every run measures its longest stretch with no output and no CPU ([`crate::hang::HangWatch::measuring`]) and writes it, with its
-//! class, into the end record of its log ([`crate::capture::RunEnd`]). The limits below are the one place the default is read
-//! from: twice the limit before them, because two waits for a lock were ended at that one (docs/benchmarks.md, "Longest silence of a heavy
-//! step"). A limit is a hang detector, never a speed limit: it is minutes, not seconds, and `DEVKIT_RUN_STALL=0` turns the detector off.
+//! class, into the end record of its log ([`crate::capture::RunEnd`]). The limit is one for all of them ([`crate::launch::Limits`]). It is a
+//! hang detector, never a speed limit: it is minutes, not seconds, and `DEVKIT_RUN_STALL=0` turns the detector off.
 
 use std::time::Duration;
 
-/// What kind of command a run is, by its program and (for cargo) its subcommand: the unit a limit is measured and set for.
+/// What kind of command a run is, by its program and (for cargo) its subcommand: the unit a silence is measured for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     /// `cargo build`, `check`, `clippy`, `doc`, `metadata` ...: compiles, mostly silent and idle while a sccache server works.
@@ -80,49 +79,38 @@ pub fn classify(args: &[String]) -> Class {
     }
 }
 
-/// What the limits rest on, said in the line of a run ended by the detector (ER-27).
+/// What the limit rests on, said in the line of a run ended by the detector (ER-27). The longest silence of a good step is not known: two
+/// waits for a lock were ended at an older limit of half this one.
 pub const BASIS: &str = "provisional: 30 min, the longest silence of a good step is not known; docs/benchmarks.md, Longest silence of a heavy step";
-
-/// The least a default limit is while it is provisional: a few sample runs on a quiet machine understate the worst gap.
-pub const FLOOR_SECS: u64 = 30 * 60;
-
-/// The default limit per class, in seconds: the one declared place (decision 411). Read through [`default_limit`].
-const DEFAULT_SECS: [(Class, u64); 7] = [
-    (Class::CargoBuild, 1800),
-    (Class::CargoTest, 1800),
-    (Class::Cargo, 1800),
-    (Class::Npm, 1800),
-    (Class::Playwright, 1800),
-    (Class::Git, 1800),
-    (Class::Other, 1800),
-];
-
-/// The default limit of a class.
-pub fn default_limit(class: Class) -> Duration {
-    let secs = DEFAULT_SECS
-        .iter()
-        .find(|(c, _)| *c == class)
-        .map_or(FLOOR_SECS, |(_, s)| *s);
-    Duration::from_secs(secs)
-}
 
 /// What the caller asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stall {
-    /// Nothing given: the class default applies.
+    /// Nothing given: the usual limit applies.
     Default,
     /// `DEVKIT_RUN_STALL=0` or `--stall 0`: the detector is off.
     Off,
-    /// An explicit limit for every class.
+    /// This limit.
     After(Duration),
 }
 
-/// The limit a run uses: the explicit one, the class default, or none when switched off.
-pub fn resolve(setting: Stall, class: Class) -> Option<Duration> {
+impl Stall {
+    /// What a given time says: none at all turns the detector off.
+    pub fn of(time: Duration) -> Stall {
+        if time.is_zero() {
+            Stall::Off
+        } else {
+            Stall::After(time)
+        }
+    }
+}
+
+/// The limit a run uses: the explicit one, the `usual` one, or none when switched off.
+pub fn resolve(setting: Stall, usual: Duration) -> Option<Duration> {
     match setting {
         Stall::Off => None,
         Stall::After(d) => Some(d),
-        Stall::Default => Some(default_limit(class)),
+        Stall::Default => Some(usual),
     }
 }
 
@@ -154,53 +142,10 @@ mod tests {
     }
 
     #[test]
-    fn every_class_has_a_default_of_at_least_the_floor() {
-        for (c, _) in DEFAULT_SECS {
-            assert!(default_limit(c) >= Duration::from_secs(FLOOR_SECS), "{c:?}");
-        }
-    }
-
-    #[test]
     fn the_setting_picks_the_limit() {
-        let c = Class::CargoTest;
-        assert_eq!(resolve(Stall::Default, c), Some(default_limit(c)));
-        assert_eq!(resolve(Stall::Off, c), None);
-        assert_eq!(
-            resolve(Stall::After(Duration::from_secs(5)), c),
-            Some(Duration::from_secs(5))
-        );
-    }
-
-    /// Drives a watch of the class's default limit with an injected clock (no sleeps): silent and idle from 0 to `until_s` seconds.
-    fn first_hung_at(class: Class, until_s: u64) -> Option<u64> {
-        use crate::hang::{HangWatch, Verdict};
-        let mut w = HangWatch::new(default_limit(class), 0);
-        (0..=until_s).find(|s| matches!(w.observe(s * 1_000_000, 0, || Some(7)), Verdict::Hung(_)))
-    }
-
-    #[test]
-    fn a_quiet_run_under_the_class_limit_is_not_ended_and_one_over_it_is() {
-        for (c, _) in DEFAULT_SECS {
-            let limit = default_limit(c).as_secs();
-            assert_eq!(
-                first_hung_at(c, limit - 1),
-                None,
-                "{c:?} ended under its limit"
-            );
-            let at = first_hung_at(c, limit + 5).unwrap_or_else(|| panic!("{c:?} never ended"));
-            assert!(
-                (limit..=limit + 2).contains(&at),
-                "{c:?}: ended at {at} s, limit {limit} s"
-            );
-        }
-    }
-
-    #[test]
-    fn a_run_that_prints_or_computes_is_never_ended_whatever_its_class() {
-        use crate::hang::{HangWatch, Verdict};
-        let mut w = HangWatch::new(default_limit(Class::CargoBuild), 0);
-        let limit = default_limit(Class::CargoBuild).as_secs();
-        // Busy: the CPU sum moves every second for three limits' worth of time.
-        assert!((0..=3 * limit).all(|s| w.observe(s * 1_000_000, 0, || Some(s)) == Verdict::Alive));
+        let secs = Duration::from_secs;
+        assert_eq!(resolve(Stall::Default, secs(9)), Some(secs(9)));
+        assert_eq!(resolve(Stall::Off, secs(9)), None);
+        assert_eq!(resolve(Stall::After(secs(5)), secs(9)), Some(secs(5)));
     }
 }

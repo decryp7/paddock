@@ -33,6 +33,7 @@ pub(super) fn line(typed: &[String]) -> Flow {
         if let Err(why) = crate::worktree::build_dir::record_named(typed, &root, &|k| env.get(k).cloned()) {
             eprintln!("::warning::run: the build folder has no owner, so nothing removes it with this worktree: {why}");
         }
+        crate::local_sccache::start_before_step(&env);
     }
     let code = paddock_run::program::command_line(typed, &crate::run_step::around(&cwd, &env));
     Flow::Exit(paddock_run::exit::process_exit(code, cfg!(windows)))

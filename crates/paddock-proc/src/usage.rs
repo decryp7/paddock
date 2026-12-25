@@ -7,6 +7,7 @@
 //! The resident size is only the fallback for a process whose real memory cannot be read.
 
 use crate::identity::{ProcessId, StartTime};
+use crate::tree::{Number, whose};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -285,7 +286,41 @@ pub fn identity(table: &Table, pid: u32) -> Option<ProcessId> {
 /// may since name a newer, unrelated process (Windows hands pids on at once), and that process's "children" would be
 /// strangers. When `root` itself is gone and its pid names a newer process, only the processes that started between
 /// the two are `root`'s (orphans on Windows keep their parent pid). A process whose start time is unknown is not counted.
-pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
+///
+/// `None`: not known. The table is empty, or a child names `root`'s pid and who holds that now can't be read: it may be a stranger's
+/// child (rule 53). A table that doesn't say who holds the pid isn't enough for that; the system is asked then, after the table was read: if
+/// `root` still holds it, it held it all along.
+///
+/// "Known" has two gaps, both for a `root` that has ended and whose pid nobody holds at the question. Somebody may have held it in between:
+/// - On every system: a stranger got the pid, started a child, was in the table without a start time or not at all, and ended before the
+///   question. His child counts as `root`'s.
+/// - On Windows an orphan keeps the pid of its parent for good. So the stranger may have ended at any time since `root` did.
+///
+/// A child that this process has not collected has neither, because its pid is not given out again. On Windows an open handle does the same
+/// after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds nothing, or no
+/// longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the identity.
+pub fn descendants(table: &Table, root: ProcessId) -> Option<Vec<ProcessId>> {
+    descendants_by(
+        table,
+        root,
+        false,
+        &crate::sys::start_time,
+        &crate::sys::pid_exists,
+    )
+}
+
+/// [`descendants`] with `now` for when the holder of a pid started and `there` for whether it has one. `uncollected`: `root` is a child of
+/// this process that isn't reaped, so nobody else can have its pid.
+pub(crate) fn descendants_by(
+    table: &Table,
+    root: ProcessId,
+    uncollected: bool,
+    now: &dyn Fn(u32) -> Option<StartTime>,
+    there: &dyn Fn(u32) -> crate::sys::Exists,
+) -> Option<Vec<ProcessId>> {
+    if table.is_empty() {
+        return None;
+    }
     let mut children: HashMap<u32, Vec<ProcessId>> = HashMap::new();
     for (&pid, row) in table {
         if let (Some(p), Some(s)) = (row.parent, row.started)
@@ -294,10 +329,24 @@ pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
             children.entry(p).or_default().push(ProcessId::new(pid, s));
         }
     }
+    let pid = root.pid();
+    let named = children
+        .get(&pid)
+        .is_some_and(|kids| kids.iter().any(|k| follows(k.started(), root.started())));
     // The root's children end where a newer holder of its pid began.
-    let root_until = match table.get(&root.pid()).and_then(|r| r.started) {
-        Some(s) if s != root.started() => Some(s),
-        _ => None,
+    let root_until = if named {
+        let holder = table
+            .get(&pid)
+            .and_then(|r| r.started)
+            .or_else(|| now(pid))
+            .map(|s| ProcessId::new(pid, s));
+        match whose((!uncollected).then_some(root), holder, || there(pid)) {
+            Number::Its => None,
+            Number::Others => holder.map(ProcessId::started),
+            Number::NotKnown => return None,
+        }
+    } else {
+        None
     };
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::from([root.pid()]);
@@ -312,7 +361,7 @@ pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Memory of `root` and its descendants, in bytes; `better` may give a process a more exact figure than its resident
@@ -325,7 +374,13 @@ pub fn tree_memory_with(table: &Table, root: u32, better: impl Fn(u32) -> Option
             .map_or(0, |r| better(root).unwrap_or(r.rss));
     };
     std::iter::once(root)
-        .chain(descendants(table, id).into_iter().map(ProcessId::pid))
+        .chain(
+            // Never "not known": `id` was read from this table, so the table says who holds the pid.
+            descendants(table, id)
+                .into_iter()
+                .flatten()
+                .map(ProcessId::pid),
+        )
         .filter_map(|p| better(p).or_else(|| table.get(&p).map(|e| e.rss)))
         .fold(0u64, u64::saturating_add)
 }
@@ -789,6 +844,7 @@ pub fn read_children(proc_root: &Path, pid: u32) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::Exists;
 
     /// The real OS reader against a process started here: a busy loop's CPU time grows, an idle one's does not move much,
     /// and a gone process has none (this runs on macOS and Linux; Windows is checked by its CI run).
@@ -823,7 +879,7 @@ mod tests {
             tree.as_micros() >= u128::from(later),
             "the tree includes the root"
         );
-        child.kill();
+        drop(child.kill());
         assert_eq!(os.cpu_micros(u32::MAX - 1), None, "no such process");
     }
 
@@ -1142,17 +1198,152 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             entry(6, Some(7), 1, false),
             entry(7, Some(6), 1, false),
         ]);
-        assert_eq!(pids(descendants(&table, id(1))), vec![2, 3]);
+        assert_eq!(pids(known(&table, id(1))), vec![2, 3]);
         assert_eq!(
-            pids(descendants(&table, id(6))),
+            pids(known(&table, id(6))),
             vec![7],
             "a parent cycle terminates"
         );
         assert!(
-            descendants(&table, id(5)).is_empty(),
+            known(&table, id(5)).is_empty(),
             "self-parent is not its own child"
         );
         assert_eq!(tree_memory_with(&table, 1, |_| None).saturating_add(0), 3);
+    }
+
+    /// Who is below `root` when nobody holds a pid that the table doesn't show.
+    fn known(table: &Table, root: ProcessId) -> Vec<ProcessId> {
+        descendants_by(table, root, false, &|_| None, &|_| Exists::No).unwrap()
+    }
+
+    /// Rule 53: on Windows a program keeps the pid of its parent when that has ended and the pid is another's. Whether a child is the root's
+    /// is only known when it is known who holds the pid.
+    #[test]
+    fn whose_child_it_is_is_not_known_while_the_holder_of_the_pid_cannot_be_read() {
+        let root = ProcessId::new(10, StartTime::from_micros(100));
+        let kids = [
+            row(11, 10, Some(200)),
+            row(12, 11, Some(300)),
+            row(16, 10, Some(600)),
+        ];
+        let all = Some(vec![11, 12, 16]);
+        let (yes, no) = (Exists::Yes, Exists::No);
+        // What the table shows for the root's pid, whether the root is this process's uncollected child, when the holder started by a new
+        // look, whether there is one, and who is below the root.
+        for (what, shown, uncollected, now, there, below) in [
+            (
+                "held by one that can't be read",
+                Some(None),
+                false,
+                None,
+                yes,
+                None,
+            ),
+            (
+                "the same, and the table leaves it out",
+                None,
+                false,
+                None,
+                yes,
+                None,
+            ),
+            (
+                "the system doesn't say whether it is held",
+                None,
+                false,
+                None,
+                Exists::Refused,
+                None,
+            ),
+            (
+                "ended, not collected, can't be read",
+                Some(None),
+                true,
+                None,
+                yes,
+                all.clone(),
+            ),
+            (
+                "ended, not collected, left out",
+                None,
+                false,
+                Some(100),
+                yes,
+                all.clone(),
+            ),
+            ("nobody holds it", None, false, None, no, all.clone()),
+            (
+                "handed on",
+                Some(Some(500)),
+                false,
+                None,
+                yes,
+                Some(vec![11, 12]),
+            ),
+            (
+                "handed on, and left out",
+                None,
+                false,
+                Some(500),
+                yes,
+                Some(vec![11, 12]),
+            ),
+            (
+                "still the root",
+                Some(Some(100)),
+                false,
+                None,
+                yes,
+                all.clone(),
+            ),
+        ] {
+            let table = table_from(kids.into_iter().chain(shown.map(|s| row(10, 1, s))));
+            let now = |_| now.map(StartTime::from_micros);
+            let found = descendants_by(&table, root, uncollected, &now, &|_| there);
+            assert_eq!(found.map(pids), below, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_pid_nobody_was_started_from_is_not_asked_about() {
+        let root = ProcessId::new(10, StartTime::from_micros(100));
+        let asked = |_: u32| -> Exists { unreachable!("nobody names it as the parent") };
+        // 12 is older than the root, so it is an earlier holder's.
+        let table = table_from([
+            row(10, 1, None),
+            row(12, 10, Some(50)),
+            row(20, 1, Some(70)),
+        ]);
+        assert_eq!(
+            descendants_by(&table, root, false, &|_| None, &asked),
+            Some(vec![])
+        );
+        assert_eq!(
+            descendants_by(&Table::new(), root, false, &|_| None, &asked),
+            None,
+            "no table"
+        );
+    }
+
+    /// The system is asked: this very process holds the pid, and the table doesn't show it.
+    #[test]
+    fn a_holder_that_the_table_leaves_out_is_looked_for() {
+        let me = std::process::id();
+        let root = ProcessId::new(me, StartTime::from_micros(100));
+        let table = table_from([row(11, me, Some(u64::MAX - 1)), row(12, me, Some(200))]);
+        assert_eq!(descendants(&table, root).map(pids), Some(vec![12]));
+    }
+
+    /// The same for a holder whose start can't be read: Windows' system process, unless the test runs with an administrator's rights, and then
+    /// its start is read and is older than the child. Its child is never the root's.
+    #[cfg(windows)]
+    #[test]
+    fn a_child_of_the_system_process_is_not_the_roots() {
+        const SYSTEM: u32 = 4;
+        let root = ProcessId::new(SYSTEM, StartTime::from_micros(100));
+        let table = table_from([row(11, SYSTEM, Some(u64::MAX - 1))]);
+        let found = descendants(&table, root);
+        assert!(found.as_ref().is_none_or(Vec::is_empty), "{found:?}");
     }
 
     fn row(pid: u32, parent: u32, started: Option<u64>) -> ProcEntry {
@@ -1204,7 +1395,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         assert_eq!(parent_of(&table, 42), None, "a pid not in the table");
         // The same answer as the tree walk.
         let root = ProcessId::new(10, StartTime::from_micros(100));
-        assert_eq!(pids(descendants(&table, root)), vec![11, 12]);
+        assert_eq!(pids(known(&table, root)), vec![11, 12]);
     }
 
     /// Regression (ADR 0033): on Windows a parent pid outlives its process. A process that started before its "parent" is
@@ -1221,7 +1412,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             row(15, 10, Some(100)),
         ]);
         assert_eq!(
-            pids(descendants(&table, root)),
+            pids(known(&table, root)),
             vec![11, 15],
             "12 and 13 are older than their parents, 14 is unknown"
         );
@@ -1237,9 +1428,9 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             row(16, 10, Some(600)),
             row(17, 11, Some(300)),
         ]);
-        assert_eq!(pids(descendants(&table, root)), vec![11, 17]);
+        assert_eq!(pids(known(&table, root)), vec![11, 17]);
         let gone = table_from([row(11, 10, Some(200)), row(16, 10, Some(90))]);
-        assert_eq!(pids(descendants(&gone, root)), vec![11]);
+        assert_eq!(pids(known(&gone, root)), vec![11]);
         assert_eq!(identity(&gone, 10), None);
         assert_eq!(
             tree_memory_with(&gone, 10, |_| None),
@@ -1627,7 +1818,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
                 .map(|l| entry_of(l, look(l.pid), listed_at)),
         );
         assert_eq!(
-            pids(descendants(&table, root)),
+            pids(known(&table, root)),
             vec![12],
             "11 now names a stranger"
         );
@@ -1651,7 +1842,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         );
         let t = table_from([entry_of(listed(10, 1), look(10), listed_at), same_read]);
         assert!(
-            descendants(&t, root).is_empty(),
+            known(&t, root).is_empty(),
             "the stranger's own parent is not the root"
         );
         // An unreadable process is unknown.

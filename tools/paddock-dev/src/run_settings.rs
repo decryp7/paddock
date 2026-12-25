@@ -3,7 +3,7 @@
 //!
 //! Strict: a missing file, section or key, an unknown one, or a value outside its bounds is an error that names it, never a default.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::Duration;
@@ -18,7 +18,126 @@ pub enum JudgeMode {
     /// Says so in the record and lets it go on.
     Report,
     /// Says so and ends it with everything it started.
-    End,
+    End(Proven),
+}
+
+/// That the judge's proofs stand in the file: made by [`Settings::parse`] alone, so nothing can switch the end on without them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proven(());
+
+/// What one trial of the judge must show before it may end a program (ADR 0131, docs/plans/run-one-program.md, "Trials").
+struct Proof {
+    /// The section, `[judge.proof.<name>]`.
+    name: &'static str,
+    /// The least number of CI runs, of cases that are none of the judge's business, and of faults planted for it.
+    runs: usize,
+    cases: u64,
+    planted: u64,
+    /// Whether it also proves that the judge looked.
+    looks: bool,
+}
+
+const PROOFS: [Proof; 4] = [
+    // The full scope three times, the judge reporting.
+    Proof {
+        name: "T4",
+        runs: 3,
+        cases: 1,
+        planted: 0,
+        looks: true,
+    },
+    // Twenty slow healthy programs beside load on each of three systems, and one that is stuck.
+    Proof {
+        name: "T5",
+        runs: 1,
+        cases: 60,
+        planted: 1,
+        looks: false,
+    },
+    // Paused and unreadable are left alone; silent and spinning are found.
+    Proof {
+        name: "T6",
+        runs: 1,
+        cases: 2,
+        planted: 2,
+        looks: false,
+    },
+    // A cancelled run and a launcher killed hard leave nothing; a planted leftover is found.
+    Proof {
+        name: "T7",
+        runs: 1,
+        cases: 2,
+        planted: 1,
+        looks: false,
+    },
+];
+
+impl Proof {
+    /// Whether `section` proves it: every number stands there, and none is too small or too large.
+    fn check(&self, mut section: Section<'_>) -> Result<(), String> {
+        let any = 0..=u64::from(u32::MAX);
+        let runs = section.take("runs")?;
+        let runs: BTreeSet<i64> = runs.as_array().into_iter().flatten().filter_map(Value::as_integer).collect();
+        let cases = section.number("cases", any.clone())?;
+        let wrong = section.number("wrong", any.clone())?;
+        let planted = section.number("planted", any.clone())?;
+        let found = section.number("found", any.clone())?;
+        let mut unmet = Vec::new();
+        let mut need = |met: bool, what: String| {
+            if !met {
+                unmet.push(what);
+            }
+        };
+        need(runs.len() >= self.runs, format!("`runs` names fewer than {} CI runs", self.runs));
+        need(cases >= self.cases, format!("`cases` is under {}", self.cases));
+        need(wrong == 0, format!("`wrong` is {wrong}, not 0"));
+        need(planted >= self.planted, format!("`planted` is under {}", self.planted));
+        need(found == planted, format!("`found` is {found} of {planted} planted"));
+        if self.looks {
+            let due = section.number("looks_due", any.clone())?;
+            let taken = section.number("looks_taken", any.clone())?;
+            let unread = section.number("looks_unread", any)?;
+            need(
+                due > 0 && taken * 100 >= due * 90,
+                format!("{taken} of {due} looks were taken, under 90 %"),
+            );
+            need(
+                unread * 100 <= taken * 5,
+                format!("{unread} of {taken} looks could not read, over 5 %"),
+            );
+        }
+        let name = section.name;
+        section.close()?;
+        if unmet.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("`[{name}]`: {}", unmet.join("; ")))
+        }
+    }
+}
+
+/// Every proof, from the table `proof` of `[judge]`.
+fn proven(proof: Option<Value>) -> Result<Proven, String> {
+    let mut all = match proof {
+        Some(Value::Table(all)) => all,
+        _ => Table::new(),
+    };
+    let checked = PROOFS.iter().map(|p| {
+        let name = format!("judge.proof.{}", p.name);
+        match all.remove(p.name) {
+            Some(Value::Table(keys)) => p.check(Section { name: &name, keys }),
+            _ => Err(format!("`[{name}]` is missing")),
+        }
+    });
+    let mut missing: Vec<String> = checked.filter_map(Result::err).collect();
+    missing.extend(all.keys().map(|k| format!("unknown proof `{k}`")));
+    if missing.is_empty() {
+        return Ok(Proven(()));
+    }
+    Err(format!(
+        "`mode = \"end\"` in `[judge]` needs its proofs: {}. Measure them first, or set \"report\"",
+        missing.join(", ")
+    ))
 }
 
 /// What a program is for: it decides which steps go through the launcher. A view sums time by the step's own kind, not by this.
@@ -171,8 +290,12 @@ impl Settings {
                 _ => return Err("`tools` in `[record]` must be a list of programs".into()),
             },
             judge: match judge.take("mode")?.as_str() {
-                Some("report") => JudgeMode::Report,
-                Some("end") => JudgeMode::End,
+                Some("report") => {
+                    // What is measured so far may stand there already.
+                    judge.keys.remove("proof");
+                    JudgeMode::Report
+                }
+                Some("end") => JudgeMode::End(proven(judge.keys.remove("proof"))?),
                 _ => return Err("`mode` in `[judge]` must be \"report\" or \"end\"".into()),
             },
             step_silence: minutes(judge.number("step_silence_min", 1..=240)?),
@@ -283,10 +406,50 @@ mod tests {
         assert_eq!(s.kind_of("cc"), None);
         assert_eq!((s.workflow.as_str(), &s.groups["libs"]), ("w.yml", &vec!["lib".to_string()]));
         assert_eq!(s.phases, [("test".to_string(), "^Starting".to_string())]);
-        assert_eq!(
-            Settings::parse(&GOOD.replace("\"report\"", "\"end\"")).unwrap().judge,
-            JudgeMode::End
-        );
+    }
+
+    /// Made up: numbers that would be enough.
+    const PROVEN: &str = "[judge.proof.T4]\nruns = [1, 2, 3]\ncases = 900\nwrong = 0\nplanted = 0\nfound = 0\nlooks_due = 1000\nlooks_taken = 900\nlooks_unread = 45\n[judge.proof.T5]\nruns = [4]\ncases = 60\nwrong = 0\nplanted = 1\nfound = 1\n[judge.proof.T6]\nruns = [5]\ncases = 2\nwrong = 0\nplanted = 2\nfound = 2\n[judge.proof.T7]\nruns = [6]\ncases = 2\nwrong = 0\nplanted = 1\nfound = 1\n";
+
+    /// The judge may end a program only with its proofs beside the setting, so the setting has no effect without them, also in a worktree.
+    #[test]
+    fn the_judge_ends_nothing_without_each_of_its_proofs() {
+        let end = |proofs: &str| Settings::parse(&format!("{}{proofs}", GOOD.replace("\"report\"", "\"end\"")));
+        assert!(matches!(end(PROVEN).unwrap().judge, JudgeMode::End(_)));
+        for (from, to, says) in [
+            ("T4]", "T3]", "`[judge.proof.T4]` is missing, unknown proof `T3`"),
+            ("T7]", "T8]", "`[judge.proof.T7]` is missing"),
+            ("runs = [1, 2, 3]", "runs = [1, 2, 2]", "T4]`: `runs` names fewer than 3"),
+            (
+                "runs = [4]",
+                "runs = [\"planned for 2026-12-27\"]",
+                "T5]`: `runs` names fewer than 1",
+            ),
+            ("runs = [4]\n", "", "`runs` is missing in `[judge.proof.T5]`"),
+            ("cases = 60", "cases = 59", "`cases` is under 60"),
+            ("wrong = 0\nplanted = 1\n", "wrong = 2\nplanted = 1\n", "`wrong` is 2, not 0"),
+            ("wrong = 0", "wrong = \"none\"", "`wrong` in `[judge.proof.T4]` must be"),
+            ("planted = 2", "planted = 1", "`planted` is under 2; `found` is 2 of 1 planted"),
+            ("found = 2", "found = 1", "`found` is 1 of 2 planted"),
+            ("looks_taken = 900", "looks_taken = 899", "899 of 1000 looks were taken, under 90 %"),
+            ("looks_unread = 45", "looks_unread = 46", "46 of 900 looks could not read, over 5 %"),
+            (
+                "looks_due = 1000\nlooks_taken = 900\nlooks_unread = 45",
+                "looks_due = 0\nlooks_taken = 0\nlooks_unread = 0",
+                "0 of 0 looks",
+            ),
+            (
+                "[judge.proof.T6]",
+                "[judge.proof.T6]\nnote = \"red\"",
+                "unknown key `note` in `[judge.proof.T6]`",
+            ),
+        ] {
+            assert!(PROVEN.contains(from), "{from}");
+            let changed = PROVEN.replacen(from, to, 1);
+            let e = end(&changed).expect_err(to);
+            assert!(e.contains(says) && e.contains("set \"report\""), "{to}: {e}");
+            assert_eq!(Settings::parse(&format!("{GOOD}{changed}")).unwrap().judge, JudgeMode::Report);
+        }
     }
 
     #[test]
@@ -325,7 +488,13 @@ mod tests {
     #[test]
     fn this_repositorys_file_is_read_by_the_reader() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        Settings::read(&root).expect("the shipped file");
+        let judge = Settings::read(&root).expect("the shipped file").judge;
+        // The check sees this file: with the mode alone changed, it is refused for every proof that isn't there.
+        let text = std::fs::read_to_string(root.join(RUNS)).unwrap();
+        if judge == JudgeMode::Report {
+            let e = Settings::parse(&text.replacen("mode = \"report\"", "mode = \"end\"", 1)).unwrap_err();
+            assert!(e.contains("needs its proofs") && e.contains("[judge.proof.T"), "{e}");
+        }
         let nowhere = Settings::read(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_err();
         assert!(nowhere.contains(RUNS), "{nowhere}");
     }

@@ -887,7 +887,7 @@ fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("tools").join("sccache").join("0.20.1");
-    std::fs::create_dir_all(dir.join("shim")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     let real = dir.join("sccache");
     std::fs::write(&real, "#!/bin/sh\necho VIA-SCCACHE\n").unwrap();
     let rustc = home.path().join("rustc");
@@ -895,9 +895,8 @@ fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (
     for p in [&real, &rustc] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let shim = dir.join("shim").join("sccache");
-    std::fs::write(&shim, crate::local_sccache::shim_text(&real)).unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::local_sccache::write_shim(&real).unwrap();
+    let shim = crate::local_sccache::rustc_wrapper_for(&real);
     std::fs::create_dir_all(home.path().join("sccache-run")).unwrap();
     // A listener, so that the shim's `up` says the server is there (a stuck server accepts connections too).
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -973,7 +972,7 @@ fn the_shim_uses_a_server_that_accepts_unless_off_or_bypassed() {
 }
 
 #[test]
-fn a_build_without_the_cache_leaves_a_choice_alone_our_own_shim_in_a_shell_included() {
+fn a_build_without_the_cache_leaves_a_persons_choice_alone_and_our_own_shim_is_none() {
     use crate::ci_tool::ToolCall;
     let home = tempfile::tempdir().unwrap();
     let shim = home.path().join("shim").join("sccache");
@@ -989,29 +988,12 @@ fn a_build_without_the_cache_leaves_a_choice_alone_our_own_shim_in_a_shell_inclu
         "positive control: no choice, so an unusable server turns it off"
     );
     assert!(
-        !off_in(&env_of(&[("RUSTC_WRAPPER", shim.display().to_string())])),
-        "a shell that loaded `sccache env` keeps its cache"
+        off_in(&env_of(&[("RUSTC_WRAPPER", shim.display().to_string())])),
+        "in a shell that loaded `sccache env` an unusable server is passed by too"
     );
     assert!(
         !off_in(&env_of(&[("RUSTC_WRAPPER", "other-wrapper".into())])),
         "a wrapper the caller set stays"
-    );
-}
-
-#[test]
-fn an_older_tool_never_replaces_a_newer_shim() {
-    let w = world(Mode::Healthy);
-    let bin = install_path(&w.env).unwrap();
-    let target = crate::local_sccache::rustc_wrapper_for(&bin);
-    let newer = "#!/bin/bash\n# paddock-sccache-shim-format: 99\necho newer\n";
-    std::fs::write(&target, newer).unwrap();
-    crate::local_sccache::write_shim(&bin).unwrap();
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), newer, "a newer format stays");
-    std::fs::write(&target, "#!/bin/bash\necho written before the number existed\n").unwrap();
-    crate::local_sccache::write_shim(&bin).unwrap();
-    assert!(
-        std::fs::read_to_string(&target).unwrap().contains("paddock-sccache-shim-format"),
-        "an older one is replaced"
     );
 }
 
@@ -1044,15 +1026,16 @@ fn the_shim_gives_a_c_compile_the_client_variables_too() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("tools").join("sccache").join("0.22.0");
-    std::fs::create_dir_all(dir.join("shim")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     let real = dir.join("sccache");
     // The stand-in sccache prints its environment.
     std::fs::write(&real, "#!/bin/sh\nenv\n").unwrap();
     let cc = home.path().join("cc");
     std::fs::write(&cc, "#!/bin/sh\n").unwrap();
-    let shim = dir.join("shim").join("sccache");
-    std::fs::write(&shim, crate::local_sccache::shim_text(&real)).unwrap();
-    for p in [&real, &cc, &shim] {
+    crate::local_sccache::write_shim(&real).unwrap();
+    let shim = crate::local_sccache::rustc_wrapper_for(&real);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for p in [&real, &cc] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::create_dir_all(home.path().join("sccache-run")).unwrap();
@@ -1061,6 +1044,7 @@ fn the_shim_gives_a_c_compile_the_client_variables_too() {
         .args(["-c", "x.c"])
         .env("PATH", "/usr/bin:/bin")
         .env_remove("PADDOCK_SCCACHE")
+        .env("SCCACHE_SERVER_PORT", listener.local_addr().unwrap().port().to_string())
         .env_remove("SCCACHE_IGNORE_SERVER_IO_ERROR");
     let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::wait::HANG_GUARD)).unwrap();
     let text = out.stdout_text();

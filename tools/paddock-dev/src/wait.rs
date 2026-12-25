@@ -505,41 +505,8 @@ pub fn fmt_duration(d: Duration) -> String {
     }
 }
 
-/// Reads `500ms`, `90s`, `5m`, `2h`, `1h30m`; a bare number is seconds.
-pub fn parse_duration(text: &str) -> Result<Duration, String> {
-    let t = text.trim();
-    let bad = || format!("\"{text}\" is not a duration: write 90s, 5m, 2h or 1h30m");
-    if t.is_empty() {
-        return Err(bad());
-    }
-    if let Ok(n) = t.parse::<u64>() {
-        return Ok(Duration::from_secs(n));
-    }
-    let mut total = Duration::ZERO;
-    let mut rest = t;
-    while !rest.is_empty() {
-        let digits = rest.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?;
-        if digits == 0 {
-            return Err(bad());
-        }
-        let n: u64 = rest[..digits].parse().map_err(|_| bad())?;
-        rest = &rest[digits..];
-        let (unit, len) = if rest.starts_with("ms") {
-            (Duration::from_millis(n), 2)
-        } else if rest.starts_with('s') {
-            (Duration::from_secs(n), 1)
-        } else if rest.starts_with('m') {
-            (Duration::from_secs(n.saturating_mul(60)), 1)
-        } else if rest.starts_with('h') {
-            (Duration::from_secs(n.saturating_mul(3600)), 1)
-        } else {
-            return Err(bad());
-        };
-        total = total.saturating_add(unit);
-        rest = &rest[len..];
-    }
-    Ok(total)
-}
+/// The one reader of a time on a command line, `run`'s too.
+pub use paddock_env::parse_duration;
 
 // ---- the files a probe reads ----
 
@@ -2028,14 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn durations_parse_and_print() {
-        assert_eq!(parse_duration("90s").unwrap(), Duration::from_secs(90));
-        assert_eq!(parse_duration("1h30m").unwrap(), Duration::from_secs(5400));
-        assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
-        assert_eq!(parse_duration("45").unwrap(), Duration::from_secs(45));
-        for bad in ["", "m", "5x", "1h-", "s5"] {
-            assert!(parse_duration(bad).unwrap_err().contains("not a duration"), "{bad}");
-        }
+    fn durations_print() {
         assert_eq!(fmt_duration(Duration::from_secs(5430)), "1h30m30s");
         assert_eq!(fmt_duration(Duration::from_secs(120)), "2m");
         assert_eq!(fmt_duration(Duration::from_millis(40)), "40ms");

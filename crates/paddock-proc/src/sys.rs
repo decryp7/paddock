@@ -404,7 +404,15 @@ pub fn is_zombie(pid: u32) -> bool {
 /// Linux: the state letter of `/proc/<pid>/stat` is Z (zombie) or X (dead).
 #[cfg(target_os = "linux")]
 pub fn is_zombie(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|t| zombie_from_stat(&t))
+    read_stat(pid).is_ok_and(|t| zombie_from_stat(&t))
+}
+
+/// The line of `/proc/<pid>/stat`: the one reader of it. The kernel cuts a program's name after 15 bytes, also in the middle of a letter, so
+/// the line need not be UTF-8; such a letter is replaced, and every field stands after the name.
+#[cfg(target_os = "linux")]
+fn read_stat(pid: u32) -> std::io::Result<String> {
+    let line = std::fs::read(format!("/proc/{pid}/stat"))?;
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 /// No state read here: not known to be a zombie.
@@ -800,7 +808,7 @@ pub(crate) fn start_from_kinfo(
 /// describe one process even if the pid was handed on after the list was read.
 #[cfg(target_os = "linux")]
 pub(crate) fn look(pid: u32) -> Option<crate::usage::Look> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = read_stat(pid).ok()?;
     let started = start_from_ticks(crate::identity::parse_stat_start(&stat)?)?;
     Some(crate::usage::Look {
         started,
@@ -846,7 +854,7 @@ pub(crate) fn listing_clock() -> crate::StartTime {
 /// When `pid` started: the boot time plus its start tick (`/proc/<pid>/stat`), or `None` when there is no such process.
 #[cfg(target_os = "linux")]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    let stat = read_stat(pid);
     let text = match &stat {
         Ok(text) => text,
         Err(e) => {
@@ -1132,7 +1140,7 @@ mod tests {
 pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = read_stat(pid).ok()?;
     Some(crate::usage::CpuSample {
         micros: crate::usage::cpu_micros_from_stat(&stat, hz)?,
         started: crate::identity::parse_stat_start(&stat).and_then(start_from_ticks),
@@ -1587,8 +1595,7 @@ pub fn cpu_sample(_pid: u32) -> Option<crate::usage::CpuSample> {
 /// process.
 #[cfg(target_os = "linux")]
 pub fn run_state(id: crate::ProcessId) -> crate::RunState {
-    let read = std::fs::read_to_string(format!("/proc/{}/stat", id.pid()));
-    crate::runstate::from_read(id, read, start_from_ticks)
+    crate::runstate::from_read(id, read_stat(id.pid()), start_from_ticks)
 }
 
 /// The run state of `id` from the CPU sample (macOS: `pbi_status` of the same `proc_pidinfo` call as the CPU time and the

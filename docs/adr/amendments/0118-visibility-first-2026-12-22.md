@@ -63,12 +63,13 @@ Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and r
 | `service` | `Service`, `Tries`, `DurationMs`, `Answer` |
 | `build` | `Program`, `Built`, `Fresh`, `FromCache`, `Stale` |
 | `output` | `File`, `Bytes`, `Sha256`; or `Asked`, `Missing` |
+| `leftover` | `Programs` |
 | `record.end` | `Lines`, `Dropped` |
 
 - **Version and strictness.** Every line carries `V`, now 2. The reader takes 1 and 2 and refuses a file of any other version as a whole, naming its version. An unknown event or key, a
   missing key or a wrong value refuses the line, and its step is not whole. Skipping unknown keys was the other choice: then a misspelled key reads as
   "not measured" for ever. The price: a new key raises `V`, and records up to 14 days old need the tool of their commit, unless the reader keeps the older version.
-  **Version 2** (December 2026) added the run and the machine to `step.start`, disk, programs and threads to `sample`, and `output`. In a line of version 1 they read as nothing said. The reader's 1 goes
+  **Version 2** (December 2026) added the run and the machine to `step.start`, disk, programs and threads to `sample`, `output`, `leftover` and the outcome `not ended`. In a line of version 1 they read as nothing said. The reader's 1 goes
   14 days after the tool that writes 2 has landed (`READ` in `crates/paddock-run/src/programs.rs`, and its test).
 - **A step with no record** (its record could not be made, or its process could not be looked at) leaves `unrecorded-<pid>-<time>.txt` beside the run's records, with the step and why. Both readers show it as not measured. Where the folder cannot be written, only the job log says it.
 - **The run in `step.start`** (`About`): `Purpose` and `Repeats` are what the caller set in `DEVKIT_PURPOSE` and `DEVKIT_REPEATS`; in CI the purpose is the run's role when nobody said another, and a rerun of failed jobs repeats the
@@ -101,9 +102,11 @@ Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and r
 - **Kind** of a step, given by its caller: `setup`, `compile`, `test`, `check`, `installer`, `other` (also when nothing was given). A view sums time by it, not by the program: `npm`
   installs, builds and tests.
 - **Outcomes:** `ok` (code 0), `failed` (another code, or a signal), `not known` (it ended and nobody could read how, as below the step's command on some systems), `cancelled`,
-  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
+  `ended with its step` (the step had failed), `ended by judge`, `released` (still running), `not ended` (told to end and still running at the launcher's last look). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
   `waiting`, also when the judge only reports. **`waiting`** is silence over the limit with a proof that still holds at the look: throttle's own status says the program waits in its queue, or the last thing it printed is
   cargo's "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It never ends a program; the job's own limit ends a wait that never does.
+- **Who is left** (`leftover`): when the end of a step did not end every program, this says how many still run, at least, and each that could be named has its own `program.end` with `not ended`. `Programs` is `null` when
+  it could not be found out. The launcher also writes one line for the person, with the names or the reason. Nothing is written when nobody is left.
 - **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service`, `build` or `output` lines without place (`TraceId` to `Step`); the launcher
   adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
