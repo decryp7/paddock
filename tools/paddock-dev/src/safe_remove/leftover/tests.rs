@@ -1157,3 +1157,58 @@ fn build_after_a_removal_that_stopped_makes_the_right_program() {
         }
     }
 }
+
+/// Throw-away: how long a build and a landing wait for the clean of a folder as large as the worst one of the dry run.
+#[test]
+fn measure_how_long_a_build_and_a_landing_wait() {
+    use std::sync::mpsc::{Receiver, TryRecvError, channel};
+    use std::time::Instant;
+    for (kind, entries) in [(TARGET, 156_000), (RECORDED, 156_000), (RECORDED, 20_000)] {
+        let w = world("land-1");
+        for d in 0..entries / 500 {
+            let dir = w.at(kind).join(format!("debug/build/{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..500 {
+                std::fs::write(dir.join(f.to_string()), "x").unwrap();
+            }
+        }
+        w.age();
+        let slot = lanes::land_lock_path(&Repo::discover(&w.primary).unwrap(), 1);
+        put(&slot, "");
+        let cargo = w.at(kind).join("debug").join(LOCK_FILES[1]);
+        let began = Instant::now();
+        let ((stop_a, end_a), (stop_b, end_b)) = (channel::<()>(), channel::<()>());
+        let polled = |end: Receiver<()>, busy: &dyn Fn() -> bool| {
+            let (mut first, mut last) = (None, began);
+            while end.try_recv() == Err(TryRecvError::Empty) {
+                std::thread::yield_now();
+                if busy() {
+                    last = Instant::now();
+                    first.get_or_insert(last);
+                }
+            }
+            first.map_or(0.0, |f| (last - f).as_secs_f64())
+        };
+        let (build, land, total, got) = std::thread::scope(|s| {
+            let build = s.spawn(|| {
+                polled(end_a, &|| {
+                    let f = std::fs::File::options().read(true).write(true).open(&cargo).unwrap();
+                    !matches!(HeldLock::try_lock(f, Mode::Exclusive), Ok(Some(_)))
+                })
+            });
+            let land = s.spawn(|| {
+                polled(end_b, &|| {
+                    !matches!(paddock_proc::InstanceLock::claim(&slot), Ok(paddock_proc::Claim::Acquired(_)))
+                })
+            });
+            let t = Instant::now();
+            let got = w.remove_with(kind, &crate::worktree::procs::real_open_paths, &|_| {});
+            let total = t.elapsed().as_secs_f64();
+            drop((stop_a, stop_b));
+            (build.join().unwrap(), land.join().unwrap(), total, got)
+        });
+        eprintln!(
+            "MEASURED {kind} {entries} files: a build waits {build:.2} s, a landing {land:.2} s, the whole removal {total:.2} s: {got:?}"
+        );
+    }
+}
