@@ -516,7 +516,7 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
         // The entry's name ends with the hash of its inputs.
         if let Some((kind, key)) = name.rsplit_once('-') {
             let answer = if how == Fetched::Hit { Ok(None) } else { Err(MissReason::NoRecord) };
-            paddock_run::programs::tell(crate::facts::reuse(kind, key, answer));
+            crate::facts::tell(crate::facts::reuse(kind, key, answer));
         }
         lines.push(format!("{what}: {said} ({name})"));
         data.insert(what.to_string(), json!({"name": name, "hit": how == Fetched::Hit}));

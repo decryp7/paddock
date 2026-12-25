@@ -12,6 +12,7 @@ use crate::exit::{self, process_exit};
 use crate::mask::Secrets;
 use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -256,11 +257,22 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
         let name = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
         dir.join(name)
     });
-    let Some(tree) = tree.filter(|t| t.is_dir()) else {
+    let (tree, hidden) = match tree.map(|t| (there(t.metadata()), t)) {
+        Some((There::Yes(at), tree)) if at.is_dir() => (Some(tree), None),
+        Some((There::NotKnown(why), tree)) => (None, Some((tree, why))),
+        _ => (None, None),
+    };
+    let Some(tree) = tree else {
         let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
+        let from = hidden.map_or(String::new(), |(tree, why)| {
+            format!(
+                "Whether its checkout {} is still there is not known: {why}. ",
+                tree.display()
+            )
+        });
         return Ways {
             repair: repair_line(&quoted(&program), None, dir, rules),
-            renew: ONCE_MORE.into(),
+            renew: format!("{from}{ONCE_MORE}"),
         };
     };
     Ways {
@@ -796,6 +808,35 @@ mod tests {
         });
         assert!(one != two && may_be_the_same(&one, &two), "{one:?} {two:?}");
         assert!(!may_be_the_same(&one, &two.with_file_name("mine")));
+    }
+
+    /// The way back names the checkout that the program is from. One that cannot be looked at is not taken for one that is gone.
+    #[test]
+    fn a_checkout_that_cannot_be_looked_at_is_named_in_the_way_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (dir, tree) = (t.path().join("front"), t.path().join("tree"));
+        std::fs::create_dir(&dir).unwrap();
+        let left = crate::front::settings::Left {
+            state: dir.clone(),
+            runs: dir.clone(),
+            called: "./dev run".into(),
+            tree: Some(tree.clone()),
+            program: "one".into(),
+            commit: None,
+        };
+        crate::front::settings::write(&dir, &left).unwrap();
+        let ways = || ways_of(&Around::default(), &dir, t.path());
+        assert!(!ways().renew.contains("not known"), "it is gone");
+        // A link to itself: nobody can follow it.
+        std::os::unix::fs::symlink(&tree, &tree).unwrap();
+        let said = ways();
+        assert!(!said.repair.contains("cd "), "{}", said.repair);
+        assert!(
+            said.renew.contains(&tree.display().to_string())
+                && said.renew.contains("is not known: "),
+            "{}",
+            said.renew
+        );
     }
 
     /// A stop that the system refuses to tell of is said, and the others are asked for all the same.

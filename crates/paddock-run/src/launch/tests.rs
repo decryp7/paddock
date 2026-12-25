@@ -2653,13 +2653,58 @@ fn a_note_for_a_step_without_a_record_holds_no_path() {
         "Test",
         &format!(r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z as {value}"),
         &Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]),
-    );
+    )
+    .unwrap();
     let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
     assert!(
         !note.contains("secret-folder") && note.contains("y.toml: denied"),
         "{note}"
     );
     assert!(!note.contains(&value), "{note}");
+}
+
+/// Where not even the note can be written, the reader of the records sees nothing, so the caller is told that too.
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_left_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file stands in the place of the folder.
+    let folder = dir.path().join("records");
+    std::fs::write(&folder, "").unwrap();
+    let step = Step {
+        command: paddock_env::command::command("true"),
+        target: Arc::new(Own),
+        program: "true".into(),
+        title: title("true"),
+        work: Work::Other,
+        limit: None,
+        still: Still::NotRead,
+        low: false,
+        at_terminal: false,
+        started: None,
+        facts: Vec::new(),
+    };
+    let record = Record {
+        folder,
+        trace: Id::new("run-1").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        listed: Arc::new(|_| false),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let said = std::cell::RefCell::new(Vec::new());
+    let tell = |why: &str| said.borrow_mut().push(why.to_string());
+    let ran = run_or_unrecorded(step, Some(record), &mut || None, &tell, &Secrets::default());
+    assert!(ran.is_ok_and(|e| e.status.is_some_and(|s| s.success())));
+    let said = said.into_inner();
+    assert!(
+        said.len() == 2 && said[1].starts_with("nothing beside the records says so either: "),
+        "{said:?}"
+    );
 }
 
 /// A step whose record cannot be made runs without one, and where its records would be stands that it has none (ER-33).
