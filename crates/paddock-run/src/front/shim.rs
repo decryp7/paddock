@@ -103,6 +103,11 @@ fn plan(switched_off: bool, nested: bool, records: bool) -> Plan {
     }
 }
 
+/// `text` without the secrets this machine knows.
+fn hidden(text: &str) -> String {
+    Secrets::of(paddock_env::vars()).own(text).to_string()
+}
+
 /// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with.
 pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     if args == [OsStr::new(CHECK_ARG)] {
@@ -123,7 +128,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             "front: no real `{tool}` found on PATH, only fronts of it or nothing in: {}. Next: install {tool}, or put its folder on PATH after the shims folder",
             looked.join(", ")
         );
-        eprintln!("{}", Secrets::of(paddock_env::vars()).own(&why));
+        eprintln!("{}", hidden(&why));
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -138,9 +143,12 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             note("a command rule refused a typed command", &what);
             return exit::NOT_ALLOWED;
         }
-        Err(why) => aside(move || {
-            note("no command rule judged a typed command", &[("Error", &why)]);
-        }),
+        Err(why) => {
+            eprintln!("{}", hidden(&judge::unjudged(tool, &why)));
+            aside(move || {
+                note("no command rule judged a typed command", &[("Error", &why)]);
+            });
+        }
     }
     let mut real = real_command(&real, argv0, args, &own);
     let plan = plan(
@@ -248,11 +256,21 @@ fn record_of(
 }
 
 /// Does `work` beside this process: a typed command does not wait for a line of ours, and on Unix the process stays one thread, without
-/// which it gets no helper for its record.
-fn aside(work: impl FnOnce() + Send + 'static) {
+/// which it gets no helper for its record. Without a helper it is waited for, a moment at most.
+fn aside(work: impl FnOnce() + Clone + Send + 'static) {
     #[cfg(unix)]
-    let _ = crate::front::helper::beside(move |_| work());
-    #[cfg(not(unix))]
+    {
+        let again = work.clone();
+        if crate::front::helper::beside(move |_| again()).is_ok() {
+            return;
+        }
+    }
+    waited_for(work);
+}
+
+/// Does `work` on a thread, and waits a moment at most: a disk that does not answer must not hold a typed command.
+fn waited_for(work: impl FnOnce() + Send + 'static) {
+    // The work writes a line into a log. When it is late or fails there is no other place to say it: the output belongs to the tool.
     let _ = crate::front::record::on_its_thread(work).recv_timeout(LAST_LINES);
 }
 
@@ -296,7 +314,7 @@ fn recorded(
 ) -> i32 {
     let begun = Instant::now();
     let without = gap.clone();
-    let helper = crate::front::helper::beside(move |tool| {
+    let helped = crate::front::helper::beside(move |tool| {
         let beside = Beside::start(record);
         let how = tool.end();
         let took = begun.elapsed();
@@ -305,9 +323,9 @@ fn recorded(
             .map_err(|why| why.to_string());
         beside.finish(Ended { how, took }, LAST_LINES, gap);
     });
-    if let Err(why) = helper {
-        // No helper, no record. This process is still here to say so, before the tool takes its place.
-        without(&Gap::from(format!("no process beside it: {why}")));
+    if let Err(why) = helped {
+        let why = Gap::Missing(format!("no helper could be started: {why}"));
+        waited_for(move || without(&why));
     }
     straight(real)
 }
@@ -358,6 +376,29 @@ mod tests {
         assert_eq!(plan(true, false, true), Plan::Straight);
         assert_eq!(plan(false, true, true), Plan::Straight);
         assert_eq!(plan(false, false, false), Plan::Straight);
+    }
+
+    /// A test has several threads, and such a process gets no helper.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_gets_no_helper_is_kept_as_missing() {
+        let (say, said) = std::sync::mpsc::channel();
+        let gone = attached_command("/no/such/tool");
+        let code = recorded(
+            gone,
+            |_| Ok(()),
+            move |gap| {
+                if let Gap::Missing(why) = gap {
+                    say.send(why.clone()).unwrap();
+                }
+            },
+        );
+        assert_eq!(code, exit::NOT_RUNNABLE);
+        let why = said.recv().unwrap();
+        assert!(why.contains("no helper could be started"), "{why}");
+        let (say, said) = std::sync::mpsc::channel();
+        aside(move || say.send(()).unwrap());
+        said.recv().unwrap();
     }
 
     #[test]

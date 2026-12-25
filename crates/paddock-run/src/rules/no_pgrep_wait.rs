@@ -4,7 +4,7 @@
 //! Ported from `.claude/hooks/no-pgrep-wait.sh`, whose regexes are the oracle (`oracle_tests`). The shell hook matched the text
 //! `(while|until) ... pgrep -f` with no `;` in between; this rule reads the command through [`crate::rules::loops`]: a `pgrep` with
 //! `-f` or `--full` inside the condition of a loop (the commands from the keyword up to its `do`), or in its body where the result
-//! decides the loop.
+//! decides the loop, or where nothing else can: the loop has no end of its own (`while true`).
 
 use crate::rules::lex::{Item, Sep, Simple, basename};
 use crate::rules::loops::{Loop, loops};
@@ -24,6 +24,11 @@ impl Rule for NoPgrepWait {
             _ => None,
         };
         // In a condition it is the loop's test. In a body it is the test when `|| break`, `&& break` or `if ...; then break` follows it.
+        let endless = |lp: &Loop| {
+            let words = |&at: &usize| Some(cmd_at(at)?.command().iter().map(|w| w.text.as_str()));
+            let condition: Vec<_> = lp.condition.iter().filter_map(words).flatten().collect();
+            matches!(condition[..], ["true" | ":"])
+        };
         let polls_the_loop = |lp: &Loop| {
             lp.condition
                 .iter()
@@ -31,7 +36,8 @@ impl Rule for NoPgrepWait {
                 .any(polls_full_command_line)
                 || lp.body.iter().any(|&at| {
                     cmd_at(at).is_some_and(|cmd| {
-                        polls_full_command_line(cmd) && decides_the_loop(items, at, cmd)
+                        polls_full_command_line(cmd)
+                            && (endless(lp) || decides_the_loop(items, at, cmd))
                     })
                 })
         };
@@ -244,6 +250,9 @@ mod tests {
             "while :; do pgrep -f x || return; sleep 1; done",
             "while true; do [ -z \"$(pgrep -f x)\" ] || break; sleep 1; done",
             "while true; do sleep 1; if pgrep -fl x; then break; fi; done",
+            "while true; do pgrep -f x; sleep 1; done",
+            "while true; do P=`pgrep -f x`; done",
+            "while :; do pgrep -f x; echo $?; sleep 1; done",
         ] {
             assert!(denies(line), "{line}");
         }
@@ -252,7 +261,6 @@ mod tests {
             "for i in 1 2; do pgrep -f x || echo none; done",
             "while a; do :; done; pgrep -f x || break",
             "while true; do pgrep x || break; done",
-            "while true; do pgrep -f x; sleep 1; done",
             "for i in 1; do pgrep -f x; done; echo break",
             "for i in 1; do :; done\npgrep -f x || break",
         ] {
@@ -293,10 +301,10 @@ mod tests {
             assert!(denies(line), "{line}");
         }
         for line in [
-            "while :; do pgrep -f x; echo $?; sleep 1; done",
-            "while :; do pgrep -f x; [ $? -ne 0 ] && echo gone; sleep 1; done",
-            "while :; do pgrep -f x && sleep 1; done",
-            "while :; do pgrep -f x; sleep 1; done; [ $? -ne 0 ] && break",
+            "while read -r l; do pgrep -f x; echo $?; done",
+            "while read -r l; do pgrep -f x; [ $? -ne 0 ] && echo gone; done",
+            "while read -r l; do pgrep -f x && sleep 1; done",
+            "while read -r l; do pgrep -f x; done; [ $? -ne 0 ] && break",
             "while :; do pgrep x; [ $? -ne 0 ] && break; done",
         ] {
             assert!(!denies(line), "{line}");

@@ -22,6 +22,7 @@ impl Machine {
         let session = std::env::var(SESSION_VAR).ok();
         Machine {
             common,
+            // One that is no number is as none: then the agent is looked for among the programs above this one.
             session: session.and_then(|pid| pid.trim().parse().ok()),
         }
     }
@@ -40,6 +41,11 @@ impl Machine {
                 name.is_some_and(|n| n.strip_suffix(".exe").unwrap_or(&n) == "claude")
             })
     }
+}
+
+/// `path` with its links followed.
+fn real(path: &Path) -> Result<PathBuf, String> {
+    paddock_env::winpath::real(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
 }
 
 /// The working folder of the process `id`.
@@ -62,10 +68,6 @@ impl See for Machine {
     fn checkout(&self, folder: &str) -> Result<Option<Place>, String> {
         let Some(found) = Checkout::of(Path::new(folder))? else {
             return Ok(None);
-        };
-        let real = |path: &Path| {
-            let said = |e| format!("{} cannot be read: {e}", path.display());
-            paddock_env::winpath::real(path).map_err(said)
         };
         let ours = real(&found.common)? == real(&self.common)?;
         let main = found.main && ours;
@@ -93,15 +95,11 @@ impl See for Machine {
         let folder = folder_of(id)
             .ok_or_else(|| format!("the folder process {pid} works in could not be read"))?;
         let text = folder.to_string_lossy();
-        let there = self.checkout(&text)?.map(|place| place.root);
-        let same = |there: &String| match (
-            paddock_env::winpath::real(Path::new(there)),
-            paddock_env::winpath::real(Path::new(root)),
-        ) {
-            (Ok(there), Ok(root)) => there == root,
-            _ => false,
+        let same = match self.checkout(&text)? {
+            Some(place) => real(Path::new(&place.root))? == real(Path::new(root))?,
+            None => false,
         };
-        if !there.as_ref().is_some_and(same) {
+        if !same {
             return Err(format!(
                 "process {pid} works in {text}, not in this checkout"
             ));

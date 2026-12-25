@@ -41,6 +41,7 @@ mod no_unbounded_wait;
 mod no_worktree_prune;
 pub mod push;
 pub mod see;
+mod starters;
 pub mod status;
 pub mod walk;
 
@@ -66,6 +67,8 @@ pub(crate) struct Ask<'a> {
     pub edits: Option<&'a str>,
     /// A subagent asks, not the main session.
     pub sub: bool,
+    /// The line runs beside the session, which goes on and does not wait for its end (Claude Code's `Monitor`).
+    pub beside: bool,
     /// The machine it runs on.
     pub see: &'a dyn See,
 }
@@ -147,9 +150,6 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
     })
 }
 
-/// The tools of Claude Code that change the file they name.
-const FILE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
-
 /// The id of the refusal of a command that could not be read.
 pub const UNREADABLE: &str = "unreadable-command";
 
@@ -158,7 +158,7 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
     let said = |(rule, reason)| Denial { rule, reason };
     let sub = call.agent_id.is_some();
     let command = match (call.tool_name.as_str(), call.command.as_deref()) {
-        ("Bash", Some(cmd)) => cmd,
+        ("Bash" | "Monitor", Some(cmd)) => cmd,
         _ => {
             let ask = Ask {
                 script: None,
@@ -166,8 +166,9 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
                 edits: call
                     .file_path
                     .as_deref()
-                    .filter(|_| FILE_TOOLS.contains(&call.tool_name.as_str())),
+                    .filter(|_| input::FILE_TOOLS.contains(&call.tool_name.as_str())),
                 sub,
+                beside: false,
                 see,
             };
             return rules.first(&ask).map(said);
@@ -180,16 +181,22 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
                 steps: &steps,
                 edits: None,
                 sub,
+                beside: call.tool_name == "Monitor",
                 see,
             })
             .map(said),
-        Err(why) => Some(Denial {
-            rule: UNREADABLE.into(),
-            reason: format!(
-                "This command could not be read ({why}), so no rule could judge it. Check its quotes and brackets. If they are right, \
-                 split it, or write it into a file and run the file."
-            ),
-        }),
+        Err(why) => Some(unreadable(&why)),
+    }
+}
+
+/// The refusal of a command that could not be read.
+fn unreadable(why: &LexError) -> Denial {
+    Denial {
+        rule: UNREADABLE.into(),
+        reason: format!(
+            "This command could not be read ({why}), so no rule could judge it. {}",
+            why.next_step()
+        ),
     }
 }
 
@@ -204,6 +211,9 @@ pub fn decide_call(
         words: words.map(Word::from).collect(),
         ..Simple::default()
     };
+    if let Some(option) = line.unknown_option(rules.starters()) {
+        return Some(unreadable(&LexError::Option(option)));
+    }
     let step = Step {
         words: line.program(rules.starters()).to_vec(),
         folder: folder.map(str::to_string),
@@ -215,6 +225,7 @@ pub fn decide_call(
         edits: None,
         // The front does not know which of the two asks; a program that it stands for has no rule that would.
         sub: true,
+        beside: false,
         see,
     });
     said.map(|(rule, reason)| Denial { rule, reason })
@@ -270,6 +281,7 @@ pub(crate) mod try_out {
             steps: &steps,
             edits: None,
             sub: true,
+            beside: false,
             see: &Nothing,
         })
     }
@@ -277,5 +289,23 @@ pub(crate) mod try_out {
     /// What `rule` says to `line`.
     pub fn verdict(rule: &dyn Rule, line: &str) -> Option<String> {
         asked(line, &["*/dev".into()], |ask| rule.check(ask))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The front refuses what the hook refuses: a call that does not show what it starts.
+    #[test]
+    fn a_call_with_an_option_nobody_knows_is_not_judged_and_not_allowed() {
+        let ask = |line: &str| {
+            let words = line.split(' ').map(str::to_string);
+            decide_call(words, Some("/w"), &Rules::default(), &try_out::Nothing)
+        };
+        let denial = ask("npx --frob playwright install").unwrap();
+        assert_eq!(denial.rule, UNREADABLE);
+        assert!(denial.reason.contains("--frob"), "{}", denial.reason);
+        assert!(ask("npx --yes playwright --version").is_none());
     }
 }

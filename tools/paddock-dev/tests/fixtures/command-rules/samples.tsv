@@ -32,12 +32,12 @@ no-foreign-containers	-	sub	{MAIN}	Bash	docker compose -f {DEV}/scratch/x/compos
 no-engine-control	docker-guard	sub	{WT}	Bash	orb stop	a rule of its own, without code
 no-engine-control	docker-guard	sub	{WT}	Bash	orbctl stop	a rule of its own, without code
 no-engine-control	docker-guard	sub	{WT}	Bash	orbctl restart docker	a rule of its own, without code
-no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "OrbStack"'	a rule of its own, without code
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "OrbStack"'	a rule of its own, without code
 no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	killall Docker	that rule refuses it whatever the program is called
 no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pkill -f OrbStack	that rule refuses it whatever the program is called
 no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	sudo killall com.docker.backend	that rule refuses it whatever the program is called
-no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/dev.orbstack.plist	a rule of its own, without code
-no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	docker desktop stop	a rule of its own, without code
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/dev.orbstack.plist	a rule of its own, without code
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop stop	a rule of its own, without code
 -	-	sub	{WT}	Bash	orbctl status
 no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill -f my-test-server
 -	-	sub	{WT}	Bash	docker stop my-test-container
@@ -78,7 +78,7 @@ no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi
 no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	kill $(pgrep -f docker)	that rule refuses it whatever the program is called
 no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pgrep OrbStack | xargs kill	that rule refuses it whatever the program is called
 no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $(pgrep -f my-test-server)
-no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	open -a OrbStack --args quit	a rule of its own, without code
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a OrbStack --args quit	a rule of its own, without code
 no-engine-control	docker-guard	sub	{WT}	Bash	orb -m ubuntu stop	a rule of its own, without code
 -	-	sub	{WT}	Bash	orb -m ubuntu list
 -	-	sub	{WT}	Bash	docker stop $(docker ps -q --filter name=mytest-)
@@ -483,7 +483,7 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_DIR=/x/.git git am p.patch
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_EXEC_PATH=/x git revert abc1234
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	export HOME=/x/h; git commit -m x
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	env HOME=/x/h git commit -m x
-no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c user.name=x commit -m x
+-	worktree-guard	sub	{WT}	Bash	git -c user.name=x commit -m x	a name switches no hook off
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -C {WT} -c include.path=/x merge y
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env include.path=V push origin b
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --exec-path=/x commit -m x
@@ -496,7 +496,7 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/dev/null comm
 -	-	sub	{WT}	Bash	HOMEBREW_NO_AUTO_UPDATE=1 git commit -m x
 -	-	sub	{WT}	Bash	git -c color.ui=false log -1
 -	-	sub	{WT}	Bash	HOME=/x git status
-no-hook-bypass	-	main	{WT}	Bash	git -c user.name=x commit -m x	the main session is bound too (decision 1700)
+-	-	main	{WT}	Bash	git -c user.name=x commit -m x
 -	-	sub	{WT}	Bash	git config get core.hooksPath
 -	-	sub	{WT}	Bash	git config --get-all core.hooksPath
 -	-	sub	{WT}	Bash	git config core.hooksPath
@@ -573,7 +573,7 @@ no-unbounded-wait	new	sub	/x	Bash	until pgrep -n foo; do sleep 1; done
 -	new	sub	/x	Bash	pgrep -fl foo | head
 -	new	sub	/x	Bash	./dev wait --pid 123 --max 5m
 no-unbounded-wait	new	sub	/x	Bash	while kill -0 $pid; do sleep 1; done
--	new	sub	/x	Bash	while true; do pgrep -f x; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do pgrep -f x; done
 -	new	sub	/x	Bash	for i in 1 2 3; do pgrep -f foo; done
 -	new	sub	/x	Bash	echo hello
 -	new	sub	/x	Bash	ls -la
@@ -590,7 +590,7 @@ no-unbounded-wait	new	sub	/x	Bash	while ! pgrep -x foo; do sleep 1; done
 -	new	sub	/x	Bash	sleep 5 && pgrep -f foo
 no-unbounded-wait	new	sub	/x	Bash	until ssh host true; do sleep 1; done
 -	new	sub	/x	Bash	watch -n1 pgrep -f foo
-no-unbounded-wait	new	sub	/x	Bash	while true; do sleep 1; pgrep -f foo; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do sleep 1; pgrep -f foo; done
 -	new	sub	/x	Bash	while IFS= read -r line; do echo "$line"; done < <(pgrep -f foo)
 no-unbounded-wait	new	sub	/x	Bash	while pgrep -x foo && sleep 1; do :; done
 -	new	sub	/x	Bash	./dev wait --plock build --max 10m
@@ -854,3 +854,766 @@ no-dev-pipe	new	sub	{WT}	Bash	./dev throttle -- cargo build | grep x | tail -5
 no-dev-pipe	new	sub	{WT}	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 check --pre-push |& head
 no-dev-pipe	new	sub	{WT}	Bash	x=$(./dev run -- make | tail -1)
 -	new	sub	{WT}	Bash	./dev throttle --help | head
+
+# What the old guards refuse, read out of their code: each branch of each guard with its samples. `shellscan` is the reader that all seven
+# shared; what it finds is shown by a force push.
+# docker-guard: engine options before the command
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --host x stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker -c x stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --context x rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --config d kill
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker -l debug stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --log-level debug stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --tlscacert f stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --tlscert f stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --tlskey f stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker -D stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --context=x stop
+# docker-guard: removal without a name (1 more above)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker volume rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker network rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker container kill
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker container rm -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker container restart
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop -s KILL
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop --signal KILL
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop --time 5
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm -f -v
+# docker-guard: removal fed by a substitution (1 more above)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker restart $(docker ps -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi $(docker images -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker network rm $(docker network ls -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image rm $(docker image ls -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm "$(docker ps -q | head -1)"
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop a $(docker ps -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(cat names)
+# docker-guard: removal fed by a variable
+no-foreign-containers	docker-guard	sub	{WT}	Bash	for c in $(docker ps -q); do docker rm -f $c; done
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | while read c; do docker stop "$c"; done
+no-foreign-containers	docker-guard	sub	{WT}	Bash	for c in `docker ps -q`; do docker kill ${c}; done
+no-foreign-containers	docker-guard	sub	{WT}	Bash	read c < f; docker rm $c
+# docker-guard: removal fed by xargs
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker images -q | xargs docker rmi
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker volume ls -q | xargs docker volume rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | xargs -n1 -P4 docker kill
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | parallel docker stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | parallel -j 4 docker rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	cat f | xargs docker rm mine
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -aq | tail -3 | xargs docker rm
+# docker-guard: a listing narrowed by nothing
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter status=exited)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=*)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=.*)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=^)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=$X)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter=label=)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm $(docker ps -aq --filter name=mine) $(docker ps -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker inspect --filter name=mine x | xargs docker rm
+# docker-guard: --all with a name
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop --all x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop -a x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker kill --all x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm --all x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm -a x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi -af x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi --all x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker restart -a x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker volume rm -a x
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image rm -a x
+# docker-guard: prune
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker builder prune -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker --context x system prune
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image prune -af
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image prune -fa
+# docker-guard: docker desktop
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop restart
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop start
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop reset
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop uninstall
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop update
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker desktop update --quiet
+no-engine-desktop-control	docker-guard	sub	{WT}	Bash	docker --context x desktop reset
+# docker-guard: compose down elsewhere
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose -f /x/compose.yml down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose --file /x/compose.yml down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose --project-directory /x down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker-compose -f /x/c.yml down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose down --volumes
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose --profile a down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose --env-file e down
+# docker-guard: compose down of a named project
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose -p other down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose --project-name other down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose --project-name=other down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose down -p other
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker-compose -p other down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	cd "$X" && docker compose -p own down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose -p "" down
+# docker-guard: orb
+no-engine-control	docker-guard	sub	{WT}	Bash	orb start
+no-engine-control	docker-guard	sub	{WT}	Bash	orb restart
+no-engine-control	docker-guard	sub	{WT}	Bash	orb shutdown
+no-engine-control	docker-guard	sub	{WT}	Bash	orb quit
+no-engine-control	docker-guard	sub	{WT}	Bash	orb reset
+no-engine-control	docker-guard	sub	{WT}	Bash	orb config
+no-engine-control	docker-guard	sub	{WT}	Bash	orb delete
+no-engine-control	docker-guard	sub	{WT}	Bash	orb update
+no-engine-control	docker-guard	sub	{WT}	Bash	orb -m vm stop
+no-engine-control	docker-guard	sub	{WT}	Bash	orb --machine vm restart
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl -u me delete vm
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl --user me stop
+no-engine-control	docker-guard	sub	{WT}	Bash	orb -w /x stop
+no-engine-control	docker-guard	sub	{WT}	Bash	orb --workdir /x stop
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl config set a b
+no-engine-control	docker-guard	sub	{WT}	Bash	/usr/local/bin/orb stop
+# docker-guard: osascript
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript -e 'tell application "Docker" to quit'
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "docker desktop"'
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript -e 'tell application "DOCKER" to activate'
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript -e 'tell app "orbstack" to quit'
+no-engine-control-by-script	docker-guard	sub	{WT}	Bash	osascript x.scpt docker
+# docker-guard: open --args
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a Docker --args --x
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a docker --args --x
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a OrbStack --args x
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a iTerm --args docker
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open -a "Docker Desktop" --args x
+no-engine-control-by-open	docker-guard	sub	{WT}	Bash	open --args -a orbstack
+# docker-guard: kill of the engine by a listing
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	kill $(pgrep docker)
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	kill -9 `pgrep OrbStack`
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pgrep -f com.docker | xargs kill
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	ps aux | grep docker | xargs kill
+# docker-guard: killall and pkill of the engine
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pkill docker
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	killall -9 "Docker Desktop"
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pkill -x com.orbstack
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pgrep-kill docker
+# docker-guard: launchctl
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl stop com.docker.helper
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/com.docker.plist
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl remove com.docker.socket
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl bootout gui/501/com.docker.helper
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl kill SIGTERM gui/501/com.docker.helper
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl disable gui/501/com.docker.helper
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl bootout gui/501 /Library/LaunchDaemons/com.docker.vmnetd.plist
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	sudo launchctl unload -w /Library/LaunchDaemons/com.docker.socket.plist
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl stop com.orbstack.x
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl kill SIGKILL gui/501/dev.orbstack.OrbStack
+no-engine-control-by-service	docker-guard	sub	{WT}	Bash	launchctl bootout gui/501 dev.OrbStack.plist
+# kill-guard: a program named at run time, shaped like a kill
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$(echo kill) 123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	`echo kill` -9 123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -9 123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K 123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	${K} %1
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -s KILL 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -n 9 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K --signal KILL 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -- 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -HUP 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -SIGTERM 5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -TERM $(pgrep y)
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | xargs $K
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$(command -v kill) x
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$(which pkill) foo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -1
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K -5 6
+no-foreign-kill	kill-guard	sub	{WT}	Bash	$K $(cat f)
+# kill-guard: fuser
+no-foreign-kill	kill-guard	sub	{WT}	Bash	fuser -k f
+no-foreign-kill	kill-guard	sub	{WT}	Bash	fuser -mk /x
+no-foreign-kill	kill-guard	sub	{WT}	Bash	fuser --kill f
+no-foreign-kill	kill-guard	sub	{WT}	Bash	fuser -k -n tcp 80
+# kill-guard: by name
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill foo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	killall foo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	killall5
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep-kill foo
+-	kill-guard	sub	{WT}	Bash	pkill -P $$ foo	the children of the shell itself are its own
+no-foreign-kill	kill-guard	sub	{WT}	Bash	/usr/bin/killall foo
+# kill-guard: kill fed by xargs
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | xargs kill
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | xargs -n1 kill -9
+no-foreign-kill	kill-guard	sub	{WT}	Bash	lsof -ti :80 | xargs kill -9
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | parallel kill
+no-foreign-kill	kill-guard	sub	{WT}	Bash	find . -exec kill {} \;
+# kill-guard: kill of an output
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $(cat f)
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 `cat f`
+no-foreign-kill	kill-guard	sub	{WT}	Bash	P=$(cat f); kill $P
+no-foreign-kill	kill-guard	sub	{WT}	Bash	for p in $(pgrep y); do kill $p; done
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | while read p; do kill -9 "$p"; done
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 $(lsof -ti :80)
+no-foreign-kill	kill-guard	sub	{WT}	Bash	read P < f; kill $P
+# kill-guard: kill of an unseen variable
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $P
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 "$P"
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill ${P}
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -- -$P
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $PPID
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -TERM $1
+# kill-guard: kill of a group or all (3 more above)
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -- -123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -s TERM 0
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -n 9 0
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill --signal KILL 0
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -KILL -- -123
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 1
+# kill-guard: kill of what is no number
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill foo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 foo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill ""
+# kill-guard: kill of a process not proven
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill 34522
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 34522
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -s KILL 34522
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill 4242 34522
+no-foreign-kill	kill-guard	sub	{WT}	Bash	sudo kill 34522
+no-foreign-kill	kill-guard	sub	{WT}	Bash	cd {OTHER} && kill 4242
+# kill-guard: kill outside a worktree of its own (1 more above)
+no-foreign-kill	kill-guard	sub	{NOREPO}	Bash	kill 4242
+# kill-guard: kill where the folder is not known
+no-foreign-kill	kill-guard	sub	{WT}	Bash	cd $X && kill 4242
+no-foreign-kill	kill-guard	sub	{WT}	Bash	popd && kill 4242
+# kill-guard: allowed: a group of the last job (2 more above)
+-	-	sub	{WT}	Bash	kill -- -$!
+-	-	sub	{WT}	Bash	kill -9 -$!
+-	-	sub	{WT}	Bash	kill -- -${!}
+-	-	sub	{WT}	Bash	sleep 9 & P=$!; kill $P
+-	-	sub	{WT}	Bash	sleep 9 & P=$!; kill -- -$P
+-	-	sub	{WT}	Bash	kill -s 0 34522
+-	-	sub	{WT}	Bash	kill $!
+# no-force-push: force options
+no-force-push	no-force-push	main	{WT}	Bash	git push -f
+no-force-push	no-force-push	main	{WT}	Bash	git push --force
+no-force-push	no-force-push	main	{WT}	Bash	git push --force-if-includes
+no-force-push	no-force-push	main	{WT}	Bash	git push --force-with-lease
+no-force-push	no-force-push	main	{WT}	Bash	git push --force-with-lease=a:b origin a
+no-force-push	no-force-push	main	{WT}	Bash	git push -uf origin a
+no-force-push	no-force-push	main	{WT}	Bash	git push -fu origin a
+no-force-push	no-force-push	main	{WT}	Bash	git push origin +a
+no-force-push	no-force-push	main	{WT}	Bash	git push origin +HEAD:a
+no-force-push	no-force-push	main	{WT}	Bash	git push origin a -f
+# no-force-push: git options before push
+no-force-push	no-force-push	main	{WT}	Bash	git -C /x push -f
+no-force-push	no-force-push	main	{WT}	Bash	git -c a.b=c push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --git-dir /x push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --work-tree /x push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --namespace n push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --exec-path /x push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --super-prefix p push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --config-env a=b push -f
+no-force-push	no-force-push	main	{WT}	Bash	git --no-pager push -f
+no-force-push	no-force-push	main	{WT}	Bash	git -p push --force
+# no-local-installs: cargo llvm-cov behind options
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo +nightly llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --config a=b llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo -C d llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo -Z u llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --manifest-path m llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --color never llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --target-dir t llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --explain E0 llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo --locked llvm-cov nextest
+no-local-coverage	no-local-installs	sub	{WT}	Bash	/x/cargo llvm-cov
+# no-local-installs: cargo-llvm-cov
+no-local-coverage-program	no-local-installs	sub	{WT}	Bash	cargo-llvm-cov
+no-local-coverage-program	no-local-installs	sub	{WT}	Bash	cargo-llvm-cov llvm-cov
+no-local-coverage-program	no-local-installs	sub	{WT}	Bash	~/.cargo/bin/cargo-llvm-cov
+# no-local-installs: cargo install of it
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install cargo-llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install --locked cargo-llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install cargo-llvm-cov@0.6
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install --version 0.6 cargo-llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install foo cargo-llvm-cov
+no-local-coverage	no-local-installs	sub	{WT}	Bash	cargo install --path /x/cargo-llvm-cov
+# no-local-installs: rustup
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup install nightly
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup self update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup default nightly
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup component add x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup toolchain install x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup toolchain add x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup target add x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup -v update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup +nightly component add x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup -q toolchain install x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup component -v add x
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup self -q update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	rustup toolchain +x install y
+# no-local-installs: behind a starter
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env A=1 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env -u A rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env -C d rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env --unset A rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env --chdir d rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	env --unset=A rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time -p rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time -o f rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time -f x rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time --output f rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	time --format x rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	nice rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	nice -n 5 rustup update
+no-toolchain-installs	-	sub	{WT}	Bash	nice --adjustment 5 rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	nohup rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	timeout 5 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	timeout -s KILL 5 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	timeout -k 5 9 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	timeout --signal KILL 5 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	timeout --kill-after 5 9 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	sudo rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	sudo -u me rustup update
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -g g rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	sudo -C 3 rustup update
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -h x rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -p x rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -r x rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -t x rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	-	sub	{WT}	Bash	sudo -U me rustup update	the old reader took the word behind this option or in this place for something else
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	sudo -E rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	command rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	exec rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	caffeinate rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	caffeinate -i rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	taskpolicy -b rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	taskpolicy rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -I {} rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -n 1 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -P 2 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -L 1 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -d x rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -E x rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -s 9 rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	xargs -a f rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	./dev run -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	./dev run --name a -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	./dev throttle -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	./dev heavy a -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	throttle run a -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	heavy a -- rustup update
+no-toolchain-installs	no-local-installs	sub	{WT}	Bash	run -- rustup update
+-	no-local-installs	sub	{WT}	Bash	./dev run rustup update	without `--` this is a wrong call that starts nothing
+-	no-local-installs	sub	{WT}	Bash	throttle rustup update	without `--` this is a wrong call that starts nothing
+-	no-local-installs	sub	{WT}	Bash	heavy rustup update	without `--` this is a wrong call that starts nothing
+# no-pgrep-wait: pgrep -f in the condition
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while pgrep -f x; do :; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	until ! pgrep -f x; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while pgrep -fl x >/dev/null; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while pgrep --full x; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while [ -n "$(pgrep -f x)" ]; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while [ -f a ] && pgrep -f x; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while [ -f a ] || pgrep -f x; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while pgrep -lf x | grep -q y; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while test $(ps | wc -l) -gt $(echo `pgrep -f x`); do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	until /usr/bin/pgrep -f x; do :; done
+# no-pgrep-wait: pgrep -f in the body
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while true; do pgrep -f x || break; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while :; do pgrep -f x || break; done
+no-unbounded-wait	no-pgrep-wait	main	{WT}	Bash	while [ -f a ]; do pgrep -f x; sleep 1; done
+no-unbounded-wait	no-pgrep-wait	main	{WT}	Bash	until [ -f a ]; do for i in 1 2; do pgrep -f x; sleep 1; done; done
+no-unbounded-wait	no-pgrep-wait	main	{WT}	Bash	while [ -f a ]; do echo $(pgrep -f x); sleep 1; done
+no-pgrep-wait	no-pgrep-wait	main	{WT}	Bash	while true; do P=`pgrep -f x`; done
+# scratch-root-guard: file tools
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Write	{SCRATCH}/a.txt
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Write	{SCRATCH-TMP}/a.txt
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Edit	{SCRATCH}/a.txt
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	MultiEdit	{SCRATCH}/a.txt
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	NotebookEdit	{SCRATCH}/a.ipynb
+# scratch-root-guard: redirections
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x > {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x >> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x >| {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x &> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x &>> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x <> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x 2> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x 2>> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x 1> {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cat <<E > {SCRATCH}/a\nx\nE
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cd {SCRATCH} && echo x > a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	A={SCRATCH}; echo x > $A/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	echo x > {SCRATCH-TMP}/a
+no-loose-cd	scratch-root-guard,worktree-guard	sub	{WT}	Bash	(cd {SCRATCH}; echo x > ./a)
+# scratch-root-guard: commands that write their names
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	x | tee {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	x | tee -a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	touch {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	touch b {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	truncate -s 0 {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	x | tee b {SCRATCH}/a
+# scratch-root-guard: commands that write their last word
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cp a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	mv a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	install a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	ln -s a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rsync a {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cp -r a b {SCRATCH}/a
+no-loose-scratch-files	-	sub	{WT}	Bash	/bin/cp a {SCRATCH}/a	the old guard knew the program by its bare name only
+-	-	sub	{WT}	Bash	cp a {SCRATCH}/
+# scratch-root-guard: rm
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm -f {SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm b {SCRATCH}/a
+-	-	sub	{WT}	Bash	rm -rf {SCRATCH}/mine
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cd {SCRATCH} && rm -f a
+# scratch-root-guard: dd, curl and wget
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	dd if=a of={SCRATCH}/a
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	curl -o {SCRATCH}/a u
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	curl --output {SCRATCH}/a u
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	wget -O {SCRATCH}/a u
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	wget --output-document {SCRATCH}/a u
+-	-	sub	{WT}	Bash	curl -sLo {SCRATCH}/a u
+-	-	sub	{WT}	Bash	curl --output={SCRATCH}/a u
+# worktree-guard: push behind a commit that may have failed
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a; git push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a\ngit push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a || true; git push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a & git push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a | tail; git push
+no-loose-push	worktree-guard	main	{WT}	Bash	git -C /x commit -m a; git -C /x push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a && echo; git push
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m a || { echo; }; git push
+# worktree-guard: cd without a guard
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x\nls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x || echo no; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x || true\nls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x || { echo no; }; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x || { echo no; ls; }; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	(cd /x; ls)
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd -P /x; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd; ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x || ls
+no-loose-cd	worktree-guard	main	{WT}	Bash	if true; then cd /x; ls; fi
+no-loose-cd	worktree-guard	main	{WT}	Bash	for d in a b; do cd $d; ls; done
+# worktree-guard: git writes behind a cd chain that ended
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x && ls; git commit -m a
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x && ls\ngit push
+no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x && ls; git merge a
+no-loose-cd	-	main	{WT}	Bash	cd /x && (ls); git reset --hard	the old reader lost the chain at the brackets
+-	worktree-guard	main	{WT}	Bash	cd /x && ls; git -C /y commit -m a	`-C` with a whole path names the folder, so the `cd` does not matter
+# worktree-guard: another configuration
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c a=b commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env a=b commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env=a=b commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --exec-path=/x commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --git-dir /x commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --git-dir=/x commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x merge a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x cherry-pick a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x rebase a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x am f
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/x revert a
+# worktree-guard: another configuration in the environment
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_GLOBAL=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_SYSTEM=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_NOSYSTEM=1 git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_COUNT=1 git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_PARAMETERS=x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	HOME=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	XDG_CONFIG_HOME=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_DIR=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_EXEC_PATH=/x git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_KEY_0=a git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_VALUE_0=a git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	env HOME=/x git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export HOME=/x; git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	HOME=/x; export HOME; git push
+# worktree-guard: the hooks switched off
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK_EXCLUDE=a git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK=0 git commit -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK=false git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export LEFTHOOK=0 && git merge a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit --no-verify -m a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git push --no-verify
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -nm a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -anm a
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -m a -n
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -qn
+# worktree-guard: git config of the hooks (5 more above)
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --local core.hookspath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --global core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --unset-all core.hooksPath
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --replace-all core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config -e
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config edit
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --file f core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --type path core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config -t path core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --bool core.hooksPath x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git -C /x config core.hooksPath /y
+# worktree-guard: git config of paddock.* (1 more above)
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config paddock.worktreeRoot /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --worktree paddock.a b
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --unset paddock.a
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --rename-section paddock x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config remove-section paddock
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config rename-section paddock x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config set paddock.a b
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --system paddock.a b
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --blob b paddock.a c
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --default d paddock.a b
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --comment c paddock.a b
+# worktree-guard: git writes in the main checkout
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} checkout a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} switch a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} commit -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} merge a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} rebase a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} reset --hard
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} push
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} cherry-pick a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} revert a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} am f
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} pull
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} restore f
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} clean -fd
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} update-ref a b
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash pop
+-	worktree-guard	sub	{WT}	Bash	git -C {MAIN} clean -n	it only shows something
+-	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash list	it only shows something
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -D a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -d a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -M a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch --delete a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch --move a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch --force a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -f a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -C a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -c a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch --copy a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} tag a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} tag -a a -m b
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} tag -d a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} worktree remove a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} worktree prune
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} worktree move a b
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} worktree repair
+# worktree-guard: the main checkout, reached another way
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	cd {MAIN} && git commit -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {main} commit -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN}/ui commit -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	cd {MAIN}/ui && git -C .. push
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	D={MAIN}; git -C "$D" commit -m a
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	(cd {MAIN} && git reset --hard)
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	cd {MAIN} && git worktree remove a
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git commit -m a
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	cd ui && git commit -m a
+# shellscan: shells
+no-force-push	no-force-push	main	{WT}	Bash	bash -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	sh -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	zsh -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	dash -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	ksh -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	ash -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	/bin/bash -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -lc 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -ec 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -cx 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -ce 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -euo pipefail -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -o pipefail -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -O extglob -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash --norc -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash --rcfile x -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash --login -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -x -e -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	sh +x -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	zsh -o extendedglob -c 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	zsh -f -c 'git push -f'
+no-force-push	-	main	{WT}	Bash	bash -c -e 'git push -f'	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	bash +e -o pipefail -c 'git push -f'
+# shellscan: shells that read standard input
+no-force-push	no-force-push	main	{WT}	Bash	bash <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash -s <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash -s a b <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash - <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash -e <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash -euo pipefail <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash /dev/stdin <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	sh -x <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	zsh -f <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	ash <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	sudo bash <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	env A=1 bash <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash --norc <<'E'\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	cat <<'E' | bash\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	cat <<'E' | bash -s\ngit push -f\nE
+no-force-push	no-force-push	main	{WT}	Bash	bash <<< 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	bash -s <<< 'git push -f'
+# shellscan: starters
+no-force-push	no-force-push	main	{WT}	Bash	command git push -f
+no-force-push	no-force-push	main	{WT}	Bash	builtin git push -f
+no-force-push	no-force-push	main	{WT}	Bash	nohup git push -f
+no-force-push	no-force-push	main	{WT}	Bash	exec git push -f
+no-force-push	no-force-push	main	{WT}	Bash	time git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env A=b git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env -i git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env - git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env -u A git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env -C d git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env --unset A git push -f
+no-force-push	no-force-push	main	{WT}	Bash	env --chdir d git push -f
+no-force-push	no-force-push	main	{WT}	Bash	sudo git push -f
+no-force-push	no-force-push	main	{WT}	Bash	sudo -E git push -f
+no-force-push	no-force-push	main	{WT}	Bash	nice git push -f
+no-force-push	no-force-push	main	{WT}	Bash	nice -n 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	nice -5 git push -f
+no-force-push	-	main	{WT}	Bash	ionice -c 2 git push -f	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	caffeinate -i git push -f
+no-force-push	no-force-push	main	{WT}	Bash	stdbuf -oL git push -f
+no-force-push	-	main	{WT}	Bash	stdbuf -o L git push -f	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	timeout 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout -k 5 9 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout -s KILL 9 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout --kill-after 5 9 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout --signal KILL 9 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout --kill-after=5 9 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout --foreground 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	timeout -v 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	xargs git push -f
+no-force-push	no-force-push	main	{WT}	Bash	xargs -0 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	xargs -I {} git push -f
+no-force-push	no-force-push	main	{WT}	Bash	xargs -n 1 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	xargs -J {} git push -f
+no-force-push	no-force-push	main	{WT}	Bash	parallel git push -f
+no-force-push	no-force-push	main	{WT}	Bash	parallel -j 4 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	parallel --jobs 4 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	A=b git push -f
+no-force-push	no-force-push	main	{WT}	Bash	A=b B=c git push -f
+no-force-push	no-force-push	main	{WT}	Bash	if git push -f
+no-force-push	no-force-push	main	{WT}	Bash	while git push -f
+no-force-push	no-force-push	main	{WT}	Bash	until git push -f
+no-force-push	no-force-push	main	{WT}	Bash	if !  git push -f
+no-force-push	no-force-push	main	{WT}	Bash	{ git push -f
+no-force-push	no-force-push	main	{WT}	Bash	! git push -f
+no-force-push	no-force-push	main	{WT}	Bash	coproc git push -f
+no-force-push	-	main	{WT}	Bash	time -p git push -f	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	then git push -f
+no-force-push	no-force-push	main	{WT}	Bash	else git push -f
+no-force-push	no-force-push	main	{WT}	Bash	do git push -f
+no-force-push	no-force-push	main	{WT}	Bash	if true; then git push -f
+no-force-push	-	main	{WT}	Bash	caffeinate -t 60 git push -f	the old reader took the word behind this option or in this place for something else
+no-force-push	-	main	{WT}	Bash	exec -a x git push -f	the old reader took the word behind this option or in this place for something else
+no-force-push	-	main	{WT}	Bash	command -p git push -f	the old reader took the word behind this option or in this place for something else
+# shellscan: eval, script and watch
+no-force-push	no-force-push	main	{WT}	Bash	eval 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	eval git push -f
+no-force-push	no-force-push	main	{WT}	Bash	script -c 'git push -f' f
+no-force-push	no-force-push	main	{WT}	Bash	script --command 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	script --command='git push -f' f
+no-force-push	no-force-push	main	{WT}	Bash	script -q f git push -f
+no-force-push	no-force-push	main	{WT}	Bash	script -q /dev/null git push -f
+no-force-push	-	main	{WT}	Bash	script -qc 'git push -f' f	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	script -t 0 f git push -f
+no-force-push	no-force-push	main	{WT}	Bash	script -- f git push -f
+no-force-push	no-force-push	main	{WT}	Bash	watch 'git push -f'
+no-force-push	no-force-push	main	{WT}	Bash	watch git push -f
+no-force-push	no-force-push	main	{WT}	Bash	watch -n 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	watch --interval 5 git push -f
+no-force-push	no-force-push	main	{WT}	Bash	watch -d git push -f
+# shellscan: find -exec
+no-force-push	no-force-push	main	{WT}	Bash	find . -exec git push -f \\;
+no-force-push	no-force-push	main	{WT}	Bash	find . -execdir git push -f \\;
+no-force-push	no-force-push	main	{WT}	Bash	find . -ok git push -f \\;
+no-force-push	no-force-push	main	{WT}	Bash	find . -okdir git push -f \\;
+no-force-push	no-force-push	main	{WT}	Bash	find . -exec sh -c 'git push -f' \\;
+no-force-push	no-force-push	main	{WT}	Bash	find . -name a -exec git push -f {} +
+# shellscan: where a command may stand (1 more above)
+no-force-push	no-force-push	main	{WT}	Bash	echo $(git push -f)
+no-force-push	no-force-push	main	{WT}	Bash	echo `git push -f`
+no-force-push	no-force-push	main	{WT}	Bash	echo "$(git push -f)"
+no-force-push	no-force-push	main	{WT}	Bash	echo "`git push -f`"
+no-force-push	no-force-push	main	{WT}	Bash	cat <(git push -f)
+no-force-push	no-force-push	main	{WT}	Bash	(git push -f)
+no-force-push	no-force-push	main	{WT}	Bash	{ git push -f; }
+no-force-push	no-force-push	main	{WT}	Bash	ls && git push -f
+no-force-push	no-force-push	main	{WT}	Bash	ls || git push -f
+no-force-push	no-force-push	main	{WT}	Bash	ls | git push -f
+no-force-push	no-force-push	main	{WT}	Bash	ls & git push -f
+no-force-push	no-force-push	main	{WT}	Bash	ls\ngit push -f
+no-force-push	no-force-push	main	{WT}	Bash	if true; then git push -f; fi
+no-force-push	no-force-push	main	{WT}	Bash	for i in 1; do git push -f; done
+no-force-push	-	main	{WT}	Bash	case a in a) git push -f;; esac	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	f() { git push -f; }; f
+no-force-push	no-force-push	main	{WT}	Bash	f() { git push -f; }
+no-force-push	no-force-push	main	{WT}	Bash	echo "${A:-$(git push -f)}"
+no-force-push	no-force-push	main	{WT}	Bash	A=$(git push -f)
+no-force-push	no-force-push	main	{WT}	Bash	ls > $(git push -f)
+no-force-push	-	main	{WT}	Bash	cat <<E\n$(git push -f)\nE	the old reader took the word behind this option or in this place for something else
+# shellscan: how a word may be written
+no-force-push	no-force-push	main	{WT}	Bash	g'i't push -f
+no-force-push	no-force-push	main	{WT}	Bash	"git" push -f
+no-force-push	no-force-push	main	{WT}	Bash	g\\it push -f
+no-force-push	no-force-push	main	{WT}	Bash	$'\\x67it' push -f
+no-force-push	no-force-push	main	{WT}	Bash	$'\\147it' push -f
+no-force-push	no-force-push	main	{WT}	Bash	$'\\u0067it' push -f
+no-force-push	no-force-push	main	{WT}	Bash	git \\\npush -f
+no-force-push	no-force-push	main	{WT}	Bash	A=git; $A push -f
+no-force-push	-	main	{WT}	Bash	A="git push -f"; $A	the old reader took the word behind this option or in this place for something else
+no-force-push	no-force-push	main	{WT}	Bash	A=push; git $A -f
+no-force-push	no-force-push	main	{WT}	Bash	alias g=git; g push -f
+no-force-push	no-force-push	main	{WT}	Bash	alias p='git push -f'; p
+no-force-push	no-force-push	main	{WT}	Bash	git push ${F:--f}
+no-force-push	no-force-push	main	{WT}	Bash	A=-f; git push $A
+no-force-push	no-force-push	main	{WT}	Bash	export A=-f; git push $A
+no-force-push	no-force-push	main	{WT}	Bash	declare A=-f; git push $A
+no-force-push	no-force-push	main	{WT}	Bash	readonly A=-f; git push $A
+no-force-push	no-force-push	main	{WT}	Bash	local A=-f; git push $A
+no-force-push	no-force-push	main	{WT}	Bash	A='git push -f'; bash -c "$A"
+no-force-push	no-force-push	main	{WT}	Bash	A='git push -f'; eval "$A"
+no-force-push	no-force-push	main	{WT}	Bash	A='git push -f'; eval $A
+no-force-push	no-force-push	main	{WT}	Bash	git push\t-f
+
+# Found by the review of 25 December 2026.
+no-main-checkout-writes	new	sub	{WT}	Bash	for w in main x; do git -C /repo/$w commit -m x; done
+-	new	sub	{MAIN}	Bash	for w in own other; do git -C {DEV}/wt/$w commit -m x; done
+-	new	sub	{MAIN}	Bash	for w in own other; do D={DEV}/wt/$w; git -C $D add -A && git -C $D commit -m x; done
+no-main-checkout-writes	new	sub	{MAIN}	Bash	for w in $(ls {DEV}/wt); do git -C $w commit -m x; done
+no-force-push	new	sub	{WT}	Bash	for o in -q -f; do git push $o; done
+no-force-push	new	sub	{WT}	Monitor	git push -f
+no-pgrep-wait	new	sub	{WT}	Monitor	while pgrep -f x; do sleep 1; done
+-	new	sub	{WT}	Monitor	until test -f done.txt; do sleep 5; done; echo done
+no-unbounded-wait	new	sub	{WT}	Bash	until test -f done.txt; do sleep 5; done; echo done
+unreadable-command	new	sub	{WT}	Monitor	timeout --frob git push -f
+-	new	sub	{MAIN}	Bash	git clean -nd
+-	new	sub	{MAIN}	Bash	git clean -fdn
+no-main-checkout-writes	new	sub	{MAIN}	Bash	git clean -fd -e n
+no-main-checkout-writes	new	sub	{MAIN}	Bash	git clean -fde n
+-	new	sub	{MAIN}	Bash	git tag -n5
+-	new	sub	{MAIN}	Bash	git tag --sort=-creatordate
+-	new	sub	{MAIN}	Bash	git tag --sort -creatordate
+-	new	sub	{MAIN}	Bash	git tag --format '%(refname)'
+no-main-checkout-writes	new	sub	{MAIN}	Bash	git tag --sort -creatordate v1
+-	new	sub	{MAIN}	Bash	git restore --help
+-	new	sub	{WT}	Bash	git -c user.name=a -c user.email=a@b commit -m x
+no-hook-bypass	new	sub	{WT}	Bash	git -c user.name=a -c core.hooksPath=/x commit -m x
+-	new	sub	{WT}	Bash	./dev check --help | head
+-	new	sub	{WT}	Bash	./dev land --dry-run x | head
+no-dev-pipe	new	sub	{WT}	Bash	./dev run -- x --help | head
+-	new	sub	{WT}	Bash	open Dockerfile
+-	new	sub	{WT}	Bash	open docs/docker.md
+no-engine-control-by-open	new	sub	{WT}	Bash	open /Applications/Docker.app
+-	new	sub	{WT}	Bash	sleep 9 & kill -- -$!
+-	new	sub	{WT}	Bash	sleep 9 & P=$!; kill -- -$P
+no-foreign-kill	new	sub	{WT}	Bash	P=$(cat pid); kill -- -$P
+no-plain-cargo-test	new	sub	{WT}	Bash	cargo --manifest-path x/Cargo.toml test
+no-plain-cargo-test	new	sub	{WT}	Bash	cargo --target-dir x test
+no-browser-installs	new	sub	{WT}	Bash	npx playwright@latest install
+no-toolchain-installs	new	sub	{WT}	Bash	rustup toolchain uninstall x
+no-toolchain-installs	new	sub	{WT}	Bash	rustup self uninstall
+no-toolchain-installs	new	sub	{WT}	Bash	rustup override set x
+no-toolchain-installs	new	sub	{WT}	Bash	rustup override unset
+-	new	sub	{WT}	Bash	rustup update --help

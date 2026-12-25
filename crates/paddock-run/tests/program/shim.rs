@@ -950,6 +950,12 @@ fn a_front_that_gets_no_helper_leaves_a_line_too() {
     if unsafe { libc::geteuid() } == 0 {
         paddock_testkit::not_measured!("root is under no limit of processes");
     }
+    if cfg!(target_os = "linux") {
+        // There the limit counts threads too, and the thread that writes the line is refused as well.
+        paddock_testkit::not_measured!(
+            "Linux's limit of processes also takes the thread that writes the line"
+        );
+    }
     let r = rig();
     let build = |before: &str| {
         let line = format!("{before}exec \"$F/cargo\" build");
@@ -960,7 +966,7 @@ fn a_front_that_gets_no_helper_leaves_a_line_too() {
     };
     build("ulimit -u 1; ");
     let said = not_on_record(&r);
-    assert!(said.contains("no process beside it"), "{said}");
+    assert!(said.contains("no helper could be started"), "{said}");
     assert!(ended(&r).is_empty());
     // The control: with room for one it is on record.
     build("");
@@ -1192,7 +1198,11 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     in_force(&r, "damaged");
     let agent = [("DEVKIT_RECORD", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1")];
     let (code, out, err) = r.run(&["test"], &agent);
-    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.starts_with("run: no command rule judged this `cargo`: ") && err.lines().count() == 1,
+        "{err}"
+    );
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
     wait_until("the log says that no rule judged it", || {
@@ -1212,8 +1222,7 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
         base_env(&mut c, &r.w);
         c.env("CLAUDE_PROJECT_DIR", &r.proj).current_dir(r.w.root());
         c.args(["hook", "pre-tool-use"]);
-        let call =
-            serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command}});
+        let call = serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command, "file_path": "/x"}});
         let input = r.w.path("call.json");
         std::fs::write(&input, call.to_string()).unwrap();
         c.stdin(std::fs::File::open(&input).unwrap());
