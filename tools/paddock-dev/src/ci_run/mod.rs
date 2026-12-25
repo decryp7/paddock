@@ -418,7 +418,7 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
-    /// Runs one line; the exit code (124 for the time limit, 130 cancelled, 126 or 127 not started) and how it ended. `recorder`: who
+    /// Runs one line; the exit code (124 for the time limit, 81 when the judge ended it, 130 cancelled, 126 or 127 not started) and how it ended. `recorder`: who
     /// records it.
     fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
@@ -458,7 +458,8 @@ impl Shell<'_> {
         match ran {
             Ok(e) => match (e.by, e.status) {
                 (By::Stop(_), _) => cancelled(),
-                (By::Limit | By::Still | By::Judge(_), _) => self.over_limit(),
+                (By::Judge(found), _) => (paddock_run::exit::HUNG, format!("hung: {}", found.text(true))),
+                (By::Limit | By::Still, _) => self.over_limit(),
                 (By::Itself, Some(s)) => ended(s),
                 (By::Itself, None) => (1, "its exit status could not be read".into()),
             },
