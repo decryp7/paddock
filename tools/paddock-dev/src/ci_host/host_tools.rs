@@ -564,16 +564,19 @@ mod tests {
         }
     }
 
+    /// The macOS 27.3 curl exits 0 after a failed transfer when it is given `--retry` (docs/lessons.md): a call that ends 0 and writes no file
+    /// is a failed download, never the checksum of nothing. (Moved from a JS test of the shell step.)
     #[test]
-    fn the_pin_matches_the_image_and_the_shell_copy() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let action = std::fs::read_to_string(repo.join("conformance/ci/host/host-tools.sh")).unwrap();
-        assert!(
-            action.contains(&format!("VERSION={}", PIN.version)),
-            "bump the shell copy with the pin"
-        );
-        for a in [&PIN.macos, &PIN.windows] {
-            assert!(action.contains(a.sum), "the shell copy has the sum of {}", a.archive);
-        }
+    fn a_curl_that_exits_zero_and_writes_no_file_is_a_failed_download_not_a_checksum_of_nothing() {
+        let sc = scene("macOS");
+        StandIn::new(&sc.d.path().join("bin"), "curl")
+            .stderr("curl: (22) The requested URL returned error: 404")
+            .exit(0)
+            .install()
+            .unwrap();
+        let (code, out) = go(&sc, &PIN);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("download failed"), "{out}");
+        assert!(!out.contains("checksum mismatch"), "{out}");
     }
 }

@@ -1,0 +1,75 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "Compile requests 10\nsccache-stats: host at the end of the job: READING",
+    github_env: "",
+    github_path: "",
+    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 2
+Seen {
+    code: 0,
+    stdout: "not measured: the job's server did not start (setup-rust set no server address)\nsccache-stats: host at the end of the job: READING",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 3
+Seen {
+    code: 0,
+    stdout: "not measured: the job's server did not start (start-failed-twice)\nsccache-stats: host at the end of the job: READING",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 4
+Seen {
+    code: 0,
+    stdout: "",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 5
+Seen {
+    code: 0,
+    stdout: "::notice::sccache statistics are unavailable (the cache server was not reachable).\nsccache-stats: host at the end of the job: READING",
+    github_env: "",
+    github_path: "",
+    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}

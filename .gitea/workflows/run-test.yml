@@ -6,6 +6,11 @@
 # printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
+#
+# With `rehearsal` (`./dev ci run-test --rehearsal`) the same steps take the path of a release tag, as app-release.yml's bundle job does in the
+# tag rehearsal: ./dev is built from source, no shared cache is read, the kept clone is made anew. It is how a change of the shared actions is
+# tried on a branch, on each system, before a tag needs it; tag-rehearsal.yml (main only) rehearses a whole release with its installers. The
+# job names no signing or publishing secret and publishes nothing. The step `The release path was taken` fails a run that took another path.
 name: run-test
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
@@ -30,6 +35,11 @@ on:
         description: "How many times nextest runs the selection (--stress-count), 1 to 1000."
         required: true
         default: "3"
+      rehearsal:
+        description: "Take the path of a release tag, without a tag: ./dev from source, no shared cache. Signs and publishes nothing."
+        required: false
+        type: boolean
+        default: false
       dispatch_id:
         description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -39,14 +49,15 @@ on:
 permissions:
   contents: read
 
-env:
-  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
   # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: false
+
+env:
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
 
 jobs:
   run-test:
@@ -67,7 +78,8 @@ jobs:
         shell: bash
     env:
       # The tag rule for ./dev (job-isolation runs it): a tag run never downloads a stored tool binary.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}
+      PADDOCK_TAG_REHEARSAL: ${{ inputs.rehearsal == true && '1' || '' }}
       CARGO_TERM_COLOR: never
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
@@ -105,11 +117,17 @@ jobs:
         id: inputs
         env:
           OS: ${{ inputs.os }}
+          REHEARSAL: ${{ github.event.inputs.rehearsal }}
         run: |
           case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
           case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
           if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
+          case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
+            true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
+            true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;
+            true:*) echo "::error::a rehearsal was asked, but the job env is not a release's (PADDOCK_TAG_REHEARSAL '${PADDOCK_TAG_REHEARSAL:-}', PADDOCK_DEV_DOWNLOAD '${PADDOCK_DEV_DOWNLOAD:-}'). Next: check the job env of run-test.yml"; exit 1;;
+          esac
 
       # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
       # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
@@ -118,18 +136,19 @@ jobs:
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
         env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
       - uses: ./.gitea/actions/job-isolation
         env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
         with:
           name: paddock-checkout-${{ runner.os }}
           profile: lean
+          fresh: ${{ startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true }}
 
       - uses: ./.gitea/actions/build-folder
         with:
@@ -138,7 +157,7 @@ jobs:
 
       - uses: ./.gitea/actions/setup-rust
         env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -146,6 +165,29 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
+
+      # An installer job runs it between setup-rust and its build.
+      - uses: ./.gitea/actions/build-env
+        if: ${{ success() && inputs.rehearsal == true }}
+
+      # The proof of a rehearsal (ER-33): a path that quietly was a branch's goes red here. It reads what the steps above left for the later
+      # ones: which ./dev runs, whether the S3 store is in use, and on Linux whose folder the compile cache is.
+      - name: The release path was taken
+        if: ${{ success() && inputs.rehearsal == true }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          bad() { echo "::error::this rehearsal did not take the path of a release: $1. Next: read the step that sets it; a tag takes the same steps"; exit 1; }
+          tool="${PADDOCK_DEV:-}"
+          [ -n "$tool" ] || tool=$(./dev --print-binary) || bad "./dev names no program"
+          case "${tool//\\//}" in */bin-source/*) ;; *) bad "./dev is $tool, not one built from source (bin-source)";; esac
+          [ -z "${PADDOCK_S3_GUARD_PORT:-}" ] || bad "the compile cache reads the shared S3 store"
+          [ -n "${SCCACHE_DIR:-}" ] || bad "no compile cache folder is set (SCCACHE_DIR), so whose it is cannot be told"
+          if [ "$RUNNER_OS" = Linux ]; then
+            case "$SCCACHE_DIR" in "$RUNNER_TEMP"/*) ;; *) bad "the compile cache is $SCCACHE_DIR, not a folder of this job";; esac
+            [ -z "${PADDOCK_CI_LANE_ROOT:-}" ] || bad "the job took a lane of the shared mount ($PADDOCK_CI_LANE_ROOT)"
+          fi
+          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR${PADDOCK_CI_SLOT:+, kept by slot $PADDOCK_CI_SLOT for every job}"
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
@@ -167,7 +209,7 @@ jobs:
           set -o pipefail
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
@@ -204,8 +246,22 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
+      # As the installer job ends on a host.
+      - uses: ./.gitea/actions/host-cleanup
+        if: ${{ always() && runner.os != 'Linux' && inputs.rehearsal == true }}
+        with:
+          app-id: run-test-rehearsal
+
       # The slot goes back last: the prune and the sccache server's stop act on this slot's folders and port.
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
           mode: release
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: run-test (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}

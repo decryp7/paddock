@@ -327,6 +327,22 @@ fn threads_go_where_the_command_takes_them() {
         ),
         ("/x/cargo.exe build", "/x/cargo.exe build --jobs=1"),
         (
+            "cargo -Zunstable --color never --config a=b build",
+            "cargo -Zunstable --color never --config a=b build --jobs=1",
+        ),
+        (
+            "cargo +nightly -C build --config=test check -p fuzz",
+            "cargo +nightly -C build --config=test check --jobs=1 -p fuzz",
+        ),
+        (
+            "cargo +stable xwin build --release",
+            "cargo +stable xwin build --jobs=1 --release",
+        ),
+        (
+            "cargo nextest --config-file run list --workspace",
+            "cargo nextest --config-file run list --build-jobs=1 --workspace",
+        ),
+        (
             "playwright test --workers 4 a.spec",
             "playwright test --workers=1 a.spec",
         ),
@@ -340,6 +356,13 @@ fn threads_go_where_the_command_takes_them() {
         Some(words("cargo build --jobs=6"))
     );
     for line in [
+        // Another tool's subcommand: it waits as before, and is never given an option it may refuse (cargo-fuzz and cargo-deny do).
+        "cargo fuzz build",
+        "cargo +nightly fuzz build a -- -runs=1",
+        "cargo deny --all-features --workspace check",
+        "cargo mutants --in-diff d --timeout 9 test",
+        "cargo tauri build",
+        "cargo --an-unknown-option build",
         "npm run build",
         "npm test",
         "npm run test:tokens",

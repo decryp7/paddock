@@ -11,7 +11,7 @@ runs:
   using: composite
   steps:
     # One guard for every caller (ER-22): a tag restores and saves nothing from or to the Actions cache (the steps below), and the kit step
-    # (`kit.sh host node-caches`, `dev ci node-caches`) gives a tag a fresh npm folder and no kept Angular link on every OS, so a host leg
+    # (`dev ci node-caches`) gives a tag a fresh npm folder and no kept Angular link on every OS, so a host leg
     # never reads the slot folders that branch runs fill.
     - name: Cache guard (tag)
       id: guard
@@ -23,7 +23,7 @@ runs:
           refs/tags/*) echo "tag=true" >> "$GITHUB_OUTPUT"; echo "node-caches: tag $REF: the Actions cache is neither restored nor saved (rule 78)" | tee -a "$GITHUB_STEP_SUMMARY" ;;
           *) echo "tag=false" >> "$GITHUB_OUTPUT" ;;
         esac
-    # The first ./dev call of this action is the next step (`kit.sh host node-caches`): the tool cache comes before it (ADR 0115).
+    # The first ./dev call of this action is the next step (`dev ci node-caches`): the tool cache comes before it (ADR 0115).
     - name: ./dev tool cache
       uses: ./.gitea/actions/dev-tool-cache
     - name: npm and Angular caches
@@ -31,7 +31,7 @@ runs:
       env:
         ANGULAR_DIR: ${{ inputs.angular-dir }}
         NAME: ${{ inputs.name }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+      run: bash "${{ github.action_path }}/../../../dev" ci node-caches --angular-dir "$ANGULAR_DIR" --name "$NAME"
     # Linux containers only (a host keeps its slot's folders): the folders node-caches made are filled from, and saved to, the Actions
     # cache. The save is actions/cache's post step at the end of the job and only for a miss on a green job.
     - name: Node version for the cache key

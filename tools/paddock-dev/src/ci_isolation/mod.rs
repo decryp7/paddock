@@ -1,5 +1,5 @@
-//! `dev ci isolation`: the CI kit's job isolation on a host runner (ADR 0025 and its 2026-11-10 amendment), the Rust port of
-//! `conformance/ci/job-isolation.sh`, `job-tmpdir.sh` and `ci-home.sh` (Rust tooling plan, package RT-1).
+//! `dev ci isolation`: the CI kit's job isolation on a host runner (ADR 0025 and its 2026-11-10 amendment; Rust tooling
+//! plan, package RT-1). `conformance/ci/job-tmpdir.sh` and `ci-home.sh` answer the same before the tool exists.
 //!
 //! ```text
 //! dev ci isolation acquire | release | status | slots | temp
@@ -8,7 +8,7 @@
 //! dev ci isolation tmpdir setup | remove | sweep
 //! ```
 //!
-//! The contract is the shell script's, case for case (`conformance/test/job-isolation.test.mjs` runs against both): a value
+//! The contract (its cases: `conformance/test/job-isolation.test.mjs`): a value
 //! command (`path`, `temp`, `owns`, `port`, `pattern`, `slots`, `status`) prints exactly its value on standard output; every
 //! message goes to standard error; `acquire` appends the same lines to `$GITHUB_ENV`; failures are one `::error::job-isolation:`
 //! annotation with the cause and the next step. Exit codes: 0, 1 for a failure (also what a refused `owns` or `pattern` answers),

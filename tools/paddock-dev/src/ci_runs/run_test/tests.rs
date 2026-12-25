@@ -12,6 +12,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
         stress: Some(stress),
+        rehearsal: false,
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -38,10 +39,42 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("os", "windows"),
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
-            ("stress", "3")
+            ("stress", "3"),
+            ("rehearsal", "false")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+#[test]
+fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused() {
+    let mut a = ok_args();
+    a.rehearsal = true;
+    let req = parse(&a).unwrap();
+    assert!(req.inputs().contains(&("rehearsal".to_string(), "true".to_string())));
+    let read = |wf: &'static str| {
+        move |p: &str| {
+            let text = match p {
+                ".gitea/workflows/run-test.yml" => wf,
+                "tools/paddock-dev/Cargo.toml" => "[workspace]\n",
+                _ => "[profile.ci]\n",
+            };
+            Ok(Some(text.to_string()))
+        }
+    };
+    let new = "on:\n  workflow_dispatch:\n    inputs:\n      rehearsal:\n        type: boolean\n";
+    assert_eq!(check_tree(&read(new), &req), Ok(()));
+    // An input the workflow does not declare is not seen by it: the run would be an ordinary one and read as a rehearsal (ER-33).
+    for old in [
+        "on:\n  workflow_dispatch:\n    inputs:\n      os:\n",
+        "# rehearsal\non: {}\n",
+        "a: [\n",
+    ] {
+        let e = check_tree(&read(old), &req).unwrap_err();
+        assert!(e.contains("--rehearsal"), "{e}");
+    }
+    // Without the flag such a branch still runs.
+    assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(()));
 }
 
 #[test]
@@ -382,6 +415,38 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
     let r = read(&mut client(&mut f), 7, 2).unwrap();
     assert_eq!(r.verdict, Verdict::Green);
     assert!(r.text().contains("artifact run-test-results is missing"), "{}", r.text());
+}
+
+/// A rehearsal is green only with its proof in the log. The log also holds the step's own text, and a test may print the words (ER-33).
+#[test]
+fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
+    let text = "2026-12-24T13:39:39.62Z echo \"::notice::release path taken on $RUNNER_OS: ./dev is $tool\"\n";
+    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-source/ab/paddock-dev\n";
+    let printed_by_a_test = format!("    {}", &notice[25..]);
+    let rehearsed = |log: &str| {
+        let mut f = served(log, "success", false);
+        read_rehearsal(&mut client(&mut f), 7, 2).unwrap()
+    };
+    let proven = rehearsed(&format!("{text}{notice}{GREEN}"));
+    assert_eq!(proven.verdict, Verdict::Green);
+    assert!(
+        proven.text().contains("release path taken on macOS: ./dev is /t/bin-source"),
+        "{}",
+        proven.text()
+    );
+    for log in [GREEN.to_string(), format!("{text}{GREEN}"), format!("{GREEN}{printed_by_a_test}")] {
+        let r = rehearsed(&log);
+        assert!(
+            matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("release path")),
+            "{:?}\n{log}",
+            r.verdict
+        );
+    }
+    // A failed test stays red, and an ordinary run needs no proof.
+    let mut f = served(RED, "failure", false);
+    assert_eq!(read_rehearsal(&mut client(&mut f), 7, 3).unwrap().verdict, Verdict::Red);
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(read(&mut client(&mut f), 7, 2).unwrap().verdict, Verdict::Green);
 }
 
 /// A test that prints a lot fills the job log, which the server cuts off before nextest's summary (runs 11869 and 11870). The results

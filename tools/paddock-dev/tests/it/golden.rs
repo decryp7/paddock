@@ -1064,7 +1064,7 @@ fn graph_workflow_action_and_script_edits_narrow_the_plan() {
         ".gitea/workflows/app-fuzz.yml",
         "conformance/ci/install-test-browser.mjs",
         "conformance/ci/runtime-catalogue.mjs",
-        "conformance/ci/build-folder.sh",
+        "conformance/ci/cache-report.sh",
     ] {
         edits.push((rel.to_string(), None));
     }

@@ -835,10 +835,6 @@ fn every_line_that_says_a_helper_is_out_is_known_as_one() {
             "the S3 timeout guard cut or refused requests",
         ),
         ("tools/paddock-dev/src/ci_host/sccache_stats.rs", "S3 writes refused"),
-        (
-            ".gitea/actions/setup-rust/action.yml",
-            "The compile cache lives and dies with the job",
-        ),
         ("conformance/ci/dev-tool-cache.sh", "Actions cache service ${url} did not answer"),
     ] {
         let text = read(file);

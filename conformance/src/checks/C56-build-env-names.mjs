@@ -1,17 +1,25 @@
 // C56: every app that shows the build's commit and date reads the names the build-env action sets (ER-21). Dyno 1.0 called
 // `.build_info(option_env!("DYNO_COMMIT"), option_env!("DYNO_BUILT"))` while build-env sets PADDOCK_BUILD_COMMIT and
 // PADDOCK_BUILD_DATE, so its About page showed no commit and no date; the shell-demo's `AppInfo::new` commit had the same
-// bug. The names come from the code that sets them (`buildEnv` in conformance/ci/build-env.mjs, in order commit, date).
+// bug. The names come from the code that sets them (`build_env` in tools/paddock-dev/src/ci_build_env.rs, in order commit, date).
 // Checked in the production Rust of an app's `src-tauri/` (so it works from the repo root and from one app's folder):
 // `.build_info(` must pass `option_env!` of exactly those two names, and `AppInfo::new(` must read exactly the commit name.
 // Not looked at: comments, strings, `tests/`, benches and every `#[cfg(test)]` item (as C45).
-import { buildEnv } from '../../ci/build-env.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { error } from '../finding.mjs';
 import { withoutTestItems } from '../util/rust-test-items.mjs';
 import { maskRust } from '../util/mask-rust.mjs';
 
 /** The names build-env sets, in order: [commit, date]. */
-export const buildEnvNames = () => Object.keys(buildEnv({ env: {}, head: () => null, now: () => new Date(0) }));
+export const buildEnvNames = () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tools', 'paddock-dev', 'src', 'ci_build_env.rs'), 'utf8');
+  const fn = source.slice(source.indexOf('pub fn build_env('));
+  const ret = /\[\((PADDOCK_[A-Z_]+)\.name, [^)]*\), \((PADDOCK_[A-Z_]+)\.name, [^\]]*\]/.exec(fn);
+  if (!ret) throw new Error('C56: build_env in tools/paddock-dev/src/ci_build_env.rs no longer returns the two names in the shape this check reads');
+  return [ret[1], ret[2]];
+};
 
 const SRC_TAURI = /(^|\/)src-tauri\/.*\.rs$/;
 const TEST_FILE = /(^|\/)(?:tests?|benches)(?:\.rs$|\/)/;

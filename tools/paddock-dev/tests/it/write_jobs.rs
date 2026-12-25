@@ -88,19 +88,13 @@ fn our_images() -> String {
 }
 
 /// The places that are open (decision 829 of 2026-12-20): file, job, why, and what closes it. What each
-/// holds is in [`OPEN_LIST`]. A sixth place is a new decision.
-const OPEN: [(&str, &str, &str, &str); 5] = [
+/// holds is in [`OPEN_LIST`]. A fifth place is a new decision. (`app-release.yml` `release` was the fifth: it ran no foreign code beside the release token once it stopped running setup-rust, 670, review of 90480eafdc P2-3.)
+const OPEN: [(&str, &str, &str, &str); 4] = [
     (
         "app-release.yml",
         "bundle",
         "on a tag the step that installs packages and runs `tauri build` gets the updater's key",
         "the signing job of its own (decision 819 of 2026-12-20)",
-    ),
-    (
-        "app-release.yml",
-        "release",
-        "setup-rust, and git-cliff is compiled when the image lacks it; the token is in a later step",
-        "the signing job of its own, which rewrites this job",
     ),
     (
         "ci.yml",
@@ -518,14 +512,14 @@ fn a_job_that_can_write_installs_and_compiles_nothing() {
     );
     let places: BTreeSet<String> = OPEN.iter().map(|(f, j, _, _)| format!("{f} {j}")).collect();
     let of_lines: BTreeSet<String> = listed.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
-    assert_eq!(of_lines, places, "the list holds these five places and no other");
+    assert_eq!(of_lines, places, "the list holds these four places and no other");
 }
 
 /// One command less and a worse one instead: the number is the same, the list is not.
 #[test]
 fn another_command_in_the_place_of_a_listed_one_is_red() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let (name, from) = ("app-release.yml".to_string(), "cargo install git-cliff --locked");
+    let (name, from) = ("app-release.yml".to_string(), "node --version");
     let was = found_in([(&name, &all[&name])]);
     let now = found_in([(&name, &all[&name].replace(from, "npx someone-else"))]);
     assert_eq!(was.len(), now.len());
@@ -655,7 +649,7 @@ fn a_new_command_is_red_until_its_line_is_in_the_list() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
     let name = "app-release.yml".to_string();
     let was = found_in([(&name, &all[&name])]);
-    let from = "cargo install git-cliff --locked";
+    let from = "node --version";
     let now = found_in([(&name, &all[&name].replace(from, &format!("{from}; npx new-one")))]);
     let said = differences(&now, &was);
     assert!(

@@ -57,8 +57,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -137,7 +137,7 @@ jobs:
           pin=$(./dev mutants pin)
           # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
-            cargo install cargo-mutants --version "$pin" --locked
+            ./dev ci step --name "Install cargo-mutants" --kind setup -- cargo install cargo-mutants --version "$pin" --locked
           fi
       - name: Plan the shards from the mutant count
         id: plan
@@ -147,6 +147,14 @@ jobs:
         run: ./dev mutants plan --base "$BASE"
       - uses: ./.gitea/actions/sccache-stats
         if: always()
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: plan
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   shards:
     name: mutants (shard ${{ matrix.shard }})
@@ -197,7 +205,7 @@ jobs:
           pin=$(./dev mutants pin)
           # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
-            cargo install cargo-mutants --version "$pin" --locked
+            ./dev ci step --name "Install cargo-mutants" --kind setup -- cargo install cargo-mutants --version "$pin" --locked
           fi
       - name: Mutants in the changed functions (report-only)
         if: ${{ steps.yield.outputs.skip != 'true' }}
@@ -207,6 +215,14 @@ jobs:
         run: ./dev mutants gate --base "$BASE" --shard "$SHARD"
       - uses: ./.gitea/actions/sccache-stats
         if: always()
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: mutants (shard ${{ matrix.shard }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # The record the coordinator reads: what was planned (or why nothing ran) and, per planned shard, whether it measured all of its slice,
   # part of it, or nothing (`./dev mutants record`, src/mutants_gate/record.rs: each shard's result line, read from its job log through the

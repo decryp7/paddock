@@ -253,7 +253,7 @@ mod tests {
         (d, root)
     }
 
-    /// The shared parity table of the Rust guard and its shell copy (conformance/ci/safe-rm.sh; docs/known-copies.toml).
+    /// The parity table the guard was written against (it once also ran against the shell copy, deleted with it).
     #[cfg(unix)]
     #[test]
     fn the_shared_parity_table_holds_for_the_rust_guard() {

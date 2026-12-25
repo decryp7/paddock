@@ -4,7 +4,7 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 160;
 
-/// PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to
+/// PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to
 /// $GITHUB_ENV and printed. Never fails.
 #[derive(clap::Args)]
 pub(crate) struct Args {

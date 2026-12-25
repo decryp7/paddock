@@ -1,6 +1,6 @@
 //! `dev ci host-cleanup`: leaves nothing of this job behind on a host runner: its stray test processes, its temp folders and
 //! (optionally) its build outputs, never another job's (job isolation, `.gitea/actions/README.md`), so any number of jobs can run on
-//! the host at once. The port of `tools/host-cleanup.sh`.
+//! the host at once.
 //!
 //! ```text
 //! dev ci host-cleanup --id pitwall [--process-pattern '{build}[/\\]debug[/\\]pitwall-server' ...]

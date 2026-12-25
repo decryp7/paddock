@@ -150,8 +150,6 @@ permissions:
 env:
   # The tag rehearsal switch (is-tag-run.mjs, updater-key.sh): "1" only when the caller says rehearsal, else empty.
   PADDOCK_TAG_REHEARSAL: ${{ inputs.rehearsal == true && '1' || '' }}
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
   bundle:
@@ -507,9 +505,8 @@ jobs:
             ls release/$pattern >/dev/null 2>&1 || { echo "::error::no $pattern was built: nothing is released"; exit 1; }
           done
 
-      - uses: ./.paddock/.gitea/actions/setup-rust
-
-      # git-cliff comes with the Paddock CI image; other images build it once.
+      # git-cliff comes with the Paddock CI image. This job holds the release token and runs no compiler: it builds nothing beside the
+      # finished installers (ER-54), so a missing git-cliff is an error, never a `cargo install` (review of 90480eafdc P2-3).
       - name: Changelog of this release
         env:
           CONFIG: ${{ inputs.cliff-config }}
@@ -522,7 +519,7 @@ jobs:
           # The first release of an app has no earlier tag: its notes are the CHANGELOG section of that version.
           OUT=release/CHANGELOG-latest.md bash .paddock/conformance/ci/first-release-notes.sh || exit 1
           if [ -s release/CHANGELOG-latest.md ]; then exit 0; fi
-          command -v git-cliff >/dev/null || cargo install git-cliff --locked
+          command -v git-cliff >/dev/null || { echo "::error::git-cliff is not in this image and this job builds nothing beside the installers. Next step: use the Paddock CI image, or add git-cliff to the image you named."; exit 1; }
           args=(--latest --strip header -o release/CHANGELOG-latest.md)
           if [ -n "$CONFIG" ]; then args+=(--config "$CONFIG"); fi
           if [ -n "$PREFIX" ]; then args+=(--tag-pattern "${PREFIX}v.*"); fi

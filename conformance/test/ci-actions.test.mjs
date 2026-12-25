@@ -12,7 +12,7 @@ import { isMain } from '../src/util/is-main.mjs';
 import { productionLines } from '../src/util/rust-test-items.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { actionNames, conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf, workflowFiles, yamlBelow } from './lib/workflow.mjs';
-import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -116,8 +116,7 @@ test('every run step of an action names its shell; every script it runs exists; 
 });
 
 test('the scripts the actions run are executable programs of this package', () => {
-  for (const f of ['plan.mjs', 'build-env.mjs', 'release-notes.mjs', 'install-test-browser.mjs', 'tauri-bundle.sh']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
-  for (const f of ['host-cleanup.sh']) assert.ok(existsSync(join(PADDOCK, 'tools', f)), f);
+  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs', 'tauri-bundle.sh']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
 });
 
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
@@ -220,54 +219,15 @@ test('setup-rust declares the sccache backend inputs: s3 by default, Redis only 
   for (const i of ['sccache-backend', 'sccache-redis-endpoint', 'sccache-redis-db', 'sccache-s3-access-key-id', 'sccache-s3-secret-access-key', 'sccache-s3-endpoint', 'sccache-s3-bucket']) assert.ok(declared.includes(i), `${i} is declared`);
   // s3 is the default (user decision 2026-11-21); the dispatch input of ci.yml is the only one-run override, no Gitea variable.
   assert.match(text, /sccache-backend:\n(?:.*\n)*?\s+default: \$\{\{ github\.event\.inputs\.sccache_backend \|\| 's3' \}\}/);
-  // The S3 guard asks the release condition itself (kit.sh release-path), never PADDOCK_DEV_DOWNLOAD, which the same step sets for a job with no read token.
-  assert.match(text, /echo "release=\$\(bash "[^"\n]*kit\.sh" release-path\)" >> "\$GITHUB_OUTPUT"/);
-  assert.match(text, /PADDOCK_CI_RELEASE: \$\{\{ steps\.kit\.outputs\.release \}\}/);
+  // Whether this is a release run (no S3 compile cache) is the tool's own answer (settings::sccache::release_run), never a step output of the action.
+  assert.doesNotMatch(text, /PADDOCK_CI_RELEASE(?!_FILE)|steps\.kit\./);
   // The S3 key reaches the one step that runs ./dev ci setup-rust, never $GITHUB_ENV or another step (conformance C141 checks the callers).
   assert.equal(text.split('PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ inputs.sccache-s3-secret-access-key }}').length - 1, 1, 'one step receives the secret');
   assert.doesNotMatch(text, /GITHUB_ENV.*S3_SECRET/);
   assert.match(text, /BACKEND: \$\{\{ inputs\.sccache-backend \}\}/);
-  assert.match(text, /REDIS_ENDPOINT: \$\{\{ inputs\.sccache-redis-endpoint \}\}/);
-  assert.match(text, /sccache-backend must be auto, redis, local or s3/);
-  assert.match(text, /sccache-backend is redis but sccache-redis-endpoint is empty/);
+  assert.match(text, /PADDOCK_SCCACHE_REDIS_ENDPOINT: \$\{\{ inputs\.sccache-redis-endpoint \}\}/);
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.doesNotMatch(ci, /sccache-redis|SCCACHE_REDIS|sccache-backend/, 'Paddock CI no longer uses the shared Redis backend');
-});
-
-test('the sccache step uses the local disk: the runner home on a host, /sccache in a container, a cache that never fails a build', () => {
-  const host = runSccacheStep({});
-  assert.match(host, /^SCCACHE_DIR=.*\/\.paddock-ci\/sccache-s1$/m, 'the slot\'s own cache: one sccache server per local cache');
-  assert.match(host, /^SCCACHE_CACHE_SIZE=10G$/m, 'the host budget (40 GB) divided between the 4 slots');
-  assert.match(runSccacheStep({ PADDOCK_CI_SLOT: 's2', PADDOCK_CI_SLOTS: '3', PADDOCK_CI_SCCACHE_GB: '60' }), /^SCCACHE_DIR=.*\/sccache-s2$\n(?:.*\n)*?^SCCACHE_CACHE_SIZE=20G$/m);
-  // User decision 677: a unix socket in the job's own folder, no port (run 10728: one port for every Linux job collided).
-  assert.match(host, /^SCCACHE_SERVER_UDS=.*\/paddock-sccache\.sock$/m);
-  assert.doesNotMatch(host, /SCCACHE_SERVER_PORT/);
-  assert.match(host, /^SCCACHE_IGNORE_SERVER_IO_ERROR=1$/m);
-  assert.match(host, /^CARGO_INCREMENTAL=0$/m);
-  assert.doesNotMatch(host, /REDIS/);
-  // The mount path is injected: the test never looks at the runner's real /sccache.
-  const nomount = makeTempDir('paddock-nomount-');
-  const linux = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: join(nomount, 'absent-mount') });
-  assert.match(linux, /^SCCACHE_DIR=.*paddock-nomount-\w+\/sccache$/m, 'no mount: a folder of the container');
-  const mount = makeTempDir('paddock-mount-');
-  const mounted = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: mount });
-  const escaped = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  assert.match(mounted, new RegExp(`^SCCACHE_DIR=${escaped}/sccache-s1$`, 'm'), 'a writable mount gives the job its lane folder (ADR 0111)');
-  assert.doesNotMatch(mounted, new RegExp(`^SCCACHE_DIR=${escaped}$`, 'm'), 'never the mount itself: sccache evicts any file below its folder');
-  assert.match(mounted, /^SCCACHE_CACHE_SIZE=10G$/m, 'a lane has a fixed size, no budget divided by a count');
-  const redis = runSccacheStep({ BACKEND: 'auto', REDIS_ENDPOINT: 'redis://h:6379', REDIS_DB: '' });
-  assert.match(redis, /^SCCACHE_REDIS_ENDPOINT=redis:\/\/h:6379$/m);
-  assert.match(redis, /^SCCACHE_REDIS_DB=5$/m);
-  assert.doesNotMatch(redis, /SCCACHE_DIR/);
-});
-
-test('a sccache server that cannot start or answer leaves RUSTC_WRAPPER unset and the step green, so the job builds without the cache', () => {
-  for (const shim of ['[ "$1" = --start-server ] && exit 1', '[ "$1" = --show-stats ] && exit 1']) {
-    const r = runSccacheStep({}, shim);
-    assert.doesNotMatch(r.env, /RUSTC_WRAPPER/, shim);
-    assert.doesNotMatch(r.env, /CARGO_INCREMENTAL/, 'incremental builds stay on without the cache');
-    assert.match(r.stdout, /::warning::the sccache server did not start/);
-  }
 });
 
 // Run 6460 (job 12206): on the Windows host `rustup toolchain install stable` ended 0.4 s into "syncing channel updates" with
@@ -317,39 +277,8 @@ function runToolchainStep(env, { toolchains = '', components = '', targets = '',
 }
 
 describe('the slow steps and the setup-rust steps run together', { concurrency: true }, () => {
-// The step that hangs takes its whole limit (20 s of the register's "script-phase": the limit bounds every phase, so it cannot be short).
-// It starts first in a group that runs together (`concurrency`), and the synchronous tests of the group (the setup-rust ones, 4 s each) run
-// while its process waits: the file takes the time of the longest, not the sum, and a run of one selected test starts nothing else. The
-// environment is its own: a folder, a PATH and a process of its own, no change to this process's.
-// CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
-// a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
-test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', async () => {
-  const root = stableFixture();
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
-  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
-  const limit = testLimitClass('script-phase').ms / 1000;
-  const r = await new Promise((resolve) => {
-    const child = spawn(...stableWorkspaceCommand('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) }));
-    let stdout = '';
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.on('close', (status) => resolve({ status, stdout }));
-  });
-  // The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase proves the step ended by its limit, because the
-  // sleeping mv would otherwise end it with the move done.
-  assert.notEqual(r.status, 0);
-  const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
-  assert.equal(errors.length, 1, r.stdout);
-  assert.match(errors[0], new RegExp(`stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within ${limit} s`));
-  assert.match(errors[0], /waiting for a lock/, 'the last output of the phase is in the message');
-  assert.match(errors[0], /Next step:/);
-  assert.match(r.stdout, /stable-workspace: resolve the job slot's kept folder: done in \d+ s/);
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink());
-});
-
-
-// ADR 0090 D5(b): the version lives once, in the root rust-toolchain.toml; the step reads it when the job names no toolchain.
+// (The stable-workspace cases that ran here against the shell step are Rust now: tools/paddock-dev/src/ci_host/stable_workspace.rs, its
+// unit tests with a fake file system, and tests/it/host_steps.rs.)
 test('setup-rust takes its toolchain from rust-toolchain.toml unless the job names one, and the repo pins one', () => {
   const pin = read(join(PADDOCK, 'rust-toolchain.toml'));
   const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(pin)?.[1];
@@ -483,7 +412,7 @@ test('every workflow that uses dtolnay/rust-toolchain also sets RUSTUP_TOOLCHAIN
 test('a job in the garage image sets RUSTUP_TOOLCHAIN for the whole job, or in a step before the first one that reaches rustc', () => {
   const reachesRustc = (st) =>
     /build-jobs|job-isolation|setup-rust|kept-clone|stable-workspace|app-gates|tauri-bundle|host-tools/.test(st.uses ?? '') ||
-    /\bcargo\b|(^|[\s;&|])(\.\/)?dev(\s|$)|kit\.sh/.test(st.run ?? '');
+    /\bcargo\b|(^|[\s;&|])(\.\/)?dev(\s|$)/.test(st.run ?? '');
   const sets = (st) => /RUSTUP_TOOLCHAIN=/.test(st.run ?? '');
   const bad = [];
   for (const f of workflowFiles()) {
@@ -518,20 +447,16 @@ test('a failed toolchain install fails the step with a message that names the ca
   assert.equal((failed.out.match(/::error::/g) ?? []).length, 1, 'one error line (ER-27)');
 });
 
-// docs/plans/ci-in-rust.md, step 1: setup-rust runs ./dev ci setup-rust, except on the release path until its own lane. A tag run
-// or a run that never downloads the tool (release, rule 54 dispatch) keeps the shell steps; a job without the read credential
-// builds ./dev from source. The Rust command's parity with these shell steps is tools/paddock-dev/tests/it/setup_rust.rs.
-test('setup-rust uses ./dev only off the release path, and never a stored tool binary without the read credential', () => {
+// setup-rust runs `./dev ci setup-rust` on every run, a tag and a release included (670: the shell steps are gone, so there is one
+// implementation). A job without the read credential builds ./dev from source: the dev script decides that, not a step of the action.
+test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy of the compile-cache steps', () => {
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  const kit = text.slice(text.indexOf('- name: Implementation\n'), text.indexOf('- name: Compile cache and Tauri libraries'));
-  assert.match(kit, /id: kit\n/);
-  assert.match(kit, /conformance\/ci\/kit\.sh" which/, 'the choice is kit.sh\'s (the rule exists once: a tag run, PADDOCK_DEV_DOWNLOAD=0, no tool or rustc keep the shell steps)');
-  const dev = text.slice(text.indexOf('- name: Compile cache and Tauri libraries'), text.indexOf('- name: Install sccache'));
-  assert.match(dev, /if: steps\.kit\.outputs\.kit == 'dev'\n/);
-  assert.match(dev, /then export PADDOCK_DEV_DOWNLOAD=0; fi\n(?:.*\n)*?\s+bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/dev" ci setup-rust /);
+  const dev = text.slice(text.indexOf('- name: Compile cache and Tauri libraries'));
   assert.match(dev, /if \[ -n "\$\{PADDOCK_DEV:-\}" \]; then\n\s+"\$PADDOCK_DEV" ci setup-rust /, 'the tool job-isolation pinned, not a second fetch');
-  for (const step of ['Install sccache', 'sccache', 'Linux dependencies for Tauri']) {
-    assert.match(text, new RegExp(`- name: ${step}\\n\\s+if: steps\\.kit\\.outputs\\.kit == 'shell'`), `${step}: only on the shell path`);
+  assert.match(dev, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/dev" ci setup-rust /);
+  assert.doesNotMatch(text, /kit\.sh|dev-tool-cache\.sh" no-download|PADDOCK_DEV_DOWNLOAD=0/, 'no step decides the download rule: the dev script does');
+  for (const gone of ['Implementation', 'Install sccache', 'sccache', 'Linux dependencies for Tauri']) {
+    assert.doesNotMatch(text, new RegExp(`- name: ${gone}\\n`), `${gone}: the shell copy is gone`);
   }
   // The toolchain comes before the first ./dev of the action (./dev hashes and builds itself with it).
   assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache and Tauri libraries'));
@@ -551,12 +476,10 @@ test('every job that uses setup-rust sets the tag rule for ./dev (it runs ./dev 
   }
   assert.ok(seen >= 15, `the jobs that use setup-rust are found (${seen})`);
   assert.deepEqual(missing, [], 'these jobs run setup-rust without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
-  const kit = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  assert.match(read(join(PADDOCK, 'conformance/ci/kit.sh')), /tools\/paddock-dev\/Cargo\.toml" \]; then echo "no tools\/paddock-dev in this checkout"[\s\S]*echo "shell \$why"/, 'a checkout without the tool (another repository) keeps the shell steps');
 });
 
-// docs/plans/ci-in-rust.md, WP-1: the build-jobs and job-isolation actions (and the path and port calls of workflows) run ./dev through
-// conformance/ci/kit.sh, which keeps the shell on a tag run or when PADDOCK_DEV_DOWNLOAD=0. A workflow that runs on a tag has the
+// The build-jobs and job-isolation actions (and the path and port calls of workflows) run ./dev on every run (670: the shell shim is
+// gone), and a tag run builds it from source when PADDOCK_DEV_DOWNLOAD=0. A workflow that runs on a tag has the
 // tag rule in the env of every job that uses one of the three actions, so a rule 54 dispatch never takes a stored tool binary.
 test('every job of a tag-triggered workflow that uses build-jobs, job-isolation or setup-rust sets the tag rule for ./dev', () => {
   const missing = [];
@@ -571,61 +494,14 @@ test('every job of a tag-triggered workflow that uses build-jobs, job-isolation 
     }
   }
   assert.ok(seen >= 10, `the jobs are found (${seen})`);
-  assert.deepEqual(missing, [], 'these jobs run the kit without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
-});
-
-/** The workflows whose steps call conformance/ci/kit.sh, directly or through an action (followed through actions that use actions). */
-export function kitCallers(actions, workflows) {
-  const kit = new Set(Object.keys(actions).filter((n) => /kit\.sh/.test(actions[n].replace(/#.*$/gm, ''))));
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [n, text] of Object.entries(actions)) {
-      if (!kit.has(n) && [...kit].some((k) => text.includes(`actions/${k}`))) {
-        kit.add(n);
-        grew = true;
-      }
-    }
-  }
-  return Object.entries(workflows)
-    .filter(([, text]) => /kit\.sh/.test(text.replace(/#.*$/gm, '')) || [...kit].some((k) => new RegExp(`actions/${k}\\b`).test(text)))
-    .map(([name]) => name);
-}
-
-// docs/plans/ci-in-rust.md, WP-1 review: the fallback switch (PADDOCK_CI_KIT=shell, a repository variable) only works if a step can
-// see it. The workflow-level env hands the variable to every step of every job, including the steps of the composite actions.
-test('every workflow with a step that calls kit.sh (directly or through an action) hands it ${{ vars.PADDOCK_CI_KIT }}', () => {
-  const actions = Object.fromEntries(names.map((n) => [n, read(join(ACTIONS, n, 'action.yml'))]));
-  const workflows = Object.fromEntries(workflowFiles().map((f) => [f, read(join(WORKFLOWS, f))]));
-  const callers = kitCallers(actions, workflows);
-  assert.ok(callers.length >= 10 && callers.includes('ci.yml') && callers.includes('debrief.yml'), `the callers are found (${callers})`);
-  const missing = callers.filter((f) => !/^env:\n(?:(?:  .*)?\n)*?  PADDOCK_CI_KIT: \$\{\{ vars\.PADDOCK_CI_KIT \}\}/m.test(workflows[f]));
-  assert.deepEqual(missing, [], 'these workflows lack `PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}` in their top-level env');
-});
-
-test('the kit-caller finder follows actions that use actions and sees a workflow that only uses one', () => {
-  const actions = { a: 'run: bash conformance/ci/kit.sh x', b: 'uses: ./.gitea/actions/a', c: 'run: echo' };
-  const workflows = { 'x.yml': 'uses: ./.gitea/actions/b', 'y.yml': 'uses: ./.gitea/actions/c', 'z.yml': '# kit.sh in a comment only', 'w.yml': 'run: bash conformance/ci/kit.sh which' };
-  assert.deepEqual(kitCallers(actions, workflows).sort(), ['w.yml', 'x.yml']);
-});
-
-test('setup-rust installs a pinned, checksum-verified sccache when the runner has none, for every supported OS and architecture', () => {
-  const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  const install = text.slice(text.indexOf('- name: Install sccache'), text.indexOf('- name: sccache\n'));
-  assert.match(install, /command -v sccache[^\n]*exit 0/);
-  assert.match(install, /VERSION=\d+\.\d+\.\d+/);
-  for (const t of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
-    assert.match(install, new RegExp(`T=${t};\\s+EXT=(tar\\.gz|zip);\\s+SUM=[0-9a-f]{64}`), `${t}: pinned with a SHA-256`);
-  }
-  assert.match(install, /checksum mismatch/);
-  assert.match(install, /\$GITHUB_PATH/);
-  assert.match(install, /RUNNER_TOOL_CACHE/);
+  assert.deepEqual(missing, [], 'these jobs run ./dev without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
 });
 
 test('the sccache-stats action prints the statistics and tolerates a missing sccache; every Rust job of Paddock CI uses both on every OS', () => {
-  const stats = read(join(PADDOCK, 'conformance', 'ci', 'host', 'sccache-stats.sh'));
-  assert.match(stats, /sccache --show-stats/);
-  assert.match(stats, /command -v sccache/);
-  assert.match(read(join(ACTIONS, 'sccache-stats', 'action.yml')), /kit\.sh" host sccache-stats/, 'through the kit shim (Rust, or this script on the release path)');
+  const stats = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_host', 'sccache_stats.rs'));
+  assert.match(stats, /--show-stats/);
+  assert.match(stats, /on_path/);
+  assert.match(read(join(ACTIONS, 'sccache-stats', 'action.yml')), /\.\.\/dev" ci sccache-stats/, 'the Rust step, with no tool fetched when sccache is not there');
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   // The jobs that build Rust, by name (a new job that builds Rust joins this list; a count would hide which one).
   const jobsUsing = (action) => {
@@ -687,36 +563,11 @@ test('the strict reader check catches the sccache-stats mistake and leaves block
   assert.equal(strictPlainScalarProblem('on:\n  push:\nenv:\n  A: https://x/y\n'), null);
 });
 
-// sccache puts every CARGO_* variable into its cache key. The host runners' build folder differs per checkout, so CARGO_TARGET_DIR
-// alone made every key unique (2% hits on macOS, 0% on Windows, 95-99% in containers). Run the real step with a shim sccache.
-function runSccacheStep(env, shim = 'true') {
-  const dir = makeTempDir('paddock-sccache-');
-  const action = join(ACTIONS, 'setup-rust');
-  const text = read(join(action, 'action.yml'));
-  const at = text.indexOf('- name: sccache\n');
-  const block = text.slice(at, text.indexOf('- name: Linux dependencies', at));
-  const body = block.slice(block.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
-  mkdirSync(join(dir, 'bin'));
-  writeFileSync(join(dir, 'bin', 'sccache'), `#!/bin/sh\n[ "$1" = --version ] && echo sccache 0.22.0\n${shim}\nexit 0\n`);
-  chmodSync(join(dir, 'bin', 'sccache'), 0o755);
-  writeFileSync(join(dir, 'step.sh'), body.replaceAll('${{ github.action_path }}', action));
-  const ghEnv = join(dir, 'github-env');
-  writeFileSync(ghEnv, '');
-  const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(dir, 'step.sh')], {
-    env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, HOME: dir, RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's1', GITHUB_ENV: ghEnv, BACKEND: 'auto', REDIS_ENDPOINT: '', REDIS_DB: '', ACTION_DIR: action, ...env },
-    encoding: 'utf8',
-  });
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  const written = readFileSync(ghEnv, 'utf8');
-  return shim === 'true' ? written : { env: written, stdout: r.stdout };
-}
-
 // Run 6365: a `rustc-wrapper.cmd` between cargo and sccache broke every Windows build ("The command line is too long" for
 // windows-sys): Windows starts a .cmd through cmd.exe, whose command line is 8191 characters at most.
 test('no script sits between cargo and rustc: RUSTC_WRAPPER is sccache itself, whatever build folder the job has', () => {
-  for (const env of [{}, { CARGO_TARGET_DIR: '/work/abc/.paddock-ci-target' }, { CARGO_BUILD_TARGET_DIR: '/x' }]) {
-    assert.match(runSccacheStep(env), /^RUSTC_WRAPPER=sccache$/m, JSON.stringify(env));
-  }
+  // What `./dev ci setup-rust` writes whatever build folder the job has: tools/paddock-dev/tests/it/setup_rust.rs
+  // (the_wrapper_is_sccache_itself_whatever_build_folder_the_job_has).
   const scripts = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -740,24 +591,14 @@ test('no script sits between cargo and rustc: RUSTC_WRAPPER is sccache itself, w
 // Run 8027 (job 37099): cargo 1.100's build-dir layout passes one `-L dependency=` per indirect dependency (313 for spotter_app_lib,
 // about 38,000 characters); cargo falls back to an @argfile, but sccache 0.19 expands it and starts rustc with the whole command line,
 // over CreateProcessW's 32,767 characters (os error 206, mozilla/sccache#2787). With the wrapper, Windows keeps cargo's legacy layout.
-test('on Windows the sccache wrapper comes with cargo\'s legacy build-dir layout, elsewhere not', () => {
-  const opt = /^__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1$/m;
-  const redis = { BACKEND: 'redis', REDIS_ENDPOINT: 'redis://127.0.0.1:1' };
-  const win = runSccacheStep({ ...redis, RUNNER_OS: 'Windows' });
-  assert.match(win, /^RUSTC_WRAPPER=sccache$/m, win);
-  assert.match(win, opt, win);
-  const mac = runSccacheStep(redis);
-  assert.doesNotMatch(mac, opt, mac);
-  assert.match(mac, /^RUSTC_WRAPPER=sccache$/m, mac);
-});
+// On Windows the wrapper comes with cargo's legacy build-dir layout, elsewhere not: tools/paddock-dev/tests/it/setup_rust.rs
+// (on_a_windows_host_the_slot_and_the_exe_names_are_used) and the unit test of ci_setup_rust (windows lines).
 
-// The reminder for the workaround above, tied to its cause: a bump of the pinned sccache (Windows installs it through setup-rust, in
-// the shell step and in `./dev ci setup-rust`) must decide whether the opt-out can go.
+// The reminder for the workaround above, tied to its cause: a bump of the pinned sccache (Windows installs it through `./dev ci setup-rust`) must decide whether the opt-out can go.
 // Checked for 0.22.0 (decision 826 of 2026-12-20): the release notes of 0.21.0 and 0.22.0 name no change to response files, so the opt-out stays.
 test('the sccache pin is still the release that expands cargo\'s @argfile (LEGACY_BUILD_DIR_LAYOUT)', () => {
-  const shell = read(join(ACTIONS, 'setup-rust', 'action.yml')).match(/^\s*VERSION=(\S+)$/m)?.[1];
   const rust = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_setup_rust.rs')).match(/pub const SCCACHE_VERSION: &str = "([^"]+)";/)?.[1];
-  for (const pin of [shell, rust]) {
+  for (const pin of [rust]) {
     assert.equal(
       pin,
       '0.22.0',
@@ -799,7 +640,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
       const ws = /workspace: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}\/([^\n]+)\n\s+name: (\S+)/.exec(job.text.slice(at));
       assert.ok(ws, `${file} ${job.id}: the workspace in the stable checkout, and a folder name`);
       uses.push(`${file}:${job.id}`);
-      // The kit's jobs (ci.yml's app leg, app-release.yml) take the folder from an input or the matrix: build-folder.sh
+      // The kit's jobs (ci.yml's app leg, app-release.yml) take the folder from an input or the matrix: `dev ci build-folder`
       // checks the include at run time, and the app tests below check every app that lists a host OS.
       if (ws[1].startsWith('${{')) continue;
       const conf = read(join(PADDOCK, ws[1], '.cargo', 'config.toml'));
@@ -907,151 +748,6 @@ test('every Node script decides it is the main module with isMain, which resolve
   assert.equal(isMain(url, ''), false);
 });
 
-/** The step's command, arguments and options: for `spawnSync`, and for the one test that runs it beside others with `spawn`. */
-function stableWorkspaceCommand(os, root, over = {}) {
-  // The shell copy of the step (conformance/ci/host/stable-workspace.sh); the Rust command is held equal to it by tests/it/host_steps.rs.
-  const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
-  return ['bash', ['-e', '-o', 'pipefail', script], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: join(root, 'work', 'abc', 'hostexecutor'), GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', ...over },
-    encoding: 'utf8',
-    cwd: join(root, 'work', 'abc', 'hostexecutor'),
-  }];
-}
-
-function runStableWorkspace(os, root, over) {
-  return spawnSync(...stableWorkspaceCommand(os, root, over));
-}
-
-function stableFixture() {
-  const root = realpathSync(makeTempDir('paddock-stable-'));
-  mkdirSync(join(root, 'home'));
-  mkdirSync(join(root, 'work', 'abc', 'hostexecutor'), { recursive: true });
-  writeFileSync(join(root, 'work', 'abc', 'hostexecutor', 'Cargo.toml'), 'x');
-  return root;
-}
-
-test('stable-workspace gives every run of a host job the same physical checkout path, however the runner named the work folder', () => {
-  const root = stableFixture();
-  const r = runStableWorkspace('macOS', root);
-  assert.equal(r.status, 0, r.stderr);
-  const link = join(root, 'work', 'abc', 'hostexecutor');
-  const stable = join(root, 'home', '.paddock-ci', 'src', 'decryp7_paddock-crate-s1');
-  assert.ok(lstatSync(link).isSymbolicLink());
-  assert.equal(realpathSync(link), stable, 'the old path resolves to the stable folder (what cargo and rustc see as their working folder)');
-  assert.equal(readFileSync(join(link, 'Cargo.toml'), 'utf8'), 'x');
-  assert.match(readFileSync(join(root, 'github-env'), 'utf8'), new RegExp(`^PADDOCK_WORKSPACE=${stable}$`, 'm'), 'later steps build from the stable folder');
-  assert.equal(runStableWorkspace('macOS', root).status, 0, 'a second run on the linked workspace is a no-op');
-  // The next job: a new hashed work folder with a fresh checkout replaces the previous stable folder.
-  mkdirSync(join(root, 'work', 'def', 'hostexecutor'), { recursive: true });
-  writeFileSync(join(root, 'work', 'def', 'hostexecutor', 'Cargo.toml'), 'y');
-  const again = runStableWorkspace('macOS', root, { GITHUB_WORKSPACE: join(root, 'work', 'def', 'hostexecutor') });
-  assert.equal(again.status, 0, again.stderr);
-  assert.equal(realpathSync(join(root, 'work', 'def', 'hostexecutor')), stable, 'same physical path as the job before');
-  assert.equal(readFileSync(join(stable, 'Cargo.toml'), 'utf8'), 'y');
-  // A concurrent job of the same name holds another slot: its own stable folder, never this one.
-  mkdirSync(join(root, 'work', 'ghi', 'hostexecutor'), { recursive: true });
-  writeFileSync(join(root, 'work', 'ghi', 'hostexecutor', 'Cargo.toml'), 'z');
-  const other = runStableWorkspace('macOS', root, { GITHUB_WORKSPACE: join(root, 'work', 'ghi', 'hostexecutor'), PADDOCK_CI_SLOT: 's2' });
-  assert.equal(other.status, 0, other.stderr);
-  assert.equal(realpathSync(join(root, 'work', 'ghi', 'hostexecutor')), join(root, 'home', '.paddock-ci', 'src', 'decryp7_paddock-crate-s2'));
-  assert.equal(readFileSync(join(stable, 'Cargo.toml'), 'utf8'), 'y', 'the first slot\'s checkout is untouched');
-});
-
-test('stable-workspace keeps a clone at the stable path at the checkout\'s commit where the work folder cannot move (Windows)', () => {
-  const root = stableFixture();
-  const ws = join(root, 'work', 'abc', 'hostexecutor');
-  const git = (cwd, ...args) => {
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home') } });
-    assert.equal(r.status, 0, r.stderr);
-    return r.stdout.trim();
-  };
-  git(ws, 'init', '-q');
-  git(ws, 'add', 'Cargo.toml');
-  git(ws, 'commit', '-qm', 'one');
-  // `mv` fails as it does on the Windows runner, which keeps a handle on the work folder.
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "Device or resource busy" >&2\nexit 1\n', { mode: 0o755 });
-  const run = () => runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin` });
-  const stable = join(root, 'home', '.paddock-ci', 'src', 'decryp7_paddock-crate-s1');
-  const r = run();
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(!lstatSync(ws).isSymbolicLink(), 'the checkout stays where it was');
-  assert.equal(readFileSync(join(stable, 'Cargo.toml'), 'utf8'), 'x');
-  assert.equal(git(stable, 'rev-parse', 'HEAD'), git(ws, 'rev-parse', 'HEAD'));
-  assert.match(readFileSync(join(root, 'github-env'), 'utf8'), new RegExp(`^PADDOCK_WORKSPACE=${stable}$`, 'm'));
-  // The next run: a new commit, and a file the last build left in the clone is gone.
-  writeFileSync(join(ws, 'Cargo.toml'), 'y');
-  git(ws, 'commit', '-qam', 'two');
-  writeFileSync(join(stable, 'left-over.rs'), '');
-  assert.equal(run().status, 0);
-  assert.equal(readFileSync(join(stable, 'Cargo.toml'), 'utf8'), 'y');
-  assert.equal(git(stable, 'rev-parse', 'HEAD'), git(ws, 'rev-parse', 'HEAD'));
-  assert.ok(!existsSync(join(stable, 'left-over.rs')));
-});
-
-// Runs 7706 to 7761 (d7-mac-mini, work folder on the internal disk, CI home on d7): `mv` across volumes copies the whole
-// checkout, which took 7 to 293 s and nine times hit the 300 s bound, failing the job. On the runners whose work folder is on
-// the CI home's volume the move took 0 to 4 s.
-test('stable-workspace never copies the checkout to another volume: it says why and builds in place', () => {
-  const root = stableFixture();
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  // The work folder and the CI home on two volumes (stat's device number; both the GNU and the BSD form end in the path).
-  writeFileSync(join(bin, 'stat'), '#!/bin/sh\nfor a; do p="$a"; done\ncase "$p" in */work/*) echo 16777230 ;; *) echo 16777245 ;; esac\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "mv must not run" >&2\nexit 1\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\necho "git must not run" >&2\nexit 1\n', { mode: 0o755 });
-  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin` });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /::warning::stable-workspace: the work folder .* is on another volume than .*decryp7_paddock-crate-s1/);
-  assert.match(r.stdout, /host\.workdir_parent/, 'the warning names the runner setting that fixes it (host mode, not container)');
-  assert.doesNotMatch(r.stdout + r.stderr, /must not run/);
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink(), 'the checkout stays where it was');
-  assert.ok(!existsSync(join(root, 'github-env')) || !/PADDOCK_WORKSPACE/.test(readFileSync(join(root, 'github-env'), 'utf8')), 'later steps build in the work folder');
-});
-
-// Review of c2179dba0: when stat cannot read either folder, both device numbers are empty and compared equal, so the step
-// went on to `mv`. A volume that cannot be read is unknown: build in place, never risk the copy.
-test('stable-workspace builds in place when it cannot tell the volumes', () => {
-  const root = stableFixture();
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'stat'), '#!/bin/sh\necho "stat: not available here" >&2\nexit 1\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "mv must not run" >&2\nexit 1\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\necho "git must not run" >&2\nexit 1\n', { mode: 0o755 });
-  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin` });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /::warning::stable-workspace: .*could not be read/);
-  assert.doesNotMatch(r.stdout + r.stderr, /must not run/);
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink(), 'the checkout stays where it was');
-});
-
-test('stable-workspace logs the duration of the phases of a successful move', () => {
-  const root = stableFixture();
-  const r = runStableWorkspace('macOS', root);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /stable-workspace: move the checkout to .*: done in \d+ s/);
-  assert.match(r.stdout, /stable-workspace: link .* to .*: done in \d+ s/);
-});
-
-test('stable-workspace leaves Linux containers alone and never fails a job it cannot help', () => {
-  const root = stableFixture();
-  assert.equal(runStableWorkspace('Linux', root).status, 0);
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink());
-  // The stable root cannot be created (a file is in the way), or the job holds no slot: warn and build in place.
-  mkdirSync(join(root, 'blocked'));
-  writeFileSync(join(root, 'blocked', 'src'), '');
-  const r = runStableWorkspace('macOS', root, { PADDOCK_CI_HOME: join(root, 'blocked') });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /::warning::stable-workspace: /);
-  const noSlot = runStableWorkspace('macOS', root, { PADDOCK_CI_SLOT: '' });
-  assert.equal(noSlot.status, 0, noSlot.stderr);
-  assert.match(noSlot.stdout, /::warning::stable-workspace: no kept folder of this job's slot/);
-  assert.ok(!existsSync(join(root, 'github-env')) || !/PADDOCK_WORKSPACE/.test(readFileSync(join(root, 'github-env'), 'utf8')), 'later steps build in the work folder');
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink(), 'the checkout stays where it was');
-  assert.equal(readFileSync(join(root, 'work', 'abc', 'hostexecutor', 'Cargo.toml'), 'utf8'), 'x');
-});
-
 test('CI moves the checkout to a stable path on the host runners only, after Git bash is on PATH on Windows', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const jobs = parseJobs(ci).filter((j) => j.text.includes('uses: ./.gitea/actions/kept-clone'));
@@ -1069,8 +765,8 @@ test('the test browser of a host job lives in a kept folder of its job slot, out
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const dirs = [...ci.matchAll(/PADDOCK_TEST_BROWSER_DIR=(\S+)/g)].map((m) => m[1]);
   assert.equal(dirs.length, 2, 'the crate job\'s and the app leg\'s own (per app)');
-  for (const d of dirs) assert.equal(d, '$dir"', 'the folder job-isolation.sh gives');
-  assert.equal([...ci.matchAll(/dir="\$\(bash conformance\/ci\/kit\.sh isolation path browser (paddock|"\$APP")\)"/g)].length, 2, 'the kept folder `browser` of the job slot');
+  for (const d of dirs) assert.equal(d, '$dir"', 'the folder `dev ci isolation path` gives');
+  assert.equal([...ci.matchAll(/dir="\$\(bash dev ci isolation path browser (paddock|"\$APP")\)"/g)].length, 2, 'the kept folder `browser` of the job slot');
   assert.ok(ci.indexOf('PADDOCK_TEST_BROWSER_DIR') < ci.indexOf('uses: ./.gitea/actions/install-test-browser'), 'the folder is chosen before the browser is installed');
 });
 
@@ -1091,110 +787,10 @@ test('paddock-dev has the same nextest ci profile as the crates, with no time li
   assert.match(text, /\[profile\.ci\.junit\]/);
 });
 
-/** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
-function runHostTools(os, { kept = null, onPath = null, curl = null } = {}) {
-  const root = realpathSync(makeTempDir('paddock-host-tools-'));
-  const body = read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh'));
-  const version = /^VERSION=(\S+)$/m.exec(body)[1];
-  const shim = (dir, v) => {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'cargo-nextest'), `#!/bin/sh\necho "cargo-nextest ${v}"\n`, { mode: 0o755 });
-  };
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  // Any download fails the test: a kept or image copy must not be fetched again.
-  writeFileSync(join(bin, 'curl'), curl ?? '#!/bin/sh\necho "curl was called" >&2\nexit 7\n', { mode: 0o755 });
-  // The download loop waits between tries; a no-op `sleep` first on PATH keeps the test from waiting (no real sleeps).
-  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  if (kept) shim(join(root, 'home', '.paddock-ci', 'tools', 'cargo-nextest', version), kept === 'pin' ? version : kept);
-  if (onPath) shim(bin, onPath === 'pin' ? version : onPath);
-  const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh')], {
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: 's1', GITHUB_PATH: join(root, 'github-path') },
-    encoding: 'utf8',
-  });
-  return { ...r, root, version };
-}
-
-test('host-tools keeps the pinned cargo-nextest on a host and checks the version on every runner', () => {
-  const kept = runHostTools('macOS', { kept: 'pin' });
-  assert.equal(kept.status, 0, kept.stderr + kept.stdout);
-  assert.match(kept.stdout, /kept in .*tools\/cargo-nextest\//, 'no download when the pinned version is there');
-  assert.match(readFileSync(join(kept.root, 'github-path'), 'utf8'), new RegExp(`tools/cargo-nextest/${kept.version.replace(/\./g, '\\.')}$`, 'm'));
-  const linux = runHostTools('Linux', { onPath: 'pin' });
-  assert.equal(linux.status, 0, linux.stderr + linux.stdout);
-  const other = runHostTools('Linux', { onPath: '0.0.1' });
-  assert.notEqual(other.status, 0);
-  assert.match(other.stdout, /cargo-nextest is 0\.0\.1 on this runner, the pin is/);
-  const missing = runHostTools('macOS');
-  assert.notEqual(missing.status, 0, 'a missing copy is downloaded (the curl shim fails here)');
-  assert.match(missing.stderr, /curl was called/);
-});
-
-test('host-tools: a curl that exits 0 and writes no file is a failed download, not a checksum of nothing', () => {
-  // The macOS 27.3 curl does this after a failed transfer with --retry (docs/lessons.md); the `[ -f ]` check of the loop sees it.
-  const r = runHostTools('macOS', { curl: '#!/bin/sh\necho "curl: (22) The requested URL returned error: 404" >&2\nexit 0\n' });
-  assert.notEqual(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout + r.stderr, /cargo-nextest .* download failed/);
-  assert.doesNotMatch(r.stdout + r.stderr, /checksum mismatch/);
-});
-
-test('the host-tools pin is a release version with SHA-256 sums', () => {
-  const pin = /^\s*VERSION=(\S+)$/m.exec(read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh')))[1];
-  assert.match(pin, /^\d+\.\d+\.\d+$/);
-  for (const sum of read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh')).matchAll(/SUM=(\S+);/g)) assert.match(sum[1], /^[0-9a-f]{64}$/);
-});
-
 // ---- The apps on the shared kit (ci.yml's app leg through paddock.ci.json, <app>-release.yml through app-release.yml) ----
 import { parseJobs } from '../src/util/workflows.mjs';
 const KIT_APPS = ['pitcrew', 'spotter', 'pitwall', 'dyno'];
 const ciContract = (app) => JSON.parse(read(join(PADDOCK, 'apps', app, 'paddock.ci.json')));
-
-/** Runs conformance/ci/build-folder.sh for `os` on a scratch Cargo workspace; returns what it wrote. */
-function runBuildFolder(os, { include = true, name = 'spotter-rust', slot = 's1' } = {}) {
-  const root = realpathSync(makeTempDir('paddock-build-folder-'));
-  const ws = join(root, 'ws');
-  mkdirSync(join(ws, '.cargo'), { recursive: true });
-  writeFileSync(join(ws, '.cargo', 'config.toml'), include ? 'include = [{ path = "ci.toml", optional = true }]\n' : '[alias]\n');
-  writeFileSync(join(ws, '.cargo', 'ci.toml'), '# left by an earlier job\n');
-  const r = spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'build-folder.sh'), ws, name], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: slot, GITHUB_ENV: join(root, 'github-env') },
-    encoding: 'utf8',
-  });
-  const env = existsSync(join(root, 'github-env')) ? readFileSync(join(root, 'github-env'), 'utf8') : '';
-  const ci = existsSync(join(ws, '.cargo', 'ci.toml')) ? readFileSync(join(ws, '.cargo', 'ci.toml'), 'utf8') : null;
-  return { ...r, root, ws, env, ci };
-}
-
-test('build-folder keeps a host job\'s build folder outside the checkout as cargo configuration, and target/ in a container', () => {
-  const mac = runBuildFolder('macOS');
-  assert.equal(mac.status, 0, mac.stderr + mac.stdout);
-  const kept = join(mac.root, 'home', '.paddock-ci', 'target-spotter-rust-s1');
-  assert.equal(
-    mac.ci.split('\n').slice(1).join('\n'),
-    `[build]\ntarget-dir = '${kept}'\n[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${kept}=/paddock-target']\n`,
-    'cargo reads the folder from the included ci.toml, and the folder is remapped to one fixed name (the same bytes in any slot)',
-  );
-  assert.match(mac.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${kept}$`, 'm'));
-  assert.ok(existsSync(kept), 'the kept folder exists');
-  const linux = runBuildFolder('Linux');
-  assert.equal(linux.status, 0, linux.stderr + linux.stdout);
-  assert.equal(
-    linux.ci.split('\n').slice(1).join('\n'),
-    `[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${linux.ws}/target=/paddock-target']\n`,
-    'a container builds in cargo\'s default target/ (no target-dir); the old file is replaced by the remap',
-  );
-  assert.match(linux.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${linux.ws}/target$`, 'm'));
-  const missing = runBuildFolder('macOS', { include: false });
-  assert.notEqual(missing.status, 0, 'a workspace whose config does not include ci.toml would silently build elsewhere');
-  assert.match(missing.stdout, /must include the job's build folder/);
-  const bad = runBuildFolder('macOS', { name: 'a b' });
-  assert.notEqual(bad.status, 0);
-  const second = runBuildFolder('macOS', { slot: 's2' });
-  assert.match(second.env, /^PADDOCK_BUILD_FOLDER=.*\/\.paddock-ci\/target-spotter-rust-s2$/m, 'a concurrent job of the same name builds in its own slot');
-  const noSlot = runBuildFolder('macOS', { slot: '' });
-  assert.notEqual(noSlot.status, 0, 'a host job without a slot could share a folder: it fails');
-  assert.match(noSlot.stderr, /holds no slot/);
-});
 
 test('every app workspace has a nextest ci profile with one retry and no time limit of its own (the default profile\'s one guard, C114)', () => {
   for (const app of KIT_APPS) {
@@ -1213,7 +809,7 @@ test('app-gates tests last-packages apart on Linux only, and a host leg leaves t
   assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
   assert.match(gates, /sel=\("\$\{scope\[@\]\}" \$\{exclude\[@\]\+"\$\{exclude\[@\]\}"\}/, 'the workspace run never includes them');
   assert.match(gates, /if \[ "\$RUNNER_OS" = Linux \] && \[ \$\{#last\[@\]\} -gt 0 \]; then\n\s+sel=\(\$\{last\[@\]\+"\$\{last\[@\]\}"\}/, 'Linux runs them after the rest');
-  assert.match(gates, /step cargo clippy "\$\{scope\[@\]\}" \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
+  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
   assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');
@@ -1245,7 +841,7 @@ test('app-gates reports every failed check: the steps after a failed check still
   for (const name of ['Rust checks', 'Rust (', 'UI (', 'End-to-end tests']) {
     const at = gates.indexOf(`- name: ${name}`);
     assert.ok(at > 0, name);
-    assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (kit.sh job_setup) failed`);
+    assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (./dev marks it) failed`);
   }
 });
 
@@ -1308,7 +904,7 @@ test("Spotter's real-browser tests use the image's Chrome for Testing on Linux: 
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.match(ci, /echo "\$\{PREFIX\}_TEST_BROWSER=\$CHROMIUM_TEST_PATH"/, 'the tests launch the pinned build');
   assert.match(ci, /echo "\$\{PREFIX\}_REQUIRE_TEST_BROWSER=1"/, 'a missing browser fails the run');
-  assert.match(ci, /kit\.sh isolation path browser "\$APP"/, 'a kept host folder of the app and the job slot (two jobs may run on a host at once)');
+  assert.match(ci, /dev ci isolation path browser "\$APP"/, 'a kept host folder of the app and the job slot (two jobs may run on a host at once)');
   assert.match(read(join(ACTIONS, 'app-gates', 'action.yml')), /xvfb-run --auto-servernum .* dbus-run-session --\)/, 'the tests run under a virtual display');
   assert.match(contract.processPatterns.join('\n'), /test-browser-spotter-\{slot\}/, 'host cleanup ends browsers started from the test-browser folder of the app and this job\'s slot');
   assert.match(read(join(PADDOCK, 'apps', 'spotter', '.config', 'nextest.toml')), /filter = "package\(spotter-render\) & binary\(real_browser\)"\ntest-group = "real-browser"/, 'real browsers take turns under nextest too');
@@ -1352,34 +948,6 @@ test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared
   assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
   assert.match(ci, /name: app-\$\{\{ matrix\.app \}\}\$\{\{ matrix\.e2e_leg != '' && format\('-\{0\}', matrix\.e2e_leg\) \|\| '' \}\}/, 'parallel legs of one app never share an Angular cache');
   // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
-});
-
-function runNodeCaches(os, env = {}) {
-  const root = realpathSync(makeTempDir('paddock-node-caches-'));
-  mkdirSync(join(root, 'ws', 'ui', '.angular', 'cache'), { recursive: true });
-  writeFileSync(join(root, 'ws', 'ui', '.angular', 'cache', 'stale'), '');
-  const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'node-caches.sh')], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: join(root, 'ws'), GITHUB_ENV: join(root, 'github-env'), ANGULAR_DIR: 'ui', NAME: 'e2e-1', RUNNER_TEMP: join(root, 'temp'), PADDOCK_CI_MOUNT: join(root, 'no-mount'), ...env },
-    encoding: 'utf8',
-  });
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  const written = existsSync(join(root, 'github-env')) ? readFileSync(join(root, 'github-env'), 'utf8') : '';
-  return { root, stdout: r.stdout, written };
-}
-
-test('node-caches keeps the caches in the host slot\'s folders, or in a container\'s own job folders, and never writes the shared mount', () => {
-  const host = runNodeCaches('macOS');
-  const kept = join(host.root, 'home', '.paddock-ci');
-  assert.match(host.written, new RegExp(`^npm_config_cache=${kept}/npm-s1$`, 'm'));
-  assert.equal(realpathSync(join(host.root, 'ws', 'ui', '.angular', 'cache')), join(kept, 'angular', 'e2e-1-s1'), 'one Angular cache per job, shard and job slot');
-  // A container: the runner's old mount exists and is writable, and is not used (ADR 0111); actions/cache fills the job's own folders.
-  const mount = join(host.root, 'mount');
-  mkdirSync(mount);
-  const linux = runNodeCaches('Linux', { PADDOCK_CI_MOUNT: mount });
-  assert.match(linux.written, new RegExp(`^npm_config_cache=${linux.root}/temp/node-caches/npm$`, 'm'));
-  assert.equal(realpathSync(join(linux.root, 'ws', 'ui', '.angular', 'cache')), join(linux.root, 'temp', 'node-caches', 'angular'));
-  assert.deepEqual(readdirSync(mount), [], 'nothing is written to the shared mount');
-  assert.match(read(join(PADDOCK, 'ui', 'angular.json')), /"cache": \{ "enabled": true, "environment": "all" \}/, 'Angular keeps its cache in CI too');
 });
 
 test('the node-caches action keys npm by OS, Node and the lockfile and Angular by the lockfile and the sources, each cache pinned and summarised', () => {
@@ -1554,15 +1122,13 @@ test('every host job that keeps a build folder is health-checked at its start by
   assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job still drops the installers on the hosts after the upload");
   assert.ok(rel.indexOf('actions/prune-build-folder') > rel.indexOf('gitea-upload-artifact'), 'only after the installers are uploaded');
   const build = read(join(ACTIONS, 'build-folder', 'action.yml'));
-  assert.match(build, /kit\.sh" host health/, 'the build-folder action runs ./dev health check through the kit shim');
+  assert.match(build, /\.\.\/dev" health check/, 'the build-folder action runs ./dev health check');
   assert.match(build, /\|\| echo "::warning::health did not run/, 'and a failure of it never fails the job');
   const action = read(join(ACTIONS, 'prune-build-folder', 'action.yml'));
-  assert.match(action, /kit\.sh" host prune-build-folder "\$MAX_GB" "\$DROP_BUNDLES"/, 'through the kit shim: ./dev ci prune-build-folder, or the shell on the release path');
+  assert.match(action, /\.\.\/dev" ci prune-build-folder "\$\{args\[@\]\}"/, './dev ci prune-build-folder on every run');
+  assert.match(action, /args=\(--no-cap\)/, 'none: no size cap');
   assert.match(action, /default: "none"/, 'no size cap by default: the size is ./dev health\'s to judge');
-  const kit = read(join(PADDOCK, 'conformance', 'ci', 'kit.sh'));
-  assert.match(kit, /dir="\$\{PADDOCK_BUILD_FOLDER:-\}"/, 'only the job\'s own build folder');
-  assert.match(kit, /prune-ci-build-folder\.sh" "\$dir" "\$\{1:-20\}"/, 'through the guard that accepts only target-* in the CI home');
-  assert.match(kit, /health\) dev_top health check/, 'health is `./dev health check`, which never fails');
+  // The job's own build folder only, and only target-* in the CI home: ./dev ci prune-build-folder (ci_host/prune.rs and its tests).
 });
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.
@@ -1655,12 +1221,12 @@ function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(makeTempDir('pad
   return { ...r, root, exported };
 }
 
-test('the Removable Volumes sentence is the same in job-isolation.sh, job-tmpdir.sh and volume.rs', () => {
+test('the Removable Volumes sentence is the same in job-tmpdir.sh and volume.rs', () => {
   const sentence = (text) => /re-grant it in .*?, then rerun/.exec(text)?.[0];
-  const sources = ['conformance/ci/job-isolation.sh', 'conformance/ci/job-tmpdir.sh', 'tools/paddock-dev/src/ci_isolation/volume.rs'];
+  const sources = ['conformance/ci/job-tmpdir.sh', 'tools/paddock-dev/src/ci_isolation/volume.rs'];
   const found = sources.map((f) => sentence(read(join(PADDOCK, f))));
   assert.ok(found.every(Boolean), `each file has the sentence: ${JSON.stringify(found)}`);
-  assert.equal(new Set(found).size, 1, `one distinct sentence in three files: ${JSON.stringify(found)}`);
+  assert.equal(new Set(found).size, 1, `one distinct sentence in two files: ${JSON.stringify(found)}`);
   assert.equal(sentence('no such text'), undefined, 'positive control: a file without it finds nothing');
 });
 
@@ -1709,10 +1275,7 @@ test('job-tmpdir: the job\'s temp folder is the runner\'s per-job folder, and it
   assert.equal(win.exported.PADDOCK_SOCKET_BASE, undefined, 'named pipes on Windows: no socket folder');
   assert.notEqual(runJobTmpdir('other').status, 0, 'an unknown mode fails');
   assert.match(read(join(ACTIONS, 'job-tmpdir', 'action.yml')), /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/conformance\/ci\/job-tmpdir\.sh" "\$MODE"/, 'the action runs the script');
-  const iso = read(join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh'));
-  assert.match(iso, /bash "\$here\/job-tmpdir\.sh" setup/, 'acquire sets the folders through the same script');
-  assert.match(iso, /bash "\$here\/job-tmpdir\.sh" sweep/, 'acquire sweeps the folders of killed jobs');
-  assert.match(iso, /bash "\$here\/job-tmpdir\.sh" remove/, 'release removes them through it');
+  // `dev ci isolation acquire` and `release` run the same job-folder code; its tests are in the Rust suite.
 });
 
 /** A fake `diskutil` on PATH that reports Internal=<internal> for every volume (the real one is not run, ER-14). */
@@ -2041,16 +1604,6 @@ test('ci-home: PADDOCK_CI_HOME relocates the CI home, a missing relocated home s
   assert.equal(run({ HOME: join(root, 'home'), PADDOCK_CI_HOME: join(root, 'link') }).stdout.trim(), disk, 'a link is resolved');
   const there = run({ HOME: join(root, 'home'), PADDOCK_CI_HOME: disk });
   assert.equal(there.stdout.trim(), disk);
-  // build-folder follows it (and fails the same way).
-  const ws = join(root, 'ws');
-  mkdirSync(join(ws, '.cargo'), { recursive: true });
-  writeFileSync(join(ws, '.cargo', 'config.toml'), 'include = [{ path = "ci.toml", optional = true }]\n');
-  const bf = (home) => spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'build-folder.sh'), ws, 'x-app'], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: 'macOS', GITHUB_ENV: join(root, 'env'), PADDOCK_CI_HOME: home, PADDOCK_CI_SLOT: 's1' }, encoding: 'utf8' });
-  assert.equal(bf(disk).status, 0);
-  assert.ok(existsSync(join(disk, 'target-x-app-s1')), 'the job slot\'s build folder in the relocated home');
-  assert.notEqual(bf(join(root, 'unmounted')).status, 0);
-  assert.ok(!existsSync(join(root, 'unmounted')));
   assert.deepEqual(hardCodedCacheRoot(), [], 'one implementation: ask conformance/ci/ci-home.sh');
 });
 
@@ -2165,7 +1718,7 @@ function macRunBlocks() {
 
 test('the CI scripts and macOS run blocks parse under macOS\' bash 3.2: neither trap, and /bin/bash -n -O extglob where it exists', () => {
   const files = scriptsRunByCi();
-  for (const must of ['conformance/ci/job-isolation.sh', 'conformance/ci/job-tmpdir.sh', 'conformance/release/macos-verify-bundle.sh']) {
+  for (const must of ['conformance/ci/job-tmpdir.sh', 'conformance/ci/dev-tool-cache.sh', 'conformance/release/macos-verify-bundle.sh']) {
     assert.ok(files.includes(must), `${must} is found as run by CI`);
   }
   const blocks = macRunBlocks();
@@ -2176,7 +1729,7 @@ test('the CI scripts and macOS run blocks parse under macOS\' bash 3.2: neither 
   ];
   assert.deepEqual(traps, [], 'bash 3.2 cannot parse these lines');
   if (!existsSync('/bin/bash')) return;
-  // extglob always on: job-isolation.sh turns it on before the code that needs it, and -n does not run shopt.
+  // extglob always on: the scripts may rely on it, and -n does not run shopt.
   const parse = (text) => spawnSync('/bin/bash', ['-n', '-O', 'extglob'], { input: text, encoding: 'utf8' });
   for (const f of files) {
     const r = parse(read(join(PADDOCK, f)));
@@ -2212,35 +1765,7 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
 // No machine numbers (user decisions 605 to 607, 612, 613, 652): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
 // each runner class spelled its own number. Now no job, thread or worker number is set by our tooling in any environment: each tool
 // uses its own default, the operating system shares the machine, and the runner's own capacity is the only number of jobs.
-// conformance/ci/build-jobs.sh (and `./dev ci build-jobs`, held equal by tools/paddock-dev/tests/it/build_jobs.rs) only logs the load.
-const buildJobs = (env, args = []) =>
-  spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
-  });
-
-test('build-jobs sets no job, thread or worker number for any runner class, split or caller variable', () => {
-  const cases = [
-    {},
-    { RUNNER_OS: 'Linux' },
-    { RUNNER_OS: 'macOS' },
-    { RUNNER_OS: 'Windows' },
-    { RUNNER_OS: 'Linux', CARGO_BUILD_JOBS: '3' },
-    { PADDOCK_CI_BUILD_JOBS: '9', PADDOCK_CI_TEST_THREADS: '9', PADDOCK_CI_TEST_WORKERS: '9' },
-  ];
-  for (const env of cases) {
-    for (const args of [[], ['3']]) {
-      const dir = makeTempDir('build-jobs-');
-      const envFile = join(dir, 'github-env');
-      const r = buildJobs({ ...env, GITHUB_ENV: envFile }, args);
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout, '', `no assignment is printed: ${JSON.stringify(env)}`);
-      assert.equal(existsSync(envFile) ? read(envFile) : '', '', `nothing is appended to GITHUB_ENV: ${JSON.stringify(env)}`);
-      assert.match(r.stderr, /^build-jobs: host at the start of the job: .*No job, thread or worker number is set/, r.stderr);
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
+// `./dev ci build-jobs` only logs the load; its cases are tools/paddock-dev/tests/it/build_jobs.rs (the shell twin is gone, 670).
 
 test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
   // Every nextest config of the repository, found through git (the demos included), never from a hand list.
@@ -2380,10 +1905,10 @@ test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); 
   }
   assert.deepEqual(missing, [], 'these jobs run cargo without build-jobs or setup-rust');
   const setup = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  assert.match(setup, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/conformance\/ci\/kit\.sh" build-jobs/);
-  // ./dev ci build-jobs needs rustc: it comes after the toolchain step (kit.sh falls back to the script where there is none).
+  assert.match(setup, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/dev" ci build-jobs/);
+  // ./dev ci build-jobs needs rustc: it comes after the toolchain step.
   assert.ok(setup.indexOf('- name: Rust toolchain') < setup.indexOf('- name: Build jobs for this runner'), 'build-jobs after the toolchain');
-  assert.match(read(join(ACTIONS, 'build-jobs', 'action.yml')), /conformance\/ci\/kit\.sh" build-jobs "\$SPLIT"/, 'the build-jobs action runs ./dev ci build-jobs through the kit shim');
+  assert.match(read(join(ACTIONS, 'build-jobs', 'action.yml')), /\.\.\/dev" ci build-jobs "\$SPLIT"/, 'the build-jobs action runs ./dev ci build-jobs');
 });
 
 test('the plan job guard keeps CI green under the documented C100 rollback (--warn) and fails when the line is gone', () => {
@@ -2669,7 +2194,7 @@ test('no setup action or workflow uses the shared /sccache mount as a writable f
 // ADR 0115, run 8576: setup-rust's build-jobs step ran ./dev (which builds the tool from source when it is missing) before the tool
 // cache's restore, so 42 of 44 jobs rebuilt it in 130-176 s and the cache was never saved. Read through the workflow accessor
 // (ER-42), not by grepping the files: the first step that runs ./dev is after the step that restores the tool.
-const runsDev = (step) => typeof step.run === 'string' && /kit\.sh"? (?:build-jobs|host|isolation|build-env)|\/dev"? ci |\.\/dev ci /.test(step.run);
+const runsDev = (step) => typeof step.run === 'string' && /\/dev"? ci |\.\/dev ci /.test(step.run);
 const usesToolCache = (step) => step.uses === './.gitea/actions/dev-tool-cache';
 
 /** The index of the first step that runs ./dev and of the step that restores the tool, in an action's steps. */
@@ -2687,7 +2212,7 @@ for (const name of ['setup-rust', 'node-caches', 'build-jobs']) {
 }
 
 test('the order check sees a ./dev call before the restore (positive control)', () => {
-  const bad = [{ run: 'bash conformance/ci/kit.sh build-jobs' }, { uses: './.gitea/actions/dev-tool-cache' }];
+  const bad = [{ run: 'bash dev ci build-jobs' }, { uses: './.gitea/actions/dev-tool-cache' }];
   const { firstDev, restore } = devOrder(bad);
   assert.ok(restore > firstDev, 'the finder puts the ./dev call first, so the test above would fail');
   assert.equal(devOrder([{ uses: './.gitea/actions/dev-tool-cache' }, ...bad.slice(0, 1)]).restore, 0);
@@ -2699,7 +2224,7 @@ test('the order check sees a ./dev call before the restore (positive control)', 
 // the plan, commits and licence jobs never used the cache; a hash's first run missed in every job at once). Local actions are
 // expanded in order; a step's `env:` and a `dev-token` input reach the actions it calls, as on the runner.
 const ACTION_REF = /^\.\/\.gitea\/actions\/(.+)$/;
-const DEV_CALL = /kit\.sh"? (?:build-jobs|host|isolation|build-env)|\/dev"? ci |\.\/dev[ "]|\bbash "[^"]*\/dev" |\bbash (?:\.\/)?dev /;
+const DEV_CALL = /\/dev"? ci |\.\/dev[ "]|\bbash "[^"]*\/dev" |\bbash (?:\.\/)?dev /;
 /** The ordered ./dev calls and tool-cache uses of a job, with whether a download token reaches each (the job's, a step's or an input). */
 export function toolOrder(steps, token, load, depth = 0) {
   const out = [];
@@ -2766,9 +2291,9 @@ test('the job order check sees a ./dev call before the restore, a restore with n
   assert.equal(toolCacheProblem({ steps: [{ uses: './.gitea/actions/a', env: tok }] }, {}, cached), '', 'an action that restores first is fine');
   // A `local` job (no token) is checked for the order too, in every spelling of a ./dev start.
   const localEnv = { PADDOCK_DEV_DOWNLOAD: "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}" };
-  const isolation = (n) => (n === 'job-isolation' ? { runs: { steps: [{ run: 'bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" isolation "$MODE"' }] } } : { runs: { steps: [] } });
+  const isolation = (n) => (n === 'job-isolation' ? { runs: { steps: [{ run: 'bash "${{ github.action_path }}/../../../dev" ci isolation "$MODE"' }] } } : { runs: { steps: [] } });
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ uses: './.gitea/actions/job-isolation' }, tc] }, {}, isolation), /before the tool cache/, 'job-isolation before the restore');
-  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash conformance/ci/kit.sh build-env' }, tc] }, {}, load), /before the tool cache/, 'kit.sh build-env before the restore');
+  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-env' }, tc] }, {}, load), /before the tool cache/, 'dev ci build-env before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-jobs' }, tc] }, {}, load), /before the tool cache/, 'bash dev before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ ...tc, if: 'false' }, dev] }, {}, load), /no tool cache in the job/, 'a restore with if: false restores nothing');
   assert.match(toolCacheProblem({ env: localEnv, steps: [dev] }, {}, load), /no tool cache in the job/, 'a local job without any restore');
@@ -2984,4 +2509,24 @@ test('every release, signing and publishing job makes its own copy of Git (scope
   assert.deepEqual(sharedGitInProducers('dev-tool.yml', job('build', kept)), ['dev-tool.yml:build'], 'positive control: the published tool');
   assert.deepEqual(sharedGitInProducers('x.yml', job('a', own, signs)), []);
   assert.deepEqual(sharedGitInProducers('x.yml', job('a', kept)), []);
+});
+
+// A mapping key with nothing below it (`env:` and then the next key) is an empty value: Gitea reads it, GitHub's schema refuses it (review of
+// 90480eafdc P3-7: seven workflows kept one after the kit switch went).
+const emptyKeys = (text) => {
+  const lines = text.split('\n');
+  const found = [];
+  lines.forEach((l, i) => {
+    const m = /^(\s*)(env|with):\s*$/.exec(l);
+    if (!m) return;
+    const rest = lines.slice(i + 1).find((x) => x.trim() !== '' && !x.trim().startsWith('#'));
+    if (rest === undefined || rest.length - rest.trimStart().length <= m[1].length) found.push(i + 1);
+  });
+  return found;
+};
+
+test('no workflow has an env: or with: with nothing below it', () => {
+  for (const f of workflowFiles()) assert.deepEqual(emptyKeys(read(join(WORKFLOWS, f))), [], `${f}: an empty env or with`);
+  assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n    steps: []\n'), [3], 'positive control: an empty env is found');
+  assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n      X: 1\n'), [], 'an env with a value is fine');
 });

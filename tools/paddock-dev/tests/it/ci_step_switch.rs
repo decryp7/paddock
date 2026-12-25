@@ -3,14 +3,14 @@
 //! it signs. Read from the parsed workflows, never by text matching.
 #![allow(clippy::unwrap_used)]
 
-use crate::job_credentials::words_of;
-use crate::workflow_steps::{actions, parse, workflows};
+use crate::launched_commands::{unread_in, unseen_in};
+use crate::workflow_steps::{actions, parse, starts_on_a_tag, workflows};
 use paddock_run::programs::RECORD_VAR;
 use std::collections::BTreeSet;
 use yaml_rust2::Yaml;
 
-/// The one value that switches it on: not on a tag, not in a release that was started by hand.
-const ON: &str = "${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && '1' || '' }}";
+/// The one value that switches it on: not on a tag, not in a release that was started by hand, not in a rehearsal of one.
+const ON: &str = "${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}";
 
 /// The secrets that neither publish nor sign: they read the build's inputs, the compile cache and the test cache. A secret that is not
 /// here counts as one that does.
@@ -74,7 +74,9 @@ fn problems(file: &str, y: &Yaml) -> Vec<String> {
         None | Some("") => {}
         Some(ON) if secrets.is_empty() => {}
         Some(ON) => out.push(format!("{file} {place}: records beside {secrets:?}; set {RECORD_VAR}: ''")),
-        Some(other) => out.push(format!("{file} {place}: {RECORD_VAR} is {other:?}, not the one value")),
+        Some(other) => out.push(format!(
+            "{file} {place}: {RECORD_VAR} is {other:?}; set it to {ON}, or to '' where nothing may be recorded"
+        )),
     };
     // A secret of the whole workflow is in every job.
     let shared = publishing(&y["env"]);
@@ -148,58 +150,128 @@ fn a_switch_beside_a_publishing_secret_is_found() {
     assert_eq!(problems("x.yml", &with(quiet, ON)), Vec::<String>::new());
 }
 
-/// Why a step does not use the launcher: it runs before `./dev` is there.
-const BEFORE: &str = "# before the launcher: ";
+/// Whether the step runs on a tag only, where nothing is recorded.
+fn on_a_tag_only(step: &Yaml) -> bool {
+    let when = step["if"].as_str().unwrap_or_default().trim_start_matches("${{").trim();
+    when.starts_with("startsWith(github.ref, 'refs/tags/")
+}
 
-/// The build tools, whose commands take the time of a job.
-const BUILD_TOOLS: [&str; 3] = ["cargo", "npm", "npx"];
+/// What of a step no launcher sees, read as its shell's text: its own, else the first of `defaults` that names one, else bash.
+fn unseen_of(step: &Yaml, defaults: [&Yaml; 2]) -> Vec<String> {
+    let run = step["run"].as_str().unwrap_or_default();
+    let of_defaults = || defaults.iter().find_map(|d| d["defaults"]["run"]["shell"].as_str());
+    match step["shell"].as_str().or_else(of_defaults).unwrap_or("bash") {
+        shell if shell.split_whitespace().next() == Some("bash") => unseen_in(run),
+        shell => unread_in(shell, run),
+    }
+}
 
-/// The build commands of a recorded job that no launcher sees, and the reasons with nothing in them.
-fn unseen(file: &str, y: &Yaml) -> Vec<String> {
+/// What is wrong with the steps of one workflow: a build command no launcher sees, a job that keeps no record of its steps, and a
+/// workflow that builds and does not record at all. A job of a release or with a secret that publishes records nothing, so its steps stay
+/// as they are.
+fn unseen(file: &str, text: &str) -> Vec<String> {
+    let y = parse(text);
     let mut out = Vec::new();
-    let whole = switch(y);
+    let whole = switch(&y);
+    // Debrief's workflow starts on a tag and every week: outside a release its jobs record.
+    let release = starts_on_a_tag(file, text) && y["on"]["schedule"].is_badvalue();
     for (name, job) in y["jobs"].as_hash().unwrap() {
-        if switch(job).or_else(|| whole.clone()).as_deref() != Some(ON) {
+        let name = name.as_str().unwrap();
+        let steps = job["steps"].as_vec().map(Vec::as_slice).unwrap_or_default();
+        let recorded = switch(job).or_else(|| whole.clone()).as_deref() == Some(ON);
+        if !recorded && (!publishing(job).is_empty() || release) {
             continue;
         }
-        for (n, step) in job["steps"].as_vec().into_iter().flatten().enumerate() {
-            let run = step["run"].as_str().unwrap_or_default();
-            let place = format!("{file} {}, step {}", name.as_str().unwrap(), n + 1);
-            if let Some((_, why)) = run.split_once(BEFORE) {
-                if why.lines().next().unwrap_or_default().trim().is_empty() {
-                    out.push(format!("{place}: `{BEFORE}` without a reason"));
-                }
-                continue;
-            }
-            let code: String = run
-                .lines()
-                .filter(|l| !l.trim_start().starts_with('#'))
-                .map(|l| format!("{l}\n"))
-                .collect();
-            for words in words_of(&code) {
-                let before = |w: &&String| matches!(w.as_str(), "if" | "!" | "then" | "else" | "do" | "{") || w.contains('=');
-                let command: Vec<&str> = words.iter().skip_while(before).map(String::as_str).collect();
-                let tool = command.first().is_some_and(|w| BUILD_TOOLS.contains(w));
-                if tool && !command.contains(&"--version") {
-                    out.push(format!("{place}: `{}` runs without `ci step`", command.join(" ")));
-                }
-            }
+        let run = |s: &Yaml| s["run"].as_str().unwrap_or_default().to_string();
+        for (n, step) in steps.iter().enumerate().filter(|(_, s)| !on_a_tag_only(s)) {
+            let found = unseen_of(step, [job, &y]);
+            out.extend(found.into_iter().map(|w| format!("{file} {name}, step {}: {w}", n + 1)));
+        }
+        let launched = steps.iter().any(|s| [" ci step ", " ci run "].iter().any(|c| run(s).contains(c)));
+        let kept = steps
+            .iter()
+            .any(|s| s["uses"].as_str() == Some("./.gitea/actions/job-record") && s["if"].as_str() == Some("always()"));
+        if launched && !recorded {
+            out.push(format!(
+                "{file} {name}: its steps go through the launcher and {RECORD_VAR} is not set; set it to {ON}"
+            ));
+        }
+        if launched && !kept {
+            out.push(format!(
+                "{file} {name}: no step `job-record` with `if: always()` keeps what its steps wrote down; add it as the last step"
+            ));
+        }
+    }
+    out
+}
+
+/// Every step that starts a program of `[kinds]` goes through the launcher, says why it cannot, or stands where nothing is recorded: a
+/// release, or a job that publishes or signs. Not seen: a program that a script of the repository starts; `ci step` in front of the script
+/// or the record of the machine's programs shows it.
+#[test]
+fn every_build_command_of_a_recorded_job_goes_through_the_launcher() {
+    let mut all: Vec<String> = workflows().iter().flat_map(|(file, text)| unseen(file, text)).collect();
+    for (name, action) in actions() {
+        for step in action["runs"]["steps"].as_vec().into_iter().flatten() {
+            let found = unseen_of(step, [&Yaml::BadValue, &Yaml::BadValue]);
+            all.extend(found.into_iter().map(|w| format!("the action {name}: {w}")));
+        }
+    }
+    let read = workflows().len() + actions().len();
+    println!("read {read} workflows and actions");
+    assert!(all.is_empty(), "{} places:\n{}", all.len(), all.join("\n"));
+}
+
+#[test]
+fn the_control_finds_a_job_without_the_switch_or_the_record() {
+    let job = |head: &str, tail: &str| {
+        let steps = format!("jobs:\n  a:\n    steps:\n      - run: ./dev ci step --name x -- cargo test\n{tail}");
+        unseen("x.yml", &format!("on:\n  schedule:\n    - cron: '1 1 * * *'\n{head}{steps}")).len()
+    };
+    let on = format!("env:\n  DEVKIT_RECORD: \"{ON}\"\n");
+    let record = "      - uses: ./.gitea/actions/job-record\n        if: always()\n";
+    assert_eq!(job(&on, record), 0);
+    assert_eq!(job(&on, ""), 1, "nothing keeps the record");
+    assert_eq!(job("", record), 1, "nothing switches it on");
+    let tag = "on:\n  push:\n    tags: ['v*']\njobs:\n  a:\n    steps:\n      - run: cargo test\n";
+    assert_eq!(unseen("x.yml", tag).len(), 0, "a release records nothing");
+    assert_eq!(unseen("x.yml", &tag.replace("tags: ['v*']", "branches: [main]")).len(), 1);
+    let only = "on:\n  schedule:\n    - cron: '1 1 * * *'\njobs:\n  a:\n    steps:\n      - if: startsWith(github.ref, 'refs/tags/v')\n        run: cargo test\n";
+    assert_eq!(unseen("x.yml", only).len(), 0);
+}
+
+/// The workflows a rehearsal calls that are not told so: they would record where a tag does not.
+fn not_told(rehearsal: &Yaml, called: impl Fn(&str) -> Yaml) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, job) in rehearsal["jobs"].as_hash().unwrap() {
+        let name = name.as_str().unwrap();
+        let Some(file) = job["uses"].as_str().map(|u| u.rsplit('/').next().unwrap()) else {
+            continue;
+        };
+        if called(file)["on"]["workflow_call"]["inputs"]["rehearsal"]["type"].as_str() != Some("boolean") {
+            out.push(format!(
+                "{file} declares no input `rehearsal` ({name}); add one of type boolean under `workflow_call`"
+            ));
+        }
+        if job["with"]["rehearsal"].as_bool() != Some(true) {
+            out.push(format!("{name} calls {file} without `rehearsal: true`; add it under `with:`"));
         }
     }
     out
 }
 
 #[test]
-fn every_build_command_of_a_recorded_job_goes_through_the_launcher() {
-    let all: Vec<_> = workflows().iter().flat_map(|(file, text)| unseen(file, &parse(text))).collect();
-    assert!(all.is_empty(), "{all:#?}");
-    let of = |run: &str| {
-        let text = format!("env:\n  DEVKIT_RECORD: \"{ON}\"\njobs:\n  a:\n    steps:\n      - run: |\n          {run}\n");
-        unseen("x.yml", &parse(&text)).len()
-    };
-    assert_eq!(of("npm ci"), 1);
-    assert_eq!(of("if ! A=1 cargo test 2>&1 | tee x; then"), 1);
-    assert_eq!(of("./dev ci step --name x -- cargo test"), 0);
-    assert_eq!(of("# before the launcher: it builds the tool\n          cargo build"), 0);
-    assert_eq!(of("# before the launcher: \n          cargo build"), 1);
+fn each_workflow_a_rehearsal_calls_knows_it_is_one() {
+    let all = workflows();
+    let read = |file: &str| parse(&all.iter().find(|(f, _)| f == file).unwrap().1);
+    let rehearsal = read("tag-rehearsal.yml");
+    let calls = rehearsal["jobs"]
+        .as_hash()
+        .unwrap()
+        .values()
+        .filter(|j| !j["uses"].is_badvalue())
+        .count();
+    assert!(calls >= 5, "the scan found only {calls} called workflows: it is broken");
+    assert_eq!(not_told(&rehearsal, read), Vec::<String>::new());
+    assert_eq!(not_told(&rehearsal, |_| parse("on:\n  workflow_call:\n")).len(), calls);
 }

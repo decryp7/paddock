@@ -29,9 +29,6 @@ permissions:
   contents: read
   actions: read
 
-env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
   group: ${{ github.workflow }}

@@ -1,11 +1,10 @@
 //! `dev ci build-env`: `PADDOCK_BUILD_COMMIT` and `PADDOCK_BUILD_DATE` for the steps after it, so the About page can show them
-//! (`option_env!`), the port of `conformance/ci/build-env.mjs` (docs/plans/ci-in-rust.md, WP-3). The commit is the first 12 hex digits
+//! (`option_env!`; docs/plans/ci-in-rust.md, WP-3). The commit is the first 12 hex digits
 //! of `GITHUB_SHA` (else `git rev-parse HEAD`), lower-cased, or `unknown`; the date is today's UTC date. The two lines go to
 //! `$GITHUB_ENV` (appended) and to standard output; it never fails the job.
 //!
-//! `tests/it/build_env.rs` runs the script and this command on the same inputs. The script stays for tag, release and rule 54 runs
-//! (`conformance/ci/kit.sh build-env`) and for conformance check C56, which reads the names from it, until the conformance engine
-//! and the release path are ported (WP-10, WP-11).
+//! `tests/it/build_env.rs` holds its answers. Every run takes it, a tag and a release included (670), and conformance check C56 reads the
+//! names of the variables from this file.
 
 use crate::ci_tool::ToolCall;
 use clap::Args;
@@ -50,9 +49,7 @@ pub fn utc_date(t: SystemTime) -> String {
 }
 
 /// How long `git rev-parse HEAD` may run before it counts as hung. A hang detector, not a speed limit (ER-12): the old 5 s made a
-/// loaded Windows runner stamp `unknown` as a build's commit and made the script and this command disagree (runs 10212 and 10373,
-/// where the whole `build_env` test took 9 s). It is the same value as `GIT_HANG_LIMIT_MS` in `conformance/ci/build-env.mjs`, and
-/// `tests/it/build_env.rs` fails when the two differ. Measured: docs/benchmarks.md, "build-env git limit".
+/// loaded Windows runner stamp `unknown` as a build's commit (runs 10212 and 10373, where the whole `build_env` test took 9 s). Measured: docs/benchmarks.md, "build-env git limit".
 pub const GIT_HANG_LIMIT: Duration = Duration::from_secs(120);
 
 fn git_head(env: &HashMap<String, String>) -> Option<String> {

@@ -346,7 +346,9 @@ fn a_config_that_only_names_the_build_folder_does_not_change_the_hash() {
     for slot in ["s1", "s2"] {
         std::fs::write(
             &ci,
-            format!("# Written by build-folder.sh for this CI job (git-ignored).\n[build]\r\ntarget-dir = 'C:/ci/target-paddock-{slot}'\n"),
+            format!(
+                "# Written by `dev ci build-folder` for this CI job (git-ignored).\n[build]\r\ntarget-dir = 'C:/ci/target-paddock-{slot}'\n"
+            ),
         )
         .unwrap();
         assert_eq!(f.both(&[]), plain, "a build folder ({slot}) is not part of the hash");
@@ -474,6 +476,10 @@ pub(crate) fn shim_cargo() -> Actions {
     cargo_builds(BUILD_FOLDER, Actions::new(), &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"))
 }
 
+/// An `extra_env` value that removes the variable instead of setting it.
+#[cfg(unix)]
+const UNSET: &str = "<unset>";
+
 /// Runs the whole wrapper (not just `--wrapper-hash`) with a scratch cache and a stand-in `cargo` that "builds" a script.
 #[cfg(unix)]
 fn run_wrapper(f: &Fixture, home: &Path, extra_env: &[(&str, String)]) -> (i32, String, String) {
@@ -525,7 +531,14 @@ fn run_wrapper_args(
         .env_remove("GITHUB_REF")
         .env_remove("PADDOCK_TAG_REHEARSAL")
         .env_remove("PADDOCK_DEV_SELFBUILD_CACHE");
-    cmd.envs(extra_env.iter().map(|(k, v)| (*k, v.as_str())));
+    // The value `UNSET` removes the variable (a test of a variable the harness itself sets).
+    for (k, v) in extra_env {
+        if v == UNSET {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
     let out = cmd.output().unwrap();
     (
         out.status.code().unwrap(),
@@ -1368,7 +1381,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
                 .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
                 .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
                 .env("BARRIER", &barrier);
-            // A host runner's fixed build folder (conformance/ci/job-isolation.sh sets PADDOCK_DEV_TARGET_DIR for every job).
+            // A host runner's fixed build folder (`dev ci isolation` sets PADDOCK_DEV_TARGET_DIR for every job).
             if shared_target {
                 cmd.env("PADDOCK_DEV_TARGET_DIR", scratch.path().join("shared-target"));
             }
@@ -2464,4 +2477,323 @@ fn a_server_that_does_not_start_leaves_the_build_without_the_compile_cache() {
     assert!(cargo.contains("wrapper=unset ") && cargo.contains("jobs=3"), "{cargo}");
     assert!(said.contains("::notice::") && said.contains("did not start"), "{said}");
     assert!(sccache.contains("--start-server") && !sccache.contains("--show-stats"), "{sccache}");
+}
+
+// ---- The CI kit's setup, done by the script itself (670, part 11) ----
+
+/// A checkout that has the two scripts the CI setup of `./dev` asks (the CI home, whether the job may download): the real ones.
+#[cfg(unix)]
+fn ci_checkout() -> Fixture {
+    let f = Fixture::new();
+    let dir = f.root().join("conformance/ci");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["ci-home.sh", "dev-tool-cache.sh"] {
+        std::fs::copy(repo_root().join("conformance/ci").join(name), dir.join(name)).unwrap();
+    }
+    f
+}
+
+/// What a CI step of a host runner sees: no PADDOCK_DEV_HOME of its own, a scratch HOME and GITHUB_ENV, and the read token.
+#[cfg(unix)]
+fn ci_env(scratch: &Path, extra: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+    std::fs::create_dir_all(scratch.join("compiler")).unwrap();
+    let mut env: Vec<(&'static str, String)> = vec![
+        ("GITHUB_ACTIONS", "true".to_string()),
+        ("RUNNER_OS", "macOS".to_string()),
+        ("HOME", scratch.join("home").display().to_string()),
+        ("GITHUB_ENV", scratch.join("github-env").display().to_string()),
+        ("GITHUB_TOKEN", "tok".to_string()),
+        ("PADDOCK_DEV_HOME", UNSET.to_string()),
+        ("PADDOCK_DEV_TARGET_DIR", UNSET.to_string()),
+        ("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic".to_string()),
+        (
+            "RUSTC",
+            fake_rustc(&scratch.join("compiler"), "rustc", "1.90.0", "aaaa", "test-host"),
+        ),
+    ];
+    env.extend(
+        extra
+            .iter()
+            .map(|(k, v)| (Box::leak(k.to_string().into_boxed_str()) as &'static str, v.to_string())),
+    );
+    env
+}
+
+#[cfg(unix)]
+fn run_ci(f: &Fixture, scratch: &Path, args: &[&str], extra: &[(&str, &str)], tool: StandIn) -> (i32, String, String) {
+    std::fs::create_dir_all(scratch.join("home")).unwrap();
+    let env = ci_env(scratch, extra);
+    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (*k, v.clone())).collect();
+    run_wrapper_args(f, &scratch.join("unused-home"), args, &env, |c| {
+        building(c, cargo_builds(BUILD_FOLDER, Actions::new(), &tool))
+    })
+}
+
+#[cfg(unix)]
+fn github_env(scratch: &Path) -> String {
+    std::fs::read_to_string(scratch.join("github-env")).unwrap_or_default()
+}
+
+/// A host runner keeps the tool in the CI home's `tools` folder and tells the job's later steps through GITHUB_ENV; a Linux container, a
+/// person's machine and an explicit PADDOCK_DEV_HOME are left alone.
+#[cfg(unix)]
+#[test]
+fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later_steps() {
+    let tool = || built_tool("ran", "{env:PADDOCK_DEV_HASH}");
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "ran");
+    let home = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
+    assert!(home.join("bin").exists(), "the tool is in the CI home's tools folder: {err}");
+    assert_eq!(
+        github_env(scratch.path()),
+        format!(
+            "PADDOCK_DEV_HOME={}\nPADDOCK_DEV_TARGET_DIR={}\nPADDOCK_DEV_JOB_DOWNLOAD=yes\n",
+            home.display(),
+            scratch.path().join("home/.paddock-ci/tools/paddock-dev-target").display()
+        ),
+        "the later steps of the job find the same folder, so a plain ./dev does not build it again, and the job's answer to the download question"
+    );
+    // Left alone: a Linux container, a person's machine, an explicit home.
+    for (what, extra) in [
+        ("a Linux container", vec![("RUNNER_OS", "Linux")]),
+        ("a person's machine", vec![("GITHUB_ACTIONS", "")]),
+        ("an explicit home", vec![("PADDOCK_DEV_HOME", "/nonexistent-explicit-home")]),
+    ] {
+        let f = ci_checkout();
+        let scratch = tempfile::tempdir().unwrap();
+        let mut extra = extra;
+        if what == "an explicit home" {
+            extra = vec![(
+                "PADDOCK_DEV_HOME",
+                Box::leak(scratch.path().join("mine").display().to_string().into_boxed_str()),
+            )];
+        }
+        let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &extra, tool());
+        assert_eq!(code, 0, "{what}: {err}");
+        assert!(
+            !github_env(scratch.path()).contains("PADDOCK_DEV_HOME"),
+            "{what}: no folder is told to the later steps"
+        );
+        assert!(!scratch.path().join("home/.paddock-ci").exists(), "{what}: no CI home is made");
+    }
+}
+
+/// A job with no read token builds ./dev from source and never downloads it (its tool lives in `bin-source`); the tool it starts still
+/// sees the PADDOCK_DEV_DOWNLOAD the workflow set (nothing), so a release run is told by the workflow alone. With the token the job's
+/// answer is handed to the later steps, which then do not decide again.
+#[cfg(unix)]
+#[test]
+fn a_job_without_a_read_token_builds_from_source_and_the_tool_it_starts_never_sees_a_zero_for_it() {
+    let tool = || built_tool("dl={env:PADDOCK_DEV_DOWNLOAD}.", "{env:PADDOCK_DEV_HASH}");
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let (code, out, err) = run_ci(
+        &f,
+        scratch.path(),
+        &["hello"],
+        &[("GITHUB_TOKEN", UNSET), ("PADDOCK_DEV_TOKEN", UNSET)],
+        tool(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "dl=.", "the tool sees what the workflow set: nothing");
+    let tools = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
+    assert!(
+        tools.join("bin-source").exists() && !tools.join("bin").exists(),
+        "built from source, kept apart: {err}"
+    );
+    assert!(
+        !github_env(scratch.path()).contains("PADDOCK_DEV_JOB_DOWNLOAD"),
+        "a job that never had the token records nothing"
+    );
+    // With the token: the store is asked (nothing answers here), the tool is built into `bin`, and the job's answer is recorded once.
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
+    assert_eq!(code, 0, "{err}");
+    let tools = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
+    assert!(tools.join("bin").exists() && !tools.join("bin-source").exists(), "{err}");
+    assert!(github_env(scratch.path()).contains("PADDOCK_DEV_JOB_DOWNLOAD=yes"));
+    // A later step of that job without the token reads the answer and stays on `bin`.
+    let (code, _, err) = run_ci(
+        &f,
+        scratch.path(),
+        &["hello"],
+        &[("GITHUB_TOKEN", UNSET), ("PADDOCK_DEV_JOB_DOWNLOAD", "yes")],
+        tool(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        !tools.join("bin-source").exists(),
+        "it did not decide again and build from source: {err}"
+    );
+}
+
+/// A failed setup step (the build-jobs step, an isolation acquire), a tool that could not be built included, marks the job; a good one
+/// leaves it alone. Run 8027: the crate job on Windows ran its tests after ./dev could not be built.
+#[cfg(unix)]
+#[test]
+fn a_failed_setup_step_marks_the_job_aborted_and_says_so_and_a_good_one_leaves_it_alone() {
+    let failing = || {
+        built_tool("ran", "{env:PADDOCK_DEV_HASH}")
+            .when_args(&["ci", "build-jobs"], Actions::new().exit(7))
+            .when_args(&["ci", "isolation"], Actions::new().exit(7))
+    };
+    for args in [&["ci", "build-jobs"][..], &["ci", "isolation", "acquire"]] {
+        let f = ci_checkout();
+        let scratch = tempfile::tempdir().unwrap();
+        let (code, _, err) = run_ci(
+            &f,
+            scratch.path(),
+            args,
+            &[("PADDOCK_DEV_HOME", scratch.path().join("h").to_str().unwrap())],
+            failing(),
+        );
+        assert_eq!(code, 7, "{args:?}: {err}");
+        assert!(err.contains("::error::A job setup step failed (exit 7"), "{args:?}: {err}");
+        assert!(
+            github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED=1"),
+            "{args:?} marks the job"
+        );
+    }
+    // The tool cannot be built: the same.
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("h");
+    std::fs::create_dir_all(scratch.path().join("home")).unwrap();
+    let env = ci_env(scratch.path(), &[("PADDOCK_DEV_HOME", home.to_str().unwrap())]);
+    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let (code, _, err) = run_wrapper_args(&f, &scratch.path().join("unused-home"), &["ci", "build-jobs"], &env, |c| {
+        c.when(&build_call(), Actions::new().stderr("error: could not compile").exit(101))
+    });
+    assert_ne!(code, 0, "{err}");
+    assert!(
+        github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED=1"),
+        "a tool that cannot be built marks the job: {err}"
+    );
+    // A good setup step, and a step that is no setup step, mark nothing.
+    for args in [&["ci", "build-jobs"][..], &["ci", "sccache-stats"]] {
+        let f = ci_checkout();
+        let scratch = tempfile::tempdir().unwrap();
+        let (code, _, err) = run_ci(
+            &f,
+            scratch.path(),
+            args,
+            &[("PADDOCK_DEV_HOME", scratch.path().join("h").to_str().unwrap())],
+            built_tool("ok", "{env:PADDOCK_DEV_HASH}"),
+        );
+        assert_eq!(code, 0, "{args:?}: {err}");
+        assert!(!github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED"), "{args:?}");
+    }
+}
+
+/// The tool the job pinned runs a kit step as it is, with the job's compiler wrapper taken off it; a step that is no kit step still gets
+/// the tool of the sources. `isolation acquire` pins the tool (PADDOCK_DEV) for the step it runs.
+#[cfg(unix)]
+#[test]
+fn a_kit_step_runs_the_pinned_tool_without_the_jobs_compiler_wrapper_and_acquire_pins_the_tool() {
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let pinned = scratch.path().join("pinned");
+    write_tool(
+        &pinned,
+        &StandIn::new(Path::new(""), "pinned").answers(Actions::new().stdout_with("pinned ran {args} wrapper={env:RUSTC_WRAPPER}")),
+    );
+    let own = scratch.path().join("h").display().to_string();
+    let extra = |more: &[(&'static str, String)]| -> Vec<(String, String)> {
+        let mut v = vec![
+            ("PADDOCK_DEV_HOME".to_string(), own.clone()),
+            ("RUSTC_WRAPPER".to_string(), "sccache".to_string()),
+        ];
+        v.extend(more.iter().map(|(k, val)| (k.to_string(), val.clone())));
+        v
+    };
+    let run = |args: &[&str], more: &[(&'static str, String)]| {
+        let e = extra(more);
+        let e: Vec<(&str, String)> = e.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let mut all = ci_env(scratch.path(), &[]);
+        all.retain(|(k, _)| *k != "PADDOCK_DEV_HOME");
+        all.extend(e.iter().map(|(k, v)| (*k, v.clone())));
+        std::fs::create_dir_all(scratch.path().join("home")).unwrap();
+        let all: Vec<(&str, String)> = all.iter().map(|(k, v)| (*k, v.clone())).collect();
+        run_wrapper_args(&f, &scratch.path().join("unused-home"), args, &all, |c| {
+            building(
+                c,
+                cargo_builds(
+                    BUILD_FOLDER,
+                    Actions::new(),
+                    &built_tool("built wrapper={env:RUSTC_WRAPPER}", "{env:PADDOCK_DEV_HASH}"),
+                ),
+            )
+        })
+    };
+    // Acquire has nothing pinned yet: the tool is found or built first, then runs the step with itself as PADDOCK_DEV.
+    let (code, out, err) = run(&["ci", "isolation", "acquire"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "built wrapper=", "the tool is built without the wrapper: {err}");
+    let pin = ("PADDOCK_DEV", pinned.display().to_string());
+    for step in [
+        "host-tools",
+        "sccache-stats",
+        "build-folder",
+        "prune-folder",
+        "host-cleanup",
+        "kept-clone",
+        "isolation",
+    ] {
+        let (code, out, err) = run(&["ci", step], std::slice::from_ref(&pin));
+        assert_eq!(code, 0, "{step}: {err}");
+        assert_eq!(
+            out.trim(),
+            format!("pinned ran ci {step} wrapper="),
+            "{step}: the pinned tool, no compiler wrapper"
+        );
+    }
+    // `health check` is a kit step too (the build-folder action runs it): the pinned tool, no hashing, no compiler wrapper.
+    let (code, out, err) = run(&["health", "check"], std::slice::from_ref(&pin));
+    assert_eq!(code, 0, "health check: {err}");
+    assert_eq!(
+        out.trim(),
+        "pinned ran health check wrapper=",
+        "health check: the pinned tool, no compiler wrapper"
+    );
+    let (_, out, _) = run(&["ci", "plan"], std::slice::from_ref(&pin));
+    assert_eq!(
+        out.trim(),
+        "built wrapper=",
+        "a step that is no kit step gets the tool of the sources (cached by the acquire above), as it was"
+    );
+}
+
+/// A toolchain that cannot be installed is remembered for the rest of the job (GITHUB_ENV), so later steps do not try again.
+#[cfg(unix)]
+#[test]
+fn a_failed_toolchain_install_in_a_ci_job_is_remembered_for_its_later_steps() {
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    rustup_without_toolchain(&f, Rustup::Fails);
+    std::fs::create_dir_all(scratch.path().join("home")).unwrap();
+    let env = ci_env(
+        scratch.path(),
+        &[
+            ("PADDOCK_DEV_HOME", scratch.path().join("h").to_str().unwrap()),
+            ("PADDOCK_DEV_TOOLCHAIN_TIMEOUT", "30"),
+            ("RUSTC", UNSET),
+        ],
+    );
+    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let (code, _, err) = run_wrapper_args(&f, &scratch.path().join("unused-home"), &["hello"], &env, |c| {
+        building(c, shim_cargo())
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(github_env(scratch.path()).contains("PADDOCK_TOOLCHAIN_FAILED=1"), "{err}");
+    // The next step does not install again (it says why) and stops at once.
+    let env2: Vec<(&str, String)> = env.iter().cloned().chain([("PADDOCK_TOOLCHAIN_FAILED", "1".to_string())]).collect();
+    let (code, _, err) = run_wrapper_args(&f, &scratch.path().join("unused-home"), &["hello"], &env2, |c| {
+        building(c, shim_cargo())
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("not installing the toolchain"), "{err}");
 }

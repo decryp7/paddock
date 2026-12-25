@@ -111,8 +111,10 @@ test('an image with another libduckdb version, or a host runner, fetches the pin
     assert.match(linux.stdout, /::notice::the CI image's libduckdb is not 1\.5\.6/);
     assert.match(linux.env, new RegExp(`^DUCKDB_LIB_DIR=${join(s.root, 'tmp', 'libduckdb')}/x$`, 'm'));
     writeFileSync(join(s.root, 'github-env'), '');
-    const isolation = join(APP, '..', '..', 'conformance', 'ci', 'job-isolation.sh');
-    const mac = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's2', DEBRIEF_JOB_ISOLATION: isolation, DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '1.5.6') });
+    // A stand-in `./dev` that answers `ci isolation path libduckdb <name>` as the tool does (the real answer is tested in the tool's own tests).
+    const dev = join(s.root, 'dev');
+    writeFileSync(dev, '#!/bin/sh\n[ "$1 $2 $3 $4" = "ci isolation path libduckdb" ] || exit 2\necho "$HOME/.paddock-ci/libduckdb/$5-$PADDOCK_CI_SLOT"\n');
+    const mac = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's2', DEBRIEF_DEV: dev, DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '1.5.6') });
     const kept = join(s.root, 'home', '.paddock-ci', 'libduckdb', 'tauri-smoke-s2');
     assert.equal(readFileSync(join(s.root, 'fetched'), 'utf8').trim(), kept, 'one kept folder per job and job slot on a host');
     // (macOS strips DYLD_* from a protected shell's environment, so the job's own entries are checked on Linux above.)
