@@ -1617,3 +1617,8 @@ no-toolchain-installs	new	sub	{WT}	Bash	rustup self uninstall
 no-toolchain-installs	new	sub	{WT}	Bash	rustup override set x
 no-toolchain-installs	new	sub	{WT}	Bash	rustup override unset
 -	new	sub	{WT}	Bash	rustup update --help
+no-pgrep-wait	no-pgrep-wait	sub	{WT}	Bash	time until ! pgrep -f x; do sleep 1; done
+no-unbounded-wait	new	sub	{WT}	Bash	time until x; do sleep 5; done
+no-unbounded-wait	new	sub	{WT}	Bash	coproc W while x; do sleep 5; done
+no-main-checkout-writes	new	sub	{WT}	Bash	for w in {MAIN} {WT}; do time for i in 1 2; do ls; done; git -C $w reset --hard; done
+no-main-checkout-writes	new	sub	{WT}	Bash	for d in {MAIN}/../{paddock,other}; do git -C $d reset --hard; done
