@@ -18,6 +18,7 @@
 //!
 //! The reference for the wire (framing, encoding, handshake, versioning, streams, limits) is `docs/ipc-wire.md` in the
 //! repository.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod body;
 pub mod child;

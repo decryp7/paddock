@@ -168,10 +168,12 @@ mod os {
             return None;
         }
         let program = (|| {
+            // conformance: dropped-error — the program is for the audit line only, which then says that it is not known
             let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
             let pid = info
                 .lines()
                 .find_map(|l| l.strip_prefix("Pid:")?.trim().parse::<u32>().ok())?;
+            // conformance: dropped-error — as above
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
             // SAFETY: `pidfd_send_signal(fd, 0, NULL, 0)` only asks whether the process behind the descriptor exists.
             let alive = unsafe {

@@ -484,6 +484,7 @@ impl Peer {
         };
         if let Some(f) = on_push {
             spawn("paddock-ipc-push", move || {
+                // conformance: dropped-error — the error says that the reader has ended, and with it every push
                 while let Ok(body) = push_rx.recv() {
                     if catch_unwind(AssertUnwindSafe(|| f(body))).is_err() {
                         paddock_proc::cleanup::report("a push handler", &"the handler panicked");

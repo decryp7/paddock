@@ -37,6 +37,7 @@ impl IpcError {
             IpcError::TooLarge { len, max } | IpcError::ReplyTooLarge { len, max } => {
                 LimitExceeded::new(FRAME.id, Quantity::Bytes(max as u64), Scope::Process)
                     .reaching(Quantity::Bytes(len as u64))
+                    // conformance: dropped-error — it refuses another unit than the limit's, and both are bytes here
                     .ok()
             }
             _ => None,

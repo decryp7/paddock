@@ -95,6 +95,39 @@ fn a_file_whose_pid_was_handed_on_is_stale() {
     );
 }
 
+/// A link that leads to itself can be looked at by nobody, an administrator included.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_starts_no_second_companion() {
+    struct Counts(std::sync::atomic::AtomicUsize);
+    impl Launcher for Counts {
+        fn launch(&self) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.json");
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    assert!(
+        matches!(discovery::read(&path, |_| true), Found::Untrusted(m) if m.contains("cannot be read"))
+    );
+    let launcher = Arc::new(Counts(Default::default()));
+    let client = LinkClient::start(
+        ClientConfig::new(&path, "1.0.0", "the agent"),
+        None,
+        Some(launcher.clone()),
+        None,
+    )
+    .unwrap();
+    client
+        .wait_for(HANG_GUARD, |s| {
+            matches!(s, LinkState::Retrying { reason, .. } if reason.contains("cannot be read"))
+        })
+        .expect("the client says why it waits");
+    assert_eq!(launcher.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 #[test]
 fn damaged_huge_dead_or_shared_files_are_not_used() {
     let dir = tempfile::tempdir().unwrap();

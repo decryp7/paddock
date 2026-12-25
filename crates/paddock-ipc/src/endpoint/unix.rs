@@ -32,6 +32,8 @@ pub(super) struct Listener {
 
 /// The reserve descriptor: any file that is always there to open.
 fn spare() -> Option<std::fs::File> {
+    // Without a reserve a client is turned away without a word when no descriptor is left.
+    // conformance: dropped-error — every accept tries again to take one
     std::fs::File::open("/dev/null").ok()
 }
 
@@ -139,7 +141,9 @@ impl Listener {
             return None;
         }
         drop(self.spare.take());
+        // conformance: dropped-error — the client went away meanwhile; the failed accept before this one is reported by the caller
         let (s, _) = self.listener.accept().ok()?;
+        // conformance: dropped-error — as above
         Stream::new(s).ok()
     }
 
