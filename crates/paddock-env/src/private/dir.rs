@@ -1567,6 +1567,6 @@ mod windows_tests {
         d.dir.rename_plain(&file, OsStr::new("f")).unwrap();
         drop(file);
         assert_eq!(d.read("f", 10).unwrap(), b"new");
-        assert!(!d.path().join(tmp).exists());
+        assert!(!d.path().join(tmp).try_exists().unwrap());
     }
 }

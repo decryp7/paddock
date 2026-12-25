@@ -106,7 +106,7 @@ fn damaged_files_give_defaults_and_are_kept_aside() {
             "{what}: the damaged bytes are kept"
         );
         assert_eq!(kept.file_name().unwrap(), "state.json.corrupt-1000");
-        assert!(!f.path().exists(), "{what}");
+        assert!(!f.path().try_exists().unwrap(), "{what}");
         assert!(
             l.problem
                 .unwrap()
@@ -483,7 +483,7 @@ fn an_unreadable_path_is_left_alone_and_read_only() {
     assert!(l.problem.unwrap().to_string().contains("not a file"));
     let e = f.save(&State::default()).unwrap_err();
     assert!(matches!(e, EnvError::ReadOnly { .. }) && e.to_string().contains("read-only"));
-    assert!(t.path().join("state.json").is_dir());
+    assert!(t.path().join("state.json").metadata().unwrap().is_dir());
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn a_value_that_is_not_an_object_cannot_be_saved() {
     let t = tempfile::tempdir().unwrap();
     let f: VersionedFile<Vec<u8>> = VersionedFile::new(t.path().join("list.json"), 1);
     assert!(matches!(f.save(&vec![1]), Err(EnvError::NotAnObject)));
-    assert!(!f.path().exists());
+    assert!(!f.path().try_exists().unwrap());
 }
 
 #[test]
@@ -633,7 +633,7 @@ fn a_file_that_never_restores_ignores_a_valid_backup_and_leaves_nothing_in_its_p
         })
     ));
     assert!(
-        !f.path().exists(),
+        !f.path().try_exists().unwrap(),
         "the damaged file was moved aside and nothing was written back"
     );
     assert!(names(t.path()).contains(&"state.json.corrupt-1000".to_string()));

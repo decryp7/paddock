@@ -193,7 +193,7 @@ mod tests {
             Err(std::io::Error::other("full"))
         });
         assert!(r.is_err());
-        assert!(!f.exists());
+        assert!(!f.try_exists().unwrap());
     }
 
     #[test]

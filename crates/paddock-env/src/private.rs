@@ -260,7 +260,10 @@ mod named_folder_tests {
         if let Err(e) = check_named_folder(&own.join("not").join("yet")) {
             panic!("a missing folder in a private one passes: {e}");
         }
-        assert!(!own.join("not").exists(), "and is not made by the check");
+        assert!(
+            !own.join("not").try_exists().unwrap(),
+            "and is not made by the check"
+        );
     }
 }
 
@@ -314,6 +317,9 @@ mod named_folder_windows_tests {
         if let Err(e) = check_named_folder(&own.join("not").join("yet")) {
             panic!("a missing folder in a private one passes: {e}");
         }
-        assert!(!own.join("not").exists(), "and is not made by the check");
+        assert!(
+            !own.join("not").try_exists().unwrap(),
+            "and is not made by the check"
+        );
     }
 }

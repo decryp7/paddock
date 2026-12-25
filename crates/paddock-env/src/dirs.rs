@@ -550,7 +550,7 @@ mod tests {
         d.ensure().unwrap();
         d.ensure().unwrap();
         for dir in [d.data(), d.config(), d.cache(), d.logs(), d.runtime()] {
-            assert!(dir.is_dir(), "{}", dir.display());
+            assert!(dir.metadata().unwrap().is_dir(), "{}", dir.display());
         }
         assert_eq!(d.app().id(), "pitwall");
     }
