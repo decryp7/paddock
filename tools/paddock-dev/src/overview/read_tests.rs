@@ -290,6 +290,9 @@ fn everything_is_read_from_its_own_source() {
     );
     assert_eq!(f.lengths.len(), 3);
     assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
+    let asked = w.server.0.lock().unwrap().requested().to_vec();
+    let lists = asked.iter().filter(|u| u.contains("/jobs?status=failure")).count();
+    assert_eq!(lists, 1, "\"seen before\" uses the list that is there: {asked:#?}");
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
     assert_eq!(job.failed, ["tides it::rises".into()]);
@@ -706,8 +709,6 @@ fn the_requests_grow_with_what_is_shown_and_not_with_the_runs() {
     assert_eq!(f.runs.unwrap().len(), 300);
     assert_eq!(f.errors.keys().copied().collect::<Vec<_>>(), (9980..=9999).collect::<Vec<_>>());
     let asked = w.server.0.lock().unwrap().requested().to_vec();
-    let of = |part: &str| asked.iter().filter(|u| u.contains(part)).count();
-    assert_eq!(of("/jobs?status=failure"), 1, "the list of failed jobs is shared");
     // 6 pages of runs, 3 lists of what is not over, the nightly's, 10 lengths, 20 lists of jobs, the red jobs and the green ones.
     assert!(asked.len() <= 46, "{}: {asked:#?}", asked.len());
 }

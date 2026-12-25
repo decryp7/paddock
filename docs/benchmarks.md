@@ -5471,3 +5471,22 @@ list of that day has. One run each, on the CI machines (runs 12170 and 12171), w
   4.1 s for idle worktrees of about 150,000 files, so expect about that there; the removal itself was not measured on it.
 - An old folder keeps a build waiting as long as before the change measured here. New is that a folder in use is not locked at all, and that the
   slot is free as soon as the delete begins: until then it was held for the whole removal.
+
+## `./dev overview`: one page of 7 days (2026-12-26, feat/overview)
+
+Release build on the Mac mini M4 Pro, reading the real server: 1,291 to 1,357 CI runs, 69 of them red and open, 41 landings. The load came from tests of two
+agents (1-minute load 11 to 27), so the times are an indication; the numbers of requests are not.
+
+| What | Requests | Time |
+|---|---|---|
+| The whole page, before the jobs of every run were read, 2 runs | 419 | 34, 70 s |
+| The whole page, 6 runs | 596 | 72, 77, 78, 82, 95, 99 s |
+| Every job of 7 days in one list (11,284 jobs), read at 8 pages at a time | 232 | 44 s |
+| Only the green ones (5,962 jobs), in the same way | 120 | 12 s |
+| The jobs asked for run by run: only the runs that could settle a red one | at least 241 | not measured |
+| A server that cannot be reached | 5 | 300 s |
+
+- The page takes the green jobs in one list; the red ones it has already from the list that says whether a failure was seen before.
+- About 210 of the requests are logs of failed jobs, of the 20 newest open runs and of the earlier failures they are compared with.
+- The 300 s are the time for which every read of the tool holds on to a server that is gone. Before `Reached`, each source waited so on its own, one after
+  the other: a run was stopped after 25 minutes.
