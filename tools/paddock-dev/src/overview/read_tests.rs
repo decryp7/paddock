@@ -520,6 +520,26 @@ fn every_input_that_a_title_shows_changes_its_kind() {
     }
 }
 
+#[test]
+fn whether_a_run_was_complete_is_asked_only_of_the_one_that_could_settle_another() {
+    let w = world();
+    let mut some = run(9005, "feat/leap", 3, "failure");
+    some["path"] = json!("run-test.yml@refs/heads/feat/leap");
+    let by_hand = |r: &mut Value, kind: &str| {
+        r["event"] = json!("workflow_dispatch");
+        r["display_title"] = json!(format!("ci [dispatch 1a2b3c4d5e6f7a8b.{kind}]"));
+    };
+    by_hand(&mut some, "part");
+    let mut full = run(9006, "feat/leap", 2, "success");
+    by_hand(&mut full, "full.landing");
+    w.runs(&[run(9007, "feat/b", 1, "success"), full, some]);
+    w.server
+        .change(|f| f.error(&format!("{API}/runs/9006/jobs?limit=50&page=1"), "HTTP 502"));
+    let complete: Vec<_> = w.facts().runs.unwrap().into_iter().map(|r| r.complete).collect();
+    let not = Err("it was not asked for".into());
+    assert_eq!(complete, [not.clone(), Err("HTTP 502".into()), not]);
+}
+
 /// "No fault of the machines" is said only of a log that is there as a whole, and only when the machines could be asked for.
 #[test]
 fn a_cause_is_ruled_out_only_by_a_whole_log() {
