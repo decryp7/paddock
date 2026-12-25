@@ -434,3 +434,64 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     let shown = p.status();
     assert!(shown.contains("the rules: NOT as on"), "{shown}");
 }
+
+/// Settings that are there and cannot be read (here each is a folder, which no system reads as a file) are not "none", neither the machine's
+/// own nor what the last install left.
+#[test]
+fn settings_that_cannot_be_read_are_said_and_not_taken_for_none() {
+    let p = Project::new();
+    p.installed(Path::new(BIN));
+    let left = p.front.join("devkit-front.json");
+    std::fs::remove_file(&left).unwrap();
+    std::fs::create_dir(&left).unwrap();
+    let shown = p.status();
+    assert!(
+        shown.contains(
+            "the installed program: whether it is as on origin's default branch is not known"
+        ) && shown.contains("devkit-front.json"),
+        "{shown}"
+    );
+    let (done, said) = p.install(Path::new(BIN));
+    assert!(
+        !done && said.contains("the last file is not") && said.contains("Next: run this again"),
+        "{said}"
+    );
+    std::fs::remove_dir(&left).unwrap();
+    // The three places, one for each system.
+    let home = p.w.path("home");
+    for place in ["Library/Application Support", ".config", "AppData/Roaming"] {
+        std::fs::create_dir_all(home.join(place).join("devkit-run/config.toml")).unwrap();
+    }
+    let (done, said) = p.install(Path::new(BIN));
+    assert!(
+        done && said.contains("config.toml") && said.contains("None of its settings hold"),
+        "{said}"
+    );
+    assert!(left.is_file());
+}
+
+/// What a removal did not do is no success, and a folder without a front is said.
+#[test]
+fn a_removal_that_does_not_come_to_its_end_fails() {
+    let p = Project::new();
+    p.installed(Path::new(BIN));
+    let left = p.front.join("devkit-front.json");
+    std::fs::remove_file(&left).unwrap();
+    std::fs::create_dir(&left).unwrap();
+    let remove = || {
+        let args = ["front", "remove", p.front.to_str().unwrap()];
+        let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+        (out.status.success(), all(&out))
+    };
+    let (done, said) = remove();
+    assert!(
+        !done && said.contains("devkit-front.json") && said.contains("These stay"),
+        "{said}"
+    );
+    std::fs::remove_dir(&left).unwrap();
+    let (done, said) = remove();
+    assert!(
+        done && said.contains("nothing of the front lies in"),
+        "{said}"
+    );
+}
