@@ -109,9 +109,28 @@ pub fn side_of(errors: &[ExtractError], unresolved: Vec<Unresolved>) -> Result<V
 }
 
 /// The holes that count. Cargo's answers come from the checkout, so a workspace the range removes has none for the merge base: what it held
-/// is gone at the tip and cannot be new there. Every other hole stays, and so does one of a file `at_tip`.
-pub fn holes(errors: Vec<ExtractError>, at_tip: &dyn Fn(&str) -> bool) -> Vec<ExtractError> {
-    errors.into_iter().filter(|e| e.extractor != "cargo" || at_tip(&e.file)).collect()
+/// is gone at the tip and cannot be new there. Every other hole stays, and so does one of a file `at_tip`. Where that is not known, the hole
+/// stays too, and its reason says why.
+pub fn holes(errors: Vec<ExtractError>, at_tip: &dyn Fn(&str) -> Result<bool, String>) -> Vec<ExtractError> {
+    let counts = |e: ExtractError| {
+        if e.extractor != "cargo" {
+            return Some(e);
+        }
+        match at_tip(&e.file) {
+            Ok(there) => there.then_some(e),
+            Err(why) => Some(ExtractError {
+                reason: format!("{}; whether the pushed tip still has this file is not known: {why}", e.reason),
+                ..e
+            }),
+        }
+    };
+    errors.into_iter().filter_map(counts).collect()
+}
+
+/// Whether the tree of `rev` has `file`; `Err`: git's own words.
+fn in_tree(root: &Path, rev: &str, file: &str) -> Result<bool, String> {
+    let listed = Real.run("git", &["ls-tree", "--name-only", rev, "--", file], root, None);
+    listed.map(|out| !out.trim().is_empty()).map_err(|e| e.to_string())
 }
 
 /// The verdict over what each side's model said: `Err` of a side is its reason for not being read.
@@ -173,7 +192,7 @@ fn world_unresolved(
     history: &GitHistory,
     graph: &crate::plan::RepoGraph,
     rev: &str,
-    at_tip: &dyn Fn(&str) -> bool,
+    at_tip: &dyn Fn(&str) -> Result<bool, String>,
 ) -> Result<Vec<Unresolved>, String> {
     let world = crate::repo_model::build_world(root, history, graph, Some(rev))?;
     side_of(
@@ -235,10 +254,7 @@ pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
     let graph = read_graph(&root, &history).map_err(|e| e.to_string());
     let tip = ends(range)?.1;
     // per-item: one question for each hole, and a range removes a workspace once in months
-    let at_tip = |file: &str| {
-        let listed = Real.run("git", &["ls-tree", "--name-only", tip, "--", file], &root, None);
-        listed.map_or(true, |out| !out.trim().is_empty())
-    };
+    let at_tip = |file: &str| in_tree(&root, tip, file);
     command_with(&root, range, &|rev| match &graph {
         Ok(g) => world_unresolved(&root, &history, g, rev, &at_tip),
         Err(e) => Err(format!("the repository graph: {e}")),
@@ -424,14 +440,14 @@ mod tests {
                 hole("code", "tools/gone/x.ts"),
             ]
         };
-        let left = holes(all(), &|f| !f.starts_with("tools/gone/"));
+        let left = holes(all(), &|f| Ok(!f.starts_with("tools/gone/")));
         let files: Vec<&str> = left.iter().map(|e| e.file.as_str()).collect();
         assert_eq!(
             files,
             ["crates/Cargo.toml", "tools/gone/x.ts"],
             "what the tip has, and what no removal explains"
         );
-        assert_eq!(holes(all(), &|_| true).len(), 3);
+        assert_eq!(holes(all(), &|_| Ok(true)).len(), 3);
     }
 
     #[test]
@@ -530,5 +546,59 @@ mod tests {
         assert_eq!(run("c1..c0").unwrap().json()["new"], 0);
         // Not measured: a revision git does not know.
         assert_eq!(run("c0..nope").err().unwrap().exit, Exit::NotMeasured);
+    }
+
+    /// Where git does not say whether the tip has the file, the hole stays, and git's words stand beside cargo's.
+    #[test]
+    fn a_question_that_git_cannot_answer_keeps_the_hole_and_says_why() {
+        let dir = history();
+        let hole = ExtractError {
+            extractor: "cargo",
+            file: "a.spec.ts".into(),
+            reason: "not recorded in this run".into(),
+        };
+        let left = |rev: &str| holes(vec![hole.clone()], &|f| in_tree(dir.path(), rev, f));
+        assert_eq!(left("c1"), std::slice::from_ref(&hole), "the tip has it");
+        assert_eq!(left("c2"), [], "the tip has it no longer");
+        let said = side_of(&left("nope"), vec![]).unwrap_err();
+        assert!(
+            said.contains("not recorded in this run") && said.contains("Not a valid object name nope"),
+            "{said}"
+        );
+    }
+
+    /// The whole command over a repository whose second commit removes a workspace.
+    #[test]
+    fn graph_the_command_measures_a_range_that_removes_a_workspace_and_no_other_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            all.extend(args);
+            Real.run("git", &all, dir.path(), None).unwrap();
+        };
+        let put = |path: &str, text: &str| {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put("docs/repo-graph.toml", include_str!("../../../docs/repo-graph.toml"));
+        for name in ["gone", "stays"] {
+            put(
+                &format!("tools/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"),
+            );
+            put(&format!("tools/{name}/src/lib.rs"), "");
+        }
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "one"]);
+        git(&["rm", "-rq", "tools/gone"]);
+        git(&["commit", "-qm", "two"]);
+        let run = |range: &str| command(range, Some(dir.path().to_path_buf()));
+        assert_eq!(run("HEAD~1..HEAD").unwrap().json()["new"], 0);
+        // Control: this tip has the workspace, and the checkout has no answer for it.
+        let e = run("HEAD~1..HEAD~1").err().unwrap();
+        assert_eq!(e.exit, Exit::NotMeasured);
+        assert!(format!("{e:?}{e}").contains("tools/gone/Cargo.toml"), "{e:?}");
     }
 }
