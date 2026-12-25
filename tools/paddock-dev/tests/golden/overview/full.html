@@ -31,16 +31,17 @@ h2 { margin: 0 0 4px; font-size: 19px; }
 h3 { margin: 16px 0 2px; font-size: 16px; }
 .line, .soft { overflow-wrap: anywhere; }
 ul + .line, .soft + .line { margin-top: 10px; }
-a { color: var(--focus); }
+a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; margin: 4px 8px 4px 0; color: var(--focus); }
+a > span { overflow-wrap: anywhere; }
 section { margin: 12px 0; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 ul { list-style: none; margin: 0; padding: 0; }
-li { padding: 7px 0; }
+li { padding: 4px 0; }
 li + li { border-top: 1px solid var(--line); }
 .soft, footer { color: var(--soft); font-size: 15px; }
 .mark { margin: 0 2px; font-size: 14px; }
 .job { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); }
 .head { font-weight: 600; }
-summary { padding: 10px 0; }
+summary { min-height: 44px; margin: 4px 0; padding: 11px 0; }
 footer { padding-top: 4px; padding-bottom: 24px; }
 .bars li { display: grid; grid-template-columns: 6.4em minmax(0, 1fr) 4.6em 3.9em; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
 .bars li + li { border: 0; }
@@ -53,76 +54,78 @@ footer { padding-top: 4px; padding-bottom: 24px; }
 <header>
 <h1>Work now</h1>
 <p>Made <time id="made" datetime="2026-03-02T01:00:00Z">2 Mar 09:00</time> (UTC+8)<span id="age"></span></p>
-<div class="line"><span class="mark you">Read only in part</span> which commits are on main, the lengths of runs, the commands that run on this Mac, the landings, the logs of this Mac, the logs of the red runs, where the red runs are mentioned, the note of flaky tests, the roadmap. </div>
+<div class="line"><a href="#errors">5 errors still open</a> <a href="#waits">1 thing waits for you</a></div>
+<div class="line"><span class="mark you">10 of 10 sources read, 28 values not known</span></div>
 </header>
 <main>
-<section>
+<section id="ran">
 <h2>What ran</h2>
-<h3>Now</h3>
-<ul>
+<h3>When this page was made</h3>
+<div class="line">CI: <ul>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/920">920</a> <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></div>
-<div class="soft">3 of 5 jobs over. <bdi>build (windows)</bdi> for 4.0 min; <bdi>lint</bdi> for <span class="mark you">not known</span> <bdi>it has no start</bdi>. Without a machine: <bdi>build (macos)</bdi></div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/920"><span>920 <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span></a></div>
+<div class="soft">Jobs: 3 of 5 over. <bdi>build (windows)</bdi> since 2 Mar 08:56; <bdi>lint</bdi> since <span class="mark you">not known</span>: <bdi>it has no start</bdi>. Without a machine: <bdi>build (macos)</bdi></div>
 </li>
 </ul>
-<div class="line">This Mac: 2 commands of ours run now. <bdi>overview</bdi>, for 40 s: <bdi>cargo-test</bdi>; <bdi>roof</bdi>, for 3 h 00 min: <span class="mark you">not known</span> <bdi>not recorded</bdi> <span class="mark you">1 could not be read</span> <bdi>runs/old: permission denied</bdi></div>
-<div class="line">Landing: <bdi>land-7</bdi> <bdi>ci</bdi> of <bdi>fix/roof</bdi> for 6.0 min</div>
-<h3>Landings, newest 5</h3>
+</div>
+<div class="line">This Mac: 2 commands of ours run now. <bdi>overview</bdi> since 2 Mar 08:59: <bdi>cargo-test</bdi>; <bdi>roof</bdi> since 2 Mar 06:00: <span class="mark you">not known</span>: <bdi>not recorded</bdi> <span class="mark you">not known</span>: <bdi>runs/old: permission denied</bdi></div>
+<div class="line">Landing: <bdi>land-7</bdi>: step <bdi>ci</bdi> of <bdi>fix/roof</bdi> since 2 Mar 08:54</div>
+<h3>Landings (4)</h3>
 <ul>
 <li>
 <div class="line"><bdi>fix/window</bdi> <span class="mark good">landed</span> 2 Mar 08:00</div>
-<div class="soft">CI run <a href="https://ci.invalid/example/house/actions/runs/900">900</a>: 10.9 min. In all: 16.0 min.</div>
+<div class="soft">CI run: <a href="https://ci.invalid/example/house/actions/runs/900">900</a> 10.9 min. In all: 16.0 min.</div>
 </li>
 <li>
 <div class="line"><bdi>batch/one</bdi> <span class="mark bad"><bdi>stopped</bdi></span> 1 Mar 09:00</div>
-<div class="soft">at <bdi>push-check</bdi>: <bdi>the tool of main is not built here</bdi></div>
-<div class="soft">It came to no CI run. In all: 9.0 min.</div>
+<div class="soft">It ended in step <bdi>push-check</bdi>: <bdi>the tool of main is not built here</bdi></div>
+<div class="soft">CI run: none. In all: 9.0 min.</div>
 </li>
 <li>
 <div class="line"><bdi>feat/wall</bdi> <span class="mark good">landed</span> 28 Feb 09:00</div>
-<div class="soft">CI run <a href="https://ci.invalid/example/house/actions/runs/900">900</a>: 27.9 min. In all: <span class="mark you">not known</span> <bdi>its event file is gone</bdi>.</div>
+<div class="soft">CI run: <a href="https://ci.invalid/example/house/actions/runs/900">900</a> 27.9 min. In all: <span class="mark you">not known</span>: <bdi>its event file is gone</bdi>.</div>
 </li>
 <li>
 <div class="line"><bdi>feat/tap</bdi> <span class="mark good">landed</span> 27 Feb 09:00</div>
-<div class="soft"><span class="mark you">not known</span> <bdi>the run is not on the server</bdi>. In all: 1 h 17 min.</div>
+<div class="soft">CI run: <span class="mark you">not known</span>: <bdi>the run is not on the server</bdi>. In all: 1 h 17 min.</div>
 </li>
 </ul>
-<div class="soft"> <span class="mark you">1 could not be read</span> <bdi>line 7 is cut off</bdi></div>
-<h3>CI runs, newest 10</h3>
+<div class="soft"> <span class="mark you">not known</span>: <bdi>line 7 is cut off</bdi></div>
+<h3>CI runs, newest 10 of 15</h3>
 <ul>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/919">919</a> <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi> <span class="mark good">green</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/919"><span>919 <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi></span></a> <span class="mark good">green</span> 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/918">918</a> <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi> <span class="mark bad">red</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/918"><span>918 <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span></a> <span class="mark bad">red</span> 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/914">914</a> <bdi>ci.yml</bdi>, <bdi>feat/door</bdi> <span class="mark good">green</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/914"><span>914 <bdi>ci.yml</bdi>, <bdi>feat/door</bdi></span></a> <span class="mark good">green</span> only the failed jobs of 913 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/913">913</a> <bdi>ci.yml</bdi>, <bdi>feat/door</bdi> <span class="mark bad">red</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/913"><span>913 <bdi>ci.yml</bdi>, <bdi>feat/door</bdi></span></a> <span class="mark bad">red</span> 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/911">911</a> <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi> <span class="mark bad">red</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/911"><span>911 <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span></a> <span class="mark bad">red</span> 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/910">910</a> <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi> <span class="mark bad">red</span> <span class="mark you">not known</span> <bdi>the server has no end of it</bdi></div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/910"><span>910 <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi></span></a> <span class="mark bad">red</span> 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/916">916</a> <bdi>ci.yml</bdi>, <bdi>main</bdi> <span class="mark bad">red</span> its length was not read</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/916"><span>916 <bdi>ci.yml</bdi>, <bdi>main</bdi></span></a> <span class="mark bad">red</span> length: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/912">912</a> <bdi>ci.yml</bdi>, <bdi>fix/lamp</bdi> <span class="mark bad">ended with an unknown word: <bdi>exploded</bdi></span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/902"><span>902 <bdi>ci.yml</bdi>, <bdi>fix/lamp</bdi></span></a> <span class="mark good">green</span> only some tests 14.0 min</div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/905">905</a> <bdi>ci.yml</bdi>, <bdi>measure/heat</bdi> <span class="mark bad">red</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/912"><span>912 <bdi>ci.yml</bdi>, <bdi>fix/lamp</bdi></span></a> <span class="mark bad">ended with an unknown word: <bdi>exploded</bdi></span> length: <span class="mark you">not known</span>: <bdi>the server has no end of it</bdi></div>
 </li>
 <li>
-<div class="line"><a href="https://ci.invalid/example/house/actions/runs/904">904</a> <bdi>ci.yml</bdi>, <bdi>throwaway/x</bdi> <span class="mark bad">red</span> 14.0 min</div>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/905"><span>905 <bdi>ci.yml</bdi>, <bdi>measure/heat</bdi></span></a> <span class="mark bad">red</span> 14.0 min</div>
 </li>
 </ul>
 <h3>Nightly</h3>
-<div class="line"><span class="mark bad">red</span> run <a href="https://ci.invalid/example/house/actions/runs/915">915</a>, 2 Mar 05:00</div>
+<div class="line"><span class="mark bad">red</span> run <a href="https://ci.invalid/example/house/actions/runs/915">915</a> of 2 Mar 05:00</div>
 <ul>
 <li>
 <div class="line"><bdi>heating</bdi>: <bdi>error[E0425]: cannot find value `x`</bdi></div>
@@ -134,74 +137,85 @@ footer { padding-top: 4px; padding-bottom: 24px; }
 </li>
 </ul>
 <h3>This Mac since midnight</h3>
-<div class="line">8,877 commands ended, 1,167 of them not with 0, 1 hung. 20 logs have no end written.  <span class="mark you">1 could not be read</span> <bdi>runs/new: it is no folder</bdi></div>
+<div class="line">8,877 commands ended, 1,167 of them with an error code; many tests do that on purpose. 1 stopped because nothing moved. 20 logs have no end written.  <span class="mark you">not known</span>: <bdi>runs/new: it is no folder</bdi></div>
 </section>
-<section>
-<h2>Errors still open (4)</h2>
+<section id="errors">
+<h2>Errors still open (5)</h2>
 <div class="soft">Of 16 CI runs in the last 7 days</div>
 <ul>
 <li>
-<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/918">918</a> <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span>, 1 h ago</div>
+<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/918"><span>918 <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span></a></span> 2 Mar 07:50</div>
 <div class="job"><div class="line"><bdi>rooms</bdi>, step <bdi>Coverage</bdi></div>
 <div class="line">First error: <bdi>command failed (exit 100)</bdi></div>
 <div class="line">Failed: <bdi>orders::total_is_rounded</bdi></div>
 <div class="line">Flaky: <bdi>room::two_guests_at_once</bdi></div>
-<div class="line">More tests may have failed: <bdi>the log ends in the middle of a line</bdi></div>
+<div class="line">Whether more tests failed: <span class="mark you">not known</span>: <bdi>the log ends in the middle of a line</bdi></div>
 <div class="soft">Seen before: <bdi>in run 890 of 28 Feb</bdi></div>
-<div class="soft">Cause: not known, <bdi>the log shows no fault of a machine</bdi></div>
-</div><div class="job"><div class="line"><bdi>roof</bdi>, step <span class="mark you">not known</span> <bdi>the server names none</bdi></div>
-<div class="line">First error: <span class="mark you">not known</span> <bdi>the log is gone</bdi></div>
+<div class="soft">Cause: <span class="mark you">not known</span>: <bdi>the log shows no fault of a machine</bdi></div>
+</div><div class="job"><div class="line"><bdi>roof</bdi>, step <span class="mark you">not known</span>: <bdi>the server names none</bdi></div>
+<div class="line">First error: <span class="mark you">not known</span>: <bdi>the log is gone</bdi></div>
 <div class="line">Failed: <bdi>orders::total_is_rounded</bdi></div>
 <div class="line">Flaky: <bdi>room::two_guests_at_once</bdi></div>
-<div class="line">More tests may have failed: <bdi>the log ends in the middle of a line</bdi></div>
+<div class="line">Whether more tests failed: <span class="mark you">not known</span>: <bdi>the log ends in the middle of a line</bdi></div>
 <div class="soft">Seen before: <bdi>in run 890 of 28 Feb</bdi></div>
 <div class="soft">Cause: a fault of the machines, <bdi>the disk was full</bdi></div>
 </div><div class="soft">2 jobs were cancelled.</div>
-<div class="soft">Mentioned in entry 41; note <bdi>plan-lift.md</bdi>; commit <bdi>98ecb7f4f8</bdi> <bdi>fix(lift): stop at the floor</bdi> <span class="mark you">1 could not be read</span> <bdi>notes/old: it is no text</bdi></div>
+<div class="soft">Mentioned in: entry 41; note <bdi>plan-lift.md</bdi>; commit <bdi>98ecb7f4f8</bdi> <bdi>fix(lift): stop at the floor</bdi> <span class="mark you">not known</span>: <bdi>notes/old: it is no text</bdi></div>
 </li>
 <li>
-<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/913">913</a> <bdi>ci.yml</bdi>, <bdi>feat/door</bdi></span>, 2 h ago</div>
-<div class="soft">Its failed jobs are green in <a href="https://ci.invalid/example/house/actions/runs/914">914</a>, the full run is missing.</div>
+<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/913"><span>913 <bdi>ci.yml</bdi>, <bdi>feat/door</bdi></span></a></span> 2 Mar 07:00</div>
+<div class="soft">Green since then: <bdi>rooms</bdi> in <a href="https://ci.invalid/example/house/actions/runs/914">914</a></div>
 <div class="soft">The server lists no failed job, though the run is red.</div>
-<div class="soft">Mentioned in no entry, note or commit.</div>
+<div class="soft">Mentioned in: no entry, note or commit</div>
 </li>
 <li>
-<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/916">916</a> <bdi>ci.yml</bdi>, <bdi>main</bdi></span>, by the schedule, 3 d ago</div>
-<span class="mark you">not known</span> <bdi>the server answered 502</bdi><div class="soft">Where it is mentioned was not looked up.</div>
+<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/916"><span>916 <bdi>ci.yml</bdi>, <bdi>main</bdi></span></a></span> by the schedule, 27 Feb 09:00</div>
+<div class="soft">Its errors: <span class="mark you">not known</span>: <bdi>the server answered 502</bdi></div>
+<div class="soft">Mentioned in: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
 </li>
 <li>
-<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/912">912</a> <bdi>ci.yml</bdi>, <bdi>fix/lamp</bdi></span>, 4 d ago <span class="mark bad">ended with an unknown word: <bdi>exploded</bdi></span></div>
-<div class="soft">Whether its commit is on main: <span class="mark you">not known</span> <bdi>git log ended with 128</bdi></div>
-<div class="soft">Its errors were not read.</div>
-<div class="soft">Where it is mentioned was not looked up.</div>
+<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/912"><span>912 <bdi>ci.yml</bdi>, <bdi>fix/lamp</bdi></span></a></span> 26 Feb 09:00 <span class="mark bad">ended with an unknown word: <bdi>exploded</bdi></span></div>
+<div class="soft">Whether it is settled by <a href="https://ci.invalid/example/house/actions/runs/902">902</a>: <span class="mark you">not known</span>: <bdi>its inputs are not in its title</bdi></div>
+<div class="soft">Its errors: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
+<div class="soft">Mentioned in: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
+</li>
+<li>
+<div class="line"><span class="head"><a href="https://ci.invalid/example/house/actions/runs/904"><span>904 <bdi>ci.yml</bdi>, tag <bdi>house-v1.2.0</bdi></span></a></span> 25 Feb 09:00</div>
+<div class="soft">Which of its jobs are red: <span class="mark you">not known</span>: <bdi>the list of its jobs is gone</bdi></div>
+<div class="soft">Its errors: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
+<div class="soft">Mentioned in: <span class="mark you">not known</span>: <bdi>it was not read</bdi></div>
 </li>
 </ul>
-<details><summary>Red, but not in this list: 6</summary>
+<details><summary>Red, but not in this list: 5</summary>
 <ul>
 <li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/911">911</a> <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi>, 1 d ago: followed by red run <a href="https://ci.invalid/example/house/actions/runs/918">918</a></div>
+<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/911"><span>911 <bdi>ci.yml</bdi>, <bdi>feat/lift</bdi></span></a> 1 Mar 09:00: the same jobs are red in <a href="https://ci.invalid/example/house/actions/runs/918">918</a></div>
 </li>
 <li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/910">910</a> <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi>, 2 d ago: followed by green run <a href="https://ci.invalid/example/house/actions/runs/919">919</a></div>
+<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/910"><span>910 <bdi>ci.yml</bdi>, <bdi>fix/roof</bdi></span></a> 28 Feb 09:00: its red jobs were green in <a href="https://ci.invalid/example/house/actions/runs/919">919</a></div>
 </li>
 <li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/905">905</a> <bdi>ci.yml</bdi>, <bdi>measure/heat</bdi>, 5 d ago: its branch is only for a measurement</div>
+<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/905"><span>905 <bdi>ci.yml</bdi>, <bdi>measure/heat</bdi></span></a> 25 Feb 09:00: its branch is only for a measurement</div>
 </li>
 <li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/904">904</a> <bdi>ci.yml</bdi>, <bdi>throwaway/x</bdi>, 5 d ago: a trial of an installer</div>
+<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/903"><span>903 <bdi>ci.yml</bdi>, trial of <bdi>fix/window</bdi></span></a> 24 Feb 09:00: it ran only some tests; its branch landed 2 Mar 08:00</div>
 </li>
 <li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/903">903</a> <bdi>ci.yml</bdi>, <bdi>fix/step</bdi>, 6 d ago: its commit is on main now</div>
-</li>
-<li>
-<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/901">901</a> <bdi>ci.yml</bdi>, <bdi>feat/key</bdi>, 7 d ago: a newer run of some tests, <a href="https://ci.invalid/example/house/actions/runs/902">902</a> is green; whether it was the same test is not known</div>
+<div class="soft"><a href="https://ci.invalid/example/house/actions/runs/901"><span>901 <bdi>ci.yml</bdi>, trial of <bdi>fix/roof</bdi></span></a> 23 Feb 09:00: it ran only some tests; a complete run of its branch was green, <a href="https://ci.invalid/example/house/actions/runs/919">919</a></div>
 </li>
 </ul>
 </details>
-<div class="soft">1 followed by a green run, 1 followed by a green run of some tests, 1 followed by a red run, 1 for a measurement, 1 for the trial of an installer, 1 with the commit on main.</div>
-<div class="line">Flaky tests noted at landings: 1. <bdi>room::two_guests_at_once</bdi> in <a href="https://ci.invalid/example/house/actions/runs/890">890</a> <span class="mark you">1 could not be read</span> <bdi>line 3 has no run</bdi></div>
+<div class="soft">1 for a measurement, 1 of some tests with a complete green run after it, 1 of some tests with its branch landed, 1 red again in a newer run, 1 repaired.</div>
+<details><summary>Cancelled, with no red job: 1</summary>
+<ul>
+<li>
+<div class="line"><a href="https://ci.invalid/example/house/actions/runs/900"><span>900 <bdi>ci.yml</bdi>, branch <span class="mark you">not known</span>: <bdi>its title is empty</bdi></span></a></div>
+</li>
+</ul>
+</details>
+<div class="line">Flaky tests noted at landings: 1. <bdi>room::two_guests_at_once</bdi> in <a href="https://ci.invalid/example/house/actions/runs/890">890</a> <span class="mark you">not known</span>: <bdi>line 3 has no run</bdi></div>
 </section>
-<section>
+<section id="waits">
 <h2>What waits</h2>
 <div class="line"><span class="mark bad">broken file</span> <bdi>line 12 has no title</bdi>. This is the last committed version.</div>
 <h3>For you (1)</h3>
@@ -213,9 +227,10 @@ footer { padding-top: 4px; padding-bottom: 24px; }
 <h3>Building (1)</h3>
 <ul>
 <li>
-<div class="line">41 <bdi>The lift stops between two floors</bdi> · 20.5 h (e)</div>
-<div class="soft"><bdi>feat/lift</bdi>: last commit 2 Mar 08:51, last CI run <a href="https://ci.invalid/example/house/actions/runs/920">920</a> <span class="mark plain">goes on</span></div>
-<div class="soft"><bdi>feat/shaft</bdi>: <span class="mark you">not known</span> <bdi>another repository</bdi>, no CI run in 7 days</div>
+<div class="line">41 <bdi>The lift stops between two floors</bdi>, about 20.5 h of work</div>
+<div class="soft"><bdi>feat/lift</bdi>: last commit: 2 Mar 08:51, last CI run: <a href="https://ci.invalid/example/house/actions/runs/920">920</a> <span class="mark plain">goes on</span></div>
+<div class="soft"><bdi>feat/shaft</bdi>: last commit: <span class="mark you">not known</span>: <bdi>git does not know it</bdi>, last CI run: none in 7 days</div>
+<div class="soft"><bdi>tools:feat/hammer</bdi>: in another repository, whose server nobody asked</div>
 <div class="soft">Next: <bdi>Building. The doors come next.</bdi></div>
 </li>
 </ul>
@@ -231,23 +246,23 @@ footer { padding-top: 4px; padding-bottom: 24px; }
 <div class="line">43 <bdi>The windows open</bdi></div>
 </li>
 </ul>
-<div class="line">CI jobs without a machine: 1.</div>
-<div class="line">Not known: whether an agent is idle.</div>
+<div class="line">CI jobs without a machine: 1</div>
+<div class="line">This page can't say whether an agent is idle.</div>
 </section>
-<section>
-<h2>CI time of landings, newest 20</h2>
+<section id="time">
+<h2>CI time of landings (3)</h2>
 <div class="bars"><ul>
 <li>
-2 Mar 08:00<div><div class="bar" style="width: 39%"></div></div><span class="number"><a href="https://ci.invalid/example/house/actions/runs/900">10.9 min</a></span><span class="number">12 jobs</span></li>
+2 Mar 08:00<div><div class="bar" style="width: 39%"></div></div><span class="number">10.9 min</span><span class="number">12 jobs</span></li>
 <li>
-28 Feb 09:00<div><div class="bar" style="width: 100%"></div></div><span class="number"><a href="https://ci.invalid/example/house/actions/runs/900">27.9 min</a></span><span class="number">12 jobs</span></li>
+28 Feb 09:00<div><div class="bar" style="width: 100%"></div></div><span class="number">27.9 min</span><span class="number">12 jobs</span></li>
 <li>
-27 Feb 09:00<span class="none soft"><span class="mark you">not known</span> <bdi>the run is not on the server</bdi></span></li>
+27 Feb 09:00<span class="none soft">CI run: <span class="mark you">not known</span>: <bdi>the run is not on the server</bdi></span></li>
 </ul>
-</div><div class="soft"> <span class="mark you">1 could not be read</span> <bdi>line 7 is cut off</bdi></div>
+</div><div class="soft"> <span class="mark you">not known</span>: <bdi>line 7 is cut off</bdi></div>
 </section>
 </main>
-<footer>The view of git on the server is from: 12 min ago.</footer>
+<footer>The view of git on the server is from: 2 Mar 08:48.</footer>
 <script>const made=document.getElementById("made"),age=document.getElementById("age");const show=()=>{const m=Math.max(0,Math.floor((Date.now()-Date.parse(made.dateTime))/60000));age.textContent=", "+(m<60?m+" min":m<1440?Math.floor(m/60)+" h":Math.floor(m/1440)+" d")+" ago"};show();setInterval(show,30000);</script>
 </body>
 </html>

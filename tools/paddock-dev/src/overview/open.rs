@@ -1,19 +1,30 @@
-//! Which red runs are still open: pure, from the runs alone. Every red run is either open or folded with its reason, so none disappears.
+//! Which red runs are still open: pure, from the runs and the landings alone. Every red run is either open or folded with its reason, so none
+//! disappears.
+//!
+//! One question decides: did a later run for the same thing run the same job, and was it green? What is not known never settles anything.
 
-use super::facts::{Part, Run, RunState};
-use crate::ci_runs::role::Role;
-use std::collections::BTreeMap;
+use super::facts::{Job, Known, Landing, LandingEnd, Landings, Part, Place, Run, RunState};
+use crate::runs::model::Micros;
+use paddock_run::safe::Safe;
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 /// The most open runs whose errors are read; the others are listed without them.
 pub const MOST_READ: usize = 20;
+/// The workflow whose complete green run a landing needs.
+const COMPLETE: &str = "ci.yml";
+/// The workflow that runs some named tests.
+const SOME_TESTS: &str = "run-test.yml";
 
-/// The red runs, each list with the newest first.
+/// The red runs and the cancelled ones, each list with the newest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedRuns<'a> {
     /// Those that somebody still has to look at.
     pub open: Vec<OpenRun<'a>>,
-    /// The others, each with the reason.
+    /// The other red ones, each with the reason.
     pub folded: Vec<(&'a Run, Folded)>,
+    /// The runs that were cancelled and have no red job.
+    pub cancelled: Vec<&'a Run>,
 }
 
 impl<'a> RedRuns<'a> {
@@ -24,108 +35,246 @@ impl<'a> RedRuns<'a> {
 }
 
 /// A red run that is still open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRun<'a> {
-    /// The run. When its [`Run::on_main`] is not known, the page says so: it might have been folded.
+    /// The run.
     pub run: &'a Run,
-    /// A newer run did only the failed jobs again and is green: the full run is missing.
-    pub again: Option<Again>,
+    /// Its red jobs that no later run settled. Empty when its jobs are not known or the server lists no red one.
+    pub left: Vec<&'a Safe>,
+    /// Its red jobs that were green later, each with the run.
+    pub green: Vec<(&'a Safe, u64)>,
+    /// What is not known and might settle it.
+    pub doubts: Vec<Doubt<'a>>,
 }
 
-/// A green run of only the failed jobs.
+/// Something that is not known and might settle a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Again {
-    /// The green run.
-    pub green: u64,
-    /// The run whose failed jobs it did.
-    pub of: u64,
+pub struct Doubt<'a> {
+    /// What it is about.
+    pub about: About,
+    /// Why it is not known.
+    pub why: &'a Safe,
 }
 
-/// Why a red run is not open any more.
+/// What a [`Doubt`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// The jobs of the red run itself.
+    ItsJobs,
+    /// This later run.
+    Later(u64),
+    /// Whether its branch landed.
+    TheLanding,
+}
+
+/// Why a red run is not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Folded {
-    /// A newer full run of the same workflow and branch is green.
-    Green(u64),
-    /// A newer run of the same workflow and branch is red: that one is judged in its place.
-    Red(u64),
-    /// Only a newer run of named tests or jobs is green. Whether they are the ones that failed is not known.
-    SomeGreen(u64),
-    /// Its branch is only for a measurement.
+    /// Each of its red jobs was green in one of these later runs for the same thing.
+    Green(BTreeSet<u64>),
+    /// It ran only some tests, and this later run of its branch was complete and green.
+    Complete(u64),
+    /// It ran only some tests, and its branch landed then, which needs a complete green run.
+    Landed(Micros),
+    /// Every red job of it that is left is red in this newer run for the same thing too, and that one is open.
+    Again(u64),
+    /// Its branch is only for a measurement and never lands.
     Measurement,
-    /// It is the trial of an installer (rule 54).
-    InstallerTrial,
-    /// It ran on a branch, and its commit is on main now.
-    OnMain,
 }
 
-/// Sorts the red ones of `runs`. The runs are taken in groups of one workflow, one branch and "by the schedule or not". Only a run that ended
-/// and measured something answers for its group: one that is going, was cancelled or was left out does not.
-pub fn open_errors(runs: &[Run]) -> RedRuns<'_> {
-    let mut groups: BTreeMap<(&str, &str, bool), Vec<&Run>> = BTreeMap::new();
-    for r in runs.iter().filter(|r| is_red(r) || r.state == RunState::Green) {
-        groups
-            .entry((r.workflow.as_str(), r.branch.as_str(), r.scheduled))
-            .or_default()
-            .push(r);
-    }
+/// Sorts the red ones of `runs`.
+pub fn open_errors<'a>(runs: &'a [Run], landings: &'a Known<Landings>) -> RedRuns<'a> {
+    let runs = ended(runs);
     let mut out = RedRuns::default();
-    for mut group in groups.into_values() {
-        group.sort_by_key(|r| std::cmp::Reverse((r.made, r.id)));
-        let Some(first) = group.iter().position(|r| is_red(r)) else {
-            continue;
-        };
-        let (greens, rest) = group.split_at(first);
-        let newest = rest[0];
-        match judge(newest, greens) {
-            Ok(again) => out.open.push(OpenRun { run: newest, again }),
-            Err(why) => out.folded.push((newest, why)),
-        }
-        for (i, r) in rest.iter().enumerate().skip(1).filter(|(_, r)| is_red(r)) {
-            out.folded.push((r, followed(&rest[..i], newest)));
+    for (i, r) in runs.iter().enumerate() {
+        match counts(r) {
+            Counts::Not => {}
+            Counts::Cancelled => out.cancelled.push(r),
+            Counts::Red => match judge(r, &runs[..i], landings, &out.open) {
+                Ok(open) => out.open.push(open),
+                Err(why) => out.folded.push((r, why)),
+            },
         }
     }
-    out.open.sort_by_key(|o| std::cmp::Reverse((o.run.made, o.run.id)));
-    out.folded.sort_by_key(|(r, _)| std::cmp::Reverse((r.made, r.id)));
     out
 }
 
-/// Whether a run counts as red: a word that nobody knows is no green.
-pub fn is_red(r: &Run) -> bool {
-    matches!(r.state, RunState::Red | RunState::Unknown(_))
+/// The runs of which it decides something whether they were complete: `open_errors` asks it of no other.
+pub fn needs_complete(runs: &[Run], landings: &Known<Landings>) -> BTreeSet<u64> {
+    let all = ended(runs);
+    let open = open_errors(runs, landings).open;
+    let some = open.iter().map(|o| o.run).filter(|r| ran_some_tests(r));
+    some.filter_map(|r| newest_full_green(r, all.iter().copied().take_while(|l| l.id != r.id)))
+        .map(|l| l.id)
+        .collect()
 }
 
-/// Why `r`, the newest red run of its group, is not open, or that it is. `greens` are the runs after it, the newest first.
-fn judge(r: &Run, greens: &[&Run]) -> Result<Option<Again>, Folded> {
-    if let Some(full) = greens.iter().find(|g| g.part == Part::Full) {
-        return Err(Folded::Green(full.id));
+/// The branch that a run is about.
+pub fn branch(place: &Place) -> Option<&Safe> {
+    match place {
+        Place::Branch(b) | Place::Trial(b) => Some(b),
+        Place::Tag(_) | Place::NotKnown(_) => None,
     }
+}
+
+/// The runs that are over, the newest first.
+fn ended(runs: &[Run]) -> Vec<&Run> {
+    let mut runs: Vec<&Run> = runs.iter().filter(|r| r.state != RunState::Going).collect();
+    runs.sort_by_key(|r| Reverse((r.made, r.id)));
+    runs
+}
+
+/// What a run counts as.
+enum Counts {
+    /// It is red. A word that nobody knows is no green, and a cancelled run is red when a job of it is, or when its jobs are not known.
+    Red,
+    Cancelled,
+    /// It is green, or everything in it was left out.
+    Not,
+}
+
+fn counts(r: &Run) -> Counts {
+    match (&r.state, &r.jobs) {
+        (RunState::Cancelled, Ok(jobs)) if jobs.iter().all(|j| j.red == 0) => Counts::Cancelled,
+        (RunState::Red | RunState::Unknown(_) | RunState::Cancelled, _) => Counts::Red,
+        (RunState::Going | RunState::Green | RunState::Skipped, _) => Counts::Not,
+    }
+}
+
+/// Why `r` is folded, or how it is open. `later` are the runs after it; `open` are the ones of them that are open.
+fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open: &[OpenRun<'a>]) -> Result<OpenRun<'a>, Folded> {
     if r.measurement {
         return Err(Folded::Measurement);
     }
-    if r.role == Role::Rule54 {
-        return Err(Folded::InstallerTrial);
+    let mut out = OpenRun {
+        run: r,
+        left: Vec::new(),
+        green: Vec::new(),
+        doubts: Vec::new(),
+    };
+    match &r.jobs {
+        Ok(jobs) => by_job(jobs, later, &mut out)?,
+        Err(why) => out.doubts.push(Doubt {
+            about: About::ItsJobs,
+            why,
+        }),
     }
-    // A run of main itself, of the schedule or of a tag is about a commit that was on main already: that excuses nothing.
-    let of_a_branch = !r.scheduled && !matches!(r.role, Role::Main | Role::Scheduled) && !r.branch.as_str().is_empty();
-    if of_a_branch && r.on_main == Ok(true) {
-        return Err(Folded::OnMain);
+    if ran_some_tests(r) {
+        by_branch(later, landings, &mut out)?;
     }
-    let again = greens.iter().find_map(|g| match g.part {
-        Part::Since(of) => Some(Again { green: g.id, of }),
-        _ => None,
-    });
-    match (again, greens.first()) {
-        (None, Some(some)) => Err(Folded::SomeGreen(some.id)),
-        _ => Ok(again),
+    let again = |o: &&OpenRun<'_>| same_thing(o.run, r) == Same::Yes && out.left.iter().all(|name| o.left.contains(name));
+    match open.iter().find(again) {
+        Some(o) if !out.left.is_empty() => Err(Folded::Again(o.run.id)),
+        _ => Ok(out),
     }
 }
 
-/// What followed an older red run: a full green one, when there is one, else the newest red one of the group.
-fn followed(after: &[&Run], newest: &Run) -> Folded {
-    after
-        .iter()
-        .find(|g| g.state == RunState::Green && g.part == Part::Full)
-        .map_or(Folded::Red(newest.id), |g| Folded::Green(g.id))
+/// Looks for each red job in the later runs, the oldest first: the first green one settles it.
+fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Result<(), Folded> {
+    let r = out.run;
+    let later: Vec<(&Run, Same<'a>)> = later.iter().rev().map(|l| (*l, same_thing(l, r))).collect();
+    let was_green = |l: &Run, jobs: &[Job], red: &Job| {
+        // A round of only the failed jobs leaves out the green ones of the name; any other run has to have them all.
+        let all = if l.part == Part::Since(r.id) {
+            red.red
+        } else {
+            red.red + red.green
+        };
+        jobs.iter().any(|j| j.name == red.name && j.red == 0 && j.green >= all)
+    };
+    let mut left = Vec::new();
+    for red in jobs.iter().filter(|j| j.red > 0) {
+        let settles = |(l, same): &&(&Run, Same<'_>)| *same == Same::Yes && l.jobs.as_ref().is_ok_and(|jobs| was_green(l, jobs, red));
+        match later.iter().find(settles) {
+            Some((l, _)) => out.green.push((&red.name, l.id)),
+            None => left.push(red),
+        }
+    }
+    if left.is_empty() && !out.green.is_empty() {
+        return Err(Folded::Green(out.green.iter().map(|(_, id)| *id).collect()));
+    }
+    for (l, same) in later {
+        let might = l.jobs.as_ref().map(|jobs| left.iter().any(|red| was_green(l, jobs, red)));
+        let why = match (same, might) {
+            (Same::No, _) | (_, Ok(false)) | (Same::Yes, Ok(true)) => continue,
+            (Same::NotKnown(why), _) | (Same::Yes, Err(why)) => why,
+        };
+        out.doubts.push(Doubt {
+            about: About::Later(l.id),
+            why,
+        });
+    }
+    out.left = left.into_iter().map(|j| &j.name).collect();
+    Ok(())
+}
+
+/// A run of some tests is also settled by a complete green run of its branch, or by a landing of the branch after it, which needs one.
+fn by_branch<'a>(later: &[&'a Run], landings: &'a Known<Landings>, out: &mut OpenRun<'a>) -> Result<(), Folded> {
+    let r = out.run;
+    // A name can be used again: only a landing after the run is one of its branch.
+    let landed = |l: &&Landing| l.end == LandingEnd::Landed && l.at > r.made && branch(&r.place) == Some(&l.branch);
+    match landings.as_ref().map(|all| all.ended.iter().filter(landed).map(|l| l.at).min()) {
+        Ok(Some(at)) => return Err(Folded::Landed(at)),
+        Ok(None) => {}
+        Err(why) => out.doubts.push(Doubt {
+            about: About::TheLanding,
+            why,
+        }),
+    }
+    if let Some(l) = newest_full_green(r, later.iter().copied()) {
+        match &l.complete {
+            Ok(true) => return Err(Folded::Complete(l.id)),
+            Ok(false) => {}
+            Err(why) => out.doubts.push(Doubt {
+                about: About::Later(l.id),
+                why,
+            }),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `r` tested only a part of what a landing's run tests. Not the trial of another workflow: no landing tests an installer.
+fn ran_some_tests(r: &Run) -> bool {
+    match r.workflow.as_str() {
+        SOME_TESTS => true,
+        COMPLETE => matches!(r.place, Place::Trial(_)) || r.part == Part::Some,
+        _ => false,
+    }
+}
+
+/// The first of `later` that is green and was asked to run everything for the branch of `r`.
+fn newest_full_green<'a>(r: &Run, mut later: impl Iterator<Item = &'a Run>) -> Option<&'a Run> {
+    let of = branch(&r.place)?;
+    later.find(|l| {
+        let place = l.place == r.place || matches!(&l.place, Place::Branch(b) if b == of);
+        l.workflow.as_str() == COMPLETE && l.state == RunState::Green && l.part == Part::Full && place
+    })
+}
+
+/// Whether two runs are for the same thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Same<'a> {
+    Yes,
+    No,
+    /// They may be; why nobody knows.
+    NotKnown(&'a Safe),
+}
+
+/// The same workflow at the same place, and nobody gave either of them an input of its own.
+fn same_thing<'a>(a: &'a Run, b: &'a Run) -> Same<'a> {
+    if a.workflow != b.workflow {
+        return Same::No;
+    }
+    match (&a.place, &b.place) {
+        (Place::NotKnown(why), _) | (_, Place::NotKnown(why)) => return Same::NotKnown(why),
+        (a, b) if a != b => return Same::No,
+        _ => {}
+    }
+    match (&a.plain, &b.plain) {
+        (Ok(()), Ok(())) => Same::Yes,
+        (Err(why), _) | (_, Err(why)) => Same::NotKnown(why),
+    }
 }
 
 #[cfg(test)]

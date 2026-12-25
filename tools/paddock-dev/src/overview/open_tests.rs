@@ -1,163 +1,434 @@
-//! The table of the plan, row by row, on invented runs: which red run is open, and why another one is not.
+//! What settles a red run, case by case, on invented runs. The cases are the ones of the review of 26 December and of the rule's six points.
 
-use super::RunState::{Cancelled, Going, Green, Red, Skipped, Unknown};
 use super::*;
-use paddock_run::safe::Safe;
+use crate::ci_runs::role::Role;
 
 const HOUR: i64 = 3_600_000_000;
 
-/// A full run of `ci.yml` on the branch `feat/a`; a greater number is newer.
-fn run(id: u64, state: RunState) -> Run {
+fn safe(text: &str) -> Safe {
+    Safe::from(&*text.to_string().leak())
+}
+
+/// The jobs in the words of a case: `crates red, docs green`. A job that did not end green or red is not in the list of a run.
+fn jobs(text: &str) -> Vec<Job> {
+    let mut out: Vec<Job> = Vec::new();
+    for (name, end) in text.split(',').filter_map(|j| j.trim().rsplit_once(' ')) {
+        let at = out.iter().position(|j| j.name.as_str() == name).unwrap_or_else(|| {
+            out.push(Job {
+                name: safe(name),
+                green: 0,
+                red: 0,
+            });
+            out.len() - 1
+        });
+        match end {
+            "green" => out[at].green += 1,
+            "red" => out[at].red += 1,
+            word => panic!("a job is green or red, not {word}"),
+        }
+    }
+    out
+}
+
+/// A whole run of `ci.yml` on the branch `feat/a` with these jobs, red when one of them is; a greater number is newer.
+fn run(id: u64, of: &str) -> Run {
+    let jobs = jobs(of);
     Run {
         id,
         workflow: "ci.yml".into(),
-        branch: "feat/a".into(),
+        place: Place::Branch("feat/a".into()),
         made: i64::try_from(id).unwrap() * HOUR,
-        state,
+        state: if jobs.iter().any(|j| j.red > 0) {
+            RunState::Red
+        } else {
+            RunState::Green
+        },
         part: Part::Full,
         role: Role::Other,
         scheduled: false,
         measurement: false,
-        on_main: Ok(false),
+        plain: Ok(()),
+        jobs: Ok(jobs),
+        complete: Err("it was not asked for".into()),
     }
 }
 
-fn with(id: u64, state: RunState, change: impl FnOnce(&mut Run)) -> Run {
-    let mut r = run(id, state);
+fn with(id: u64, of: &str, change: impl FnOnce(&mut Run)) -> Run {
+    let mut r = run(id, of);
     change(&mut r);
     r
 }
 
-fn part(id: u64, state: RunState, part: Part) -> Run {
-    with(id, state, |r| r.part = part)
+/// Two runs of the same kind.
+fn both(older: &str, newer: &str, change: impl Fn(&mut Run)) -> [Run; 2] {
+    [with(1, older, &change), with(2, newer, &change)]
 }
 
-type Open = Vec<(u64, Option<Again>)>;
+fn trial(r: &mut Run) {
+    r.place = Place::Trial("feat/a".into());
+}
 
-/// The open and the folded ones by number.
-fn sorted(runs: &[Run]) -> (Open, Vec<(u64, Folded)>) {
-    let all = open_errors(runs);
-    let red = runs.iter().filter(|r| is_red(r)).count();
+fn unread() -> Known<Landings> {
+    Err("the record is gone".into())
+}
+
+/// A landing of the branch `feat/a` a little after each of these hours.
+fn landed(hours: &[i64]) -> Known<Landings> {
+    let ended = hours.iter().map(|h| Landing {
+        branch: "feat/a".into(),
+        at: h * HOUR + 1,
+        end: LandingEnd::Landed,
+        whole: Err("not asked".into()),
+        ci: Ok(None),
+    });
+    Ok(Landings {
+        ended: ended.collect(),
+        unread: vec![],
+    })
+}
+
+type Sorted = (Vec<(u64, String)>, Vec<(u64, Folded)>);
+
+/// The open runs, each with what is left of it, and the folded ones, each with its reason.
+fn sorted_with(runs: &[Run], landings: &Known<Landings>) -> Sorted {
+    let all = open_errors(runs, landings);
+    let red = runs.iter().filter(|r| matches!(counts(r), Counts::Red)).count();
     assert_eq!(
         all.open.len() + all.folded.len(),
         red,
         "every red run stands in one of the two lists"
     );
+    let left = |o: &OpenRun<'_>| o.left.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" ");
     (
-        all.open.iter().map(|o| (o.run.id, o.again)).collect(),
-        all.folded.iter().map(|(r, why)| (r.id, *why)).collect(),
+        all.open.iter().map(|o| (o.run.id, left(o))).collect(),
+        all.folded.iter().map(|(r, why)| (r.id, why.clone())).collect(),
     )
 }
 
+fn sorted(runs: &[Run]) -> Sorted {
+    sorted_with(runs, &landed(&[]))
+}
+
+fn open(of: &[(u64, &str)]) -> Vec<(u64, String)> {
+    of.iter().map(|(id, left)| (*id, left.to_string())).collect()
+}
+
+fn green_in(ids: &[u64]) -> Folded {
+    Folded::Green(ids.iter().copied().collect())
+}
+
+// Point 1: per job.
+
 #[test]
-fn the_newest_red_run_is_open_and_the_older_ones_are_followed_by_it() {
+fn a_later_green_job_of_the_same_name_settles_it() {
+    let green = || run(2, "crates green, docs green");
     assert_eq!(
-        sorted(&[run(1, Red), run(3, Red), run(2, Green)]),
-        (vec![(3, None)], vec![(1, Folded::Green(2))]),
-        "whatever the order they came in"
+        sorted(&[run(1, "crates red, docs green"), green()]),
+        (vec![], vec![(1, green_in(&[2]))])
     );
-    assert_eq!(sorted(&[run(2, Red), run(1, Red)]), (vec![(2, None)], vec![(1, Folded::Red(2))]));
-    let word = |id| run(id, Unknown("exploded".into()));
-    assert_eq!(sorted(&[word(1)]), (vec![(1, None)], vec![]), "a word nobody knows");
-    assert_eq!(sorted(&[word(2), run(1, Red)]).0, [(2, None)]);
+    assert_eq!(
+        sorted(&[green(), run(1, "crates red")]).1,
+        [(1, green_in(&[2]))],
+        "whatever the order"
+    );
+    assert_eq!(sorted(&[run(2, "crates red"), run(1, "crates green")]).0, open(&[(2, "crates")]));
     assert_eq!(sorted(&[]), (vec![], vec![]));
 }
 
 #[test]
-fn a_green_full_run_settles_it_and_nothing_that_measured_nothing_does() {
-    assert_eq!(sorted(&[run(2, Green), run(1, Red)]), (vec![], vec![(1, Folded::Green(2))]));
-    for state in [Going, Cancelled, Skipped] {
-        assert_eq!(sorted(&[run(2, state), run(1, Red)]).0, [(1, None)]);
-    }
+fn a_round_of_the_failed_jobs_settles_what_it_repaired_and_no_more() {
+    let round = |id, of| with(id, of, |r| r.part = Part::Since(1));
+    let first = || run(1, "crates red, conformance red, docs green");
+    let whole = [first(), round(2, "crates green, conformance green")];
+    assert_eq!(sorted(&whole).1, [(1, green_in(&[2]))]);
+    // Each job by another run.
+    let two = [first(), round(2, "crates green"), round(3, "conformance green")];
+    assert_eq!(sorted(&two).1, [(1, green_in(&[2, 3]))]);
+    let half = [first(), round(2, "crates green")];
+    assert_eq!(sorted(&half).0, open(&[(1, "conformance")]));
+    let none = landed(&[]);
+    let green = |of: &[Run]| -> Vec<(String, u64)> {
+        let all = open_errors(of, &none);
+        all.open[0].green.iter().map(|(name, id)| (name.to_string(), *id)).collect()
+    };
+    assert_eq!(green(&half), [("crates".to_string(), 2)], "and it says what is repaired");
 }
 
+/// The scheduled run that made way for a landing: only its first job ran, and the server calls it a success (runs 9525 and 9548).
 #[test]
-fn green_failed_jobs_alone_leave_it_open() {
-    let since = |id, of| part(id, Green, Part::Since(of));
-    let again = |green, of| Some(Again { green, of });
-    assert_eq!(sorted(&[since(2, 1), run(1, Red)]), (vec![(1, again(2, 1))], vec![]));
-    // The green run names the run whose failed jobs it did, also when a second red one stands between them.
-    let chain = [since(3, 1), part(2, Red, Part::Since(1)), run(1, Red)];
-    assert_eq!(sorted(&chain), (vec![(2, again(3, 1))], vec![(1, Folded::Red(2))]));
-    // A full run after it settles it; a few tests don't.
-    assert_eq!(sorted(&[run(3, Green), since(2, 1), run(1, Red)]).1, [(1, Folded::Green(3))]);
-    let some = part(3, Green, Part::Some);
-    assert_eq!(sorted(&[some, since(2, 1), run(1, Red)]).0, [(1, again(2, 1))]);
+fn a_run_that_did_not_run_the_job_settles_nothing() {
+    let nightly = |r: &mut Run| {
+        r.workflow = "dev-tool.yml".into();
+        r.place = Place::Branch("main".into());
+        (r.scheduled, r.role) = (true, Role::Main);
+    };
+    assert_eq!(
+        sorted(&both("skip green, build red", "skip green", nightly)).0,
+        open(&[(1, "build")])
+    );
+    assert_eq!(sorted(&[run(1, "crates red"), run(2, "")]).0, open(&[(1, "crates")]));
+    // Two green runs of the same day settle nothing for each other's jobs either.
+    assert_eq!(
+        sorted(&[run(1, "crates red, docs red"), run(2, "docs green")]).0,
+        open(&[(1, "crates")])
+    );
 }
 
+/// One run can have several jobs of one name.
 #[test]
-fn a_green_part_folds_it_and_says_that_it_was_a_part() {
-    let some = part(2, Green, Part::Some);
-    assert_eq!(sorted(&[some, run(1, Red)]), (vec![], vec![(1, Folded::SomeGreen(2))]));
+fn all_the_jobs_of_a_name_have_to_be_green() {
+    let red = || run(1, "bundle red, bundle green, bundle green");
+    assert_eq!(
+        sorted(&[red(), run(2, "bundle green, bundle green, bundle green")]).1,
+        [(1, green_in(&[2]))]
+    );
+    assert_eq!(
+        sorted(&[red(), run(2, "bundle green")]).0,
+        open(&[(1, "bundle")]),
+        "which one it was is not known"
+    );
+    assert_eq!(sorted(&[red(), run(2, "bundle green, bundle green, bundle red")]).0.len(), 1);
+    // The round of its own failed jobs leaves the green ones out; the round of another run may have run another one.
+    let round = |of| with(2, "bundle green", |r| r.part = Part::Since(of));
+    assert_eq!(sorted(&[red(), round(1)]).1, [(1, green_in(&[2]))]);
+    assert_eq!(sorted(&[red(), round(7)]).0, open(&[(1, "bundle")]));
 }
 
-#[test]
-fn what_never_lands_and_what_landed_is_folded() {
-    let one = |change: fn(&mut Run)| sorted(&[with(1, Red, change)]);
-    assert_eq!(one(|r| r.measurement = true).1, [(1, Folded::Measurement)]);
-    assert_eq!(one(|r| r.role = Role::Rule54).1, [(1, Folded::InstallerTrial)]);
-    assert_eq!(one(|r| r.on_main = Ok(true)).1, [(1, Folded::OnMain)]);
-    // Also when only its failed jobs are green.
-    let landed = with(1, Red, |r| r.on_main = Ok(true));
-    assert_eq!(sorted(&[part(2, Green, Part::Since(1)), landed]).1, [(1, Folded::OnMain)]);
-}
-
-/// Every commit that main, a schedule or a tag runs on is on main: that says nothing about the error.
-#[test]
-fn a_run_of_main_itself_stays_open_though_its_commit_is_on_main() {
-    let of_main: [fn(&mut Run); 4] = [
-        |r| r.role = Role::Main,
-        |r| r.role = Role::Scheduled,
-        |r| r.scheduled = true,
-        |r| r.branch = "".into(),
-    ];
-    for change in of_main {
-        let red = with(1, Red, |r| {
-            r.on_main = Ok(true);
-            change(r);
-        });
-        assert_eq!(sorted(&[red]).0, [(1, None)]);
-    }
-}
+// Several red runs of one thing.
 
 #[test]
-fn a_run_stays_open_when_nobody_knows_whether_its_commit_is_on_main() {
-    let red = with(1, Red, |r| r.on_main = Err(Safe::from("git did not answer")));
-    assert_eq!(sorted(&[red]).0, [(1, None)]);
+fn an_older_run_stands_in_the_newer_one_only_when_all_its_red_jobs_do() {
+    let same = [run(1, "crates red"), run(2, "crates red"), run(3, "crates red, docs red")];
+    let expected = (open(&[(3, "crates docs")]), vec![(2, Folded::Again(3)), (1, Folded::Again(3))]);
+    assert_eq!(sorted(&same), expected);
+    let one_more = [run(1, "crates red, docs red"), run(2, "crates red")];
+    assert_eq!(sorted(&one_more).0, open(&[(2, "crates"), (1, "crates docs")]));
+    // The one more was repaired in between.
+    let repaired = [run(1, "crates red, docs red"), run(2, "crates red, docs green")];
+    assert_eq!(sorted(&repaired), (open(&[(2, "crates")]), vec![(1, Folded::Again(2))]));
+    let maybe = both("crates red", "crates red", |r| r.plain = Err("not in its title".into()));
+    assert_eq!(sorted(&maybe).0.len(), 2, "whether they are for the same thing is not known");
 }
 
+// Point 2: the same thing.
+
 #[test]
-fn another_workflow_another_branch_and_the_schedule_settle_nothing() {
-    let others: [fn(&mut Run); 3] = [
+fn another_workflow_or_place_settles_nothing() {
+    let others: [fn(&mut Run); 4] = [
         |r| r.workflow = "nightly.yml".into(),
-        |r| r.branch = "feat/b".into(),
-        |r| r.scheduled = true,
+        |r| r.place = Place::Branch("feat/b".into()),
+        trial,
+        |r| r.place = Place::Tag("feat/a".into()),
     ];
     for change in others {
-        assert_eq!(sorted(&[with(2, Green, change), run(1, Red)]).0, [(1, None)]);
+        let runs = [run(1, "crates red"), with(2, "crates green", change)];
+        assert_eq!(sorted(&runs).0, open(&[(1, "crates")]));
     }
+}
+
+/// `pitcrew-release.yml` with its gates is red, then without them green; `tag.yml` fails for one app and works for another. The server
+/// doesn't say what they were started with.
+#[test]
+fn a_run_with_unknown_inputs_settles_nothing() {
+    for workflow in ["pitcrew-release.yml", "tag.yml"] {
+        let by_hand = |r: &mut Run| (r.workflow, r.plain) = (workflow.into(), Err("its inputs are not in its title".into()));
+        assert_eq!(sorted(&both("tag red", "tag green", by_hand)).0, open(&[(1, "tag")]));
+    }
+}
+
+#[test]
+fn the_green_release_of_another_version_settles_nothing() {
+    let tag = |name: &'static str| move |r: &mut Run| r.place = Place::Tag(name.into());
+    let runs = [
+        with(1, "bundle red", tag("dyno-v1.2.0")),
+        with(2, "bundle green", tag("dyno-v1.1.9")),
+    ];
+    assert_eq!(sorted(&runs).0, open(&[(1, "bundle")]));
+}
+
+// Point 3: a run of some tests.
+
+fn some_tests(r: &mut Run) {
+    (r.workflow, r.part) = ("run-test.yml".into(), Part::Some);
+    r.plain = Err("its title does not name the tests".into());
+}
+
+fn complete(id: u64, change: impl FnOnce(&mut Run)) -> Run {
+    with(id, "crates green", |r| {
+        r.complete = Ok(true);
+        change(r);
+    })
+}
+
+#[test]
+fn some_tests_settle_nothing_for_another_run() {
+    let some = |id, of| with(id, of, some_tests);
+    // Red on Windows, then green on Linux.
+    let systems = [some(1, "test (windows) red"), some(2, "test (linux) green")];
+    assert_eq!(sorted(&systems).0, open(&[(1, "test (windows)")]));
+    // The full run was never repeated: it stays open, whatever the runs of some tests say.
+    let never = [run(1, "crates red"), some(2, "test red"), some(3, "test green")];
+    assert_eq!(sorted(&never).0, open(&[(2, "test"), (1, "crates")]));
+    let part = |id, of| with(id, of, |r| (r.part, r.plain) = (Part::Some, Err("a part".into())));
+    let repaired = [
+        run(1, "crates red, docs red"),
+        with(2, "crates green", |r| r.part = Part::Since(1)),
+        part(3, "docs red"),
+        part(4, "docs green"),
+    ];
+    assert_eq!(sorted(&repaired).0, open(&[(3, "docs"), (1, "docs")]));
+    assert_eq!(
+        sorted(&[run(1, "crates red"), with(2, "crates green", trial)]).0,
+        open(&[(1, "crates")])
+    );
+}
+
+#[test]
+fn a_complete_green_run_or_the_landing_settles_a_run_of_some_tests() {
+    let part = |r: &mut Run| r.part = Part::Some;
+    for change in [some_tests, trial, part] {
+        let red = || with(1, "one red", change);
+        assert_eq!(sorted(&[red(), complete(2, |_| {})]).1, [(1, Folded::Complete(2))]);
+        assert_eq!(sorted_with(&[red()], &landed(&[1])).1, [(1, Folded::Landed(HOUR + 1))]);
+        // Not a complete one, not known to be one, of another branch, only a part, another workflow.
+        let not: [fn(&mut Run); 5] = [
+            |r| r.complete = Ok(false),
+            |r| r.complete = Err("its plan is gone".into()),
+            |r| r.place = Place::Branch("feat/b".into()),
+            |r| r.part = Part::Some,
+            |r| r.workflow = "debrief.yml".into(),
+        ];
+        for change in not {
+            assert_eq!(sorted(&[red(), complete(2, change)]).0, open(&[(1, "one")]));
+        }
+    }
+}
+
+/// A name can be used again: the earlier landing says nothing about the new branch.
+#[test]
+fn only_a_landing_after_the_run_settles_it() {
+    let red = [with(5, "one red", some_tests)];
+    assert_eq!(sorted_with(&red, &landed(&[4, 3])).0, open(&[(5, "one")]));
+    assert_eq!(sorted_with(&red, &landed(&[9, 7, 4])).1, [(5, Folded::Landed(7 * HOUR + 1))]);
+    // It stopped, it was another branch, or the record is not there.
+    let mut stopped = landed(&[7]);
+    stopped.as_mut().unwrap().ended[0].end = LandingEnd::NotLanded {
+        word: "stopped".into(),
+        why: Err("not asked".into()),
+    };
+    let mut other = landed(&[7]);
+    other.as_mut().unwrap().ended[0].branch = "feat/b".into();
+    for landings in [stopped, other, unread()] {
+        assert_eq!(sorted_with(&red, &landings).0, open(&[(5, "one")]));
+    }
+}
+
+// Point 4: a landing settles nothing else.
+
+#[test]
+fn a_red_release_or_installer_run_stays_open_after_the_landing() {
+    let of: [fn(&mut Run); 4] = [
+        |_| {},
+        |r| r.workflow = "debrief.yml".into(),
+        |r| (r.workflow, r.place) = ("dyno-release.yml".into(), Place::Trial("feat/a".into())),
+        |r| (r.workflow, r.role) = ("dyno-release.yml".into(), Role::Rule54),
+    ];
+    for change in of {
+        let runs = [with(1, "bundle red", change), complete(2, |_| {})];
+        assert_eq!(sorted_with(&runs, &landed(&[3])).0, open(&[(1, "bundle")]));
+    }
+}
+
+#[test]
+fn a_measurement_is_folded() {
+    let measured = with(1, "bench red", |r| r.measurement = true);
+    assert_eq!(sorted(&[measured]).1, [(1, Folded::Measurement)]);
+}
+
+// Point 5: cancelled runs.
+
+#[test]
+fn a_cancelled_run_with_a_red_job_counts_as_red() {
+    let cancelled = |of| with(1, of, |r| r.state = RunState::Cancelled);
+    assert_eq!(sorted(&[cancelled("crates red")]).0, open(&[(1, "crates")]));
+    let (runs, landings) = ([cancelled("crates green"), run(2, "crates green")], landed(&[]));
+    let all = open_errors(&runs, &landings);
+    assert_eq!((all.open.len(), all.folded.len()), (0, 0));
+    assert_eq!(all.cancelled.iter().map(|r| r.id).collect::<Vec<_>>(), [1]);
+}
+
+// Point 6: what is not known.
+
+#[test]
+fn what_is_not_known_leaves_it_open_with_the_reason() {
+    let doubts = |runs: &[Run], landings: &Known<Landings>| -> Vec<(About, String)> {
+        let all = open_errors(runs, landings);
+        assert_eq!(all.open.len(), 1);
+        all.open[0].doubts.iter().map(|d| (d.about, d.why.to_string())).collect()
+    };
+    let none = landed(&[]);
+    let gone = |r: &mut Run| r.jobs = Err("no list".into());
+    let itself = [(About::ItsJobs, "no list".to_string())];
+    assert_eq!(doubts(&[with(1, "crates red", gone), run(2, "crates green")], &none), itself);
+    let cancelled = |r: &mut Run| (r.state, r.jobs) = (RunState::Cancelled, Err("no list".into()));
+    assert_eq!(doubts(&[with(1, "", cancelled)], &none), itself);
+    let later = with(2, "crates green", gone);
+    assert_eq!(
+        doubts(&[run(1, "crates red"), later], &none),
+        [(About::Later(2), "no list".to_string())]
+    );
+    let asked = |r: &mut Run| r.plain = Err("not in its title".into());
+    let found = [(About::Later(2), "not in its title".to_string())];
+    assert_eq!(doubts(&both("crates red", "crates green", asked), &none), found);
+    let place = |r: &mut Run| r.place = Place::NotKnown("not in its title".into());
+    assert_eq!(doubts(&[run(1, "crates red"), with(2, "crates green", place)], &none), found);
+    // A run that would not settle it whatever it was for raises no doubt.
+    assert_eq!(doubts(&both("crates red", "docs green", asked), &none), []);
+    let later = with(2, "crates green", |r| r.complete = Err("its plan is gone".into()));
+    assert_eq!(
+        doubts(&[with(1, "one red", trial), later], &unread()),
+        [
+            (About::TheLanding, "the record is gone".to_string()),
+            (About::Later(2), "its plan is gone".to_string())
+        ]
+    );
+    // A word that nobody knows is no green, and a red run without a red job is open.
+    let word = with(1, "", |r| r.state = RunState::Unknown("exploded".into()));
+    assert_eq!(sorted(&[word]).0, open(&[(1, "")]));
+}
+
+#[test]
+fn only_a_run_that_can_decide_is_asked_whether_it_was_complete() {
+    let of = |id, name: &'static str| with(id, "crates green", |r| r.place = Place::Branch(name.into()));
+    let red = |id, name: &'static str| {
+        with(id, "one red", |r| {
+            some_tests(r);
+            r.place = Place::Branch(name.into());
+        })
+    };
+    let runs = [
+        of(1, "feat/b"),
+        red(2, "feat/b"),
+        of(3, "feat/b"),
+        of(4, "feat/b"),
+        // Its landing settles it.
+        red(5, "feat/a"),
+        of(6, "feat/a"),
+        // Not a run of some tests.
+        with(7, "crates red", |r| r.place = Place::Branch("feat/c".into())),
+        of(8, "feat/c"),
+    ];
+    assert_eq!(needs_complete(&runs, &landed(&[7])), [4].into(), "the newest one of the branch");
 }
 
 #[test]
 fn the_newest_stand_first_and_only_so_many_are_read() {
-    let runs: Vec<Run> = (1..=25)
-        .map(|id| {
-            with(id, Red, |r| {
-                r.workflow = if id % 2 == 0 { "a.yml" } else { "b.yml" }.into();
-                r.scheduled = id % 3 == 0;
-            })
-        })
+    let runs: Vec<Run> = (1..=23)
+        .map(|id| with(id, "crates red", |r| r.place = Place::Branch(safe(&format!("feat/{id}")))))
         .collect();
-    let all = open_errors(&runs);
+    let landings = landed(&[]);
+    let all = open_errors(&runs, &landings);
     let ids: Vec<u64> = all.open.iter().map(|o| o.run.id).collect();
-    assert_eq!(ids, [25, 24, 22, 21]);
-    let folded: Vec<u64> = all.folded.iter().map(|(r, _)| r.id).collect();
-    assert!(folded.is_sorted_by(|a, b| a > b) && folded.len() == 21, "{folded:?}");
-
-    let one = run(1, Red);
-    let many = RedRuns {
-        open: vec![OpenRun { run: &one, again: None }; 21],
-        folded: vec![],
-    };
-    assert_eq!(many.to_read().count(), 20);
+    assert!(ids.iter().copied().eq((1..=23).rev()), "{ids:?}");
+    assert!(all.to_read().map(|r| r.id).eq((4..=23).rev()));
 }

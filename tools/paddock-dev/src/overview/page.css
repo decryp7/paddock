@@ -5,16 +5,17 @@ h2 { margin: 0 0 4px; font-size: 19px; }
 h3 { margin: 16px 0 2px; font-size: 16px; }
 .line, .soft { overflow-wrap: anywhere; }
 ul + .line, .soft + .line { margin-top: 10px; }
-a { color: var(--focus); }
+a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; margin: 4px 8px 4px 0; color: var(--focus); }
+a > span { overflow-wrap: anywhere; }
 section { margin: 12px 0; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 ul { list-style: none; margin: 0; padding: 0; }
-li { padding: 7px 0; }
+li { padding: 4px 0; }
 li + li { border-top: 1px solid var(--line); }
 .soft, footer { color: var(--soft); font-size: 15px; }
 .mark { margin: 0 2px; font-size: 14px; }
 .job { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); }
 .head { font-weight: 600; }
-summary { padding: 10px 0; }
+summary { min-height: 44px; margin: 4px 0; padding: 11px 0; }
 footer { padding-top: 4px; padding-bottom: 24px; }
 .bars li { display: grid; grid-template-columns: 6.4em minmax(0, 1fr) 4.6em 3.9em; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
 .bars li + li { border: 0; }

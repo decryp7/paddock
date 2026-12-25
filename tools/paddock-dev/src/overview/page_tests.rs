@@ -3,12 +3,13 @@
 
 use super::*;
 use crate::ci_runs::role::Role;
-use crate::overview::facts::{EntryBranch, JobsNow, LandingCi, Part};
+use crate::overview::facts::{Job, JobsNow, LandingCi};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 
 /// 2026-03-02 09:00 in a zone 8 hours ahead of UTC.
 const NOW: Micros = 1_772_413_200 * SECOND;
+const DAY: Micros = 24 * HOUR;
 
 /// Makes the texts of the facts. A hostile one gets signs that mean something in HTML and a number, by which it is found again.
 #[derive(Default)]
@@ -33,14 +34,44 @@ fn run(t: &Texts, id: u64, branch: &'static str, age: Micros, state: RunState) -
     Run {
         id,
         workflow: t.s("ci.yml"),
-        branch: t.s(branch),
+        place: if branch.is_empty() {
+            Place::NotKnown("the test sets it".into())
+        } else {
+            Place::Branch(t.s(branch))
+        },
         made: NOW - age,
+        jobs: Ok(match state {
+            RunState::Red | RunState::Unknown(_) => vec![ended(t, "rooms", 0, 1), ended(t, "roof", 1, 0)],
+            _ => vec![ended(t, "roof", 1, 0)],
+        }),
         state,
         part: Part::Full,
         role: Role::Other,
         scheduled: false,
         measurement: false,
-        on_main: Ok(false),
+        plain: Ok(()),
+        complete: Err("it was not asked for".into()),
+    }
+}
+
+/// A later run of the workflow and the branch of `r`.
+fn later(r: &Run, id: u64, age: Micros, state: RunState, jobs: Vec<Job>) -> Run {
+    Run {
+        id,
+        made: NOW - age,
+        state,
+        jobs: Ok(jobs),
+        ..r.clone()
+    }
+}
+
+fn ended(t: &Texts, name: &'static str, green: usize, red: usize) -> Job {
+    // The jobs of several runs have one name, so a hostile one has no number.
+    let hostile = || Safe::from(&*format!("<script>{name}</script>").leak());
+    Job {
+        name: if t.hostile { hostile() } else { name.into() },
+        green,
+        red,
     }
 }
 
@@ -67,7 +98,7 @@ fn red_job(t: &Texts, name: &'static str, step: Known<Safe>, error: Known<Safe>,
         failed: vec![t.s("orders::total_is_rounded")],
         flaky: vec![t.s("room::two_guests_at_once")],
         tests_cut: Some(t.s("the log ends in the middle of a line")),
-        seen_before: t.s("in run 890 of 28 Feb"),
+        seen_before: Ok(t.s("in run 890 of 28 Feb")),
         cause,
     }
 }
@@ -82,38 +113,48 @@ fn entry(t: &Texts, id: u32, title: &'static str) -> Entry {
     }
 }
 
-/// Every part of the page has something to show.
+/// Every part of the page has something to show, and most sources miss a value.
 fn full(t: &Texts) -> Facts {
+    let trial = |r: &mut Run, of| r.place = Place::Trial(t.s(of));
     let mut weekly = run(t, 916, "main", 3 * DAY, RunState::Red);
-    (weekly.role, weekly.scheduled, weekly.on_main) = (Role::Main, true, Ok(true));
-    let mut unsure = run(t, 912, "fix/lamp", 4 * DAY, RunState::Unknown(t.s("exploded")));
-    unsure.on_main = Err(t.s("git log ended with 128"));
-    let mut again = run(t, 914, "feat/door", 80 * MINUTE, RunState::Green);
+    (weekly.role, weekly.scheduled) = (Role::Main, true);
+    let odd = run(t, 912, "fix/lamp", 4 * DAY, RunState::Unknown(t.s("exploded")));
+    let mut half = run(t, 913, "feat/door", 2 * HOUR, RunState::Red);
+    half.jobs = Ok(vec![ended(t, "rooms", 0, 1), ended(t, "stairs", 0, 1)]);
+    let mut again = later(&half, 914, 80 * MINUTE, RunState::Green, vec![ended(t, "rooms", 1, 0)]);
     again.part = Part::Since(913);
     let mut measured = run(t, 905, "measure/heat", 5 * DAY, RunState::Red);
     measured.measurement = true;
-    let mut installer = run(t, 904, "throwaway/x", 5 * DAY, RunState::Red);
-    installer.role = Role::Rule54;
-    let mut landed = run(t, 903, "fix/step", 6 * DAY, RunState::Red);
-    landed.on_main = Ok(true);
-    let mut some = run(t, 902, "feat/key", 6 * DAY, RunState::Green);
-    some.part = Part::Some;
+    let mut installer = run(t, 904, "", 5 * DAY, RunState::Red);
+    (installer.role, installer.place) = (Role::Rule54, Place::Tag(t.s("house-v1.2.0")));
+    installer.jobs = Err(t.s("the list of its jobs is gone"));
+    let mut landed = run(t, 903, "", 6 * DAY, RunState::Red);
+    trial(&mut landed, "fix/window");
+    let mut tried = run(t, 901, "", 7 * DAY, RunState::Red);
+    trial(&mut tried, "fix/roof");
+    let mut by_hand = later(&odd, 902, 3 * DAY + HOUR, RunState::Green, vec![ended(t, "rooms", 1, 0)]);
+    (by_hand.part, by_hand.plain) = (Part::Some, Err(t.s("its inputs are not in its title")));
+    let mut roof = run(t, 919, "fix/roof", 21 * MINUTE, RunState::Green);
+    roof.complete = Ok(true);
+    roof.jobs = Ok(vec![ended(t, "rooms", 1, 0)]);
+    let mut cancelled = run(t, 900, "", 7 * DAY, RunState::Cancelled);
+    cancelled.place = Place::NotKnown(t.s("its title is empty"));
     let runs = vec![
         run(t, 920, "feat/lift", 5 * MINUTE, RunState::Going),
-        run(t, 919, "fix/roof", 21 * MINUTE, RunState::Green),
+        roof,
         run(t, 918, "feat/lift", 70 * MINUTE, RunState::Red),
         again,
-        run(t, 913, "feat/door", 2 * HOUR, RunState::Red),
+        half,
         run(t, 911, "feat/lift", DAY, RunState::Red),
         run(t, 910, "fix/roof", 2 * DAY, RunState::Red),
         weekly,
-        unsure,
+        by_hand,
+        odd,
         measured,
         installer,
         landed,
-        some,
-        run(t, 901, "feat/key", 7 * DAY, RunState::Red),
-        run(t, 900, "", 7 * DAY, RunState::Cancelled),
+        tried,
+        cancelled,
         run(t, 899, "feat/key", 7 * DAY, RunState::Skipped),
     ];
     let mut stopped = landing(t, "batch/one", DAY, 3);
@@ -140,12 +181,19 @@ fn full(t: &Texts) -> Facts {
     lift.note = Some(t.s("Building. The doors come next."));
     lift.branches = vec![
         EntryBranch {
-            name: runs[0].branch.clone(),
+            name: branch(&runs[0].place).unwrap().clone(),
+            elsewhere: false,
             last: Ok(Some(NOW - 9 * MINUTE)),
         },
         EntryBranch {
             name: t.s("feat/shaft"),
-            last: Err(t.s("another repository")),
+            elsewhere: false,
+            last: Err(t.s("git does not know it")),
+        },
+        EntryBranch {
+            name: t.s("tools:feat/hammer"),
+            elsewhere: true,
+            last: Err("it is a branch of another repository".into()),
         },
     ];
     Facts {
@@ -160,7 +208,7 @@ fn full(t: &Texts) -> Facts {
             .iter()
             .filter(|r| r.id != 916)
             .map(|r| (r.id, Ok(14 * MINUTE)))
-            .chain([(910, Err(t.s("the server has no end of it")))])
+            .chain([(912, Err(t.s("the server has no end of it")))])
             .collect(),
         going: Ok(vec![Going {
             id: 920,
@@ -257,6 +305,30 @@ fn full(t: &Texts) -> Facts {
     }
 }
 
+/// Every source was read, and many values are not known.
+fn gaps() -> Facts {
+    let t = &Texts::default();
+    let mut facts = full(t);
+    for r in facts.runs.as_mut().unwrap().iter_mut().filter(|r| r.id != 920) {
+        r.jobs = Err("the server answered 502 for the list of its jobs".into());
+        r.plain = Err("its inputs are not in its title".into());
+    }
+    facts.errors.clear();
+    facts.mentions.clear();
+    facts.lengths.clear();
+    facts.nightly = Ok(None);
+    for l in &mut facts.landings.as_mut().unwrap().ended {
+        l.whole = Err("its event file is gone".into());
+        l.ci = Ok(Some(LandingCi {
+            run: 900,
+            length: Err("the server has no end of it".into()),
+            jobs: Err("the server answered 502".into()),
+        }));
+    }
+    facts.going.as_mut().unwrap()[0].jobs = Err("the server answered 502".into());
+    facts
+}
+
 /// No source could be read.
 fn unknown() -> Facts {
     Facts {
@@ -304,12 +376,13 @@ fn part(html: &str, title: &str) -> String {
     html[at..].split_once("</section>").unwrap().0.to_string()
 }
 
-/// The two files are also what a person looks at.
+/// The files are also what a person looks at.
 #[test]
-fn the_page_with_everything_and_with_nothing() {
+fn the_page_with_everything_with_gaps_and_with_nothing() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/overview");
-    paddock_testkit::assert_golden(&folder.join("full.html"), &page(&plain()));
-    paddock_testkit::assert_golden(&folder.join("unknown.html"), &page(&unknown()));
+    for (name, facts) in [("full", plain()), ("gaps", gaps()), ("unknown", unknown())] {
+        paddock_testkit::assert_golden(&folder.join(format!("{name}.html")), &page(&facts).html);
+    }
 }
 
 /// One source after the other: its reason stands there, nothing of it, and all of the others as before.
@@ -318,9 +391,9 @@ fn a_source_that_failed_leaves_its_reason_and_the_other_parts_whole() {
     type Take = fn(&mut Facts, Safe);
     // What only this source shows, and what would stand there had it been read and found empty.
     let sources: [(Take, &str, &str); 10] = [
-        (|f, e| f.fetched = Err(e), "from: 12 min ago", "from: ."),
-        (|f, e| f.runs = Err(e), "Red, but not in this list: 6", "No red run is open"),
-        (|f, e| f.going = Err(e), "3 of 5 jobs over", "No CI run goes on"),
+        (|f, e| f.fetched = Err(e), "from: 2 Mar 08:48", "from: ."),
+        (|f, e| f.runs = Err(e), "Red, but not in this list: ", "No red run is open"),
+        (|f, e| f.going = Err(e), "3 of 5 over", "no run goes on"),
         (|f, e| f.commands = Err(e), "2 commands of ours run now", "0 commands of ours"),
         (|f, e| f.landing = Err(e), "land-7", "Landing: none"),
         (|f, e| f.landings = Err(e), "line 7 is cut off", "No landing is in what"),
@@ -329,18 +402,18 @@ fn a_source_that_failed_leaves_its_reason_and_the_other_parts_whole() {
         (|f, e| f.flaky = Err(e), "line 3 has no run", "there is no note"),
         (|f, e| f.roadmap = Err(e), "Choose the colour of the door", "For you (0)"),
     ];
-    let whole = read_as(&page(&plain()));
+    let whole = read_as(&page(&plain()).html);
     for (i, (take, shown, empty)) in sources.iter().enumerate() {
         assert!(whole.contains(shown), "{shown}: {whole}");
         let mut facts = plain();
         take(&mut facts, "it was taken away".into());
-        let text = read_as(&page(&facts));
-        assert!(text.contains("not known it was taken away"), "{shown}: {text}");
+        let text = read_as(&page(&facts).html);
+        assert!(text.contains("not known: it was taken away"), "{shown}: {text}");
         assert!(!text.contains(shown) && !text.contains(empty), "{shown}: {text}");
         for (j, (_, other, _)) in sources.iter().enumerate() {
             assert!(i == j || text.contains(other), "without {shown} there is no {other}");
         }
-        assert!(text.contains("sources could not be read"), "{shown}");
+        assert!(text.contains("9 of 10 sources read, "), "{shown}: {text}");
         let named = not_read(&facts);
         assert!(
             !named.is_empty() && named.iter().all(|(_, why)| why.as_str() == "it was taken away"),
@@ -349,39 +422,146 @@ fn a_source_that_failed_leaves_its_reason_and_the_other_parts_whole() {
     }
 }
 
+/// Everything was read and there is nothing to show.
+fn empty() -> Facts {
+    Facts {
+        fetched: Ok(NOW),
+        runs: Ok(vec![]),
+        going: Ok(vec![]),
+        commands: Ok(Commands::default()),
+        landing: Ok(None),
+        landings: Ok(Landings::default()),
+        nightly: Ok(Some(Night {
+            run: 915,
+            made: Ok(NOW),
+            red: vec![],
+            not_tested: vec![],
+        })),
+        today: Ok(Today::default()),
+        flaky: Ok(None),
+        roadmap: Ok(Waiting::default()),
+        ..unknown()
+    }
+}
+
+/// The head says "all" only when nothing on the page is missing, and its sum is what a reader counts below it.
 #[test]
-fn the_head_counts_what_failed_and_what_was_read_in_part() {
-    let text = read_as(&page(&unknown()));
-    // Nothing that is asked run by run was read either.
-    assert!(text.contains("14 of 14 sources could not be read"), "{text}");
-    let text = read_as(&page(&plain()));
-    assert!(
-        text.contains("Read only in part which commits are on main, the lengths of runs, "),
-        "{text}"
-    );
-    let mut good = unknown();
-    good.fetched = Ok(NOW);
-    good.runs = Ok(vec![]);
-    good.going = Ok(vec![]);
-    good.commands = Ok(Commands::default());
-    good.landing = Ok(None);
-    good.landings = Ok(Landings::default());
-    good.nightly = Ok(None);
-    good.today = Ok(Today::default());
-    good.flaky = Ok(None);
-    good.roadmap = Ok(Waiting::default());
-    let text = read_as(&page(&good));
-    assert!(text.contains("All 14 sources were read."), "{text}");
-    // No nightly is no green one, and an empty source says that it is empty.
-    assert!(text.contains("not known No nightly was found") && !text.contains("green"), "{text}");
+fn the_head_counts_every_value_that_is_not_known() {
+    let mut no_night = empty();
+    no_night.nightly = Ok(None);
+    let mut no_runs = empty();
+    no_runs.runs = Err("the server did not answer".into());
+    let cases = [
+        (empty(), "All 10 sources were read, and no value is missing.", 0),
+        (no_night, "10 of 10 sources read, 1 value not known\n", 1),
+        (no_runs, "9 of 10 sources read, 2 values not known Not read: the CI runs.", 2),
+        (plain(), "10 of 10 sources read, 28 values not known\n", 28),
+        (gaps(), "10 of 10 sources read, ", 0),
+        (unknown(), "Nothing could be read 13 values not known.", 13),
+    ];
+    for (facts, said, sum) in cases {
+        let page = page(&facts);
+        let text = read_as(&page.html);
+        assert!(text.contains(said), "{said}: {text}");
+        let (_, below) = text.split_once("What ran").unwrap();
+        assert_eq!(below.to_lowercase().matches("not known").count(), page.not_known, "{said}: {text}");
+        assert!(sum == 0 || page.not_known == sum, "{said}: {}", page.not_known);
+        assert_eq!(text.contains("All 10 sources"), not_read(&facts).is_empty() && page.not_known == 0);
+    }
+}
+
+#[test]
+fn an_empty_source_says_that_it_is_empty() {
+    let text = read_as(&page(&empty()).html);
     for empty in [
-        "No CI run goes on.",
+        "CI: no run goes on",
         "Landing: none runs",
         "No red run is open.",
         "For you (0)\nNothing.",
+        "Landings (0)",
+        "CI runs (0)",
     ] {
         assert!(text.contains(empty), "{empty}: {text}");
     }
+    // No nightly is no green one.
+    let text = read_as(&page(&gaps()).html);
+    assert!(text.contains("Nightly\nnot known: no nightly was found"), "{text}");
+}
+
+/// What waits for the reader stands in the first lines, and a tap on it goes there.
+#[test]
+fn the_head_says_what_is_open_and_links_to_it() {
+    let head = |facts: &Facts| {
+        let html = page(facts).html;
+        for id in ["errors", "waits"] {
+            assert_eq!(html.matches(&format!("<a href=\"#{id}\">")).count(), 1);
+            assert_eq!(html.matches(&format!(" id=\"{id}\">")).count(), 1);
+        }
+        read_as(html.split_once("</header>").unwrap().0)
+    };
+    assert!(
+        head(&plain()).contains("5 errors still open 1 thing waits for you"),
+        "{}",
+        head(&plain())
+    );
+    assert!(head(&empty()).contains("0 errors still open 0 things wait for you"));
+    assert!(head(&unknown()).contains("Errors still open: not known What waits for you: not known"));
+}
+
+/// The page is a picture of one moment and is read hours later: only the head says how long ago something was, and its script renews that.
+#[test]
+fn nothing_below_the_head_is_an_age() {
+    for facts in [plain(), gaps()] {
+        let text = read_as(&page(&facts).html);
+        assert!(!text.contains(" ago") && !text.contains("Now\n"), "{text}");
+    }
+    let text = read_as(&page(&plain()).html);
+    for since in [
+        "build (windows) since 2 Mar 08:56",
+        "overview since 2 Mar 08:59: cargo-test",
+        "step ci of fix/roof since 2 Mar 08:54",
+    ] {
+        assert!(text.contains(since), "{since}: {text}");
+    }
+}
+
+#[test]
+fn a_run_says_what_it_ran_on_and_that_it_was_only_a_part() {
+    let text = read_as(&page(&plain()).html);
+    for shown in [
+        "914 ci.yml, feat/door green only the failed jobs of 913",
+        "902 ci.yml, fix/lamp green only some tests",
+        "904 ci.yml, tag house-v1.2.0",
+        "903 ci.yml, trial of fix/window",
+        "900 ci.yml, branch not known: its title is empty",
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+}
+
+/// Nobody asked the server of the other repository, so the page doesn't say that there was no run.
+#[test]
+fn a_branch_of_another_repository_says_that_nobody_asked() {
+    let text = read_as(&page(&plain()).html);
+    assert!(
+        text.contains("tools:feat/hammer: in another repository, whose server nobody asked\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("feat/lift: last commit: 2 Mar 08:51, last CI run: 920 goes on"),
+        "{text}"
+    );
+}
+
+/// A trial's run is the last one of the branch that it tries.
+#[test]
+fn the_last_run_of_a_branch_can_be_its_trial() {
+    let mut facts = plain();
+    let runs = facts.runs.as_mut().unwrap();
+    runs[0].place = Place::Trial("feat/lift".into());
+    runs[0].state = RunState::Green;
+    let text = read_as(&page(&facts).html);
+    assert!(text.contains("last CI run: 920 green"), "{text}");
 }
 
 /// Every text of the facts is on the page, and each as a text.
@@ -392,15 +572,16 @@ fn a_hostile_text_stays_a_text_in_every_place() {
         ..Texts::default()
     };
     let facts = full(&texts);
-    let html = page(&facts);
+    let html = page(&facts).html;
     let made = texts.made.borrow();
     // The only ones that stand nowhere: runs that are not red and older than the newest ten. A run that goes on is shown from `going`.
     let runs = facts.runs.as_ref().unwrap();
     let old = runs.iter().filter(|r| r.state != RunState::Going).skip(RUNS);
-    let old: Vec<&Run> = old.filter(|r| !crate::overview::open::is_red(r)).collect();
-    assert_eq!(old.len(), 3);
-    let mut nowhere: Vec<&str> = old.iter().flat_map(|r| [r.workflow.as_str(), r.branch.as_str()]).collect();
+    let old: Vec<&Run> = old.filter(|r| r.state == RunState::Skipped).collect();
+    let mut nowhere: Vec<&str> = old.iter().map(|r| r.workflow.as_str()).collect();
+    nowhere.extend(old.iter().filter_map(|r| branch(&r.place)).map(Safe::as_str));
     nowhere.push(runs[0].workflow.as_str());
+    assert!(html.contains("&lt;script&gt;rooms&lt;/script&gt;"), "a job that was repaired");
     assert!(made.len() > 80, "{}", made.len());
     assert_eq!(html.matches("<script>").count(), 1, "only the page's own");
     for text in made.iter() {
@@ -421,15 +602,13 @@ fn a_hostile_text_stays_a_text_in_every_place() {
 /// The page loads nothing: the only addresses are links to runs, and the only script is the one its hash allows.
 #[test]
 fn the_page_loads_nothing_and_runs_one_script() {
-    let html = page(&plain());
+    let html = page(&plain()).html;
     for sign in ["src=", "<link", "<img", "<iframe", "url(", "@import"] {
         assert!(!html.contains(sign), "{sign}");
     }
-    assert_eq!(
-        html.matches("://").count(),
-        html.matches("href=\"https://ci.invalid/example/house/actions/runs/").count()
-    );
-    assert_eq!(html.matches("://").count(), html.matches("<a ").count());
+    let runs = html.matches("href=\"https://ci.invalid/example/house/actions/runs/").count();
+    assert_eq!(html.matches("://").count(), runs);
+    assert_eq!(html.matches("<a ").count(), runs + html.matches("href=\"#").count());
     let script = html.split_once("<script>").unwrap().1.split_once("</script>").unwrap().0;
     let hash = base64(&Sha256::digest(script));
     assert!(
@@ -461,9 +640,9 @@ fn base64(bytes: &[u8]) -> String {
 #[test]
 fn every_red_run_is_on_the_page_once() {
     let facts = plain();
-    let html = page(&facts);
+    let html = page(&facts).html;
     let part = part(&html, "Errors still open");
-    assert!(part.starts_with("<h2>Errors still open (4)"), "{part}");
+    assert!(part.starts_with("<h2>Errors still open (5)"), "{part}");
     let first = |text: &str| -> Vec<u64> {
         // The run a line begins with.
         let ids = text
@@ -472,10 +651,21 @@ fn every_red_run_is_on_the_page_once() {
             .filter_map(|l| l.split_once("actions/runs/")?.1.split_once('"'));
         ids.map(|(id, _)| id.parse().unwrap()).collect()
     };
-    assert_eq!(first(&part), [918, 913, 916, 912, 911, 910, 905, 904, 903, 901]);
-    let red = facts.runs.unwrap().iter().filter(|r| crate::overview::open::is_red(r)).count();
-    assert_eq!(first(&part).len(), red);
-    assert!(read_as(&part).contains("Its failed jobs are green in 914, the full run is missing."));
+    assert_eq!(first(&part), [918, 913, 916, 912, 904, 911, 910, 905, 903, 901, 900]);
+    let text = read_as(&part);
+    for why in [
+        "Green since then: rooms in 914",
+        "the same jobs are red in 918",
+        "its red jobs were green in 919",
+        "its branch is only for a measurement",
+        "it ran only some tests; its branch landed 2 Mar 08:00",
+        "it ran only some tests; a complete run of its branch was green, 919",
+        "Whether it is settled by 902: not known: its inputs are not in its title",
+        "Which of its jobs are red: not known: the list of its jobs is gone",
+        "Cancelled, with no red job: 1",
+    ] {
+        assert!(text.contains(why), "{why}: {text}");
+    }
 }
 
 /// More than a list shows: each keeps its limit, and what is over it is folded or says that it was not read.
@@ -491,7 +681,10 @@ fn every_list_keeps_its_limit() {
         jobs: vec![],
         cancelled: 0,
     };
-    facts.errors = open_errors(&runs).to_read().map(|r| (r.id, Ok(errors()))).collect();
+    facts.errors = open_errors(&runs, &facts.landings)
+        .to_read()
+        .map(|r| (r.id, Ok(errors())))
+        .collect();
     facts.lengths = shown_runs(&runs).map(|r| (r.id, Ok(MINUTE))).collect();
     facts.runs = Ok(runs);
     facts.landings = Ok(Landings {
@@ -500,16 +693,16 @@ fn every_list_keeps_its_limit() {
     });
     let waiting = facts.roadmap.as_mut().unwrap();
     waiting.for_you = (1..=7).map(|id| entry(&t, id, "a question")).collect();
-    let html = page(&facts);
+    let html = page(&facts).html;
     let between = |from: &str, to: &str| html.split_once(from).unwrap().1.split_once(to).unwrap().0.to_string();
     let rows = |text: &str| text.matches("<li>").count();
-    assert_eq!(rows(&between("<h3>Landings, ", "<h3>")), 5);
-    assert_eq!(rows(&between("<h3>CI runs, ", "<h3>")), 10);
-    assert!(!between("<h3>CI runs, ", "<h3>").contains("was not read"));
-    assert_eq!(rows(&part(&html, "CI time")), 20);
+    assert_eq!(rows(&between("<h3>Landings, newest 5 of 23", "<h3>")), 5);
+    let runs = between("<h3>CI runs, newest 10 of 23", "<h3>");
+    assert_eq!((rows(&runs), runs.contains("not known")), (10, false));
+    assert_eq!(rows(&part(&html, "CI time of landings, newest 20 of 23")), 20);
     let open = part(&html, "Errors still open (23)");
     assert_eq!(rows(&open), 23, "all of them, also those that were not read");
-    assert_eq!(open.matches("Not read: only the newest 20 are.").count(), 3);
+    assert_eq!(open.matches("only those of the newest 20 are.").count(), 3);
     let for_you = between("<h3>For you (7)", "<h3>");
     let (seen, folded) = for_you.split_once("<summary>2 more</summary>").unwrap();
     assert_eq!((rows(seen), rows(folded)), (5, 2));
@@ -517,15 +710,14 @@ fn every_list_keeps_its_limit() {
 
 #[test]
 fn times_and_numbers_are_written_for_a_person() {
-    assert_eq!(
-        [0, 59 * SECOND, 90 * MINUTE, 50 * HOUR].map(|t| ago(NOW, NOW - t)),
-        ["0 min", "0 min", "1 h", "2 d"]
-    );
-    assert_eq!(ago(NOW, NOW + HOUR), "0 min", "a clock that is ahead");
     let lengths = [42 * SECOND, 10 * MINUTE + 59 * SECOND, 125 * MINUTE].map(length);
     assert_eq!(lengths, ["42 s", "10.9 min", "2 h 05 min"]);
     assert_eq!([0, 999, 1000, 1_234_567].map(number), ["0", "999", "1,000", "1,234,567"]);
     assert_eq!([8 * 3600, -12_600, 0].map(zone), ["UTC+8", "UTC-3:30", "UTC+0"]);
     let show = plain();
-    assert!(page(&show).contains("datetime=\"2026-03-02T01:00:00Z\">2 Mar 09:00</time> (UTC+8)"));
+    assert!(
+        page(&show)
+            .html
+            .contains("datetime=\"2026-03-02T01:00:00Z\">2 Mar 09:00</time> (UTC+8)")
+    );
 }
