@@ -583,8 +583,13 @@ fn a_tool_that_ends_at_once_is_on_record_with_its_exit_code() {
         "use Fcntl; my @all; for (1..9000) { open(my $f, '<', '/dev/null') or die $!; fcntl($f, F_SETFD, 0); push @all, $f } ",
         "exec $ENV{FRONT}, 'build'"
     );
-    // A look can be late on a busy machine, and without the wait one can be in time: most of them decide.
-    for _ in 0..5 {
+    // A look can be late on a busy machine, so a call may have none. Without the wait none has one, however many there are.
+    for calls in 1.. {
+        assert!(
+            calls <= 100,
+            "{} of 100 records have an exit code",
+            ended(&r).len()
+        );
         let mut c = TestCommand::new("/bin/sh");
         base_env(&mut c, &r.w);
         c.env("FRONT", r.shims.join("cargo"))
@@ -595,12 +600,13 @@ fn a_tool_that_ends_at_once_is_on_record_with_its_exit_code() {
         let out = c.output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{said}");
+        wait_until("the helper has ended", || {
+            leaked_in(r.w.dir.path()).is_empty()
+        });
+        if ended(&r).len() >= 3 {
+            break;
+        }
     }
-    wait_until("the helpers have ended", || {
-        leaked_in(r.w.dir.path()).is_empty()
-    });
-    let known = ended(&r).len();
-    assert!(known > 2, "{known} of 5 records have an exit code");
 }
 
 /// Who looks for a program by the words of its command finds the program alone: `pkill -f server.js` would end the helper with it, and its
