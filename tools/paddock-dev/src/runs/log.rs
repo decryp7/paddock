@@ -360,8 +360,8 @@ pub struct RedJob {
     pub error: Result<String, String>,
     /// How the script of the failed step begins.
     pub script: Option<String>,
-    /// Whether an earlier run failed the same way, in one line that also says when that is not known.
-    pub seen_before: String,
+    /// Whether an earlier run failed the same way, in one line, or why that is not known.
+    pub seen_before: Result<String, String>,
     /// Its failed tests, in the order of the log's reader.
     pub failed: Vec<String>,
     /// Its flaky tests: a second try passed, and the job is red all the same.
@@ -477,7 +477,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         ));
         text.push(format!("  {reason}"));
         text.extend(j.script.iter().map(|c| format!("  its script begins with: {c}")));
-        text.push(format!("  {}", j.seen_before));
+        text.push(format!("  {}", j.seen_before()));
         let failed = j.failed.iter().map(|t| (t, "failed test"));
         // It makes the job red too, though a second try passed.
         let flaky = j.flaky.iter().map(|t| (t, "flaky test"));
@@ -503,7 +503,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.extend(j.programs.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
-            "job": j.name, "step": j.step, "reason": reason, "seenBefore": j.seen_before, "failedTests": j.failed,
+            "job": j.name, "step": j.step, "reason": reason, "seenBefore": j.seen_before(), "failedTests": j.failed,
             "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": j.programs, "log": j.url,
         }));
     }
@@ -532,6 +532,16 @@ fn script_of(log: &str, step: &StepSpan) -> Option<String> {
         .map(String::from)
 }
 
+impl RedJob {
+    /// The line about [`RedJob::seen_before`].
+    fn seen_before(&self) -> String {
+        match &self.seen_before {
+            Ok(line) => line.clone(),
+            Err(why) => format!("whether it was seen before is not measured: {why}"),
+        }
+    }
+}
+
 /// Of each red job whether an earlier run failed the same way, in one line.
 fn seen_before(
     c: &mut Client<'_>,
@@ -539,8 +549,8 @@ fn seen_before(
     red: &[&TimedJob],
     logs: &BTreeMap<u64, Result<Option<String>, String>>,
     earlier: Option<&Result<Vec<ListedJob>, String>>,
-) -> Vec<String> {
-    let not = |why: &str| format!("whether it was seen before is not measured: {why}");
+) -> Vec<Result<String, String>> {
+    let not = |why: &str| Err(why.to_string());
     let Some(until) = red.iter().filter_map(|j| j.start).reduce(f64::max) else {
         return red.iter().map(|_| not("the server gives no start of it")).collect();
     };
@@ -580,7 +590,7 @@ fn seen_before(
             let before: Vec<(String, Option<&seen::Failure>)> = of.iter().map(|b| (name(b), failures.get(&b.times.id))).collect();
             let same = before.iter().filter(|(_, f)| f.is_some_and(|f| own.same(f)));
             let places: Vec<String> = same.map(|(name, _)| name.clone()).collect();
-            seen::text(&places, &seen::compared(&before))
+            Ok(seen::text(&places, &seen::compared(&before)))
         })
         .collect()
 }
