@@ -187,7 +187,7 @@ fn what_a_step_used_is_known_the_next_time() {
     let kept = paddock_run::history::History::of_memory(&w.root())
         .highest("A")
         .unwrap();
-    assert!(kept > Some(0), "{kept:?}");
+    assert!(kept > Some(0), "{kept:?}, and the run said: {}", a.said());
 }
 
 /// A step that waited too long gets one thread; one whose command takes no number runs as typed, and its record says so.

@@ -10,9 +10,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long one write is waited for, unless a test says otherwise.
-const MOMENT: Duration = Duration::from_secs(2);
+pub(crate) const MOMENT: Duration = Duration::from_secs(2);
+/// The longest wait that a test can ask for.
+const LONGEST: Duration = Duration::from_secs(60);
+/// By which a test that starts the program makes the wait longer: it reads a file right after the end, and on a machine that is held up the
+/// short wait is over first. Only a build for tests reads it, so set by hand it changes nothing.
+pub(crate) const WAIT_VAR: &str = "DEVKIT_RUN_DISK_WAIT";
 /// The most writes that wait for a disk that does not answer; what comes on top is left out.
 const MOST: usize = 1000;
+
+/// How long one write is waited for. `asked` is the value of [`WAIT_VAR`]; it counts `under_test` alone, and never makes the wait shorter.
+///
+/// # Errors
+///
+/// When a test asks for something that is no time.
+pub(crate) fn wait(under_test: bool, asked: Option<&str>) -> Result<Duration, String> {
+    let asked = asked
+        .filter(|_| under_test)
+        .map(paddock_env::parse_duration);
+    let asked = asked.transpose().map_err(|why| why.to_string())?;
+    Ok(asked.map_or(MOMENT, |time| time.clamp(MOMENT, LONGEST)))
+}
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -161,6 +179,26 @@ impl Disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Set by hand it changes nothing in a program that somebody uses, and in a test it only makes the wait longer, up to its limit.
+    #[test]
+    fn only_a_test_makes_the_wait_longer() {
+        for (under_test, asked, seconds) in [
+            (false, None, 2),
+            (false, Some("30s"), 2),
+            (false, Some("no time"), 2),
+            (true, None, 2),
+            (true, Some("30s"), 30),
+            (true, Some("60s"), 60),
+            (true, Some("2h"), 60),
+            (true, Some("1s"), 2),
+            (true, Some("0"), 2),
+        ] {
+            let most = wait(under_test, asked);
+            assert_eq!(most, Ok(Duration::from_secs(seconds)), "{asked:?}");
+        }
+        assert!(wait(true, Some("no time")).is_err());
+    }
 
     /// A disk that does not answer is waited for once, and what was asked for meanwhile is done in its order when it answers.
     #[test]

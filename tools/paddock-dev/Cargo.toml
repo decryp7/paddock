@@ -88,6 +88,8 @@ ctrlc = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# So that the `dev` a test starts waits for its small writes as long as the test asks for (paddock-run's src/disk.rs).
+paddock-run = { path = "../../crates/paddock-run", features = ["test-support"] }
 paddock-testkit = { path = "../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../crates/paddock-testkit-start" }
 

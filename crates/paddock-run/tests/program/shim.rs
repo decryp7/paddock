@@ -763,6 +763,8 @@ fn a_step_with_a_silent_file(r: &Rig, silent: &Path, line: &str, env: &[(&str, &
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, &r.w);
     c.env("SILENT", silent).envs(env.iter().copied());
+    // As outside a test: the short wait is what is looked at.
+    c.env_remove("DEVKIT_RUN_DISK_WAIT");
     c.args(["--name", "A", "--", "sh", "-c", line]);
     let out = c.output().unwrap();
     let _ = ended.send(());
@@ -820,6 +822,37 @@ fn a_silent_history_does_not_hold_a_step() {
     let env = [("DEVKIT_RUN_ROW", "tests x")];
     let err = a_step_with_a_silent_file(&r, &history, line, &env);
     assert!(err.contains("not in its troubleshooting log"), "{err}");
+    let lost = "the history of what this step takes is not whole: its time: not done within 2 s";
+    assert!(err.contains(lost), "{err}");
+}
+
+/// A test reads what a run wrote at its end, so for a test the run waits for a disk that is only slow.
+#[test]
+fn a_slow_history_is_there_after_the_end_of_a_run_that_a_test_started() {
+    let r = rig();
+    let history = r.w.root().join("history.tsv");
+    let line = r#"mkfifo "$0""#;
+    let args = [
+        "--name",
+        "A",
+        "--",
+        "sh",
+        "-c",
+        line,
+        history.to_str().unwrap(),
+    ];
+    let mut g = run_env(&r.w, &args, &[("DEVKIT_RUN_ROW", "tests x")]);
+    wait_until("the command has made the file", || history.exists());
+    // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits outside a test
+    std::thread::sleep(Duration::from_secs(3));
+    let_go_on(&r, &history);
+    assert!(g.finish().success());
+    let kept = r.w.read(&history);
+    assert!(
+        kept.contains("tests x"),
+        "{kept}, and the run said: {}",
+        g.said()
+    );
 }
 
 /// ssh and git ask at the terminal, whatever their input is.

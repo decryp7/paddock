@@ -71,6 +71,18 @@ impl Guard {
         paddock_testkit::poll_for(limit, || self.child.ended())
     }
 
+    /// What the run has said on its errors; for the message of a failed check, once it has ended.
+    pub fn said(&mut self) -> String {
+        use std::io::Read;
+        let mut said = String::new();
+        if let Some(errors) = &mut self.child.stderr
+            && let Err(why) = errors.read_to_string(&mut said)
+        {
+            said.push_str(&format!("(its errors cannot be read: {why})"));
+        }
+        said
+    }
+
     pub fn finish(&mut self) -> std::process::ExitStatus {
         self.wait(HANG_GUARD)
             .unwrap_or_else(|| panic!("{} did not finish within {HANG_GUARD:?}", self.label))

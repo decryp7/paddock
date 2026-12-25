@@ -22,6 +22,8 @@ pub struct Config {
     pub stdin_inherit: bool,
     /// Allow a build folder inside the home folder (ER-14 override).
     pub allow_home_target: bool,
+    /// How long a small write into the state folder is waited for ([`crate::disk`]).
+    pub disk_wait: std::time::Duration,
     /// The folder of the run logs ([`crate::capture`]): `DEVKIT_RUN_LOGS`, else the one of the program around it; `None` is `<root>/runs`
     /// ([`Config::runs_dir`]).
     pub runs: Option<PathBuf>,
@@ -102,6 +104,17 @@ impl Config {
             stderr_tail: get("DEVKIT_RUN_STDERR_TAIL").is_none_or(|v| v != "0"),
             stdin_inherit: get("DEVKIT_RUN_STDIN").is_some_and(|v| v == "inherit"),
             allow_home_target: flag("DEVKIT_RUN_ALLOW_HOME_TARGET"),
+            disk_wait: crate::disk::wait(
+                cfg!(feature = "test-support"),
+                get(crate::disk::WAIT_VAR).as_deref(),
+            )
+            .unwrap_or_else(|why| {
+                w.push(format!(
+                    "{}: {why}; the usual wait applies",
+                    crate::disk::WAIT_VAR
+                ));
+                crate::disk::MOMENT
+            }),
             runs: first(get, &["DEVKIT_RUN_LOGS"])
                 .map(PathBuf::from)
                 .or_else(|| host.runs.clone()),

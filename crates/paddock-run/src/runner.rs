@@ -397,11 +397,14 @@ fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) {
     let gaps = [not("its memory", memory), not("its time", time)];
     let gaps: Vec<String> = gaps.into_iter().flatten().collect();
     if !gaps.is_empty() {
-        h.log.warn(
-            "run.history",
+        let (what, why) = (
             "the history of what this step takes is not whole",
-            &[("Error", Field::from(h.own(&gaps.join("; "))))],
+            h.own(&gaps.join("; ")),
         );
+        // Said too: with a disk that does not answer the log may not get its line before the end.
+        (h.say)(&format!("{what}: {why}"));
+        h.log
+            .warn("run.history", what, &[("Error", Field::from(why))]);
     }
 }
 
