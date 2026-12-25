@@ -548,6 +548,12 @@ pub fn own_test(name: &str) -> (Place, Output) {
     let mut c = place.cmd(std::env::current_exe().unwrap());
     let inner = place.open.join("cmd/tmp");
     std::fs::create_dir(place.open.join("outside")).unwrap();
+    // Tests look for these tables in the repository around the current folder, which is the account's here (run 12263).
+    std::fs::create_dir_all(place.open.join("conformance/ci")).unwrap();
+    for table in ["conformance/ci/kept-folders.txt", "conformance/ci/ports.txt"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(table);
+        std::fs::copy(&from, place.open.join(table)).unwrap_or_else(|e| panic!("NOT MEASURED: {}: {e}", from.display()));
+    }
     c.args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("GIT_CEILING_DIRECTORIES", inner)
         .env(OUTSIDE, place.open.join("outside"))
