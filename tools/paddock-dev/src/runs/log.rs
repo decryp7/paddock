@@ -109,23 +109,26 @@ impl Landing<'_> {
         let id = landing_events::id(self.events).unwrap_or_default();
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
-            Ok(all) if all.is_empty() => {
-                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders");
+            Ok(all) if all.found.is_empty() => {
+                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders").without(all.unread.iter().cloned());
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
-                for l in all {
+                let unread = all.unread.into_iter();
+                out.extend(unread.map(|why| (from, format!("local | not measured, one more may belong here: {why}"))));
+                for l in all.found {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
                     out.extend(super::watch::again(&l.path).map(|c| (at, format!("local | {} again: {c}", l.agent))));
                     out.push(match l.end {
-                        Some(e) => {
+                        Err(why) => (at, format!("local | {}: whether it has ended is not measured: {why}", l.agent)),
+                        Ok(Some(e)) => {
                             let ran = (e.seconds * 1e6) as Micros;
                             let hung = if e.hung { ", ended because it hung" } else { "" };
                             (at + ran, format!("local | {}: exit {} after {}{hung}", l.agent, e.exit, human(ran)))
                         }
                         // says-none: the whole log of the command was read
-                        None => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
+                        Ok(None) => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
                     });
                 }
             }
@@ -376,7 +379,6 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             )
         ));
         text.push(format!("  {reason}"));
-        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
         text.extend(
             log.zip(step)
                 .and_then(|(log, s)| command_of(log, s))
@@ -391,8 +393,6 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         if tests.len() > TESTS {
             text.push(format!("  and {} more tests", tests.len() - TESTS));
         }
-        let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
-        let ended: Vec<String> = match programs {
         if let Some(why) = &broken {
             text.push(format!("  its tests are not measured as a whole, more may have failed: {why}"));
         }
@@ -403,6 +403,8 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
                 j.html_url
             ));
         }
+        let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
+        let ended: Vec<String> = match programs {
             Ok(p) => p
                 .out_of_memory
                 .iter()

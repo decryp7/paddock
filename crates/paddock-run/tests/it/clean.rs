@@ -50,7 +50,12 @@ fn a_log_stays_while_another_process_writes_it_and_goes_when_that_one_is_over() 
         .expect("the other process says where its log is");
     // clock: data — the time of day the sweep is told
     let later = SystemTime::now() + Duration::from_secs(15 * 24 * 60 * 60);
-    let live = || running(dir.path(), &mut HashSet::new()).unwrap().len();
+    let live = || {
+        running(dir.path(), &mut HashSet::new())
+            .unwrap()
+            .found
+            .len()
+    };
     let cleaned = clean(dir.path(), later);
     assert_eq!((cleaned.logs, cleaned.folders), (0, 0), "{cleaned:?}");
     assert_eq!(cleaned.failed, []);

@@ -21,6 +21,6 @@ mod writer;
 
 pub use clean::{Cleaned, MAX_AGE, OWN_LOG, clean, clean_own_logs, clean_when_due};
 pub use end::{END_TAIL_BYTES, LOG_HEADER, RunEnd, read_end, read_end_of, writes_end_record};
-pub use find::{Found, logs_of, run_of, running};
+pub use find::{Found, Logs, logs_of, run_of, running};
 pub use names::{clean_name, is_run_log, record_of};
 pub use writer::{BUFFER, Keep, Lost, RunLog, Stream};

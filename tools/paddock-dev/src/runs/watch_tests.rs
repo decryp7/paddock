@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests serve invented runs through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs watch`: a command that really runs under a log, and an invented CI.
 
-use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
+use super::watch::{CiRun, Here, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
@@ -70,7 +70,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
     let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
-        let all = watcher.look(runs).unwrap();
+        let all = watcher.look(runs).unwrap().commands;
         all.first().is_some_and(|l| l.cores.is_some() && l.said.is_some()).then_some(all)
     });
     assert_eq!(found.len(), 1, "one is over: {found:?}");
@@ -91,7 +91,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     assert_eq!(step.join().unwrap().unwrap().by, By::Itself);
     log.finish(&Default::default(), &end);
     drop(log);
-    assert_eq!(watcher.look(runs).unwrap(), []);
+    assert_eq!(watcher.look(runs).unwrap(), Here::default());
     assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));
 }
 
@@ -123,6 +123,56 @@ fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
     assert!(lines.contains("not measured: a step is not recorded: cargo: no thread"), "{lines}");
     let again = super::watch::again(log.path()).unwrap_or_default();
     assert!(again.contains("a step is not recorded: cargo: no thread"), "{again}");
+}
+
+/// A folder of a record that cannot be read, a line of it that is damaged and a log that cannot be read were each left out, and the command
+/// stood there as if it had no programs and had said nothing.
+#[test]
+fn what_cannot_be_read_of_a_running_command_is_said_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = |agent: &'static str| {
+        let stamp = "20261223T100000.000Z";
+        RunLog::create("land-1", dir.path(), &agent.into(), stamp, &"x".into(), Keep::Off).unwrap()
+    };
+    let (folder, line) = (log("folder"), log("line"));
+    // A file stands where the folder of the record should be.
+    std::fs::write(record_of(folder.path()), "").unwrap();
+    let record = record_of(line.path()).join("land-1");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(record.join("programs-1.clef"), "{\"damaged\n{\"half a li").unwrap();
+    let here = Watcher::default().look(dir.path()).unwrap();
+    let missing: Vec<&str> = here.commands.iter().flat_map(|l| &l.missing).map(String::as_str).collect();
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    let of = |agent: &str| here.commands.iter().find(|l| l.agent == agent).unwrap().missing[0].clone();
+    assert!(of("folder").starts_with("the folder 20261223T100000.000Z-x.record of its record cannot be read: "));
+    assert_eq!(
+        of("line"),
+        "1 lines of programs-1.clef cannot be read: the programs below it may be others"
+    );
+    assert!(super::watch::again(folder.path()).unwrap().contains("not measured, the folder"));
+    // A command whose own log cannot be read has not "said nothing yet", and with a folder unread there may be one more.
+    let mut here = here;
+    here.commands[0].log_unread = Some("permission denied".into());
+    for l in &mut here.commands {
+        l.said = None;
+    }
+    here.unread = vec!["/runs/x cannot be read: permission denied".into()];
+    let text = |here: Here| {
+        let view = View {
+            local: Ok(here),
+            ..View::default()
+        };
+        view.text(START).join("\n")
+    };
+    let some = text(here.clone());
+    assert!(
+        some.contains("    said: not measured: ") && some.matches("said nothing yet").count() == 1,
+        "{some}"
+    );
+    assert!(some.contains("  not measured, one more may run: /runs/x cannot be read"), "{some}");
+    here.commands.clear();
+    let none = text(here);
+    assert!(none.contains("; not read: 1 (/runs/x cannot be read: permission denied)"), "{none}");
 }
 
 #[test]
@@ -228,7 +278,10 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         ..Local::default()
     };
     let view = View {
-        local: Ok(vec![local]),
+        local: Ok(Here {
+            commands: vec![local],
+            unread: Vec::new(),
+        }),
         typed: Some(Coverage {
             off: None,
             fronted: vec!["cargo".into()],

@@ -89,25 +89,30 @@ pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
     })
 }
 
-/// The end record of the run log at `path`, read from its last [`END_TAIL_BYTES`].
-pub fn read_end_of(path: &Path) -> Option<RunEnd> {
+/// The end record of the run log at `path`, read from its last [`END_TAIL_BYTES`]; `None` when it holds none.
+///
+/// # Errors
+///
+/// When the log cannot be read: whether its run has ended is not known then.
+pub fn read_end_of(path: &Path) -> std::io::Result<Option<RunEnd>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(END_TAIL_BYTES)))
-        .ok()?;
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(END_TAIL_BYTES)))?;
     let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes).ok()?;
+    f.read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
-    if let Some(end) = read_end(&text, path) {
-        return Some(end);
-    }
+    Ok(read_end(&text, path).or_else(|| by_another_name(&text, path)))
+}
+
+/// [`read_end`] of a log that was written under another path.
+fn by_another_name(text: &str, path: &Path) -> Option<RunEnd> {
     // The record names the log by the path it was written under; the same folder reached by another spelling (a link) is the same log.
     let recorded = text.lines().rev().find(|l| !l.trim().is_empty())?;
     let recorded: serde_json::Value = serde_json::from_str(recorded.trim()).ok()?;
     let recorded = Path::new(recorded["log"].as_str()?);
     (recorded.file_name() == path.file_name())
-        .then(|| read_end(&text, recorded))
+        .then(|| read_end(text, recorded))
         .flatten()
 }
 
@@ -159,7 +164,7 @@ mod tests {
                 held_secs: None,
             },
         );
-        let end = read_end_of(log.path()).expect("the record");
+        let end = read_end_of(log.path()).unwrap().expect("the record");
         assert_eq!(
             (end.class.as_deref(), end.quiet_max_secs),
             (Some("cargo-test"), Some(2.5))
@@ -167,7 +172,7 @@ mod tests {
         // A log with no record (of an older tree, or a run still going) has no end.
         std::fs::write(d.path().join("20261125T072833.123Z-x.log"), "just output\n").unwrap();
         assert_eq!(
-            read_end_of(&d.path().join("20261125T072833.123Z-x.log")),
+            read_end_of(&d.path().join("20261125T072833.123Z-x.log")).unwrap(),
             None
         );
     }

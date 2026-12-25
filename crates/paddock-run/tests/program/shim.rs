@@ -1001,7 +1001,11 @@ fn a_remove_takes_the_front_out_again() {
 fn ended(r: &Rig) -> Vec<(PathBuf, i32)> {
     crate::capture::below(&r.w.path("dev-targets/runs"))
         .iter()
-        .filter_map(|(p, _)| Some((p.clone(), paddock_run::capture::read_end_of(p)?.exit)))
+        // One that got its name just now is found by the next look.
+        .filter_map(|(p, _)| {
+            let end = paddock_run::capture::read_end_of(p).ok().flatten()?;
+            Some((p.clone(), end.exit))
+        })
         .collect()
 }
 
