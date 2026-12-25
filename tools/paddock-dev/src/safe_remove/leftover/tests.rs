@@ -931,6 +931,8 @@ fn an_npm_or_test_run_that_has_a_new_folder_keeps_it() {
 /// A package whose build script writes `start`, waits for the file `go` and writes `end`, so a test holds its build open.
 struct Package(PathBuf, Option<String>);
 
+thread_local!(static STARTS: Cell<u32> = const { Cell::new(0) });
+
 /// What cargo says when it waits for another build in the folder.
 const WAITS: [&str; 2] = ["lock on build directory", "lock on artifact directory"];
 
@@ -956,7 +958,7 @@ fn say(what: &str) {
     std::fs::File::options().append(true).open("log").unwrap().write_all(what.as_bytes()).unwrap();
 }
 fn main() {
-    println!("cargo::rerun-if-changed=again");
+    println!("cargo::rerun-if-env-changed=AGAIN");
     say("start ");
     for _ in 0..6000 {
         if Path::new("go").exists() { break; }
@@ -978,6 +980,9 @@ fn main() {
         }
         // A cargo home of its own: the lock of the shared one is held by other tests' builds.
         cmd.env("CARGO_HOME", self.0.join("cargo-home"));
+        // Every start makes the build script run again. By a file's time cargo would miss one that is as new as its own note.
+        STARTS.set(STARTS.get() + 1);
+        cmd.env("AGAIN", STARTS.get().to_string());
         cmd.current_dir(&self.0).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         let err = std::io::BufReader::new(child.stderr.take().unwrap());
@@ -1045,7 +1050,6 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
             while package.log().is_empty() {
                 std::thread::yield_now();
             }
-            put(&package.0.join("again"), "");
             let mut second = package.start(command, &folder);
             let said = second.until(&[WAITS[0], WAITS[1], "Compiling"]);
             put(&package.0.join("go"), "");
