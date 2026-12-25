@@ -24,6 +24,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 - The `leftover` line of a step that was ended says how many of its programs surely run. New: `OthersUnknown` is true when it isn't known of others, so the number is "at least". Before, only the person at the screen was told that.
 
+### `paddock-run`: a command rule refuses also when nobody reads the errors
+
+- When whoever read the errors of the front of a tool was gone, its own line ended it with code 101. Now a refusal is code 77 there too, a missing tool 127, and a command that no rule could judge runs.
+
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.

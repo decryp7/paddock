@@ -182,6 +182,28 @@ fn rules_that_cannot_be_read_stop_no_typed_command() {
     });
 }
 
+/// Whoever read the errors can be gone. What the front then does is what it would have done: it refuses, runs the tool, or says by its
+/// exit code that there is none.
+#[test]
+fn with_nobody_to_read_its_errors_the_front_does_the_same() {
+    let f = front(Some(Actions::new().exit(7)));
+    let unheard = |f: &Front, copy: &str| {
+        let (reader, errors) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut c = f.command(&["test"]);
+        c.current_dir(rules_in(f, copy))
+            .env("DEVKIT_RECORD", "0")
+            .env(AGENT.0, AGENT.1)
+            .stderr(errors);
+        c.status().unwrap().code()
+    };
+    assert_eq!(unheard(&f, RULES), Some(77), "a rule refuses it");
+    assert!(f.real.as_ref().unwrap().calls().unwrap().is_empty());
+    assert_eq!(unheard(&f, "damaged"), Some(7), "no rule judged it");
+    let none = front(None);
+    assert_eq!(unheard(&none, ""), Some(127), "there is no real tool");
+}
+
 /// Program and rules belong together: without the rules asked for, nothing is changed.
 #[test]
 fn rules_that_cannot_be_read_leave_the_names_as_they_were_too() {
