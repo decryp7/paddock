@@ -157,6 +157,11 @@ fn what_the_kernel_says_about_landlock() {
     let said = text(&place.run(place.cmd("perl").args(["-e", ask])));
     let read = |p: &str| std::fs::read_to_string(p).map_or_else(|e| format!("not known ({e})"), |t| t.trim().to_string());
     let (kernel, modules) = (read("/proc/sys/kernel/osrelease"), read("/sys/kernel/security/lsm"));
+    // Which numbers of accounts the container knows, and which ones they are outside of it.
+    println!(
+        "FENCE accounts: {}",
+        read("/proc/self/uid_map").split_whitespace().collect::<Vec<_>>().join(" ")
+    );
     println!("FENCE Landlock: {said}; kernel {kernel}; modules: {modules}");
 }
 

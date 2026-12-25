@@ -16,7 +16,6 @@ use std::ffi::OsStr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown};
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The folder that a test uses for "outside the temp folder", which is otherwise the build folder of the tests.
@@ -25,6 +24,8 @@ pub const OUTSIDE: &str = "FENCE_OUTSIDE";
 /// Two folders side by side: `open` is the account's, `outside` stays root's.
 pub struct Place {
     _dir: tempfile::TempDir,
+    /// Holds the number for this folder alone.
+    _claim: tempfile::TempDir,
     pub open: PathBuf,
     pub outside: PathBuf,
     pub uid: u32,
@@ -64,16 +65,38 @@ fn programs_of(uid: u32) -> Vec<String> {
         .collect()
 }
 
+/// A number that no account of the image and no program has, claimed for one folder until the value goes. The numbers of services, below 1000:
+/// a container may know only the first 65536 ("Invalid argument" for any other, run 12243), and a program of a person's number that cannot be
+/// looked at keeps every folder in the clean-up's tests.
+fn free_account() -> (u32, tempfile::TempDir) {
+    let known = std::fs::read_to_string("/etc/passwd").expect("NOT MEASURED: /etc/passwd cannot be read");
+    let taken = |uid: u32| known.lines().any(|l| l.split(':').nth(2) == Some(&uid.to_string()));
+    let start = std::process::id();
+    for n in 0..700 {
+        let uid = 200 + (start.wrapping_mul(13) + n) % 700;
+        if taken(uid) {
+            continue;
+        }
+        let claim = tempfile::Builder::new()
+            .prefix(&format!("fence-account-{uid}"))
+            .rand_bytes(0)
+            .tempdir();
+        let Ok(claim) = claim else { continue };
+        if programs_of(uid).is_empty() {
+            return (uid, claim);
+        }
+    }
+    let map = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    panic!("NOT MEASURED: no account number is free; this container knows {}", map.trim());
+}
+
 impl Place {
     pub fn new() -> Place {
         assert!(
             std::env::var_os("CI").is_some() && paddock_proc::effective_uid() == 0,
             "NOT MEASURED: only root on a CI machine can start a program as an account of its own"
         );
-        // Above the numbers of people and services, so that no account of the image has it, and another one for each folder.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let uid = 1_000_000_000 + std::process::id() * 100 + NEXT.fetch_add(1, Ordering::Relaxed) % 100;
-        assert_eq!(programs_of(uid), Vec::<String>::new(), "NOT MEASURED: account {uid} is in use");
+        let (uid, claim) = free_account();
         let dir = tempfile::tempdir().unwrap();
         let base = paddock_env::winpath::real(dir.path()).unwrap();
         let (open, outside) = (base.join("open"), base.join("outside"));
@@ -81,9 +104,10 @@ impl Place {
             std::fs::create_dir_all(path).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         }
-        chown(&open, Some(uid), Some(uid)).unwrap();
+        chown(&open, Some(uid), Some(uid)).unwrap_or_else(|e| panic!("NOT MEASURED: no folder for account {uid}: {e}"));
         Place {
             _dir: dir,
+            _claim: claim,
             open,
             outside,
             uid,
