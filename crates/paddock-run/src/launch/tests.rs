@@ -1098,12 +1098,12 @@ fn test() -> u32 {
 /// [`SLEEPER`].
 fn stay() {
     let test = ProcessId::of(test());
-    // Rests between two looks: it stands for a program that does nothing.
+    // Rests between two looks, and always as long: it stands for a program that does nothing, and a look is a sign of life.
     let gone = || test.is_none_or(|t| t.has_ended());
     let short = std::env::var_os(A_MINUTE).is_some();
     let life = if short { HANG_GUARD / 5 } else { SLEEPER };
     // One that outlives its test by so much was not ended by anybody: said by its exit code, never as a good end.
-    if !paddock_testkit::wait::retry_within(life, life / 120, gone) {
+    if !paddock_testkit::wait::retry_within(life, SLEEPER / 120, gone) {
         std::process::exit(124);
     }
 }
