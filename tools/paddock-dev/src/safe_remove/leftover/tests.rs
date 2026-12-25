@@ -875,25 +875,21 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
     let w = world("w");
     let _unlock = Unlock(w.root.clone());
     let t = w.at(TESTS).join(".tmpX");
-    for f in ["big/20/ro/in", "shut/in", "free/a", "flag/g"] {
+    for f in ["big/20/ro/in", "free/a", "flag/g"] {
         put(&t.join(f), "x");
     }
     // A big leftover, with what cannot be deleted in its middle.
     for i in 0..2000 {
         put(&t.join(format!("big/{}/{}", i / 50, i % 50)), "x");
     }
-    std::fs::create_dir_all(t.join("empty")).unwrap();
     w.age();
-    let mode = |f: &str, m| std::fs::set_permissions(t.join(f), std::fs::Permissions::from_mode(m)).unwrap();
-    let mut stay = vec![".tmpX/big/20/ro/in", ".tmpX/shut"];
+    let mut stay = vec![".tmpX/big/20/ro/in"];
     if cfg!(target_os = "macos") {
         run("/bin/chmod", &["+a", "everyone deny delete", t.join("big/20/25").to_str().unwrap()]);
         run("/usr/bin/chflags", &["uchg", t.join("flag/g").to_str().unwrap()]);
         stay.extend([".tmpX/big/20/25", ".tmpX/flag/g"]);
     }
-    mode("big/20/ro", 0o555);
-    mode("shut", 0o000);
-    mode("empty", 0o000);
+    std::fs::set_permissions(t.join("big/20/ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
 
     let look = Look {
         now: crate::worktree::note::now_secs() + 8 * 86_400,
@@ -916,9 +912,6 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
         while let Some(d) = look_in.pop() {
             for e in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap()) {
                 let p = e.path();
-                if p.ends_with("shut") {
-                    continue;
-                }
                 if e.file_type().unwrap().is_dir() {
                     look_in.push(p);
                 } else {

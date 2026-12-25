@@ -205,6 +205,29 @@ mod tests {
         assert!(d.path().join("outside/f").exists());
     }
 
+    /// A folder that nobody may read keeps a leftover at the first question already; this is one that gets so afterwards.
+    #[test]
+    fn an_empty_folder_goes_unread_and_a_full_one_stays_until_the_printed_command() {
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!("root may read every folder", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let away = away(d.path());
+        std::fs::create_dir(away.parts().join("empty")).unwrap();
+        let _shut = ["empty", "a"].map(|f| paddock_testkit::shut_folder(&away.parts().join(f), 0o000));
+        let why = away.go_on(&away.parts(), "").unwrap_err();
+        assert!(
+            why.contains("it/a (") && !why.contains("it/empty") && !why.contains("it/b"),
+            "{why}"
+        );
+        assert!(!away.parts().join("empty").exists() && !away.parts().join("b").exists());
+        let command = why.split('`').nth(1).unwrap();
+        // It deletes, so it runs only where the folder is this test's own.
+        assert!(away.path().starts_with(d.path()) && command.ends_with(&format!("rm -rf {}", away.path().display())));
+        let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
+        assert!(!away.path().exists(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
+    }
+
     /// Nothing here can mount a volume, so the folder is said to be on another one than its entries.
     #[test]
     fn nothing_on_another_volume_goes_and_no_command_is_offered() {
