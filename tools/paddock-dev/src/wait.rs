@@ -1021,7 +1021,23 @@ const ACCEPT_ZIP: &str = "application/zip";
 /// One curl call per request, no retry: `curl`, with the URL and the Authorization header on standard input (`-K -`) so the token is in no argument list.
 pub struct CurlOnce;
 
+/// The most seconds one read of a list or of one thing takes.
+const JSON_SECONDS: u32 = 20;
+/// The most seconds one read of a log or of a file takes.
+const TEXT_SECONDS: u32 = 120;
+
 impl CurlOnce {
+    fn json(url: &str, token: &str, seconds: u32) -> Result<Value, String> {
+        let body = CurlOnce::get(url, token, "application/json", 16 << 20, seconds)?;
+        serde_json::from_slice(&body).map_err(|e| format!("the server's answer is not JSON: {e}"))
+    }
+
+    fn text(url: &str, token: &str, seconds: u32) -> Result<String, String> {
+        // A job log is a few MB; 64 MiB bounds a runaway one.
+        let body = CurlOnce::get(url, token, "text/plain", 64 << 20, seconds)?;
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
     /// One GET through curl: the body, at most `max_bytes`, within `seconds`.
     fn get(url: &str, token: &str, accept: &str, max_bytes: u64, seconds: u32) -> Result<Vec<u8>, String> {
         CurlOnce::request("GET", url, token, accept, None, max_bytes, seconds)
@@ -1112,18 +1128,15 @@ impl CurlOnce {
 
 impl Http for CurlOnce {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
-        let body = CurlOnce::get(url, token, "application/json", 16 << 20, 20)?;
-        serde_json::from_slice(&body).map_err(|e| format!("the server's answer is not JSON: {e}"))
+        CurlOnce::json(url, token, JSON_SECONDS)
     }
 
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
-        // A job log is a few MB; 64 MiB bounds a runaway one.
-        let body = CurlOnce::get(url, token, "text/plain", 64 << 20, 120)?;
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        CurlOnce::text(url, token, TEXT_SECONDS)
     }
 
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-        CurlOnce::get(url, token, ACCEPT_ZIP, max_bytes, 120)
+        CurlOnce::get(url, token, ACCEPT_ZIP, max_bytes, TEXT_SECONDS)
     }
 
     fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
@@ -1197,9 +1210,10 @@ pub(crate) fn http_status(error: &str) -> Option<u16> {
     digits.parse().ok().filter(|s| (100..600).contains(s))
 }
 
-/// Whether a read failed because the server could not be reached at all: no status came back.
-pub(crate) fn not_reached(error: &str) -> bool {
-    is_blip(error) && http_status(error).is_none()
+/// Whether a read failed because the server is down, not because of what was asked: no status came back, or a proxy in front of it says
+/// that nobody answers behind it.
+pub(crate) fn is_down(error: &str) -> bool {
+    is_blip(error) && http_status(error).is_none_or(|s| matches!(s, 502..=504))
 }
 
 /// The exit status of a failed curl call, from the text [`CurlOnce`] makes (`curl exited with exit status: 7: ...`).
@@ -1229,6 +1243,8 @@ pub struct Retrying<'g, H: Http> {
     good: &'g std::sync::atomic::AtomicU32,
     sleep: Box<dyn FnMut(Duration) + 'g>,
     log: Box<dyn FnMut(&str) + 'g>,
+    /// Whether there is still time for a pause of this length; asked beside [`READ_HOLD`].
+    time_for: Box<dyn Fn(Duration) -> bool + 'g>,
 }
 
 impl<'g, H: Http> Retrying<'g, H> {
@@ -1239,7 +1255,13 @@ impl<'g, H: Http> Retrying<'g, H> {
         sleep: Box<dyn FnMut(Duration) + 'g>,
         log: Box<dyn FnMut(&str) + 'g>,
     ) -> Retrying<'g, H> {
-        Retrying { inner, good, sleep, log }
+        Retrying {
+            inner,
+            good,
+            sleep,
+            log,
+            time_for: Box::new(|_| true),
+        }
     }
 
     fn read<T>(&mut self, mut once: impl FnMut(&mut H) -> Result<T, String>) -> Result<T, String> {
@@ -1260,7 +1282,7 @@ impl<'g, H: Http> Retrying<'g, H> {
                 // A 401 is held only after a good answer (before one it is a wrong token); a blip is held on the first call too.
                 Err(e) if is_blip(&e) || (is_refused(&e) && self.good.load(Relaxed) > 0) => {
                     let pause = backoff(attempt);
-                    if waited + pause > READ_HOLD {
+                    if waited + pause > READ_HOLD || !(self.time_for)(pause) {
                         return Err(format!(
                             "{e}: the read kept failing for {} \
                              ({attempt} retries): Gitea or its proxy is overloaded or down, the network is down, or (for a 401 after earlier good answers) the token was revoked. Check with \
@@ -1313,6 +1335,45 @@ impl<H: Http> Http for Retrying<'_, H> {
 
 /// The real HTTP for every caller: [`CurlOnce`] under [`Retrying`], the good-answer count shared by the whole process.
 pub struct CurlHttp;
+
+/// [`CurlHttp`] for reads that must be over at a given moment, pauses and curl's own time included. It cannot write.
+pub struct CurlUntil(Instant);
+
+impl CurlUntil {
+    /// From now on, for `most`.
+    pub fn after(most: Duration) -> CurlUntil {
+        CurlUntil(Instant::now() + most)
+    }
+
+    fn read<T>(&self, seconds: u32, once: impl Fn(u32) -> Result<T, String>) -> Result<T, String> {
+        let until = self.0;
+        let mut layer = CurlHttp::retrying();
+        layer.time_for = Box::new(move |pause| Instant::now() + pause < until);
+        layer.read(|_| {
+            let left = until.saturating_duration_since(Instant::now()).as_secs_f64().ceil();
+            // Curl takes 0 for "no limit".
+            once(seconds.min(left as u32).max(1))
+        })
+    }
+}
+
+impl Http for CurlUntil {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.read(JSON_SECONDS, |seconds| CurlOnce::json(url, token, seconds))
+    }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        together(urls, |u| CurlUntil(self.0).get_json(u, token))
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        self.read(TEXT_SECONDS, |seconds| CurlOnce::text(url, token, seconds))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        together(urls, |u| CurlUntil(self.0).get_text(u, token))
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.read(TEXT_SECONDS, |seconds| CurlOnce::get(url, token, ACCEPT_ZIP, max_bytes, seconds))
+    }
+}
 
 impl CurlHttp {
     fn retrying() -> Retrying<'static, CurlOnce> {
@@ -2148,6 +2209,18 @@ mod tests {
         let got = CurlHttp.get_bytes(&format!("http://127.0.0.1:{port}/zip"), "", 1024).unwrap();
         assert_eq!(got, b"PK!");
         server.join().unwrap();
+    }
+
+    /// A server that takes the connection and says nothing holds each try as long as curl waits; the moment is kept all the same.
+    #[test]
+    fn a_read_with_a_last_moment_ends_with_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+        let begun = Instant::now();
+        let e = CurlUntil::after(Duration::from_secs(1)).get_json(&url, "").unwrap_err();
+        assert!(is_down(&e) && e.contains("kept failing"), "{e}");
+        // Without it: 20 seconds for a try, and 5 minutes of pauses.
+        assert!(begun.elapsed() < Duration::from_secs(JSON_SECONDS.into()), "{:?}", begun.elapsed());
     }
 
     /// The real bulk reader (`get_json_many`) asks together: three requests are held by the server until all three have arrived, so a

@@ -28,3 +28,33 @@ fn the_page_is_written_without_a_server_and_never_over_another_file() {
         assert_eq!(std::fs::read(at.join(other)).unwrap(), before, "{other}");
     }
 }
+
+/// The value of a variable whose name says secret, in a text that the page shows.
+#[test]
+fn a_secret_of_the_environment_stands_nowhere() {
+    let (_dir, at) = tide_tables();
+    let secret = "seven-bells-and-a-gale";
+    ok(&at, &["roadmap", "init"]);
+    ok(
+        &at,
+        &[
+            "roadmap",
+            "add",
+            &format!("Ask the harbour with {secret}"),
+            "--next",
+            "--owner",
+            "Ann Tide",
+        ],
+    );
+    let out = crate::dev_bin::command()
+        .arg("overview")
+        .current_dir(&at)
+        .env("PADDOCK_PREPUSH_STATE", at.parent().unwrap().join("state"))
+        .env("HARBOUR_PASSWORD", secret)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let page = std::fs::read_to_string(at.join(".git/overview.html")).unwrap();
+    assert!(page.contains("Ask the harbour with ***"), "{page}");
+    assert!(!page.contains(secret) && !String::from_utf8_lossy(&out.stdout).contains(secret));
+}

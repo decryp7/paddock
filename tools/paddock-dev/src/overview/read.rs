@@ -2,7 +2,7 @@
 //! Fills [`Facts`]: the only part of the overview with input. It reads and changes nothing, in the roadmap's folder too: that is
 //! [`Store::read`](devkit_roadmap::Store::read), never the command's own reading, which closes entries and pushes.
 //!
-//! **Parallelism and cost.** The sources are independent, so each has a thread and a client of its own; then the open errors are read,
+//! **Parallelism and cost.** The sources are independent, so each has a thread of its own; then the open errors are read,
 //! [`READERS`] runs at a time (each reads its logs together already), beside the lengths, for which the server has no bulk request. What
 //! several of them need is read once: the lists of red and of green jobs, and the notes. The jobs of a week in one list are some 120 pages;
 //! asked for run by run they would be twice as many requests (docs/benchmarks.md, "overview").
@@ -28,7 +28,7 @@ use crate::runs::landing_events::{Standing, Steps};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
 use crate::trailers;
-use crate::wait;
+use crate::wait::{self, fmt_duration};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{Now, Sight, State};
@@ -42,8 +42,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 /// How many days of commits are searched for the number of a run.
 const COMMIT_DAYS: i64 = 14;
@@ -53,8 +54,27 @@ const WIDE: usize = 240;
 /// How many runs are read at once: each asks for up to eight logs together.
 const READERS: usize = 4;
 
-/// Makes the connection of one thread.
-pub type Connect<'a> = &'a (dyn Fn() -> Box<dyn Http> + Sync);
+/// The longest the page waits for the server in all. What was not read by then is not known, with that reason.
+const TIME: Duration = Duration::from_secs(5 * 60);
+/// The longest it waits for one request: a restart of the server is over by then.
+const HOLD: Duration = Duration::from_secs(2 * 60);
+
+/// Makes the connection of one request, which must be over after this time.
+pub type Connect<'a> = &'a (dyn Fn(Duration) -> Box<dyn Http> + Sync);
+
+/// The CI server, and how it is asked.
+pub struct CiServer<'a> {
+    /// Its address.
+    pub address: String,
+    /// The repository on it, `owner/name`.
+    pub repo: String,
+    /// The token to read it with, or why there is none.
+    pub token: Result<String, String>,
+    /// The connections to it.
+    pub connect: Connect<'a>,
+    /// How long the page has been in the making.
+    pub elapsed: &'a (dyn Fn() -> Duration + Sync),
+}
 
 /// An answer of the server, or its words why there is none.
 type Asked<T> = Result<T, String>;
@@ -78,12 +98,8 @@ pub struct Place<'a> {
     pub repo: Repo,
     /// The other files.
     pub files: Files,
-    /// The CI server's address and the repository on it.
-    pub server: (String, String),
-    /// The token to read it with, or why there is none.
-    pub token: Result<String, String>,
-    /// The connections to it.
-    pub connect: Connect<'a>,
+    /// The CI server.
+    pub server: CiServer<'a>,
     /// The moment of the page.
     pub now: Now,
     secrets: Secrets,
@@ -91,27 +107,38 @@ pub struct Place<'a> {
     down: Down,
 }
 
-type Down = Arc<Mutex<Option<String>>>;
+type Down = Mutex<Option<String>>;
 
-/// A connection that asks no more once the server could not be reached. A request that fails so has waited for minutes already
-/// ([`crate::wait::Retrying`]), and there are hundreds.
-struct Reached {
-    http: Box<dyn Http>,
-    down: Down,
+/// The one way to the server, for every request of the page. It asks no more once the server is down or the time is over: a request that fails
+/// so has waited for minutes already ([`crate::wait::Retrying`]), and there are hundreds.
+struct Reached<'p> {
+    server: &'p CiServer<'p>,
+    down: &'p Down,
 }
 
-impl Reached {
-    fn is_down(&self) -> Option<String> {
-        self.down.lock().unwrap_or_else(PoisonError::into_inner).clone()
+impl Reached<'_> {
+    /// How long the next request may take, or why there is none.
+    fn time(&self) -> Asked<Duration> {
+        if let Some(why) = &*self.down.lock().unwrap_or_else(PoisonError::into_inner) {
+            return Err(why.clone());
+        }
+        match TIME.saturating_sub((self.server.elapsed)()) {
+            Duration::ZERO => Err(format!(
+                "the {} for reading the server were over before this was read",
+                fmt_duration(TIME)
+            )),
+            left => Ok(left.min(HOLD)),
+        }
     }
 
     fn many<T>(&mut self, n: usize, ask: impl FnOnce(&mut dyn Http) -> Vec<Asked<T>>) -> Vec<Asked<T>> {
-        if let Some(why) = self.is_down() {
-            return std::iter::repeat_with(|| Err(why.clone())).take(n).collect();
-        }
-        let answers = ask(&mut *self.http);
-        // An answer with a status came from the server. It can be about this one thing.
-        if let Some(why) = answers.iter().filter_map(|a| a.as_ref().err()).find(|e| wait::not_reached(e)) {
+        let time = match self.time() {
+            Ok(time) => time,
+            Err(why) => return std::iter::repeat_with(|| Err(why.clone())).take(n).collect(),
+        };
+        let answers = ask(&mut *(self.server.connect)(time));
+        // Any other answer came from the server and can be about this one thing.
+        if let Some(why) = answers.iter().filter_map(|a| a.as_ref().err()).find(|e| wait::is_down(e)) {
             self.down
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -125,7 +152,7 @@ impl Reached {
     }
 }
 
-impl Http for Reached {
+impl Http for Reached<'_> {
     fn get_json(&mut self, url: &str, token: &str) -> Asked<Value> {
         self.one(|h| h.get_json(url, token))
     }
@@ -153,23 +180,13 @@ struct Written {
 
 impl<'a> Place<'a> {
     /// The place, with the values of `vars` whose name says secret, and the token, hidden in every text.
-    pub fn new(
-        repo: Repo,
-        files: Files,
-        server: (String, String),
-        token: Result<String, String>,
-        connect: Connect<'a>,
-        now: Now,
-        vars: impl IntoIterator<Item = (String, String)>,
-    ) -> Place<'a> {
-        let own = token.iter().map(|t| ("GITEA_TOKEN".to_string(), t.clone()));
+    pub fn new(repo: Repo, files: Files, server: CiServer<'a>, now: Now, vars: impl IntoIterator<Item = (String, String)>) -> Place<'a> {
+        let own = server.token.iter().map(|t| ("GITEA_TOKEN".to_string(), t.clone()));
         let secrets = Secrets::of(vars.into_iter().chain(own.collect::<Vec<_>>()));
         Place {
             repo,
             files,
             server,
-            token,
-            connect,
             now,
             secrets,
             down: Down::default(),
@@ -200,11 +217,16 @@ impl<'a> Place<'a> {
         self.now.secs * 1_000_000
     }
 
-    /// Asks the server with a connection of its own.
+    /// Asks the server. Several threads can ask at once.
     fn ask<T>(&self, question: impl FnOnce(&mut Client<'_>) -> Result<T, String>) -> Result<T, String> {
-        let token = self.token.as_ref().map_err(Clone::clone)?;
-        let (http, down) = ((self.connect)(), Arc::clone(&self.down));
-        question(&mut Client::new(&mut Reached { http, down }, &self.server.0, &self.server.1, token))
+        let (server, down) = (&self.server, &self.down);
+        let token = server.token.as_ref().map_err(Clone::clone)?;
+        question(&mut Client::new(
+            &mut Reached { server, down },
+            &server.address,
+            &server.repo,
+            token,
+        ))
     }
 }
 
@@ -235,25 +257,22 @@ pub fn facts(p: &Place<'_>) -> Facts {
     let now = p.now();
     // The clock of the server can be ahead of ours.
     let until = now + DAY;
-    let (listed, failed, green, going, nightly, (commands, today, landing, landings), flaky, (roadmap, written)) = thread::scope(|s| {
-        let runs = s.spawn(|| p.ask(|c| c.runs_between(now - DAYS * DAY, until)));
-        let failed = s.spawn(|| p.ask(|c| c.failed_jobs_between(now - (DAYS + seen::DAYS) * DAY, until)));
-        let green = s.spawn(|| p.ask(|c| c.green_jobs_between(now - DAYS * DAY, until)));
+    let ((listed, failed, green), going, nightly, (commands, today, landing, landings), flaky, (roadmap, written)) = thread::scope(|s| {
+        // The runs before their jobs: whatever had ended in the list of the runs is then in the lists of the jobs.
+        let runs = s.spawn(|| {
+            let runs = p.ask(|c| c.runs_between(now - DAYS * DAY, until));
+            thread::scope(|s| {
+                let failed = s.spawn(|| p.ask(|c| c.failed_jobs_between(now - (DAYS + seen::DAYS) * DAY, until)));
+                let green = p.ask(|c| c.green_jobs_between(now - DAYS * DAY, until));
+                (runs, got(failed), green)
+            })
+        });
         let going = s.spawn(|| going(p));
         let nightly = s.spawn(|| nightly(p));
         let here = s.spawn(|| here(p));
         let flaky = s.spawn(|| flaky(p));
         let roadmap = s.spawn(|| waiting(p));
-        (
-            got(runs),
-            got(failed),
-            got(green),
-            got(going),
-            got(nightly),
-            got(here),
-            got(flaky),
-            got(roadmap),
-        )
+        (got(runs), got(going), got(nightly), got(here), got(flaky), got(roadmap))
     });
     let jobs = ended_jobs(p, &green, &failed);
     let git = p.repo.git();
@@ -299,8 +318,8 @@ pub fn facts(p: &Place<'_>) -> Facts {
         now,
         offset: p.now.offset,
         server: Server {
-            address: p.safe(p.server.0.trim_end_matches('/')),
-            repo: p.safe(&p.server.1),
+            address: p.safe(p.server.address.trim_end_matches('/')),
+            repo: p.safe(&p.server.repo),
         },
         fetched: fetched(p),
         runs,

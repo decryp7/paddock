@@ -3,8 +3,8 @@ use crate::cmd::{Flow, Io};
 use crate::http::Http;
 use crate::land::records;
 use crate::overview::page::{OVERVIEW_MARK, not_read, page};
-use crate::overview::read::{Files, Place, facts};
-use crate::wait::CurlHttp;
+use crate::overview::read::{CiServer, Files, Place, facts};
+use crate::wait::CurlUntil;
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
@@ -60,13 +60,18 @@ fn execute(a: Args) -> Result<Report, CliError> {
         ended: records::file_of(&repo.primary),
         flaky: fix_items::note_path(&repo.primary),
     };
-    let connect = || Box::new(CurlHttp) as Box<dyn Http>;
+    let begun = std::time::Instant::now();
+    let connect = |most| Box::new(CurlUntil::after(most)) as Box<dyn Http>;
     let facts = facts(&Place::new(
         repo,
         files,
-        (a.server, a.repo),
-        token().map_err(|e| e.to_string()),
-        &connect,
+        CiServer {
+            address: a.server,
+            repo: a.repo,
+            token: token().map_err(|e| e.to_string()),
+            connect: &connect,
+            elapsed: &|| begun.elapsed(),
+        },
         crate::roadmap::now()?,
         crate::process_env::vars(),
     ));

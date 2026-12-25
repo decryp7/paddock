@@ -8,6 +8,7 @@ use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template_with};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
@@ -181,15 +182,23 @@ fn world() -> World {
 
 impl World {
     fn facts(&self) -> Facts {
+        self.facts_over(&|_| Box::new(self.server.clone()), &|| Duration::ZERO)
+    }
+
+    /// The facts through these connections, with this clock.
+    fn facts_over(&self, connect: Connect<'_>, elapsed: &(dyn Fn() -> Duration + Sync)) -> Facts {
         let clock = paddock_env::clock::ManualClock::at_unix(u64::try_from(noon() / 1_000_000).unwrap());
         let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
-        let connect = || Box::new(self.server.clone()) as Box<dyn Http>;
         facts(&Place::new(
             Repo::discover(&self.root).unwrap(),
             self.files.clone(),
-            (SERVER.into(), "o/r".into()),
-            self.token.clone(),
-            &connect,
+            CiServer {
+                address: SERVER.into(),
+                repo: "o/r".into(),
+                token: self.token.clone(),
+                connect,
+                elapsed,
+            },
             Now::in_zone(&clock, zone).unwrap(),
             [],
         ))
@@ -223,6 +232,19 @@ impl World {
             f.json(&format!("{API}/runs/{run}/artifacts"), json!({"artifacts": []}));
             f.log(run * 10, log);
         });
+    }
+
+    /// The place of a test that asks no server.
+    fn place(&self, vars: impl IntoIterator<Item = (String, String)>) -> Place<'static> {
+        let server = CiServer {
+            address: SERVER.into(),
+            repo: "o/r".into(),
+            token: Ok(TOKEN.into()),
+            connect: &|_| Box::new(Shared::default()),
+            elapsed: &|| Duration::ZERO,
+        };
+        let now = Now::read(&paddock_env::clock::SystemClock).unwrap();
+        Place::new(Repo::discover(&self.root).unwrap(), self.files.clone(), server, now, vars)
     }
 
     fn log(&self, stamp: &str) -> RunLog {
@@ -456,16 +478,7 @@ fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
     use facts::Place::{Branch, NotKnown, Tag, Trial};
     let w = world();
     let git = Repo::discover(&w.root).unwrap().git();
-    let connect = || Box::new(Shared::default()) as Box<dyn Http>;
-    let place = Place::new(
-        Repo::discover(&w.root).unwrap(),
-        w.files.clone(),
-        (SERVER.into(), "o/r".into()),
-        Ok(TOKEN.into()),
-        &connect,
-        Now::read(&paddock_env::clock::SystemClock).unwrap(),
-        [],
-    );
+    let place = w.place([]);
     let info = |path: &str, event: &str, title: &str| RunInfo {
         path: path.into(),
         event: event.into(),
@@ -609,30 +622,119 @@ fn a_cause_is_ruled_out_only_by_a_whole_log() {
     );
 }
 
-/// A connection that is refused has waited for minutes already. Only the requests that were on their way wait.
+/// A server with 25 landings that is gone, or whose proxy says so, and one that fails for every single thing: what is asked, and how long.
 #[test]
-fn a_server_that_is_gone_is_not_waited_for_again() {
-    let gone = "curl exited with exit status: 7: Failed to connect";
+fn a_server_that_is_down_or_too_slow_costs_minutes_and_not_an_hour() {
+    let refused = "curl exited with exit status: 7: Failed to connect";
+    let status =
+        |n: u32| format!("curl exited with exit status: 22: curl: (22) The requested URL returned error: {n}: the read kept failing");
     let w = world();
-    let down = Down::default();
-    let connection = || Reached {
-        http: Box::new(w.server.clone()),
-        down: down.clone(),
+    let landed = |n: u64| json!({"branch": format!("feat/{n}"), "head": "h", "outcome": "landed", "run": 9000 + n, "ended_at": at(noon() - HOUR), "land_run": null});
+    let lines: Vec<String> = (0..25).map(|n| landed(n).to_string()).collect();
+    std::fs::write(&w.files.ended, lines.join("\n")).unwrap();
+    /// Every request fails, after all the time that it was given.
+    struct Failing {
+        why: String,
+        most: Duration,
+        spent: Arc<Mutex<(usize, Duration)>>,
+    }
+    impl Http for Failing {
+        fn get_json(&mut self, _: &str, _: &str) -> Result<Value, String> {
+            let mut spent = self.spent.lock().unwrap();
+            *spent = (spent.0 + 1, spent.1 + self.most);
+            Err(self.why.clone())
+        }
+    }
+    let ask = |why: &str| {
+        let spent = Arc::new(Mutex::new((0, Duration::ZERO)));
+        let connection = |most| Failing {
+            why: why.to_string(),
+            most,
+            spent: spent.clone(),
+        };
+        let f = w.facts_over(&|most| Box::new(connection(most)), &|| spent.lock().unwrap().1);
+        let (asked, time) = *spent.lock().unwrap();
+        (f, asked, time)
     };
-    w.server.change(|f| {
-        f.error("https://gitea.invalid/a", "curl: (22) The requested URL returned error: 502");
-        f.error("https://gitea.invalid/b", gone);
-    });
-    assert!(connection().get_json("https://gitea.invalid/a", TOKEN).is_err());
-    assert_eq!(*down.lock().unwrap(), None, "a status came from the server");
-    let both = ["a", "b"].map(|p| format!("https://gitea.invalid/{p}"));
-    assert_eq!(connection().get_json_many(&both, TOKEN)[1], Err(gone.into()));
-    let asked = w.server.0.lock().unwrap().requested().len();
-    assert_eq!(connection().get_json_many(&both, TOKEN), [Err(gone.into()), Err(gone.into())]);
-    assert_eq!(connection().get_json("https://gitea.invalid/a", TOKEN), Err(gone.into()));
-    assert_eq!(connection().get_text("https://gitea.invalid/a", TOKEN), Err(gone.into()));
-    assert_eq!(connection().get_bytes("https://gitea.invalid/a", TOKEN, 9), Err(gone.into()));
-    assert_eq!(w.server.0.lock().unwrap().requested().len(), asked);
+    for why in [refused.to_string(), status(502), status(503), status(504)] {
+        let (f, asked, _) = ask(&why);
+        // The runs, what goes on and the nightly are asked at the same time.
+        assert!(asked <= 3, "{why}: {asked} requests");
+        assert_eq!(f.runs.unwrap_err().as_str(), why);
+        let ci = f.landings.unwrap().ended.remove(0).ci.unwrap().unwrap();
+        assert_eq!((ci.length.unwrap_err().as_str(), ci.jobs.unwrap_err().as_str()), (&*why, &*why));
+    }
+    // This one answers, and each answer can be about that one thing only. Here the requests wait one after the other.
+    let (f, asked, time) = ask(&status(500));
+    assert!(time >= TIME && time < TIME + 3 * HOLD, "{time:?}");
+    assert!(asked <= 5, "{asked} requests");
+    let ci = f.landings.unwrap().ended.remove(LANDINGS - 1).ci.unwrap().unwrap();
+    assert_eq!(
+        ci.length,
+        Err("the 5m for reading the server were over before this was read".into())
+    );
+}
+
+/// Each source on this machine that cannot be read, or only in part, says so where its answer stands.
+#[test]
+fn what_could_not_be_read_on_this_machine_is_named() {
+    let w = world();
+    w.runs(&[run(9007, "feat/leap", 1, "failure")]);
+    w.red_job(
+        9007,
+        "crates",
+        &log_of(&["error: test run failed", "##[error]Process completed with exit code 1."]),
+    );
+    std::fs::write(&w.files.flaky, "a line that no landing wrote\n").unwrap();
+    std::fs::write(w.root.join(".git/refs/heads/torn"), format!("{}\n", "1".repeat(40))).unwrap();
+    let f = w.facts();
+    let error = f.errors[&9007].as_ref().unwrap().jobs[0].error.clone().unwrap_err();
+    assert!(
+        error.as_str().starts_with("its log names no test and no error that says why"),
+        "{error}"
+    );
+    let unread = f.flaky.unwrap().unwrap().unread;
+    assert!(
+        unread.len() == 1 && unread[0].as_str().starts_with("line 1 of the note"),
+        "{unread:?}"
+    );
+    let unread = &f.mentions[&9007].unread;
+    assert!(unread.len() == 1 && unread[0].as_str().starts_with("the commits: "), "{unread:?}");
+}
+
+/// A folder that is a link to itself cannot be read by anybody.
+#[cfg(unix)]
+#[test]
+fn a_folder_of_logs_that_cannot_be_read_is_named_beside_what_runs_and_what_ran() {
+    let w = world();
+    let folder = w.files.runs.join("bob");
+    std::os::unix::fs::symlink(&folder, &folder).unwrap();
+    let f = w.facts();
+    let why = format!("{} cannot be read: ", folder.display());
+    for unread in [f.commands.unwrap().unread, f.today.unwrap().unread] {
+        assert!(unread.len() == 1 && unread[0].as_str().starts_with(&why), "{unread:?}");
+    }
+}
+
+/// The logs are read before what runs. A command that ends in between has an end by then.
+#[test]
+fn a_command_that_ended_while_the_logs_were_read_is_no_command_without_an_end() {
+    let w = world();
+    let log = w.log("20261225T010000.000Z");
+    let logs = opened_since(&w.files.runs, "").unwrap();
+    assert_eq!(logs.found[0].end, Ok(None));
+    let end = RunEnd {
+        exit: 0,
+        seconds: 1.0,
+        hung: false,
+        class: None,
+        quiet_max_secs: None,
+        held_secs: None,
+    };
+    log.finish(&Safe::default(), &end);
+    let look = watch::Watcher::default().look(&w.files.runs);
+    let today = today(&w.place([]), logs, &look);
+    assert_eq!((today.ended, today.no_end, today.unread), (1, 0, vec![]));
 }
 
 /// The token in every place that a text comes from, also with a colour in its middle, which would hide it from a mask that looked first.
@@ -679,17 +781,8 @@ fn a_token_reaches_no_fact() {
 
 #[test]
 fn a_text_is_one_line_masked_and_then_cut() {
-    let connect = || Box::new(Shared::default()) as Box<dyn Http>;
     let w = world();
-    let place = Place::new(
-        Repo::discover(&w.root).unwrap(),
-        w.files.clone(),
-        (SERVER.into(), "o/r".into()),
-        Ok(TOKEN.into()),
-        &connect,
-        Now::read(&paddock_env::clock::SystemClock).unwrap(),
-        [("MY_PASSWORD".to_string(), "correct horse".to_string())],
-    );
+    let place = w.place([("MY_PASSWORD".to_string(), "correct horse".to_string())]);
     assert_eq!(place.safe("a\n\u{1b}[1mb\u{1b}[0m\u{7}\u{202e}c\td").as_str(), "a bc d");
     assert_eq!(place.safe("with correct horse in it").as_str(), "with *** in it");
     let long = format!("{} {TOKEN}", "x".repeat(WIDE - 11));
