@@ -1133,7 +1133,7 @@ fn front_line(front: Result<Front, String>) -> Option<String> {
             "`run` or the command rules have changed. They are not installed in {usual}, so nothing was renewed. If you have them in another folder, run `./dev run front install <folder> --rules .` in a checkout of the new main; until then the old ones hold"
         )),
         Err(why) => Some(format!(
-            "::warning::the installed `run` and the command rules in force were NOT renewed: {why}. The next landing tries it again"
+            "::warning::the renewal of the installed `run` and its command rules did NOT end well: {why}. `./dev run rules status` says what holds now. The next landing tries it again"
         )),
     }
 }

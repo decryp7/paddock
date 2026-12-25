@@ -523,7 +523,7 @@ fn a_landing_that_changed_run_renews_the_installed_one_and_says_so() {
     );
     let failed = said(Err("no room".into()));
     assert!(
-        matches!(&failed[..], [one] if one.starts_with("::warning::") && one.contains("no room") && one.contains("NOT renewed")),
+        matches!(&failed[..], [one] if one.starts_with("::warning::") && one.contains("no room") && one.contains("did NOT end well") && !one.contains("go on holding")),
         "{failed:?}"
     );
 }

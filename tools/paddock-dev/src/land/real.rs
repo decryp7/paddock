@@ -1343,14 +1343,17 @@ impl Ports for Real {
     }
 
     fn front_there(&self) -> Option<PathBuf> {
-        self.front.clone().filter(|dir| paddock_run::front::is_installed(dir))
+        // Where that cannot be looked at, the landing tries it and says why it did not go.
+        self.front
+            .clone()
+            .filter(|dir| paddock_run::front::is_installed(dir).unwrap_or(true))
     }
 
     fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
         let root = self.root.clone();
         let folder = self.front.clone().ok_or("the home folder is not known")?;
         let dir = folder.display().to_string();
-        if !paddock_run::front::is_installed(&folder) {
+        if !paddock_run::front::is_installed(&folder).map_err(|e| format!("{dir} cannot be looked at: {e}"))? {
             let paths = ["crates/paddock-run", paddock_run::rules::copy::SOURCE];
             let args = [&["diff", "--name-only", old, new, "--"][..], &paths].concat();
             let changed = !self.git_ok("front-changed", &root, &args)?.is_empty();
