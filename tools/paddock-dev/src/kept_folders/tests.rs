@@ -300,6 +300,17 @@ fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
     assert!(!d.path().join("tt").exists(), "nothing was made");
 }
 
+/// A test's own worktree lies in the test temp folder of the worktree that runs the test: it gets no second one.
+#[test]
+fn a_worktree_inside_a_test_temp_folder_gets_none_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| d.path().to_string_lossy().into_owned());
+    let inner = d.path().join("tt/0123abcd/.tmpX/wt/alpha");
+    std::fs::create_dir_all(&inner).unwrap();
+    assert_eq!(test_tmp_capped(&inner, &env, usize::MAX), Ok(None));
+    assert_eq!(std::fs::read_dir(d.path().join("tt")).unwrap().count(), 1, "nothing was made");
+}
+
 /// A socket path is capped at 104 bytes on macOS: the folder is short, a folder over the cap is refused with its cause (never used), and
 /// the worktree's name stays out of it, whatever its length.
 #[test]
