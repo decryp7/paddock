@@ -2048,10 +2048,10 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
 #[test]
 fn the_launcher_tells_the_judge_what_it_measured() {
     // clock: data — the looks are made at once, each with a time before it that is given by hand
-    let hour = Duration::from_secs(3600);
+    let ten = Duration::from_secs(10);
     let limits = |ends: bool| Limits {
-        silence: Duration::from_secs(10),
-        spin: Duration::from_secs(10),
+        silence: ten,
+        spin: ten,
         ends,
     };
     /// Holds the output for as long as it is told to.
@@ -2070,7 +2070,12 @@ fn the_launcher_tells_the_judge_what_it_measured() {
             false
         }
     }
-    let mut child = me("sleep").spawn().unwrap();
+    // One that pauses itself; its guard ends it, however this test ends.
+    let mut child = paddock_testkit::TestCommand::new("/bin/sh");
+    child
+        .args(["-c", "read go; kill -STOP $$"])
+        .stdin(std::process::Stdio::piped());
+    let mut child = child.spawn().unwrap();
     let kid = ProcessId::of(child.id()).unwrap();
     let listed = |_: &str| false;
     let name = |_: ProcessId| None;
@@ -2095,13 +2100,13 @@ fn the_launcher_tells_the_judge_what_it_measured() {
                 row(root, None, cpu * 1_000_000, Some(0), 5),
                 row(kid, Some(root), 1, Some(0), 5),
             ];
-            let mut looked = Instant::now()
-                .checked_sub(Duration::from_secs(elapsed))
-                .unwrap();
+            // clock: data — when the look before this one was
+            let before = Instant::now() - Duration::from_secs(elapsed);
+            let mut looked = before;
             watcher.look_with(&mut tree, &mut looked, Wait::NONE, over, &|_, _| {
                 rows.to_vec()
             });
-            assert!(looked.elapsed() < hour, "the next gap begins now");
+            assert!(looked > before || elapsed == 0, "the next gap begins now");
         }
         slow.1.store(false, Ordering::SeqCst);
         let rest = Rest {
@@ -2129,17 +2134,11 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     let spin = (!cfg!(target_os = "macos")).then_some(Judged::Spin);
     assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
     // A program below the command is paused. The made-up rows don't say so: it is the system that is asked.
-    // Our own child, which nobody has reaped: its number is no other's.
-    let mut pause = paddock_proc::command("/bin/kill");
-    pause.args(["-STOP", &kid.pid().to_string()]);
-    assert!(pause.status().unwrap().success());
+    drop(child.stdin.take());
     #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
     let is_paused = || run_state(kid) == RunState::Stopped;
     paddock_testkit::wait::wait_until("it is paused", is_paused);
-    let paused = run(&still, true, false);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert_eq!(paused, (Ok(Judged::Paused), 12, None));
+    assert_eq!(run(&still, true, false), (Ok(Judged::Paused), 12, None));
 }
 
 /// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.

@@ -250,7 +250,7 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
         judge: Some(paddock_run::launch::Limits {
             // clock: expires — `sleep`, which neither works nor writes
             silence: Duration::from_secs(1),
-            spin: Duration::from_secs(600),
+            spin: paddock_testkit::HANG_GUARD,
             ends,
         }),
         ..Around::default()
