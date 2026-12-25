@@ -176,7 +176,11 @@ fn the_line_that_is_named_repairs_what_is_damaged() {
         ("damaged rules", &|| std::fs::write(m.rules(), "x").unwrap()),
         ("no program", &|| std::fs::remove_file(m.program()).unwrap()),
         // `cargo` is that program too, and a shell runs an empty file as a script that does nothing and ends well.
-        ("an empty program", &|| empty(&m.program())),
+        // Nothing is built in the checkout, or the tool from before would do.
+        ("an empty program", &|| {
+            empty(&m.program());
+            std::fs::remove_dir_all(m.tree.join("tools/paddock-dev/target")).unwrap();
+        }),
         ("no folder", &|| std::fs::remove_dir_all(&m.front).unwrap()),
     ];
     for (what, damage) in damages {
