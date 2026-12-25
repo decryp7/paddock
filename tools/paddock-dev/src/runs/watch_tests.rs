@@ -298,6 +298,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
                 no_code: 0,
                 damaged: 0,
             }),
+            blind: Some("not known here"),
         }),
         landing: Ok(Some(Landing {
             id: "land-1".into(),
@@ -315,6 +316,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         "typed commands on record, unless they are called by a path: cargo",
         "  not on record, also when a script starts them: git",
         "  missing since yesterday: 1 that should be on record; the last: the disk is full",
+        "  not known here",
         "landing land-1",
         "  wait (x) for 3m00s",
         "CI, asked 10.0s ago, running: 2",

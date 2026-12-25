@@ -24,7 +24,18 @@ pub struct Coverage {
     pub bare: Vec<String>,
     /// What the records lack.
     pub gaps: Result<Gaps, String>,
+    /// What this system keeps from being counted as missing.
+    pub blind: Option<&'static str>,
 }
+
+/// On Linux the limit of processes counts threads too: a front that gets no helper gets no thread for its line either.
+const BLIND: Option<&str> = if cfg!(target_os = "linux") {
+    Some(
+        "whether one is missing because the system gave no more processes is not known on Linux: the line about it needs one too",
+    )
+} else {
+    None
+};
 
 /// What the records of two days lack.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -58,6 +69,7 @@ impl Coverage {
             fronted: Vec::new(),
             bare: Vec::new(),
             gaps: gaps(cfg, days),
+            blind: BLIND,
         };
         for tool in FRONTED.iter().filter(|t| super::shim::records(t)) {
             match has_front(path, tool) {
@@ -115,6 +127,9 @@ impl Coverage {
                 }
             }
         }
+        if self.off.is_none() && !self.fronted.is_empty() {
+            out.extend(self.blind.map(|why| format!("  {why}")));
+        }
         out
     }
 
@@ -125,6 +140,7 @@ impl Coverage {
             "missing": self.gaps.as_ref().ok().map(|g| g.missing), "missingWhy": self.gaps.as_ref().ok().and_then(|g| g.last.as_ref()),
             "withoutExitCode": self.gaps.as_ref().ok().map(|g| g.no_code),
             "missingNotMeasured": self.gaps.as_ref().err(), "damagedLines": self.gaps.as_ref().ok().map(|g| g.damaged),
+            "notSeen": self.blind,
         })
     }
 }
@@ -251,6 +267,13 @@ mod tests {
             of(&["after"], None, &cfg).text("run front install")[0]
                 .contains("`run front install <folder>`")
         );
+        // What this system cannot tell is said, where something is recorded at all.
+        assert_eq!(found.blind.is_some(), cfg!(target_os = "linux"));
+        let blind = |mut of: Coverage| {
+            of.blind = Some("not known here");
+            of.text("x").contains(&"  not known here".to_string())
+        };
+        assert!(blind(found) && !blind(of(&["after"], None, &cfg)));
         // Off on this machine, by the variable, or by the file in the project: the front records nothing, and the view says that and why.
         let project = at("project");
         for (records, variable, file, why) in [
