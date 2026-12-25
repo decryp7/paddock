@@ -950,10 +950,6 @@ impl Step<'_> {
                 conf.display()
             )),
         }
-        // With the store they are there already ([`s3_build_settings`]).
-        if server_settings.is_none() {
-            settings.extend(paddock_ci_config::settings::sccache::survival_vars(false));
-        }
         let secret = endpoint
             .rsplit_once('@')
             .map(|(userinfo, _)| userinfo.to_string())
@@ -1022,6 +1018,10 @@ impl Step<'_> {
         let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), release_run(&CtxVars(&self.ctx)).is_some());
         if incremental {
             self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
+        }
+        // The start call has them too ([`server_env`]); with the store the settings hold them already ([`s3_build_settings`]).
+        if server_settings.is_none() {
+            settings.extend(paddock_ci_config::settings::sccache::survival_vars(false));
         }
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }
