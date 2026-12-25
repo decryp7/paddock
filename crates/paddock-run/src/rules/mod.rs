@@ -48,6 +48,10 @@ use input::ToolCall;
 use lex::{LexError, Script, Simple, Word};
 use walk::{Start, Step, walk};
 
+/// Set and not empty: a coding agent started this shell. Claude Code sets it for the shells and hooks it starts, and in no terminal of a
+/// person (<https://code.claude.com/docs/en/env-vars>).
+pub const AGENT_VAR: &str = "CLAUDE_CODE_CHILD_SESSION";
+
 /// What is asked about: one tool call of an agent.
 #[derive(Clone, Copy)]
 pub(crate) struct Ask<'a> {

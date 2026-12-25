@@ -252,27 +252,23 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
     assert!(unlisted.is_empty(), "the child saw variables nobody listed: {unlisted:?}");
 }
 
-/// The hook path: git runs `pre-push` with `GIT_DIR` set to the pushing worktree's git folder. The run plans the pushed commit in a
-/// throw-away worktree of it, so every git call there must read that worktree, not the pushing one (Paddock train 14, 2026-11-17: a
-/// push of a commit that was not HEAD failed with "ui/projects/paddock-ui/scroll/ng-package.json could not be read", a file only
-/// HEAD of the pushing worktree had, because `git ls-files` answered from `GIT_DIR`'s index).
-#[test]
-fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_as_the_hook_sets_it() {
-    let d = tempfile::tempdir().unwrap();
-    // A `fn`, so the template's builder (a plain function pointer) can call it.
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = TestCommand::new("git")
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-    // `main` with its base and the pushed commit, built once per machine and recipe (rule 102, ER-20); the two ids are stored in it.
-    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy, and an
-    // input, so a change to it is a new template.
+/// What git says to `args` in `dir`. A `fn`, so that the template's builder (a plain function pointer) can call it.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = TestCommand::new("git")
+        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `main` in `dir` with its base and the pushed commit: the folder and both ids. Built once per machine and recipe (rule 102, ER-20); the two
+/// ids are stored in it.
+/// The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy, and an
+/// input, so a change to it is a new template.
+fn base_and_pushed(dir: &Path) -> (std::path::PathBuf, String, String) {
     let graph = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml")).unwrap();
     let t = paddock_testkit::git_fixture::template_with("pre-push-hook-main", include_str!("pre_push.rs"), &[&graph], |main, _, inputs| {
         let [graph] = inputs else { unreachable!() };
@@ -292,11 +288,22 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
         let pushed = git(main, &["rev-parse", "HEAD"]);
         std::fs::write(main.join(".git").join("ids"), format!("{base}\n{pushed}\n")).unwrap();
     });
-    let main = d.path().join("main");
+    let main = dir.join("main");
     paddock_testkit::git_fixture::copy_tree(&t, &main);
     let ids = std::fs::read_to_string(main.join(".git").join("ids")).unwrap();
     let mut ids = ids.lines().map(str::to_string);
     let (base, pushed) = (ids.next().unwrap(), ids.next().unwrap());
+    (main, base, pushed)
+}
+
+/// The hook path: git runs `pre-push` with `GIT_DIR` set to the pushing worktree's git folder. The run plans the pushed commit in a
+/// throw-away worktree of it, so every git call there must read that worktree, not the pushing one (Paddock train 14, 2026-11-17: a
+/// push of a commit that was not HEAD failed with "ui/projects/paddock-ui/scroll/ng-package.json could not be read", a file only
+/// HEAD of the pushing worktree had, because `git ls-files` answered from `GIT_DIR`'s index).
+#[test]
+fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_as_the_hook_sets_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (main, base, pushed) = base_and_pushed(d.path());
     // The pushing worktree: HEAD is another commit, with a package.json that the pushed commit lacks.
     let wt = d.path().join("wt");
     git(&main, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap(), &base]);
@@ -379,4 +386,65 @@ fn worktree_list_reads_its_own_repository_when_git_dir_names_another_one() {
         hooked.contains("only-in-b") && !hooked.contains("only-in-a"),
         "GIT_DIR changed what is listed: {hooked}"
     );
+}
+
+/// git itself pushes to a server of the test, through a hook that starts this program: what the server has afterwards is what counts.
+#[cfg(unix)]
+#[test]
+fn an_agents_push_leaves_what_the_server_has() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mine, one, two) = base_and_pushed(d.path());
+    let server = d.path().join("server.git");
+    git(d.path(), &["init", "-q", "--bare", "server.git"]);
+    let to = server.to_str().unwrap();
+    let hooks = d.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-push");
+    let dev = crate::dev_bin::command();
+    // Whatever is not refused is only planned: the gates have tests of their own.
+    let text = format!(
+        "#!/bin/sh\nexec '{}' check --pre-push --refs-from-stdin --dry-run --base {one} --remote \"$1\" --root '{}'\n",
+        dev.get_program().display(),
+        mine.display()
+    );
+    std::fs::write(&hook, text).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let push = |agent: &str, args: &[&str]| {
+        let mut c = paddock_testkit::TestCommand::new("git");
+        for (name, value) in dev.get_envs() {
+            match value {
+                Some(value) => c.env(name, value),
+                None => c.env_remove(name),
+            };
+        }
+        c.arg("-C").arg(&mine).arg("-c").arg(format!("core.hooksPath={}", hooks.display()));
+        c.env(paddock_run::rules::AGENT_VAR, agent).arg("push").args(args);
+        c.env("PADDOCK_PREPUSH_WORKTREES", d.path().join("work"));
+        c.env("PADDOCK_DEV_HOME", d.path().join("home"));
+        let out = c.output().unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let has = |name: &str| git(&server, &["for-each-ref", "--format=%(objectname)", name]);
+    let (went, said) = push("1", &[to, "pushed:work", &format!("{one}:refs/tags/v1")]);
+    assert!(went && has("refs/heads/work") == two, "{said}");
+    for (args, rule) in [
+        (["-f", to, &format!("{one}:refs/heads/work")], "no-force-push"),
+        (["-f", to, &format!("{two}:refs/tags/v1")], "no-force-push"),
+        ([to, "--delete", "work"], "no-remote-delete"),
+        ([to, "--delete", "v1"], "no-remote-delete"),
+    ] {
+        let (went, said) = push("1", &args);
+        assert!(!went && said.contains(rule), "{args:?}: {said}");
+        assert_eq!(
+            (has("refs/heads/work"), has("refs/tags/v1")),
+            (two.clone(), one.clone()),
+            "{args:?}"
+        );
+    }
+    let (went, said) = push("", &[to, "--delete", "work"]);
+    assert!(went && has("refs/heads/work").is_empty(), "a person: {said}");
 }

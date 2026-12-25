@@ -9,9 +9,7 @@ use crate::rules::see::Machine;
 use std::ffi::OsString;
 use std::path::Path;
 
-/// Set and not empty: a coding agent started this shell. Claude Code sets it for the shells and hooks it starts, and in no terminal of a
-/// person (<https://code.claude.com/docs/en/env-vars>).
-pub const AGENT_VAR: &str = "CLAUDE_CODE_CHILD_SESSION";
+pub use crate::rules::AGENT_VAR;
 /// Set by a developer tool for what it starts itself: the agent's command was that tool, and it has been judged.
 pub const JUDGED_VAR: &str = "DEVKIT_RULES_JUDGED";
 

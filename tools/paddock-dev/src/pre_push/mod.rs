@@ -29,6 +29,7 @@
 //! A row whose key (its input hash plus the tool version) matches an earlier green run of that row on this machine is not run again:
 //! the table says `reused (green at <time>)` ([`reuse`]; `--no-reuse` or `PADDOCK_NO_REUSE=1` runs everything).
 
+pub mod agent_guard;
 pub mod budget;
 pub mod history;
 pub mod progress;
@@ -345,6 +346,10 @@ pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
     }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
+    let agent = std::env::var_os(paddock_run::rules::AGENT_VAR).is_some_and(|v| !v.is_empty());
+    if agent && let Some((exit, line)) = agent_guard::check(&root, &stdin) {
+        return Ok(Report::new(json!({"gates": [], "changed": 0, "agent_guard": "refused"}), line).with_exit(exit));
+    }
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
     // the push gate, must not start a server on the machine they run on (ER-45).
     let wrapper = crate::local_sccache::Lazy::on_demand(paddock_env::vars().collect());

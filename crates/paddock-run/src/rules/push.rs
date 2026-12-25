@@ -28,4 +28,17 @@ impl Harm {
             }
         }
     }
+
+    /// What to do instead, for a hook that has no rules file at hand.
+    pub fn next(self) -> &'static str {
+        match self {
+            Harm::Force => {
+                "Fetch, merge what the server has into yours, and push again. If it has to be replaced, the user does it in a normal terminal \
+                 (a command typed with `!` counts as the agent's)."
+            }
+            Harm::Delete => {
+                "Leave it and name it in your report. The user deletes it in a normal terminal (a command typed with `!` counts as the agent's)."
+            }
+        }
+    }
 }
