@@ -95,10 +95,16 @@ impl Machine {
         c.env_remove(paddock_run::rules::AGENT_VAR);
         let out = c.output().unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let all = text(&out.stdout) + &text(&out.stderr);
+        // Whatever is typed: nothing that is printed takes the main checkout off its branch or asks to give up changes there.
+        let main = self.project.display();
+        for bad in [format!("cd '{main}' && git"), format!("{main} has changes")] {
+            assert!(!all.contains(&bad), "{line}: {all}");
+        }
         Said {
             ok: out.status.success(),
             out: text(&out.stdout),
-            text: text(&out.stdout) + &text(&out.stderr),
+            text: all,
         }
     }
 
@@ -321,6 +327,40 @@ fn without_the_checkout_the_installed_program_repairs_the_rules() {
     assert!(said.ok, "{line}\n{}", said.text);
     m.whole("the installed program");
     assert!(m.types(&line).ok, "an install is safe to run twice");
+}
+
+/// Asked with the tool of a checkout, from the main one: the step names the checkout that the installed program is from, and where nobody
+/// knows that one, no line that would change the main checkout.
+#[test]
+fn asked_in_the_main_checkout_the_step_is_for_the_other_one() {
+    let m = Machine::new();
+    m.with_a_server();
+    let first = format!("cd '{}' && ./dev run front install ~/.devkit/front --rules .", m.tree.display());
+    assert!(m.types(&first).ok);
+    m.main_goes_on();
+    std::fs::write(m.project.join("tools/paddock-dev/src/other.rs"), "").unwrap();
+    let step = |changed: bool| {
+        std::fs::write(m.project.join(".agent-commands.toml"), if changed { "x" } else { RULES }).unwrap();
+        let shown = m.types(&format!("cd '{}' && ./dev run rules status", m.project.display())).text;
+        let line = shown.lines().find(|l| l.starts_with("the installed program"));
+        line.unwrap_or_else(|| panic!("{shown}")).to_string()
+    };
+    for changed in [false, true] {
+        let line = step(changed);
+        assert!(line.contains(&format!("cd '{}' && git fetch origin", m.tree.display())), "{line}");
+    }
+    std::fs::remove_file(m.front.join("devkit-front.json")).unwrap();
+    let said = m.types(&format!(
+        "cd '{}' && ./dev run front install '{}' --rules .",
+        m.project.display(),
+        m.front.display()
+    ));
+    assert!(said.ok, "{}", said.text);
+    m.main_goes_on();
+    for changed in [false, true] {
+        let line = step(changed);
+        assert!(line.contains("is the main checkout") && line.contains("git worktree add"), "{line}");
+    }
 }
 
 /// `./dev land` knows the usual folder: its plan names it when something is installed there.

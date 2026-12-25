@@ -319,7 +319,11 @@ fn rules_of_tomorrow_change_nothing() {
     p.lands(&RULE.replace("built-in", "of-tomorrow"));
     let (done, said) = p.install(&p.newer());
     assert!(!done && said.contains("of-tomorrow"), "{said}");
-    assert!(said.contains("git checkout --detach origin/HEAD"), "{said}");
+    // The checkout here is a main one, which no named step moves.
+    assert!(
+        said.contains("must be the newest too. Next: ") && !said.contains("git checkout"),
+        "{said}"
+    );
     assert!(p.judges_with(Path::new(BIN)));
     assert!(p.hook("git push --force").contains("no-force-push"));
     p.tidy();
