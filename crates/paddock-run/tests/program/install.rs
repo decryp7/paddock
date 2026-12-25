@@ -197,6 +197,17 @@ fn the_line_that_is_named_puts_the_rules_back() {
     }
 }
 
+/// Before the first install the folder is named as the system knows it, like the one of an installed program.
+#[test]
+fn the_folder_in_the_line_has_its_real_name() {
+    let p = Project::new();
+    let out = p.command(Path::new(BIN), &["rules", "status"], "").output();
+    let shown = all(&out.unwrap());
+    let front = real(&p.w.path("home")).unwrap().join(".devkit/front");
+    let named = format!(" front install '{}'", front.display());
+    assert!(shown.contains(&named), "{named}: {shown}");
+}
+
 /// No project: no line that cannot work.
 #[test]
 fn a_session_without_a_known_project_is_told_so() {
