@@ -6,6 +6,7 @@
 #![cfg(unix)]
 
 mod aside;
+mod aside_told;
 mod concurrent;
 mod disk;
 mod expiry;
