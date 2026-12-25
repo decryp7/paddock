@@ -21,6 +21,8 @@ pub struct LandingSpan {
     pub end: Option<Micros>,
     /// How it ended (`ok`, `failed`, ...), when it did.
     pub outcome: Option<String>,
+    /// What it said at its end; a red verdict names its run and its reason here, though the step itself is `ok`.
+    pub detail: Option<String>,
 }
 
 /// The spans of an event file's text and the time of its last event (where a span without an end is cut). Lines that are not events
@@ -44,6 +46,7 @@ pub fn parse(text: &str) -> (Vec<LandingSpan>, Option<Micros>) {
                     start: at,
                     end: None,
                     outcome: None,
+                    detail: None,
                 },
             )),
             Some("end") => {
@@ -51,6 +54,7 @@ pub fn parse(text: &str) -> (Vec<LandingSpan>, Option<Micros>) {
                     let (_, mut s) = open.remove(i);
                     s.end = Some(at);
                     s.outcome = v["Outcome"].as_str().map(str::to_string);
+                    s.detail = v["Detail"].as_str().filter(|d| !d.is_empty()).map(str::to_string);
                     done.push(s);
                 }
             }

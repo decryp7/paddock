@@ -236,6 +236,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 1,
             end: Some(5),
             outcome: Some("ok".into()),
+            detail: None,
         },
         LandingSpan {
             step: "wait".into(),
@@ -243,6 +244,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 5,
             end: None,
             outcome: None,
+            detail: None,
         },
     ];
     let t = timeline(
@@ -263,7 +265,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
 fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     let text = [
         r#"{"@t":"2026-12-20T10:00:00.000000Z","Event":"start","SpanId":"x.1","Step":"dispatch","Branch":"b"}"#,
-        r#"{"@t":"2026-12-20T10:00:02.000000Z","Event":"end","SpanId":"x.1","Step":"dispatch","Outcome":"ok"}"#,
+        r#"{"@t":"2026-12-20T10:00:02.000000Z","Event":"end","SpanId":"x.1","Step":"dispatch","Outcome":"ok","Detail":"Red { run: 7 }"}"#,
         r#"{"@t":"2026-12-20T10:00:03.000000Z","Event":"run","Branch":"b","Run":11206}"#,
         r#"{"@t":"2026-12-20T10:00:04.000000Z","Event":"start","SpanId":"x.2","Step":"wait","Branch":"b"}"#,
         "not json",
@@ -272,7 +274,8 @@ fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     let (spans, last) = landing_events::parse(&text);
     assert_eq!(spans.len(), 2);
     assert_eq!(spans[0].end.unwrap() - spans[0].start, 2_000_000);
-    assert!(spans[1].end.is_none());
+    assert_eq!(spans[0].detail.as_deref(), Some("Red { run: 7 }"));
+    assert!(spans[1].end.is_none() && spans[1].detail.is_none());
     assert_eq!(last, Some(spans[1].start));
     assert!(landing_events::names_run(&text, 11206) && !landing_events::names_run(&text, 11207));
     let dir = tempfile::tempdir().unwrap();
