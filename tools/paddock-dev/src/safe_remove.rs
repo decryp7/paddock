@@ -349,6 +349,12 @@ mod tests {
         says(only_a_tests_own(&outside).unwrap_err());
         says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
         says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());
+        let repo = Repo {
+            common_dir: outside.join(".git"),
+            primary: outside.clone(),
+        };
+        let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
+        says(worktree.err().expect("no worktree is removed").0);
         assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
     }
 

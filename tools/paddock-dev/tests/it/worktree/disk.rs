@@ -183,15 +183,22 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
         .install()
         .unwrap();
     let (root, index) = (targets.clone(), outside.path().join("index.sqlite"));
-    for args in [
+    for (args, around) in [
         &["disk", "clean", "--apply"][..],
         &["disk", "clean", "--apply", "--scheduled"],
         &["disk", "clean", "--apply", "--root", s(&root), "--index", s(&index)],
         &["health", "check"],
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|args| [(args, false), (args, true)])
+    {
         let mut cmd = fx.cmd(&fx.primary, args);
         cmd.env("PADDOCK_DEV_TARGETS", &targets)
             .env("PADDOCK_DF", outside.path().join("df"));
+        if around {
+            // Named to git by a person, and not around the temp folder of the program: it allows nothing.
+            cmd.env("GIT_CEILING_DIRECTORIES", outside.path());
+        }
         let r = super::run_of(cmd.output().unwrap());
         assert!(build.join("debug/data").exists(), "{args:?}: {} {}", r.json, r.err);
         assert!(!index.exists() && !targets.join("tt").exists(), "{args:?}: {} {}", r.json, r.err);

@@ -704,6 +704,21 @@ fn a_folder_in_use_is_passed_over_without_a_lock() {
     }
 }
 
+/// The age is asked again once nobody else can build there: what was written since the first look keeps the folder.
+#[test]
+fn a_file_written_until_the_locks_are_held_keeps_the_folder() {
+    let w = world("w");
+    for kind in ALL {
+        let asked = Cell::new(0);
+        let got = w.remove_with(kind, &|| Ok(Vec::new()), &|p| {
+            assert_eq!(asked.replace(1), 0, "{kind}: {} goes", p.display());
+            put(&w.at(kind).join("debug/new"), "x");
+        });
+        assert_eq!((got, asked.get()), (Err(Stays::Young), 1), "{kind}");
+        w.age();
+    }
+}
+
 /// The delete takes minutes: by then a build and a landing have the folder and its worktree again.
 #[test]
 fn nothing_is_held_any_more_when_the_delete_begins() {

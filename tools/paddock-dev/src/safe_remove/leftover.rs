@@ -93,7 +93,7 @@ pub struct Look<'a> {
     pub now: u64,
     /// The paths processes have open, their current folders among them.
     pub open: &'a dyn Fn() -> ProcessFolders,
-    /// [`Going::step`].
+    /// [`Going::step`]; before that with the folder itself, once its locks are held and before its age is asked again.
     pub step: &'a dyn Fn(&Path),
 }
 
@@ -171,6 +171,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     }
     // Again: something may have been written until the locks were held.
     if real_run {
+        (look.step)(&real);
         seen = old()?;
     }
     for repo in seen.repos.iter().filter(|r| r.starts_with(&real)) {
