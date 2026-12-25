@@ -493,16 +493,24 @@ impl stop::StopPort for StopAdapter {
     fn stop_all(&mut self, dir: &str, images: &[String]) -> Result<stop::StopReport, String> {
         use paddock_proc::installed::{Bounds, Outcome, stop_all_here};
         let report = stop_all_here(std::path::Path::new(dir), images, &Bounds::default());
+        let errors: Vec<String> = [
+            &report.table_error,
+            &report.restart_manager_error,
+            &report.privilege_error,
+        ]
+        .into_iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
+        // Nobody could say what runs: that is a failure with its reasons, never "nothing runs" and never "still running".
+        if !report.looked() {
+            return Err(errors.join("; "));
+        }
         let mut out = stop::StopReport {
             still_running: report.still_running.clone(),
+            notes: errors,
             ..stop::StopReport::default()
         };
-        for error in [&report.restart_manager_error, &report.privilege_error]
-            .into_iter()
-            .flatten()
-        {
-            out.notes.push(error.to_string());
-        }
         for a in &report.actions {
             out.processes.push(crate::log::ProcessRecord {
                 image: a.image.clone(),
