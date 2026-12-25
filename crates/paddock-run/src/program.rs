@@ -38,6 +38,8 @@ pub struct Around {
     pub judge: Option<crate::launch::Limits>,
     /// Variables the command gets on top of the caller's own.
     pub set: Vec<(String, OsString)>,
+    /// The one wait for room of all steps ([`job`]) that get this value or a copy of it: a push and its rows wait once.
+    pub wait: Arc<crate::room::Once>,
 }
 
 impl Default for Around {
@@ -50,6 +52,7 @@ impl Default for Around {
             session_var: None,
             judge: None,
             set: Vec::new(),
+            wait: Arc::default(),
         }
     }
 }
@@ -369,7 +372,10 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
     let say = move |m: &str| {
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
     };
-    let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(say));
+    let h = Session {
+        wait: Arc::clone(&around.wait),
+        ..boot::session_with(cfg, &warnings, &run_id, Arc::new(say))
+    };
     let cwd = (given.command)(args.raw())
         .get_current_dir()
         .map(Path::to_path_buf);

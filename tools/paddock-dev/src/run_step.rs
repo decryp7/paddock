@@ -6,8 +6,8 @@ use paddock_run::program::{Around, Job};
 use paddock_run::runner::Over;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 /// The whole capture's bound of the stack samples the push gate writes before it ends a hung step (`pre_push::stacks`): the kill is
@@ -81,6 +81,7 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
         judge: own.as_ref().map(limits),
         session_var: own.and_then(|s| s.session),
         set,
+        wait: Arc::default(),
     }
 }
 

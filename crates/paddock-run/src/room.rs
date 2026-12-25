@@ -6,7 +6,7 @@
 
 mod admission;
 
-pub(crate) use admission::Once;
+pub use admission::Once;
 pub use admission::{Admission, Asks, learn};
 
 use crate::clock::Clock;

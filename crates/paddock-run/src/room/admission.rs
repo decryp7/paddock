@@ -210,13 +210,15 @@ fn look(h: &Session, asks: &Asks<'_>, steps: &Steps<'_>, stopped: &dyn Fn() -> b
     room
 }
 
-/// The wait of one run ([`Session`]): its first compile or test step waits, others that come meanwhile wait with it, and later ones do not:
+/// The wait of one run ([`Session`]), or of one program for all steps it runs ([`crate::program::Around::wait`]): the first compile or test step waits, others that come meanwhile wait with it, and later ones do not:
 /// they have nothing of it, neither the time nor its one thread.
-pub(crate) struct Once {
+#[derive(Debug, Default)]
+pub struct Once {
     state: Mutex<State>,
     over: Condvar,
 }
 
+#[derive(Debug, Default)]
 struct State {
     phase: Phase,
     /// The steps that wait together, by the name under which the memory they need is known.
@@ -233,7 +235,9 @@ impl Steps<'_> {
     }
 }
 
+#[derive(Debug, Default)]
 enum Phase {
+    #[default]
     Nobody,
     Waits,
     Over(Arc<Room>),
@@ -243,16 +247,6 @@ enum Phase {
 const OWN_STOP: Duration = Duration::from_millis(100);
 
 impl Once {
-    pub(crate) const fn new() -> Once {
-        Once {
-            state: Mutex::new(State {
-                phase: Phase::Nobody,
-                steps: Vec::new(),
-            }),
-            over: Condvar::new(),
-        }
-    }
-
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -331,7 +325,7 @@ mod tests {
     /// One long wait slows the steps that waited, and no step that comes when it is over.
     #[test]
     fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
-        let once = Once::new();
+        let once = Once::default();
         let first = once.wait(None, &|| false, |_| long());
         assert!(
             first.is_some_and(|r| r.late.is_some()),
@@ -343,7 +337,7 @@ mod tests {
     /// Two steps of one process: the second one's need counts for the look of the first, and its own stop ends its wait at once.
     #[test]
     fn who_joins_a_wait_brings_its_need_and_keeps_its_own_stop() {
-        let once = &Once::new();
+        let once = &Once::default();
         let (begun, has_begun) = channel();
         let (go, may_go) = channel::<()>();
         std::thread::scope(|s| {
@@ -392,7 +386,7 @@ mod tests {
             key: Some("k"),
             ..Asks::default()
         };
-        let room = Once::new().wait(asks.key, &|| false, |steps| {
+        let room = Once::default().wait(asks.key, &|| false, |steps| {
             look(&h, &asks, steps, &|| false)
         });
         assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
@@ -401,7 +395,7 @@ mod tests {
     /// One that is stopped, or fails, leaves the look to the next.
     #[test]
     fn a_look_without_an_answer_is_taken_over() {
-        let once = Once::new();
+        let once = Once::default();
         let stop = AtomicBool::new(false);
         let left = once.wait(None, &|| stop.load(Ordering::SeqCst), |_| {
             stop.store(true, Ordering::SeqCst);
