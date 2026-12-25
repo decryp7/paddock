@@ -354,3 +354,167 @@ mod windows {
         }
     }
 }
+
+/// Measurement only: what the command rules cost each call, with a release build.
+#[test]
+fn measure_what_the_rules_cost_a_call() {
+    use std::io::Write as _;
+    use std::time::Instant;
+    let w = World::new();
+    let run = PathBuf::from(BIN);
+    let (shims, real, proj) = (w.path("shims"), w.path("real"), w.path("proj"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(proj.join(".git/devkit")).unwrap();
+    let rules = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.agent-commands.toml"
+    ))
+    .unwrap();
+    std::fs::write(
+        proj.join(".git/devkit/agent-commands.toml"),
+        format!("# In force. Written from commit abc of x\n{rules}"),
+    )
+    .unwrap();
+    std::fs::write(proj.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let _tool = StandIn::new(&real, "cargo")
+        .answers(Actions::new())
+        .install()
+        .unwrap();
+    let mut c = TestCommand::new(&run);
+    base_env(&mut c, &w);
+    assert!(
+        c.args(["front", "install", shims.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exe = |dir: &std::path::Path, name: &str| {
+        dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    };
+    let long = format!(
+        "cd {} && {}git -C /x status && for i in 1 2 3; do echo \"$i\" | sed s/1/2/; done",
+        proj.display(),
+        "FOO=bar grep -rn 'x y' src | sort -u && ".repeat(40)
+    );
+    let call = |cmd: &str| {
+        serde_json::json!({"tool_name": "Bash", "cwd": proj, "tool_input": {"command": cmd}})
+            .to_string()
+    };
+    // name, program, words, agent, standard input, exit code
+    type Way<'a> = (&'a str, PathBuf, Vec<&'a str>, bool, String, i32);
+    let ways: Vec<Way> = vec![
+        (
+            "the tool itself",
+            exe(&real, "cargo"),
+            vec!["build"],
+            false,
+            String::new(),
+            0,
+        ),
+        (
+            "the tool itself again",
+            exe(&real, "cargo"),
+            vec!["build"],
+            false,
+            String::new(),
+            0,
+        ),
+        (
+            "front, a person",
+            exe(&shims, "cargo"),
+            vec!["build"],
+            false,
+            String::new(),
+            0,
+        ),
+        (
+            "front, an agent, allowed",
+            exe(&shims, "cargo"),
+            vec!["build"],
+            true,
+            String::new(),
+            0,
+        ),
+        (
+            "front, an agent, refused",
+            exe(&shims, "cargo"),
+            vec!["test"],
+            true,
+            String::new(),
+            77,
+        ),
+        (
+            "run --version",
+            exe(&shims, "run"),
+            vec!["--version"],
+            false,
+            String::new(),
+            0,
+        ),
+        (
+            "hook, short line",
+            exe(&shims, "run"),
+            vec!["hook", "pre-tool-use"],
+            true,
+            call("git status"),
+            0,
+        ),
+        (
+            "hook, line of 2 KB",
+            exe(&shims, "run"),
+            vec!["hook", "pre-tool-use"],
+            true,
+            call(&long),
+            0,
+        ),
+        (
+            "hook, refused",
+            exe(&shims, "run"),
+            vec!["hook", "pre-tool-use"],
+            true,
+            call("git push --force"),
+            0,
+        ),
+    ];
+    let mut took = vec![Vec::new(); ways.len()];
+    let mut order = 7usize;
+    for _ in 0..150 * ways.len() {
+        // A simple walk through the ways in changing order.
+        order = (order * 1103515245 + 12345) % (1 << 31);
+        let k = (order >> 8) % ways.len();
+        let (_, program, words, agent, input, code) = &ways[k];
+        let mut c = TestCommand::new(program);
+        base_env(&mut c, &w);
+        c.env("PATH", std::env::join_paths([&shims, &real]).unwrap())
+            .env("DEVKIT_RECORD", "0")
+            .env("CLAUDE_PROJECT_DIR", &proj);
+        if *agent {
+            c.env(AGENT.0, AGENT.1);
+        }
+        c.args(words)
+            .current_dir(&proj)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // clock: data — measured and printed; no verdict hangs on it
+        let start = Instant::now();
+        let mut child = c.spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let ended = child.wait().unwrap();
+        // clock: data — measured and printed; no verdict hangs on it
+        took[k].push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(ended.code(), Some(*code), "{}", ways[k].0);
+    }
+    let mut out = String::new();
+    for (way, t) in ways.iter().zip(&mut took) {
+        t.sort_by(f64::total_cmp);
+        out += &format!(
+            "{}: n {} median {:.1} fastest {:.1} ms\n",
+            way.0,
+            t.len(),
+            t[t.len() / 2],
+            t[0]
+        );
+    }
+    panic!("measured\n{out}");
+}

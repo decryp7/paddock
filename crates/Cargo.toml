@@ -156,9 +156,11 @@ paddock-workbench = { path = "paddock-workbench", version = "0.1.0", registry = 
 # default (macOS already keeps it out of the binaries; Windows supports only `packed`).
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 3
 
 [profile.dev.package."*"]
 debug = false
+opt-level = 3
 
 # The hashing, signature and deflate code of the plugin package runs in the tests of every crate that installs a plugin
 # (the 10 MB fixture program is hashed, deflated and verified several times per install). Unoptimised it takes seconds per
