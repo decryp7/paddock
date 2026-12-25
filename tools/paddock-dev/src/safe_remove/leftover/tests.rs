@@ -788,3 +788,88 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
         assert_eq!(folder.join("debug/a").is_file(), command == "build");
     }
 }
+
+/// MEASUREMENT (never lands). Each line of the result is one case; `none` is the control without cargo.
+#[test]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+fn build_measure_what_stays() {
+    use std::os::unix::fs::MetadataExt;
+    fn tree(at: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            let folder = e.file_type().is_ok_and(|t| t.is_dir());
+            out.push(p.strip_prefix(at).unwrap().display().to_string() + if folder { "/" } else { "" });
+            if folder {
+                tree(at, &p, out);
+            }
+        }
+        out.sort();
+    }
+    let list = |at: &Path| {
+        let mut v = Vec::new();
+        tree(at, at, &mut v);
+        v
+    };
+    let bytes = |at: &Path| {
+        list(at)
+            .iter()
+            .map(|f| at.join(f).symlink_metadata().map_or(0, |m| m.blocks() * 512))
+            .sum::<u64>()
+    };
+    let mut all = String::new();
+    for both in [false, true] {
+        for run in ["none", "build", "check", "build, killed while it waits"] {
+            let w = world("w");
+            let folder = w.at(ORPHAN);
+            let second = folder.join("debug/.cargo-build-lock");
+            if both {
+                put(&second, "");
+            } else {
+                let _ = std::fs::remove_file(&second);
+            }
+            w.age();
+            let p = Package::new(w.root.join("package"));
+            put(&p.0.join("go"), "");
+            let ino = |f: &str| folder.join("debug").join(f).symlink_metadata().map_or(0, |m| m.ino());
+            let before = list(&folder);
+            let locks = (ino(".cargo-build-lock"), ino(".cargo-lock"));
+            let (cargo, seen, steps) = (Cell::new(None), Cell::new(String::new()), Cell::new(0));
+            let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
+                if steps.replace(steps.get() + 1) == 0 && run != "none" {
+                    let mut b = p.start(run.split(',').next().unwrap(), &folder);
+                    let said = b.until(&["lock on"]);
+                    let new: Vec<_> = list(&folder).into_iter().filter(|f| !before.contains(f)).collect();
+                    seen.set(format!("says {:?}, made before it waits {new:?}", said.trim()));
+                    if run.contains("killed") {
+                        b.0.kill().unwrap();
+                        b.0.wait().unwrap();
+                    } else {
+                        cargo.set(Some(b));
+                    }
+                }
+            });
+            let ended = cargo.take().map(|b| b.ends_well());
+            let left = list(&folder);
+            let left: Vec<_> = left.iter().filter(|f| f.matches('/').count() < 2 || f.ends_with("-lock")).collect();
+            let after = (ino(".cargo-build-lock"), ino(".cargo-lock"));
+            all.push_str(&format!(
+                "\nCASE build-lock-there={both} run={run}\n  seen: {}\n  removal: {done:?} after {} steps\n  build ended well: {ended:?}\n  left {} bytes: {left:?}\n  lock files before {locks:?} after {after:?}\n",
+                seen.take(), steps.get(), bytes(&folder)
+            ));
+            if folder.exists() {
+                w.age();
+                let later = w.remove(ORPHAN);
+                all.push_str(&format!(
+                    "  a clean 8 days later: {later:?}, left {} bytes {:?}\n",
+                    bytes(&folder),
+                    list(&folder)
+                ));
+                if folder.exists() {
+                    w.age();
+                    all.push_str(&format!("  and one more: {:?}\n", w.remove(ORPHAN)));
+                }
+            }
+        }
+    }
+    panic!("RESULT{all}");
+}
