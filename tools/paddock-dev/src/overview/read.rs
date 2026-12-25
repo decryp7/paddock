@@ -327,8 +327,8 @@ fn run_of(p: &Place<'_>, git: &Git<'_>, r: &RunInfo, jobs: &Known<HashMap<(u64, 
         made: crate::rfc3339::parse_ms(&r.created_at).map_or(0, |ms| (ms * 1000.0) as Micros),
         state: state_of(p, r),
         part: match tag.map(|t| t.kind) {
-            // A member's run is narrowed to what its branch changed: that is all its change needs.
-            None | Some(RunKind::Full | RunKind::Member) => Part::Full,
+            None | Some(RunKind::Full) => Part::Full,
+            Some(RunKind::Member) => Part::Narrowed,
             Some(RunKind::Since(run)) => Part::Since(run),
             Some(RunKind::Part) => Part::Some,
         },
@@ -452,7 +452,7 @@ fn going(p: &Place<'_>) -> Known<Vec<Going>> {
         .map(|(r, jobs)| Going {
             id: r.id,
             workflow: p.safe(r.workflow()),
-            branch: p.safe(&r.head_branch),
+            place: place_of(p, &r),
             jobs: p.known(jobs).map(|jobs| jobs_now(p, &jobs)),
         })
         .collect())

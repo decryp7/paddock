@@ -257,9 +257,11 @@ fn everything_is_read_from_its_own_source() {
     let w = world();
     let mut again = run(9006, "feat/leap", 2, "success");
     again["display_title"] = json!("ci [dispatch 1a2b3c4d5e6f7a8b.since-9005]");
+    let mut trial = run(9004, "trial/feat/leap", 4, "success");
+    trial["display_title"] = json!("ci [dispatch 1a2b3c4d5e6f7a8b.member]");
     let mut odd = run(9003, "measure/speed", 6, "timed_out");
     odd["event"] = json!("schedule");
-    w.runs(&[run(9007, "feat/leap", 1, "failure"), again, odd]);
+    w.runs(&[run(9007, "feat/leap", 1, "failure"), again, trial, odd]);
     w.red_job(
         9007,
         "crates",
@@ -280,15 +282,16 @@ fn everything_is_read_from_its_own_source() {
         [
             (9007, RunState::Red, Part::Full),
             (9006, RunState::Green, Part::Since(9005)),
+            (9004, RunState::Green, Part::Narrowed),
             (9003, unknown, Part::Full),
         ]
     );
-    assert!(runs[2].measurement && runs[2].scheduled && !runs[0].measurement && !runs[0].scheduled);
+    assert!(runs[3].measurement && runs[3].scheduled && !runs[0].measurement && !runs[0].scheduled);
     assert_eq!(
         (runs[0].workflow.as_str(), &runs[0].place, runs[0].made),
         ("ci.yml", &facts::Place::Branch("feat/leap".into()), noon() - HOUR)
     );
-    assert_eq!(f.lengths.len(), 3);
+    assert_eq!(f.lengths.len(), 4);
     assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
     let asked = w.server.0.lock().unwrap().requested().to_vec();
     let lists = asked.iter().filter(|u| u.contains("/jobs?status=failure")).count();
@@ -527,6 +530,40 @@ fn every_input_that_a_title_shows_changes_its_kind() {
     for input in SHOWN.iter().filter(|i| **i != DISPATCH_ID) {
         assert_ne!(RunKind::of(&[(input.to_string(), "1".into())]), RunKind::Full, "{input}");
     }
+}
+
+#[test]
+fn a_run_that_goes_on_says_where_and_what_its_jobs_do() {
+    let w = world();
+    let mut now = run(9009, "trial/feat/leap", 1, "");
+    now["status"] = json!("in_progress");
+    let started = at(noon() - HOUR);
+    let job = |name: &str, status: &str, started: &str| json!({"id": 1, "name": name, "status": status, "started_at": started});
+    let jobs = [
+        job("plan", "completed", &started),
+        job("crates", "in_progress", &started),
+        job("ui", "in_progress", ""),
+        job("e2e", "waiting", ""),
+    ];
+    w.server.change(|f| {
+        f.json(
+            &format!("{API}/runs?status=in_progress&limit=50&page=1"),
+            json!({"total_count": 1, "workflow_runs": [now]}),
+        );
+        f.json(
+            &format!("{API}/runs/9009/jobs?limit=50&page=1"),
+            json!({"total_count": 4, "jobs": jobs}),
+        );
+    });
+    let going = w.facts().going.unwrap().remove(0);
+    assert_eq!(
+        (going.id, going.workflow.as_str(), going.place),
+        (9009, "ci.yml", facts::Place::Trial("feat/leap".into()))
+    );
+    let jobs = going.jobs.unwrap();
+    assert_eq!((jobs.all, jobs.over, jobs.waiting), (4, 1, vec!["e2e".into()]));
+    let no_start = Err("the server does not say when it started".into());
+    assert_eq!(jobs.running, [("crates".into(), Ok(noon() - HOUR)), ("ui".into(), no_start)]);
 }
 
 #[test]

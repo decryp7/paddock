@@ -139,6 +139,8 @@ pub enum Part {
     Full,
     /// Only the jobs that failed in this earlier run.
     Since(u64),
+    /// Only what changed since a commit that somebody named (`base`).
+    Narrowed,
     /// Some tests or jobs that somebody named.
     Some,
 }
@@ -150,8 +152,8 @@ pub struct Going {
     pub id: u64,
     /// Its workflow file.
     pub workflow: Safe,
-    /// Its branch; empty for a tag.
-    pub branch: Safe,
+    /// Where it was made.
+    pub place: Place,
     /// Its jobs.
     pub jobs: Known<JobsNow>,
 }
