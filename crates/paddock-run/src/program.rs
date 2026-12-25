@@ -294,8 +294,12 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         Ok(held) => held,
         Err(why) => return refused(why),
     };
-    let read = |checkout: &String| crate::rules::copy::next(Path::new(checkout));
-    let rules = match ask.rules.as_ref().map(read).transpose() {
+    // Whole, like the folder: a checkout may be named from where the caller stands.
+    let from = match ask.rules.as_deref().map(in_full).transpose() {
+        Ok(from) => from,
+        Err(why) => return refused(why),
+    };
+    let rules = match from.as_deref().map(crate::rules::copy::next).transpose() {
         Ok(rules) => rules,
         Err(why) => {
             return refused(format!(
