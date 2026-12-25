@@ -10,6 +10,7 @@
 //!
 //! One start of this test works for [`SLICE`] and writes down what it has; `--stress-count` starts it again until the list is done.
 
+// windows-twin: none: taking guards out is allowed in a copy on the Linux CI machine only
 #![cfg(target_os = "linux")]
 
 use paddock_testkit::TestCommand;
