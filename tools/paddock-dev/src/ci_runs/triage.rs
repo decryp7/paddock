@@ -445,6 +445,10 @@ fn read_job_ends(
     run: &RunInfo,
     job: &TimedJob,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
+    let not_read = |why: String, fault: &Fault| match fault {
+        Fault::RunnerNotKnown(_) => format!("job \"{}\": {why}; {fault}", job.name),
+        _ => format!("job \"{}\": {why}", job.name),
+    };
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
             let fault = classifier.classify(client, job, Some(&t));
@@ -452,15 +456,15 @@ fn read_job_ends(
             // per-item: one named artifact lookup per failed job; a run has a few failed jobs.
             let f = results::of_job(client, run.id, run.run_attempt.max(1), &job.name, &t).findings;
             match f.broken {
-                Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
-                Some(why) => Err(format!("job \"{}\": {why}", job.name)),
+                Some(_) if fault.is_infra() => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+                Some(why) => Err(not_read(why, &fault)),
                 None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
         // No log at all: the job's own records may still say it never ran (user decision 388, run 10144), which is infra.
         Ok(None) => match classifier.classify(client, job, None) {
-            Fault::Real => Err(format!("job \"{}\": the server has no log for it", job.name)),
-            fault => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+            fault if fault.is_infra() => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+            fault => Err(not_read("the server has no log for it".into(), &fault)),
         },
         Ok(Some(_)) => Err(format!("job \"{}\": the server has no log for it", job.name)),
         Err(e) => Err(format!("job \"{}\": its log could not be read ({e})", job.name)),
@@ -718,6 +722,13 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     }
     let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
     let mut gaps = oom_notes;
+    // A failed test explains its job, and a job that could not be read says it in its own row.
+    gaps.extend(
+        failed
+            .iter()
+            .filter(|(_, names, _, fault)| matches!(fault, Fault::RunnerNotKnown(_)) && names.as_ref().is_ok_and(BTreeSet::is_empty))
+            .map(|(j, _, _, fault)| format!("job \"{}\": {fault}", j.name)),
+    );
     // The baseline.
     let mut main_runs = MainRuns::new(run.workflow(), run.id);
     let base_run = match req.against {
@@ -1413,6 +1424,24 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("infra: infra:"), "{text}");
+    }
+
+    /// The same job when the runners cannot be read: it is no INFRA row, and the report says what is not known and why.
+    #[test]
+    fn a_job_whose_runner_cannot_be_looked_up_is_no_infra_row_and_says_why() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+        let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+        let mut f = Fake::from_dir(&dir, "example/paddock");
+        f.error(runners, "HTTP 403: no right to read the runners");
+        let r = triage_with(f, 10237, None);
+        let text = r.text();
+        assert!(
+            !r.rows.is_empty() && r.rows.iter().all(|r| !matches!(r.status, Status::Infra(_))),
+            "{:?}",
+            r.rows
+        );
+        assert!(text.contains("whether its runner was lost is not known"), "{text}");
+        assert!(text.contains("HTTP 403: no right to read the runners"), "{text}");
     }
 
     /// User decision 393 (one mechanism with 388): run 10237's `app spotter (windows-latest)` lost its runner (no end line, no result

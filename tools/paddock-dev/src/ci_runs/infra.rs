@@ -121,6 +121,9 @@ pub enum Fault {
     /// The job's runner went away mid-run (user decision 393): the job has no end line and no result record, and the server lists its
     /// runner as offline. Holds the runner's name. Reads "infra: runner <name> lost".
     RunnerLost(String),
+    /// The job was cut short and its runner may have gone away, but the server's list of runners could not be read. Holds why. It counts as
+    /// [`Fault::Real`] does: red and never rerun.
+    RunnerNotKnown(String),
     /// Anything else, or nothing recognised: a real red.
     Real,
 }
@@ -142,11 +145,11 @@ impl Fault {
         )
     }
 
-    /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
+    /// The report line of an infra fault and the next step it names, `None` for every other one: the one wording every reader (triage, the
     /// train tools) prints, so they agree on what is rerun.
     pub fn next_step(&self) -> Option<String> {
         match self {
-            Fault::Real => None,
+            Fault::Real | Fault::RunnerNotKnown(_) => None,
             Fault::Infra(STATE_MISMATCH_WHAT) => Some(format!(
                 "{STATE_MISMATCH_WHAT}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
             )),
@@ -167,7 +170,7 @@ impl Fault {
 /// [`runner_lost_shape`] holds for (read-only, ER-45). Every reader that classifies a run's jobs holds one of these (ER-22).
 #[derive(Default)]
 pub struct Classifier {
-    runners: Option<Option<Vec<RunnerInfo>>>,
+    runners: Option<Result<Vec<RunnerInfo>, String>>,
 }
 
 impl Classifier {
@@ -175,8 +178,9 @@ impl Classifier {
     pub fn classify(&mut self, client: &mut super::client::Client, job: &TimedJob, log: Option<&str>) -> Fault {
         match classify(job, log) {
             Fault::Real if runner_lost_shape(job, log) => {
-                let list = self.runners.get_or_insert_with(|| client.runners().ok().flatten());
-                classify_with(job, log, list.as_deref())
+                let ask = || client.runners()?.ok_or_else(|| "the server does not list its runners".to_string());
+                let list = self.runners.get_or_insert_with(ask);
+                classify_with(job, log, list.as_deref().map_err(String::as_str))
             }
             other => other,
         }
@@ -190,6 +194,7 @@ impl std::fmt::Display for Fault {
             Fault::Infra(what) if what.starts_with("infra:") => f.write_str(what),
             Fault::Infra(what) => write!(f, "infra: {what}"),
             Fault::RunnerLost(runner) => write!(f, "infra: runner {runner} lost"),
+            Fault::RunnerNotKnown(why) => write!(f, "whether its runner was lost is not known: {why}"),
             Fault::Real => f.write_str("real"),
         }
     }
@@ -215,11 +220,12 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
 }
 
 /// [`classify`], and a job the shapes above do not explain is asked once more: whether its runner went away ([`runner_lost`]). `runners`
-/// is the server's list (`None`: it could not be read, so nothing is taken as lost).
-pub fn classify_with(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Fault {
-    match classify(job, log) {
-        Fault::Real => runner_lost(job, log, runners).map_or(Fault::Real, Fault::RunnerLost),
-        other => other,
+/// is the server's list, or why it could not be read: then nothing is taken as lost, and the fault says so.
+pub fn classify_with(job: &TimedJob, log: Option<&str>, runners: Result<&[RunnerInfo], &str>) -> Fault {
+    match (classify(job, log), runners) {
+        (Fault::Real, Err(why)) if runner_lost_shape(job, log) => Fault::RunnerNotKnown(why.into()),
+        (Fault::Real, Ok(runners)) => runner_lost(job, log, runners).map_or(Fault::Real, Fault::RunnerLost),
+        (other, _) => other,
     }
 }
 
@@ -295,11 +301,11 @@ pub fn disk_access_lost(log: Option<&str>) -> bool {
 /// line (none at all, empty, or it stops before the job's container clean-up, and shows no failure line); its own result record was
 /// not uploaded (no `job-record` step passed); and the server lists that runner, by id, as offline now. The runners API has no time of
 /// the last contact, so "offline now" is the whole evidence of the runner: a runner back online reads as an unknown red (ER-33).
-pub fn runner_lost(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Option<String> {
+pub fn runner_lost(job: &TimedJob, log: Option<&str>, runners: &[RunnerInfo]) -> Option<String> {
     if !runner_lost_shape(job, log) {
         return None;
     }
-    runners?
+    runners
         .iter()
         .find(|r| r.id == job.runner_id && r.offline())
         .map(|r| r.name.clone())
@@ -651,7 +657,7 @@ mod tests {
         let j = lost_job();
         for log in [Some(CUT_LOG), None, Some("")] {
             assert_eq!(
-                classify_with(&j, log, Some(&runners(true))),
+                classify_with(&j, log, Ok(&runners(true))),
                 Fault::RunnerLost("runner-3".into()),
                 "{log:?}"
             );
@@ -784,28 +790,32 @@ mod tests {
     fn a_runner_that_is_online_unknown_or_another_one_never_makes_it_infra() {
         let j = lost_job();
         // Online now: the job failed some other way.
-        assert_eq!(classify_with(&j, Some(CUT_LOG), Some(&runners(false))), Fault::Real);
-        // The runners could not be read: not known, so not infra.
-        assert_eq!(classify_with(&j, Some(CUT_LOG), None), Fault::Real);
+        assert_eq!(classify_with(&j, Some(CUT_LOG), Ok(&runners(false))), Fault::Real);
+        // The runners could not be read: not known, so not infra, and only a job that may have lost one says so.
+        let unread = classify_with(&j, Some(CUT_LOG), Err("HTTP 403"));
+        assert_eq!(unread, Fault::RunnerNotKnown("HTTP 403".into()));
+        assert!(!unread.is_infra() && !unread.reruns_alone() && unread.next_step().is_none());
+        let ended = format!("{CUT_LOG}2026-12-12T17:58:10.0Z Cleaning up container for job app\n");
+        assert_eq!(classify_with(&j, Some(&ended), Err("HTTP 403")), Fault::Real);
         // The offline runner is another one.
         let mut other = lost_job();
         other.runner_id = 31;
-        assert_eq!(classify_with(&other, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
+        assert_eq!(classify_with(&other, Some(CUT_LOG), Ok(&runners(true))), Fault::Real);
         // A job that was never given a runner.
         let mut none = lost_job();
         none.runner_id = 0;
-        assert_eq!(classify_with(&none, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
+        assert_eq!(classify_with(&none, Some(CUT_LOG), Ok(&runners(true))), Fault::Real);
         // A log that shows a failure line is a real failure, whatever the runner did later.
         let failed = format!("{CUT_LOG}2026-12-12T17:58:09.0Z Failure - Main Run tests\n");
-        assert_eq!(classify_with(&j, Some(&failed), Some(&runners(true))), Fault::Real);
+        assert_eq!(classify_with(&j, Some(&failed), Ok(&runners(true))), Fault::Real);
         // A log that runs to the job's clean-up has an end line.
         let ended = format!("{CUT_LOG}2026-12-12T17:58:10.0Z Cleaning up container for job app\n");
-        assert_eq!(classify_with(&j, Some(&ended), Some(&runners(true))), Fault::Real);
+        assert_eq!(classify_with(&j, Some(&ended), Ok(&runners(true))), Fault::Real);
         // A job whose result record was uploaded (its job-record step passed) has a record: the record readers decide.
         let mut recorded = lost_job();
         recorded.failed_steps = vec!["Run ./.gitea/actions/app-gates".into()];
         recorded.unpassed_steps = recorded.failed_steps.clone();
-        assert_eq!(classify_with(&recorded, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
+        assert_eq!(classify_with(&recorded, Some(CUT_LOG), Ok(&runners(true))), Fault::Real);
     }
 
     #[test]

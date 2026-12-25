@@ -660,7 +660,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
         let flaky = nextest.as_ref().is_some_and(|n| !n.flaky.is_empty());
         let tests = nextest.map(|n| n.failed.into_iter().collect::<Vec<_>>());
         let mut fault = classified;
-        if fault == Fault::Real && any_infra && super::infra::follows(j, log.as_deref()) {
+        if !fault.is_infra() && any_infra && super::infra::follows(j, log.as_deref()) {
             fault = Fault::Infra(super::infra::FOLLOW_ON_WHAT);
         }
         failed.push(FailedJob {
@@ -670,8 +670,14 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             tests,
             flaky,
             sole_nextest: sole_nextest(&j.failed_steps, log.as_deref()),
+            error: {
+                let error = note.unwrap_or_else(|| first_error(log.as_deref(), j.failed_spans.first()));
+                match &fault {
+                    Fault::RunnerNotKnown(_) => format!("{error}; {fault}"),
+                    _ => error,
+                }
+            },
             fault,
-            error: note.unwrap_or_else(|| first_error(log.as_deref(), j.failed_spans.first())),
         });
     }
     let unsettled = jobs

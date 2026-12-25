@@ -3000,3 +3000,29 @@ fn the_verdict_hands_over_the_base_of_a_complete_diffed_run_too() {
     assert_eq!(v, verdict::Verdict::Green { run: 9000 }, "{v:?}");
     assert_eq!(from, Some(l1));
 }
+
+/// Run 10237 lost its runner. When the list of runners cannot be read, its verdict is as strict as without a list, and the reason is told.
+#[test]
+fn a_run_whose_lost_runner_cannot_be_looked_up_is_never_green_and_says_why() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let graded = |change: &dyn Fn(&mut Fake)| {
+        let mut f = Fake::from_dir(&dir, "example/paddock");
+        change(&mut f);
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+        let run = c.run(10237).unwrap().unwrap();
+        let jobs = c.timed_jobs(10237).unwrap().unwrap();
+        take_notices();
+        let result = read_failures(&mut c, &run, &jobs, &ExpectedMap::new(), &mut |_| None);
+        (result, take_notices().join("\n"))
+    };
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    let (known, said) = graded(&|_| {});
+    assert!(
+        matches!(&known, GradedResult::Red(why) if why.contains("runner runner-3 lost")),
+        "{known:?}"
+    );
+    assert!(!said.contains("not known"), "{said}");
+    let (unread, said) = graded(&|f| f.error(runners, "HTTP 403: no right to read the runners"));
+    assert!(matches!(unread, GradedResult::Red(_) | GradedResult::NotMeasured(_)), "{unread:?}");
+    assert!(said.contains("whether its runner was lost is not known: HTTP 403"), "{said}");
+}

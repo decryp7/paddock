@@ -679,29 +679,25 @@ impl<'a> Client<'a> {
     }
 
     /// The server's runners, read-only (user decision 393). `Ok(None)` when the server does not list them (404); an `Err` (no right to read
-    /// them) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
+    /// them, an answer without the list) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
     pub fn runners(&mut self) -> Result<Option<Vec<RunnerInfo>>, String> {
         let url = format!("{}/api/v1/admin/actions/runners?limit=50", self.server.trim_end_matches('/'));
         let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
             return Ok(None);
         };
+        let list = body["runners"].as_array().ok_or("the server's answer holds no list of runners")?;
         Ok(Some(
-            body["runners"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|r| RunnerInfo {
-                            id: r["id"].as_u64().unwrap_or(0),
-                            name: r["name"].as_str().unwrap_or("").to_string(),
-                            status: r["status"].as_str().unwrap_or("").to_string(),
-                            labels: r["labels"]
-                                .as_array()
-                                .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
-                                .unwrap_or_default(),
-                        })
-                        .collect()
+            list.iter()
+                .map(|r| RunnerInfo {
+                    id: r["id"].as_u64().unwrap_or(0),
+                    name: r["name"].as_str().unwrap_or("").to_string(),
+                    status: r["status"].as_str().unwrap_or("").to_string(),
+                    labels: r["labels"]
+                        .as_array()
+                        .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+                        .unwrap_or_default(),
                 })
-                .unwrap_or_default(),
+                .collect(),
         ))
     }
 
@@ -813,6 +809,20 @@ mod tests {
         // A server that does not list them (404) is "not known", never "none offline".
         let mut none = Fake::default();
         assert_eq!(Client::new(&mut none, "https://gitea.invalid", "o/r", "t").runners().unwrap(), None);
+    }
+
+    /// An answer that holds no list of runners says nothing about them: it is not a server without runners.
+    #[test]
+    fn an_answer_without_the_list_of_runners_is_an_error() {
+        let ask = |body: Value| {
+            let mut f = Fake::default();
+            f.json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50", body);
+            Client::new(&mut f, "https://gitea.invalid", "o/r", "t").runners()
+        };
+        assert_eq!(ask(serde_json::json!({"runners": [], "total_count": 0})), Ok(Some(Vec::new())));
+        for odd in [serde_json::json!({"total_count": 2}), serde_json::json!({"runners": null})] {
+            assert!(ask(odd).unwrap_err().contains("no list of runners"));
+        }
     }
 
     /// The client has no retry loop of its own: a read is retried exactly by the shared layer's schedule, once per layer (ER-22).

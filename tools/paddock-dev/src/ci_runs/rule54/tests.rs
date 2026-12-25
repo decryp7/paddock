@@ -324,8 +324,38 @@ fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50");
     let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
-    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    let fault = &read.failed[0].fault;
+    assert!(
+        !fault.is_infra() && !fault.reruns_alone() && fault.next_step().is_none(),
+        "{fault:?}"
+    );
     assert!(!infra_only(&read, "spotter", &register()));
+}
+
+/// A list of runners that cannot be read leaves the red as it is, and the line of the red says what is not known and why.
+#[test]
+fn a_job_cut_short_says_when_the_runners_could_not_be_read() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    let said = |answer: &dyn Fn(&mut Fake)| {
+        let mut fake = Fake::from_dir(&dir, "example/paddock");
+        answer(&mut fake);
+        let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
+        assert!(
+            !read.failed[0].fault.is_infra() && !infra_only(&read, "spotter", &register()),
+            "{:?}",
+            read.failed
+        );
+        read.failed[0].error.clone()
+    };
+    let refused = said(&|f| f.error(runners, "HTTP 403: no right to read the runners"));
+    assert!(refused.contains("whether its runner was lost is not known"), "{refused}");
+    assert!(refused.contains("HTTP 403: no right to read the runners"), "{refused}");
+    let gone = said(&|f| f.remove_json(runners));
+    assert!(gone.contains("whether its runner was lost is not known"), "{gone}");
+    // An answer without a list is no list without runners.
+    let odd = said(&|f| f.json(runners, serde_json::json!({"total_count": 2})));
+    assert!(odd.contains("whether its runner was lost is not known"), "{odd}");
 }
 
 #[test]

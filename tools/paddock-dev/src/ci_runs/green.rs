@@ -588,15 +588,20 @@ pub fn read_failures(
                     | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT | super::infra::START_CHECK_WHAT)) => {
                         red.push(format!("job {:?}: {fault}", j.name))
                     }
-                    _ => failed.push(FailedJob {
-                        name: j.name.clone(),
-                        id: j.id,
-                        url: j.html_url.clone(),
-                        failed_steps: j.failed_steps.clone(),
-                        log: read.ok().flatten(),
-                        // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
-                        results: results::fetch(client, run.id, attempt, &j.name),
-                    }),
+                    fault => {
+                        if matches!(fault, super::infra::Fault::RunnerNotKnown(_)) {
+                            notice(&format!("job {:?}: {fault}", j.name));
+                        }
+                        failed.push(FailedJob {
+                            name: j.name.clone(),
+                            id: j.id,
+                            url: j.html_url.clone(),
+                            failed_steps: j.failed_steps.clone(),
+                            log: read.ok().flatten(),
+                            // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
+                            results: results::fetch(client, run.id, attempt, &j.name),
+                        })
+                    }
                 }
             }
         }
