@@ -732,6 +732,9 @@ fn nothing_is_held_any_more_when_the_delete_begins() {
                 assert!(matches!(lanes::hold(&w.wt()), Ok(lanes::Hold::Taken(_))), "{kind}: the slot");
                 drop(locked(&lock));
             }
+            // The record goes last: what a removal that ends here leaves is known by it.
+            let own = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("removing-"));
+            assert!(!own || (p.join(record::FILE).is_file() && !p.join("it").exists()), "{kind}");
         });
         assert!(gone.is_ok(), "{kind}: {gone:?}");
     }
