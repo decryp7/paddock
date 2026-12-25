@@ -179,7 +179,7 @@ impl Target for Passed {
         false
     }
     fn cut(&self) -> Option<String> {
-        self.cut.get().cloned()
+        self.cut.get().cloned().or_else(|| self.on.cut())
     }
     fn held(&self) -> Duration {
         self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
@@ -214,6 +214,42 @@ pub(super) fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
 mod tests {
     use super::*;
     use crate::mask::Secrets;
+
+    /// A caller that takes nothing, for the reason it has.
+    struct Refuses(std::io::ErrorKind);
+    impl Target for Refuses {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+        fn err(&self, _: &[u8]) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+
+    /// The command goes on when its caller takes nothing, and the reason is kept; a caller that reads no more wanted no more.
+    #[test]
+    fn why_the_caller_did_not_get_all_of_it_is_kept() {
+        use std::io::ErrorKind::{BrokenPipe, StorageFull};
+        let to = |on: Arc<dyn Target>| Passed {
+            on,
+            log: None,
+            tail: None,
+            cut: OnceLock::new(),
+        };
+        for (why, said) in [(StorageFull, true), (BrokenPipe, false)] {
+            for errors in [false, true] {
+                let one = Arc::new(to(Arc::new(Refuses(why))));
+                let sent = if errors { one.err(b"a") } else { one.out(b"a") };
+                assert!(sent.is_ok());
+                assert_eq!(one.cut().is_some(), said, "{why:?}, errors: {errors}");
+                // The caller can be such a one itself.
+                assert_eq!(to(one).cut().is_some(), said, "{why:?}, errors: {errors}");
+            }
+        }
+    }
 
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
     #[test]
