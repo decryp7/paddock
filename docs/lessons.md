@@ -6141,4 +6141,9 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Dropped:** `kill_tree` knew who was left, and most callers threw that away. It writes the warning itself now.
 - **Announced once:** work that goes first took its lock with one try, and those who asked "is somebody first?" took the same lock for a
   moment. The try failed without a word, and nobody waited (run 12039; 1,651 of 10,000 tries). It is tried again in each round.
+- **Looks that did not come were "alive":** the launcher added up processor time and looks by itself. The judge got the most time ever seen,
+  so a step that worked was stuck after a helper had ended; and one slow look stretched the wait without a bound. The launcher hands in what
+  one look saw now, one pure function decides, and time that nobody saw is taken back from a silence.
+- **A sentence was a proof:** any digit in a cell of `docs/benchmarks.md` let the judge end programs. The proofs are named numbers beside the
+  setting now, and the reader of the settings makes "end" from them alone.
 - **Rule:** "could not see" has a value of its own up to where somebody decides on it, and two questions about one thing ask one function.
