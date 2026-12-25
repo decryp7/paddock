@@ -1,6 +1,7 @@
 //! A measurement of one day (branch `measure/windows-setup`), never landed: what a lock of Git's perl holds against, and what a start of
 //! `git` costs on the Windows runner. Every test ends red on purpose, so that its report stands in the job's log.
 #![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
