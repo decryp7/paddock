@@ -167,6 +167,29 @@ fn no_refusal_of_the_old_guards_is_missing_and_every_difference_has_its_reason()
     assert!(silent.is_empty(), "no reason: {silent:#?}");
 }
 
+/// What passes now and was refused before was tried in one form only, twice, and another form of it did harm (`./dev throttle rustup
+/// update`, `pkill foo -P $$`). So the rows right below such a sample hold its variants: other word order, a second option, joined letters.
+#[test]
+fn a_sample_that_passes_now_and_was_refused_before_has_its_variants_beside_it() {
+    let all = samples();
+    let mut seen = 0;
+    for (k, s) in all.iter().enumerate() {
+        if s.now != "-" || matches!(s.before, "-" | "new") || s.before.starts_with("warn:") {
+            continue;
+        }
+        seen += 1;
+        let below = &all[k + 1..];
+        let variants = below.iter().take_while(|v| v.before == "new");
+        assert!(variants.count() >= 3, "write at least 3 variants below {:?}", s.text);
+        assert!(
+            below.iter().take(5).any(|v| v.now != "-"),
+            "none of its variants is refused: {:?}",
+            s.text
+        );
+    }
+    assert!(seen > 0, "no sample was looked at");
+}
+
 /// No rule stands in the file without a sample that needs it.
 #[test]
 fn without_any_one_rule_the_table_has_a_wrong_answer() {

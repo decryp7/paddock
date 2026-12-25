@@ -229,6 +229,9 @@ no-local-coverage	no-local-installs	sub	/x	Bash	timeout 10 cargo llvm-cov
 no-local-coverage	no-local-installs	sub	/x	Bash	./dev run -- cargo llvm-cov
 no-local-coverage	no-local-installs	sub	/x	Bash	./dev run --name x --stall 60 -- cargo llvm-cov
 -	no-local-installs	sub	/x	Bash	./dev run cargo llvm-cov	without `--` before the command `run` starts nothing
+no-local-coverage	new	sub	/x	Bash	./dev run -- cargo llvm-cov
+-	new	sub	/x	Bash	./dev run --stall 5 cargo llvm-cov
+no-local-coverage	new	sub	/x	Bash	./dev --json run --name a -- cargo llvm-cov
 -	-	sub	/x	Bash	npm run install-something
 -	-	sub	/x	Bash	npm run install -- cargo-llvm-cov
 -	-	sub	/x	Bash	cargo run -- install
@@ -237,6 +240,9 @@ no-local-coverage	no-local-installs	sub	/x	Bash	./dev run --name x --stall 60 --
 -	-	sub	/x	Bash	./dev run -- npm run install-something
 no-local-coverage	no-local-installs	sub	/x	Bash	./dev throttle cargo llvm-cov
 -	no-local-installs	sub	/x	Bash	./dev heavy cargo llvm-cov	`./dev heavy` is gone and starts nothing
+no-local-coverage	new	sub	/x	Bash	./dev throttle cargo llvm-cov
+no-local-coverage	new	sub	/x	Bash	heavy cargo llvm-cov
+no-local-coverage	new	sub	/x	Bash	./dev heavy x; cargo llvm-cov
 -	-	sub	/x	Bash	xargs echo cargo llvm-cov
 -	-	sub	/x	Bash	time echo rustup update
 -	-	sub	/x	Bash	cargo install ripgrep
@@ -484,6 +490,10 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_EXEC_PATH=/x git revert abc1234
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	export HOME=/x/h; git commit -m x
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	env HOME=/x/h git commit -m x
 -	worktree-guard	sub	{WT}	Bash	git -c user.name=x commit -m x	a name switches no hook off
+no-hook-bypass	new	sub	{WT}	Bash	git -c user.name=x -c core.hooksPath=/x commit -m x
+no-hook-bypass	new	sub	{WT}	Bash	git -c core.hooksPath=/x -c user.name=x commit -m x
+no-hook-bypass	new	sub	{WT}	Bash	git -c user.name=x commit -nm x
+no-hook-bypass	new	sub	{WT}	Bash	git -c user.name=x commit -m x --no-verify
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -C {WT} -c include.path=/x merge y
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env include.path=V push origin b
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --exec-path=/x commit -m x
@@ -1032,7 +1042,25 @@ no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill foo
 no-foreign-kill	kill-guard	sub	{WT}	Bash	killall foo
 no-foreign-kill	kill-guard	sub	{WT}	Bash	killall5
 no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep-kill foo
--	kill-guard	sub	{WT}	Bash	pkill -P $$ foo	the children of the shell itself are its own
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill -P $$ foo
+no-foreign-kill	new	sub	{WT}	Bash	pkill -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -P$$
+no-foreign-kill	new	sub	{WT}	Bash	pkill --parent $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -9 -P $BASHPID
+no-foreign-kill	new	sub	{WT}	Bash	pkill -x -P $$ foo
+no-foreign-kill	new	sub	{WT}	Bash	pkill -P $$ -- foo
+no-foreign-kill	new	sub	{WT}	Bash	pkill -P $$ -n foo
+no-foreign-kill	new	sub	{WT}	Bash	pkill foo -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill foo -- -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -- foo -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -f foo -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -P $$ -v foo
+no-foreign-kill	new	sub	{WT}	Bash	pkill -v -P $$
+no-foreign-kill	new	sub	{WT}	Bash	pkill -fP 1 -P $$
+no-foreign-kill	new	sub	{WT}	Bash	killall foo -P $$
+-	new	sub	{WT}	Bash	kill %1
+-	new	sub	{WT}	Bash	sleep 100 & kill "$!"
+-	new	sub	{WT}	Bash	sleep 100 & P=$!; kill "$P"
 no-foreign-kill	kill-guard	sub	{WT}	Bash	/usr/bin/killall foo
 # kill-guard: kill fed by xargs
 no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep y | xargs kill
@@ -1200,6 +1228,10 @@ no-toolchain-installs	no-local-installs	sub	{WT}	Bash	throttle run a -- rustup u
 no-toolchain-installs	no-local-installs	sub	{WT}	Bash	heavy a -- rustup update
 no-toolchain-installs	no-local-installs	sub	{WT}	Bash	run -- rustup update
 -	no-local-installs	sub	{WT}	Bash	./dev run rustup update	without `--` this is a wrong call that starts nothing
+no-toolchain-installs	new	sub	{WT}	Bash	./dev run -- rustup update
+-	new	sub	{WT}	Bash	./dev run --name a rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	./dev run --name a -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	./dev run rustup; rustup update
 no-toolchain-installs	no-local-installs	sub	{WT}	Bash	throttle rustup update
 no-toolchain-installs	no-local-installs	sub	{WT}	Bash	heavy rustup update
 # no-pgrep-wait: pgrep -f in the condition
@@ -1299,6 +1331,9 @@ no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x && ls\ngit push
 no-loose-cd	worktree-guard	main	{WT}	Bash	cd /x && ls; git merge a
 no-loose-cd	-	main	{WT}	Bash	cd /x && (ls); git reset --hard	the old reader lost the chain at the brackets
 -	worktree-guard	main	{WT}	Bash	cd /x && ls; git -C /y commit -m a	`-C` with a whole path names the folder, so the `cd` does not matter
+no-loose-cd	new	main	{WT}	Bash	cd /x && ls; git -C y commit -m a
+no-loose-cd	new	main	{WT}	Bash	cd /x && ls; git -C /y status; git commit -m a
+no-loose-cd	new	main	{WT}	Bash	cd /x && ls; git commit -m a -C /y
 # worktree-guard: another configuration
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c a=b commit -m a
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env a=b commit -m a
@@ -1381,7 +1416,16 @@ no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash
 no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} update-ref a b
 no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash pop
 -	worktree-guard	sub	{WT}	Bash	git -C {MAIN} clean -n	it only shows something
+-	new	sub	{WT}	Bash	git -C {MAIN} clean -n -f
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} clean -f
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} clean -f -e n
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} clean -fen
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} clean -i
 -	worktree-guard	sub	{WT}	Bash	git -C {MAIN} stash list	it only shows something
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} stash
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} stash push list
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} stash -- list
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} stash drop
 no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -D a
 no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -d a
 no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} branch -m a

@@ -1,11 +1,14 @@
 //! no-foreign-kill (rule 53): an agent ends only what it holds.
 //!
 //! A name, a listing and a number read earlier say nothing about whose process it is: every agent runs the same programs, and a number is used
-//! again. Refused: `pkill`, `killall`, `fuser -k`, `taskkill /IM`, `Stop-Process -Name` and their like; a `kill` of what another command
+//! again. Refused: every `pkill` and `killall`, `fuser -k`, `taskkill /IM`, `Stop-Process -Name` and their like; a `kill` of what another command
 //! prints, of a group, of a variable the line does not show; a program that is named only at run time and gets the arguments of a kill.
-//! Allowed: `kill %1`, `kill $!`, the shell's own children (`pkill -P $$`) and group (`kill -- -$$`), and `kill <pid>` of a process that the
+//! Allowed: `kill %1`, `kill $!`, the shell's own group (`kill -- -$$`), and `kill <pid>` of a process that the
 //! machine shows to be the caller's: started from this session, and at work in the checkout the command runs in. A subagent's checkout is
 //! never the main one, which all share.
+//!
+//! `pkill -P $$ name` ends only the shell's own children, and is refused like the others: on macOS `pkill` reads no option behind its first
+//! other word, so in `pkill name -P $$` the `-P` counts for nothing and every program of that name ends.
 //!
 //! A gap that is known: which checkout is whose cannot be told, and all agents of a session have the same parent. So `cd <another's checkout>
 //! && kill <pid>` ends the process of another agent of this session. It takes the `cd`, so it does not happen by mistake.
@@ -47,8 +50,7 @@ fn harm(ask: &Ask, k: usize, step: &Step) -> Option<String> {
         ));
     }
     match name.as_str() {
-        "pkill" if !only_own_children(rest) => by_name(),
-        "killall" | "killall5" | "pgrep-kill" => by_name(),
+        "pkill" | "killall" | "killall5" | "pgrep-kill" => by_name(),
         "fuser" if rest.iter().any(ends_the_users_of_a_file) => {
             Some("`fuser -k` ends every process that uses a file, whoever owns it.".into())
         }
@@ -200,34 +202,9 @@ fn ends_the_users_of_a_file(word: &Word) -> bool {
     t == "--kill" || (t.starts_with('-') && !t.starts_with("--") && t.contains('k'))
 }
 
-/// The shell's own pid: `pkill -P` of it ends only this shell's children.
+/// The shell's own pid.
 fn is_own_pid(v: &str) -> bool {
     matches!(v, "$$" | "$BASHPID")
-}
-
-/// `pkill -P <parent>` where every parent is the shell's own pid. `-P$$`, `-P $$`, `--parent $$` and `--parent=$$` all count.
-fn only_own_children(rest: &[Word]) -> bool {
-    let mut seen = false;
-    let mut k = 0;
-    while let Some(w) = rest.get(k) {
-        let t = w.text.as_str();
-        let value = if t == "-P" || t == "--parent" {
-            k += 1;
-            rest.get(k).map(|v| v.text.as_str())
-        } else if let Some(v) = t.strip_prefix("--parent=") {
-            Some(v)
-        } else {
-            t.strip_prefix("-P")
-        };
-        if let Some(v) = value {
-            if !is_own_pid(v) {
-                return false;
-            }
-            seen = true;
-        }
-        k += 1;
-    }
-    seen
 }
 
 /// `Get-Process` (or `gps`) naming no process id: by name, or all of them. Fed into `Stop-Process` it ends processes by name.
@@ -304,6 +281,13 @@ mod tests {
             "pkill -P $PPID",
             "pkill -P ${X}",
             "pkill -P $$ -P 1",
+            "pkill -P $$",
+            "pkill -P$$",
+            "pkill -P $BASHPID",
+            "pkill -9 -P $BASHPID",
+            "pkill --parent $$",
+            "pkill -P $$ sleep",
+            "pkill sleep -P $$",
             "pkill --parent $PPID",
             "pkill -f x -P $(cat p)",
             "killall node",
@@ -388,15 +372,9 @@ mod tests {
             "$TOOL build 12",
             "$TOOL -v",
             "\"$SCRIPT\" file.txt",
-            "pkill -P $$",
             "kill -- -$$",
             "kill -TERM -$$",
             "kill -9 -- -$$",
-            "pkill -P$$",
-            "pkill -P $BASHPID",
-            "pkill -9 -P $BASHPID",
-            "pkill --parent $$",
-            "pkill -P $$ sleep",
             "kill -l",
             "taskkill /F /FI \"PID eq 12\"",
             "Get-Process -Id 12 | Stop-Process", // conformance: pid-kill — a command text the rule must refuse or allow; nothing here ends a process
