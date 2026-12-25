@@ -204,7 +204,8 @@ impl Logger {
 mod tests {
     use super::*;
 
-    /// The threads of a run write one log: each event is one line of its own.
+    /// The threads of a run write one log: each event is one line of its own. 800 events, because a silent disk keeps 1,000 waiting and what comes
+    /// on top is left out ([`crate::disk`]).
     #[test]
     fn events_of_many_threads_keep_their_own_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -219,13 +220,18 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
-                    for _ in 0..200 {
+                    for _ in 0..100 {
                         log.info("run.test", "an event", &[]);
                     }
                 });
             }
         });
-        let said = std::fs::read_to_string(&file).unwrap();
+        let said = || std::fs::read_to_string(&file).unwrap_or_default();
+        // Nobody waited for the disk if it was silent for a moment.
+        paddock_testkit::wait::wait_until("every line is written", || {
+            said().lines().count() >= 8 * 100
+        });
+        let said = said();
         let broken: Vec<&str> = said
             .lines()
             .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_err())
@@ -236,6 +242,6 @@ mod tests {
             broken.len(),
             broken.first()
         );
-        assert_eq!(said.lines().count(), 8 * 200);
+        assert_eq!(said.lines().count(), 8 * 100);
     }
 }
