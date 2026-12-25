@@ -114,8 +114,10 @@ impl Landing<'_> {
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
-                let unread = all.unread.into_iter();
-                out.extend(unread.map(|why| (from, format!("local | not measured, one more may belong here: {why}"))));
+                if !all.unread.is_empty() {
+                    let missed = Looked::default().without(all.unread).missed();
+                    out.push((from, format!("local | whether more belong here is not measured{missed}")));
+                }
                 for l in all.found {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));

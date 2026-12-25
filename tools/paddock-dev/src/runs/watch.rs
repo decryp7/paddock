@@ -388,7 +388,10 @@ impl View {
             Ok(here) => {
                 let all = &here.commands;
                 out.push(format!("this machine, running: {}", all.len()));
-                out.extend(here.unread.iter().map(|why| format!("  not measured, one more may run: {why}")));
+                if !here.unread.is_empty() {
+                    let missed = Looked::default().without(here.unread.iter().cloned()).missed();
+                    out.push(format!("  whether more run is not measured{missed}"));
+                }
                 for l in all {
                     let cores = l.cores.map_or_else(|| "cores not measured".into(), |c| format!("{c:.1} cores"));
                     let what = l.facts.command.as_deref().map_or("its command is not recorded".into(), cut);

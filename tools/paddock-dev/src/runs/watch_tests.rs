@@ -156,7 +156,7 @@ fn what_cannot_be_read_of_a_running_command_is_said_beside_it() {
     for l in &mut here.commands {
         l.said = None;
     }
-    here.unread = vec!["/runs/x cannot be read: permission denied".into()];
+    here.unread = (0..7).map(|n| format!("/runs/{n} cannot be read: permission denied")).collect();
     let text = |here: Here| {
         let view = View {
             local: Ok(here),
@@ -169,10 +169,16 @@ fn what_cannot_be_read_of_a_running_command_is_said_beside_it() {
         some.contains("    said: not measured: ") && some.matches("said nothing yet").count() == 1,
         "{some}"
     );
-    assert!(some.contains("  not measured, one more may run: /runs/x cannot be read"), "{some}");
+    // Another user's folders are many, and the running commands stay on the screen.
+    let unread = "  whether more run is not measured; not read: 7 (/runs/0 cannot be read: permission denied; ";
+    assert!(some.contains(unread) && some.contains("; and 2 more)"), "{some}");
+    assert_eq!(some.matches("/runs/").count(), 5, "{some}");
     here.commands.clear();
     let none = text(here);
-    assert!(none.contains("; not read: 1 (/runs/x cannot be read: permission denied)"), "{none}");
+    assert!(
+        none.contains("; not read: 7 (/runs/0 cannot be read: permission denied; "),
+        "{none}"
+    );
 }
 
 #[test]
