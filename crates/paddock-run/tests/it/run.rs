@@ -124,18 +124,15 @@ fn waits_with_a_need_of(bytes: u64) -> bool {
     waits()
 }
 
-/// What the last good runs of the row needed is the limit, in the place of the machine's number. Two tests: a process waits once.
+/// What the last good runs of the row needed is the limit, in the place of the machine's number. A run waits once, and another run of the
+/// same process has a wait of its own.
 #[test]
-fn a_step_that_needed_little_starts() {
+fn a_step_waits_only_when_it_needed_more_than_is_free() {
     assert!(!waits_with_a_need_of(1 << 30));
-}
-
-#[test]
-fn a_step_that_needed_more_than_is_free_waits() {
     assert!(waits_with_a_need_of(6 << 30));
 }
 
-/// Two steps of one process wait together: the one that joins leaves at its own stop, and what it needs counts for the look of the first.
+/// Two steps of one run wait together: the one that joins leaves at its own stop, and what it needs counts for the look of the first.
 #[test]
 fn a_step_that_joins_a_wait_keeps_its_stop_and_brings_its_need() {
     use std::sync::mpsc::channel;

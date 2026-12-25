@@ -59,7 +59,8 @@ impl Admission {
         let waits = h.filter(|h| !asks.settled && !h.cfg.waited);
         let heavy = matches!(asks.work, Some(Work::Compile | Work::Test)) || is_heavy(asks.words);
         let room = waits.filter(|_| heavy).and_then(|h| {
-            OF_THIS_RUN.wait(asks.key, stopped, |steps| look(h, asks, steps, stopped))
+            h.wait
+                .wait(asks.key, stopped, |steps| look(h, asks, steps, stopped))
         });
         let late = room.as_ref().is_some_and(|r| r.late.is_some());
         let threads = if late { Some(1) } else { asks.threads };
@@ -209,12 +210,9 @@ fn look(h: &Session, asks: &Asks<'_>, steps: &Steps<'_>, stopped: &dyn Fn() -> b
     room
 }
 
-/// The wait of this process: its first compile or test step waits, others that come meanwhile wait with it, and later ones do not: they
-/// have nothing of it, neither the time nor its one thread.
-static OF_THIS_RUN: Once = Once::new();
-
-/// One wait for all who come while it lasts.
-pub(super) struct Once {
+/// The wait of one run ([`Session`]): its first compile or test step waits, others that come meanwhile wait with it, and later ones do not:
+/// they have nothing of it, neither the time nor its one thread.
+pub(crate) struct Once {
     state: Mutex<State>,
     over: Condvar,
 }
@@ -245,7 +243,7 @@ enum Phase {
 const OWN_STOP: Duration = Duration::from_millis(100);
 
 impl Once {
-    pub(super) const fn new() -> Once {
+    pub(crate) const fn new() -> Once {
         Once {
             state: Mutex::new(State {
                 phase: Phase::Nobody,
