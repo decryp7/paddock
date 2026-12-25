@@ -1707,3 +1707,17 @@ no-foreign-kill	new	sub	{WT}	Bash	command -- pkill -v foo
 no-foreign-kill	new	sub	{WT}	Bash	sh dev run -- pkill x
 no-toolchain-installs	new	sub	{WT}	Bash	bash dev throttle rustup update
 -	new	sub	{WT}	Bash	bash dev ci runs
+# scratch-root-guard: a pattern instead of a name
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm -f {SCRATCH}/j*.log
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm {SCRATCH}/a?.log
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	rm -f {SCRATCH}/{a,b}*.log
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cd {SCRATCH} && rm -f *.log
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	S={SCRATCH}; rm -f $S/j*.log
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	tee {SCRATCH}/x*.txt
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	cp a {SCRATCH}/x*
+no-loose-scratch-files	scratch-root-guard	sub	{WT}	Bash	make > {SCRATCH}/x*.log
+-	-	sub	{WT}	Bash	rm -f {SCRATCH}/mine/*.log
+-	-	sub	{WT}	Bash	cd {SCRATCH}/mine && rm -f *.log
+-	-	sub	{WT}	Bash	rm -f *.log
+-	-	sub	{WT}	Bash	cat {SCRATCH}/*.log
+-	-	sub	{WT}	Bash	cp {SCRATCH}/*.log {SCRATCH}/mine/
