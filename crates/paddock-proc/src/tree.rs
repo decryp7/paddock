@@ -197,7 +197,8 @@ impl Os for RealOs {
 
     #[cfg(unix)]
     fn end_pinned(&self, group: u32, keeper: ProcessId) -> Leftover {
-        end_pinned_group(group, keeper).unwrap_or_else(|| left_in(group, Some(keeper)))
+        end_pinned_group(group, keeper)
+            .unwrap_or_else(|| left_in(group, Some(keeper), ProcessId::of))
     }
 
     #[cfg(unix)]
@@ -538,20 +539,54 @@ fn end_until(
     false
 }
 
-/// Whether the group `group` is over because another process has its number: the number is the group's as long as it has a member or its
-/// leader isn't reaped. `leader` is `None` for a child that isn't reaped and whose start time couldn't be read: nobody else can have its
-/// number, so there is nothing to compare.
+/// Whose the number of a group is.
 #[cfg(unix)]
-fn handed_on(group: u32, leader: Option<ProcessId>) -> bool {
-    leader.is_some_and(|led| ProcessId::of(group).is_some_and(|now| now != led))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Number {
+    /// The group's, as long as it has a member or its leader isn't reaped.
+    Its,
+    /// Another process's by now, so the group is over.
+    Others,
+    /// Somebody has it whose start can't be read: the leader, or a stranger who may lead a group of his own. Nobody there gets a signal
+    /// (rule 53).
+    NotKnown,
 }
 
-/// Ends the process group `group`, which `leader` leads or led ([`handed_on`]), until nobody is left, and says who is.
+/// Whose the number is that `leader` had. `now` is who has it as far as that can be read, `there` whether anybody has it. `leader` is `None`
+/// for a child that isn't reaped and whose start time couldn't be read: nobody else can have its number.
+#[cfg(unix)]
+fn whose(
+    leader: Option<ProcessId>,
+    now: Option<ProcessId>,
+    there: impl FnOnce() -> crate::sys::Exists,
+) -> Number {
+    match (leader, now) {
+        (None, _) => Number::Its,
+        (Some(led), Some(now)) if now == led => Number::Its,
+        (Some(_), Some(_)) => Number::Others,
+        // The system hands out no number that a group still has.
+        (Some(_), None) if there() == crate::sys::Exists::No => Number::Its,
+        (Some(_), None) => Number::NotKnown,
+    }
+}
+
+/// Ends the process group `group`, which `leader` leads or led ([`whose`]), until nobody is left, and says who is.
 #[cfg(unix)]
 pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover {
+    end_group_read(group, leader, ProcessId::of)
+}
+
+/// [`end_whole_group`] with `read` for who has the number of the group.
+#[cfg(unix)]
+fn end_group_read(
+    group: u32,
+    leader: Option<ProcessId>,
+    read: impl Fn(u32) -> Option<ProcessId>,
+) -> Leftover {
+    let number = || whose(leader, read(group), || crate::sys::pid_exists(group));
     let mut seen = Seen::default();
     let look = || {
-        if handed_on(group, leader) {
+        if number() == Number::Others {
             return Look::Over;
         }
         let listed = crate::sys::group_pids(group);
@@ -564,8 +599,10 @@ pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover
     let done = end_until(
         look,
         || {
-            // Whether it reached somebody is what the next look says.
-            crate::sys::signal_group(group, crate::sys::SIGKILL);
+            // Asked right before it. Whether it reached somebody is what the next look says.
+            if number() == Number::Its {
+                crate::sys::signal_group(group, crate::sys::SIGKILL);
+            }
         },
         // pace: an ended process leaves within a moment; LOOKS bounds the wait
         std::thread::sleep,
@@ -573,7 +610,7 @@ pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover
     if done {
         return Leftover::Nobody;
     }
-    match left_in(group, leader) {
+    match left_in(group, leader, read) {
         Leftover::Nobody => Leftover::NotKnown(format!(
             "process group {group} was never seen empty twice, and nobody was in it at the last look"
         )),
@@ -581,13 +618,21 @@ pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover
     }
 }
 
-/// Who runs in the group `group`, which `leader` leads or led; it signals nobody.
+/// Who runs in the group `group`, which `leader` leads or led; it signals nobody. `read` is [`ProcessId::of`], or what a test puts in its
+/// place.
 #[cfg(unix)]
-pub(crate) fn left_in(group: u32, leader: Option<ProcessId>) -> Leftover {
-    if handed_on(group, leader) {
-        return Leftover::Nobody;
+pub(crate) fn left_in(
+    group: u32,
+    leader: Option<ProcessId>,
+    read: impl Fn(u32) -> Option<ProcessId>,
+) -> Leftover {
+    match whose(leader, read(group), || crate::sys::pid_exists(group)) {
+        Number::Its => left_of(group, members_of(group)),
+        Number::Others => Leftover::Nobody,
+        Number::NotKnown => Leftover::NotKnown(format!(
+            "pid {group} has the number of its process group, and its start can't be read, so nobody there gets a signal"
+        )),
     }
-    left_of(group, members_of(group))
 }
 
 /// [`left_in`] for the members that were found.
@@ -1282,6 +1327,26 @@ mod port_tests {
         for (known, ended, now, means) in cases {
             let got = Listed::judge(21, 7, known, ended, now);
             assert_eq!(got, means, "{known:?}, ended: {ended}, group: {now:?}");
+        }
+    }
+
+    /// The number of a group is its own only when the leader still has it or nobody does.
+    #[cfg(unix)]
+    #[test]
+    fn a_number_that_somebody_unknown_has_is_not_the_groups() {
+        use crate::sys::Exists::{No, Refused, Yes};
+        let id = |micros| Some(ProcessId::new(21, StartTime::from_micros(micros)));
+        for (leader, now, there, means) in [
+            (id(1), id(1), Yes, Number::Its),
+            (id(1), id(2), Yes, Number::Others),
+            (id(1), None, No, Number::Its),
+            (id(1), None, Yes, Number::NotKnown),
+            (id(1), None, Refused, Number::NotKnown),
+            (None, None, Yes, Number::Its),
+            (None, id(2), Yes, Number::Its),
+        ] {
+            let got = whose(leader, now, || there);
+            assert_eq!(got, means, "{leader:?}, now {now:?}, {there:?}");
         }
     }
 
@@ -2022,6 +2087,28 @@ mod tests {
             .expect_running("the helper");
         assert_eq!(sys::group_of(helper.pid()), Some(leader.pid()));
         (shell, leader, helper)
+    }
+
+    /// Somebody has the number of the group, and who it is cannot be read. It can be a stranger who leads a group of his own by now, so
+    /// nobody there gets a signal, and it is said (rule 53).
+    #[test]
+    fn a_group_whose_number_somebody_unknown_holds_gets_no_signal() {
+        let (mut shell, leader, helper) = leader_and_helper("wait");
+        let left = end_group_read(leader.pid(), Some(leader), |_| None);
+        let live = !leader.has_ended() && !helper.has_ended();
+        assert_eq!(kill_tree(leader).left(), Leftover::Nobody);
+        shell.wait().unwrap();
+        assert!(live, "somebody got a signal");
+        let Leftover::NotKnown(why) = left else {
+            panic!("{left:?}")
+        };
+        assert!(why.contains(&format!("pid {}", leader.pid())), "{why}");
+        // Nobody has the number any more: it is still the group's as long as a member lives, so that one is ended.
+        let (mut shell, leader, helper) = leader_and_helper("exit 0");
+        shell.wait().unwrap();
+        assert!(!helper.has_ended());
+        assert_eq!(kill_tree(leader).left(), Leftover::Nobody);
+        assert!(helper.has_ended());
     }
 
     /// A leader that has ended and waits to be collected still says when it started, so its number is known to be its own.
