@@ -124,55 +124,50 @@ fn storm(program: &Path, args: &[&str], threads: usize) -> String {
     )
 }
 
+/// Says only yes or no about the scanner's settings, never a path from them.
+const EXCLUSIONS: &str = "$p = Get-MpPreference; $path = @($p.ExclusionPath); $proc = @($p.ExclusionProcess); \
+    $git = @($proc | Where-Object { $_ -match 'git' }); \
+    Write-Output \"readable=$(-not ($path -match 'administrator')) processes-named-git=$($git.Count) \
+    of-them-by-full-path=$(@($git | Where-Object { $_ -match '\\\\' }).Count) \
+    kept-git-folder-excluded=$(@($path | Where-Object { $_ -and 'C:\\gitea-runner\\paddock-git\\x' -like ($_.TrimEnd('\\') + '\\*') }).Count) \
+    process-below-kept-git=$(@($proc | Where-Object { $_ -match 'paddock-git' }).Count) \
+    realtime=$(-not $p.DisableRealtimeMonitoring)\"";
+
+/// The same programs in turn, the order reversed every second round, so that what the machine does beside it hits all alike.
 #[test]
-fn what_a_start_costs_alone_and_beside_others() {
+fn what_a_start_costs_in_turn() {
     let (copy, installed) = gits();
     let d = tempfile::tempdir().unwrap();
-    let mut report = String::new();
-    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\cmd.exe");
-    let programs: [(&str, PathBuf, &[&str]); 5] = [
-        ("cmd", cmd, &["/d", "/c", "exit 0"]),
-        ("copy-mingw64", copy.join("mingw64\\bin\\git.exe"), &["--version"]),
-        ("copy-bin-wrapper", copy.join("bin\\git.exe"), &["--version"]),
-        ("installed-mingw64", installed.join("mingw64\\bin\\git.exe"), &["--version"]),
-        ("copy-usr-bin-true", copy.join("usr\\bin\\true.exe"), &[]),
-    ];
-    for (name, program, args) in &programs {
-        for threads in [1, 4, 16] {
-            report += &format!("MEASURED start {name} {}\n", storm(program, args, threads));
+    let fresh = d.path().join("bin");
+    std::fs::create_dir(&fresh).unwrap();
+    for e in std::fs::read_dir(installed.join("mingw64\\bin")).unwrap() {
+        let at = e.unwrap().path();
+        let name = at.file_name().unwrap().to_string_lossy().to_lowercase();
+        if name == "git.exe" || name.ends_with(".dll") {
+            std::fs::copy(&at, fresh.join(&name)).unwrap();
         }
     }
-    // Real work: a small repository of its own per start.
-    let git = copy.join("mingw64\\bin\\git.exe");
-    let next = AtomicU64::new(0);
-    for threads in [1usize, 4, 16] {
-        let (n, start) = (AtomicU64::new(0), Instant::now());
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    while start.elapsed() < Duration::from_secs(6) {
-                        let at = d.path().join(next.fetch_add(1, Ordering::Relaxed).to_string());
-                        assert!(
-                            paddock_proc::command(&git)
-                                .args(["init", "-q"])
-                                .arg(&at)
-                                .output()
-                                .unwrap()
-                                .status
-                                .success()
-                        );
-                        n.fetch_add(1, Ordering::Relaxed);
-                    }
-                });
+    let mut programs = vec![
+        ("installed", installed.join("mingw64\\bin\\git.exe")),
+        ("kept-copy", copy.join("mingw64\\bin\\git.exe")),
+        ("fresh-copy-in-job-folder", fresh.join("git.exe")),
+    ];
+    let o = paddock_proc::command("powershell")
+        .args(["-NoProfile", "-Command", EXCLUSIONS])
+        .output()
+        .unwrap();
+    let mut report = format!(
+        "MEASURED scanner {} {}\n",
+        String::from_utf8_lossy(&o.stdout).trim(),
+        String::from_utf8_lossy(&o.stderr).trim()
+    );
+    for round in 0..6 {
+        for (name, program) in &programs {
+            for threads in [1, 16] {
+                report += &format!("MEASURED round={round} {name} {}\n", storm(program, &["--version"], threads));
             }
-        });
-        report += &format!(
-            "MEASURED git-init threads={threads} per_second={:.1}\n",
-            n.into_inner() as f64 / start.elapsed().as_secs_f64()
-        );
+        }
+        programs.reverse();
     }
-    let first = paddock_proc::command("where").arg("git").output().unwrap();
-    let first = String::from_utf8_lossy(&first.stdout).lines().next().unwrap_or("").to_string();
-    let rest = Path::new(&first).strip_prefix(&copy).map(|p| p.display().to_string());
-    panic!("report\n{report}MEASURED the first git on PATH, inside the copy: {rest:?}\n");
+    panic!("report\n{report}");
 }
