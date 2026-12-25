@@ -6146,4 +6146,20 @@ Rule: a check's positive control (the case where the signal must show) is run on
   one look saw now, one pure function decides, and time that nobody saw is taken back from a silence.
 - **A sentence was a proof:** any digit in a cell of `docs/benchmarks.md` let the judge end programs. The proofs are named numbers beside the
   setting now, and the reader of the settings makes "end" from them alone.
+- **"Alive" from the share of looks:** a step that worked for 3 hours and then could not be read for nearly as long was alive, and so was one
+  that did nothing while it was paused now and then. It is alive only when a look saw a sign of life within the limit.
 - **Rule:** "could not see" has a value of its own up to where somebody decides on it, and two questions about one thing ask one function.
+
+## A program started twice in the record: a look after the last one (2026-12-25, `run`; ER-21, ER-28)
+
+- **Seen:** `a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one` failed with "the program starts twice" on 23, 24 and twice on 25 December,
+  on busy Macs.
+- **Cause:** after its last look the watcher looked again a second later, while the launcher was ending what the step had left. The helper was
+  gone by then: its end was written and it was forgotten. The launcher's list still named it, so it was written a second time as new.
+- **What it is not:** d2c688b8fd (24 December) says that the helper still ran and that a look had missed it. It did not run: its log says that the
+  step left one program that is ended. That commit treats another fault, a look that misses a program that runs. It stays, and it did not fix this.
+- **Proof:** with 1.5 s added to the step's end every run failed (52 of 52), and none without the late look. Green runs of the plain test
+  prove little: 0 of 120 failed on part 8 with the fault in it.
+- **Rule:** the look that finds the command ended is the last one, for the record and for the judge. One decision is not made from two looks at different
+  times.
+- **Check:** `a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice` and `the_watcher_waits_for_the_end_without_a_look`.

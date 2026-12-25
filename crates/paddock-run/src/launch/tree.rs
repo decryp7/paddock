@@ -247,6 +247,8 @@ pub(super) struct Tree<'a> {
     known: BTreeMap<ProcessId, Known>,
     /// The step's own process under the name of the program it became (`bash -c "cargo test"` runs as cargo).
     became: bool,
+    /// The look that found the step's command ended was taken: what a later one would see is the launcher's own end of the programs.
+    closed: bool,
     /// Known programs the last look did not hold and that were not confirmed gone.
     unsure: BTreeSet<ProcessId>,
     /// Those of them that were not said yet ([`Tree::take_missed`]).
@@ -278,6 +280,7 @@ impl<'a> Tree<'a> {
             finding: None,
             known: BTreeMap::new(),
             became: false,
+            closed: false,
             unsure: BTreeSet::new(),
             missed: Vec::new(),
             times_missed: BTreeMap::new(),
@@ -331,8 +334,12 @@ impl<'a> Tree<'a> {
         self.counts
     }
 
-    /// Takes one look and says which programs began and ended.
+    /// Takes one look and says which programs began and ended. The one that finds the command ended is the last that counts.
     pub fn look(&mut self, look: &Look<'_>) -> Vec<Said> {
+        if self.closed {
+            return Vec::new();
+        }
+        self.closed = look.over;
         // One that could not be read is no zero.
         let threads: Option<u64> = look.rows.iter().map(|r| r.threads.map(u64::from)).sum();
         self.counts = (

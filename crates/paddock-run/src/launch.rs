@@ -1090,7 +1090,12 @@ impl Watcher {
                         peak: tree.peak(),
                         totals: self.looker.totals(),
                     });
-                    continue;
+                    // No look any more: the launcher now ends what the step left, and a look would see its doing. When the launcher is gone,
+                    // nobody asks for the end, and the record stays without one.
+                    match asked.recv() {
+                        Ok(Ask::Finish(end, say)) => break (end, say),
+                        Ok(Ask::Last(_)) | Err(_) => return,
+                    }
                 }
                 Ok(Ask::Finish(end, say)) => break (end, say),
                 Err(RecvTimeoutError::Disconnected) => return,

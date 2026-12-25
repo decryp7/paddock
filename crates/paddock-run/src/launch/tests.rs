@@ -184,6 +184,57 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
     );
 }
 
+/// The launcher ends what a step left, and that can take longer than the pause between two looks. What a look sees then is the launcher's
+/// own doing: each program is written once, with the end that the launcher gave it, and the judge counts nothing.
+#[test]
+fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    let mut wrong = Vec::new();
+    for (late, outcome) in [
+        (None, Outcome::SteppedDown),
+        // The late look sees the launcher's end of it, or that of a helper that went on and has ended since.
+        (Some(&both[..0]), Outcome::SteppedDown),
+        (Some(&both[..0]), Outcome::Released),
+        // It still runs at the late look.
+        (Some(&both[1..]), Outcome::SteppedDown),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name)
+            .judged_by(Some(Limits::default()));
+        let mut said = look(&mut tree, 1, &both, 0);
+        said.extend(look(&mut tree, 2, &both, 0));
+        said.extend(tree.look(&Look {
+            over: true,
+            since: SECOND,
+            ..one_look(&both)
+        }));
+        if let Some(rows) = late {
+            said.extend(look(&mut tree, 4, rows, 0));
+        }
+        let rest = Rest {
+            left: &[kid],
+            outcome,
+            still: &[],
+        };
+        let (step, last) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        said.extend(last);
+        let ends: Vec<Outcome> = ended(&said).iter().map(|(_, e)| e.outcome).collect();
+        let judge = (step.judge.due, step.judge.looks);
+        if (started(&said).len(), &ends, judge) != (1, &vec![outcome], (2, 2)) {
+            wrong.push(format!(
+                "{} starts, ends {ends:?} for {outcome:?}, {judge:?} looks",
+                started(&said).len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
 #[test]
 fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {
@@ -2038,6 +2089,47 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
         dir.path().into(),
     );
     (dir, ends, watcher)
+}
+
+/// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
+/// is gone and nobody will ask for the end, it stops.
+#[test]
+fn the_watcher_waits_for_the_end_without_a_look() {
+    let target: Arc<dyn Target> = Arc::new(Errors::default());
+    for asks in [true, false] {
+        let (dir, _ends, mut watcher) = watcher(&target, None);
+        // One with each look.
+        watcher.sample = Duration::ZERO;
+        let (ask, asked) = channel();
+        let watches = std::thread::spawn(move || watcher.watch(&asked));
+        let (say, answer) = channel();
+        ask.send(Ask::Last(say)).unwrap();
+        answer.recv().unwrap();
+        let last = SystemClock.now_micros();
+        if asks {
+            // clock: absence — the next look would come after a second
+            std::thread::sleep(Duration::from_millis(1500));
+            let end = Finish {
+                end: good(),
+                left: Vec::new(),
+                left_as: Outcome::Released,
+                still: Vec::new(),
+                totals: None,
+                facts: Vec::new(),
+            };
+            let (say, answer) = channel();
+            ask.send(Ask::Finish(Box::new(end), say)).unwrap();
+            assert_eq!(answer.recv().unwrap(), Ok(()));
+            let [step] = &steps(dir.path(), "miss")[..] else {
+                panic!("one step")
+            };
+            step_end(step);
+            let late = |l: &&Line| l.at > last && matches!(l.event, Event::Sample(_));
+            assert_eq!(step.lines.iter().filter(late).count(), 0);
+        }
+        drop(ask);
+        paddock_testkit::wait::wait_until("the watcher ends", || watches.is_finished());
+    }
 }
 
 /// What the launcher hands to the judge, each seen at the launcher's own call: when the look before was, whether the command had ended,

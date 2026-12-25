@@ -843,6 +843,14 @@ mod tests {
         // The launcher looked once and never again: that look counts for as long as the limit.
         assert_eq!(after(600), (Ok(Judged::Alive), 600, 1));
         assert_eq!(after(1800), (Err(Unread::Failed), 1800, 1));
+        // A look after the last one sees what the launcher ended, and counts for nothing.
+        let (judge, _) = judged(2, &|s, look| match s {
+            0 => look(at(s, &[row(1, None, Some(0.1), 1)], 0, false)),
+            1 => look(last(s, 1)),
+            _ => look(at(s, &[], 0, false)),
+        });
+        let counts = (judge.due, judge.looks, judge.not_measured);
+        assert_eq!((judge.found, counts), (Ok(Judged::Alive), (1, 1, 0)));
     }
 
     /// The longest silence of each of the 10,099 heavy steps that this machine's run logs hold from 15 to 24 December 2026 and that no
