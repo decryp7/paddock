@@ -248,6 +248,49 @@ mod tests {
         assert!(!away.path().exists(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
     }
 
+    /// Measurement: the printed command on Linux, as a user that is not root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn measure_the_printed_command_as_another_user() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        assert_eq!(paddock_proc::effective_uid(), 0, "run it as root");
+        let d = tempfile::tempdir().unwrap();
+        let away = away(d.path());
+        for f in ["ro", "shut"] {
+            std::fs::create_dir(away.parts().join(f)).unwrap();
+            std::fs::write(away.parts().join(f).join("in"), "x").unwrap();
+        }
+        std::fs::create_dir(away.parts().join("shut/deep")).unwrap();
+        let outside = d.path().join("outside");
+        std::fs::write(&outside, "x").unwrap();
+        // conformance: not-a-program — a data file the test links, never run
+        std::fs::hard_link(&outside, away.parts().join("shut/shared")).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let own = paddock_proc::command("chown")
+            .args(["-R", "65534:65534"])
+            .arg(d.path())
+            .output()
+            .unwrap();
+        assert!(own.status.success(), "{own:?}");
+        for (f, m) in [("shut/deep", 0o000), ("ro", 0o555), ("shut", 0o000)] {
+            std::fs::set_permissions(away.parts().join(f), std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        let sh = |c: &str| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", c]).uid(65534).gid(65534).current_dir("/");
+            cmd.output().unwrap()
+        };
+        let plain = sh(&format!("rm -rf {}", away.path().display()));
+        eprintln!("MEASURED rm alone: {plain:?}");
+        assert!(away.path().exists(), "the control: rm alone does not do it");
+        let command = by_hand(away.path());
+        let done = sh(&command);
+        eprintln!("MEASURED {command}: {done:?}");
+        assert!(!away.path().exists() && done.status.success() && done.stderr.is_empty());
+        assert_eq!(outside.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    }
+
     /// The second pass asks itself whether this is a test run: nothing is made or deleted here, the folder is not there.
     #[test]
     fn a_test_run_is_refused_a_folder_outside_the_temp_folder() {
