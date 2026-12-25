@@ -220,7 +220,7 @@ impl History {
             fs::create_dir_all(dir)?;
         }
         paddock_env::write_atomic(&self.path, body.as_bytes(), false)?;
-        unread
+        unread.map_err(|why| std::io::Error::other(format!("this run is in it, but {why}")))
     }
 
     /// Lines in the file now.
