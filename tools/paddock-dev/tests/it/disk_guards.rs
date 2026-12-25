@@ -13,6 +13,9 @@
 //! The first round only checks: the fence, and the unchanged copy built and its tests run. No guard is taken out before a later round
 //! finds that done, so `--stress 1` is the check alone. A later round works for [`SLICE`] and writes down what it has, until the list is done.
 //!
+//! A pseudo-terminal is made through `/dev/ptmx`, which the barrier refuses too. So the tests that need one are red without a change and are left
+//! out by name.
+//!
 //! Why Landlock and not chroot: a chroot has no `/proc` here (a mount needs a right the container lacks), and the clean-up asks `/proc` who
 //! works in a folder, so its tests would fail without a change.
 
@@ -25,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The folder all Linux jobs share. Its mode lets every user write in it (run 12037), so it is the fence's control.
@@ -72,6 +75,18 @@ fn behind_barrier<T: Send>(writable: &Path, f: impl FnOnce() -> T + Send) -> T {
         .join()
     });
     held.unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// The program behind the tests' stand-ins, made once by the job itself for all workers.
+fn stand_in() -> &'static Path {
+    static MADE: OnceLock<PathBuf> = OnceLock::new();
+    MADE.get_or_init(|| {
+        let dir = Path::new(SCRATCH).join(format!("stand-in-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = paddock_testkit::StandIn::new(&dir, "stand-in").install().unwrap();
+        must("chmod", TestCommand::new("chmod").arg("a+rx").arg(made.program()));
+        made.program().to_path_buf()
+    })
 }
 
 struct Worker {
@@ -124,7 +139,9 @@ impl Worker {
             // As nextest starts them: a process for each test.
             .env("NEXTEST", "1")
             .env("NEXTEST_EXECUTION_MODE", "process-per-test")
-            .env("LC_ALL", "C.UTF-8");
+            .env("LC_ALL", "C.UTF-8")
+            // Else the tests' stand-in programs are compiled into the build folder, which this user can only read.
+            .env("PADDOCK_STAND_IN_BIN", stand_in());
         let o = match barrier {
             Barrier::On => behind_barrier(&run, || c.output()),
             Barrier::Off => c.output(),

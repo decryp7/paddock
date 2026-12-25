@@ -105,13 +105,6 @@
   "tests": "test(disk::temp) | test(removal_rules) | test(safe_remove::)"
  },
  {
-  "guard": "worktree: git lists it",
-  "file": "tools/paddock-dev/src/safe_remove.rs",
-  "text": "                    \"its record says it is a worktree and git lists none there; look whether it holds something you need, then \\\n                            delete the folder\"\n                        .into(),\n                );",
-  "without": "                    String::new());",
-  "tests": "test(zzz)"
- },
- {
   "guard": "worktree record without a worktree",
   "file": "tools/paddock-dev/src/safe_remove.rs",
   "text": "            if record::read(path).is_ok_and(|r| r.is_some_and(|r| r.kind == record::Kind::Worktree)) {",
@@ -261,9 +254,9 @@
  {
   "guard": "aside: an apply takes the rename lock",
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
-  "text": "                Ok(Claim::Held) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),\n                Ok(_) =>",
-  "without": "                Ok(Claim::Held) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),\n                Ok(Claim::Held) if true => {}\n                Ok(_) =>",
-  "tests": "test(zzz)"
+  "text": "    let going = Home::open(&item.home).and_then(|_home| {",
+  "without": "    let going = Ok::<(), Reason>(()).and_then(|()| {",
+  "tests": "test(every_rename_is_made_under_the_lock)"
  },
  {
   "guard": "aside: not through a link",
@@ -340,7 +333,7 @@
   "file": "tools/paddock-dev/src/safe_remove.rs",
   "text": "pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Removed, Reason> {\n    #[cfg(test)]\n    only_a_tests_own(path)?;\n",
   "without": "pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Removed, Reason> {\n",
-  "tests": "test(zzz)"
+  "tests": "test(a_unit_test_removes_nothing_outside_the_temp_folder) (it names a folder that is not there, so nothing goes without the guard either)"
  },
  {
   "guard": "drop: the folders of the worktree are named as gone",
@@ -352,22 +345,22 @@
  {
   "guard": "end of a worktree: its commit and its files are asked",
   "file": "tools/paddock-dev/src/worktree/pool.rs",
-  "text": "    let entry = match untouched(repo, slot, at, head) {",
+  "text": "    let entry = match untouched(repo, slot, at, note) {",
   "without": "    let entry = match entry_of(repo, slot) {",
   "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted): stays green while may_go asks too; take the next row out with it"
  },
  {
   "guard": "second delete: may_go asks the worktree question",
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
-  "text": "        && pool::untouched(&repo, &item.dir(), at, &note.head)?.is_none()",
+  "text": "        && pool::untouched(&repo, &item.dir(), at, note)?.is_none()",
   "without": "        && pool::entry_of(&repo, &item.dir())?.is_none()",
   "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted) (its dry run)"
  },
  {
   "guard": "end of a worktree: HEAD is the noted commit",
   "file": "tools/paddock-dev/src/worktree/pool.rs",
-  "text": "    if entry.head != head {",
-  "without": "    if false && entry.head != head {",
+  "text": "    if entry.head != note.head {",
+  "without": "    if false && entry.head != note.head {",
   "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted)"
  },
  {
@@ -387,9 +380,9 @@
  {
   "guard": "end of a worktree: somebody else locked it",
   "file": "tools/paddock-dev/src/worktree/pool.rs",
-  "text": "    if entry.locked.as_deref().is_some_and(|why| !is_ours(why, slot)) {",
-  "without": "    if false {",
-  "tests": "no test yet; git itself refuses only without the unlock that follows"
+  "text": "    if let Some(why) = entry.locked.as_deref().filter(|why| !is_ours(why, slot)) {",
+  "without": "    if let Some(why) = entry.locked.as_deref().filter(|_| false) {",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted) (the row with a lock of his own)"
  },
  {
   "guard": "second delete: git's entry goes only by our own delete",
@@ -401,9 +394,9 @@
  {
   "guard": "second delete: files go only after git let go",
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
-  "text": "        && let Err(why) = pool::forget(&repo, &item.dir(), &going, &note.head)",
-  "without": "        && let Err(why) = Ok::<(), Reason>(())",
-  "tests": "test(worktree::aside) (git keeps an entry of a folder that is gone)"
+  "text": "        match pool::forget(&repo, &item.dir(), &going, note, || write(true)) {",
+  "without": "        match Ok::<(), pool::Stays>(()) {",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
  },
  {
   "guard": "second delete: no process in it",
@@ -424,21 +417,21 @@
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
   "text": "        if Item::read(&item.home, &item.id).state != item.state {\n            return Err(\"it changed while it was looked at\".into());",
   "without": "        if false {\n            return Err(\"it changed while it was looked at\".into());",
-  "tests": "no test: it needs a second process between the look and the lock"
+  "tests": "test(what_changed_since_it_was_looked_at_is_left_as_it_is)"
  },
  {
   "guard": "second delete: rights only after the questions",
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
   "text": "        Err(NoAge::Unread(_)) if apply => {",
   "without": "        _ if apply => {",
-  "tests": "test(worktree::aside_work::what_stays_keeps_its_rights) stays green (the process is asked before); a test with a young file would show it"
+  "tests": "test(worktree::aside_work::what_stays_keeps_its_rights) (its second half, with a young file)"
  },
  {
   "guard": "gone is only what is not there",
   "file": "tools/paddock-dev/src/safe_remove/aside.rs",
   "text": "            Err(e) if says_absent(p, &e) => Ok(false),",
   "without": "            Err(_) => Ok(false),",
-  "tests": "no test shows the item alone; test(worktree::aside_work::a_set_aside_folder_that_cannot_be_read_is_said) shows the folder"
+  "tests": "test(a_thing_that_cannot_be_looked_at_is_not_gone)"
  },
  {
   "guard": "closed list: asked again after the rename",
@@ -529,7 +522,7 @@
   "file": "tools/paddock-dev/src/disk/mod.rs",
   "text": "    let told = reader && a_person_reads(&env);",
   "without": "    let told = reader;",
-  "tests": "no test: a terminal with CI or an agent id set"
+  "tests": "test(worktree::aside_told::the_week_starts_only_when_a_person_saw_the_name) (its rows of a CI job and an agent in a terminal)"
  },
  {
   "guard": "week: not the clean that starts by itself",
@@ -557,7 +550,7 @@
   "file": "tools/paddock-dev/src/env_health/mod.rs",
   "text": "        } else if let Err(not) = crate::disk::self_clean::landed(root) {",
   "without": "        } else if let Err(not) = Ok::<(), String>(()) {",
-  "tests": "no test: the start stands in on_heavy_step, which skips a test run"
+  "tests": "test(a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains)"
  },
  {
   "guard": "no link at tt",
@@ -943,5 +936,75 @@
   "text": "    if shown.is_empty() || ps.trim().is_empty() {",
   "without": "    if false {",
   "tests": "test(a_process_of_another_person)"
+ },
+ {
+  "guard": "only main's tool starts the clean, at the real start",
+  "file": "tools/paddock-dev/src/disk/self_clean.rs",
+  "text": "        landed: &|| landed(root),",
+  "without": "        landed: &|| Ok(()),",
+  "tests": "test(a_heavy_step_starts_no_due_clean_when_the_tool_is_not_shown_to_be_mains)"
+ },
+ {
+  "guard": "set aside: put back what git did not finish",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if to.symlink_metadata().is_ok() && from.symlink_metadata().is_err() {",
+  "without": "    if false {",
+  "tests": "test(worktree::aside_work::a_rename_that_git_did_not_finish_is_taken_back)"
+ },
+ {
+  "guard": "set aside: what was put back is linked again",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "std::fs::rename(to, from).map(|()| relink(repo, from))",
+  "without": "std::fs::rename(to, from).map(|()| Ok::<(), String>(()))",
+  "tests": "test(worktree::aside_work::a_rename_that_git_did_not_finish_is_taken_back) (its row with a cut link)"
+ },
+ {
+  "guard": "week: begins only for what was looked at",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if Item::read(&item.home, &item.id).state != item.state {\n        return Err(\"it changed meanwhile\".into());",
+  "without": "    if false {\n        return Err(\"it changed meanwhile\".into());",
+  "tests": "test(what_changed_since_it_was_looked_at_is_left_as_it_is)"
+ },
+ {
+  "guard": "way back: under the lock",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    let _home = Home::open(&item.home)?;\n    let (note, at)",
+  "without": "    drop(Home::open(&item.home)?);\n    let (note, at)",
+  "tests": "test(every_rename_is_made_under_the_lock)"
+ },
+ {
+  "guard": "way back: a stopped move there is finished first",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "                pool::relink(repo, at)?;\n",
+  "without": "",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
+ },
+ {
+  "guard": "way back: a stopped move back is finished",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "            pool::relink(repo, &stands)?;\n",
+  "without": "",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
+ },
+ {
+  "guard": "a note goes only when nothing half moved stands there",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if pool::half_moved(repo, &note.from) {",
+  "without": "    if false {",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
+ },
+ {
+  "guard": "a stopped move is not called a loss",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        if pool::half_moved(&repo, at) {",
+  "without": "        if false {",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
+ },
+ {
+  "guard": "a stopped end is written down before git begins",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    begin().map_err(Stays::Whole)?;",
+  "without": "    drop(begin);",
+  "tests": "test(safe_remove::stops::a_stop_after_any_step_has_a_way_on)"
  }
 ]
