@@ -855,7 +855,7 @@ fn a_staged_file_altered_after_download_is_not_installed_and_is_fetched_again() 
     let staged: Vec<_> = std::fs::read_dir(r.dir.path().join("downloads"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
+        .filter(|p| paddock_testkit::path::is_file(p))
         .collect();
     assert_eq!(staged.len(), 1, "one staged package");
     let mut bytes = std::fs::read(&staged[0]).unwrap();
@@ -874,7 +874,10 @@ fn a_staged_file_altered_after_download_is_not_installed_and_is_fetched_again() 
         hooks.seen.lock().unwrap().is_empty(),
         "the services are left running"
     );
-    assert!(!staged[0].exists(), "the altered file is deleted");
+    assert!(
+        !staged[0].try_exists().unwrap(),
+        "the altered file is deleted"
+    );
     assert!(matches!(
         r.phase(),
         UpdatePhase::Failed {
@@ -885,7 +888,7 @@ fn a_staged_file_altered_after_download_is_not_installed_and_is_fetched_again() 
     // The next check offers the update again and the download fetches a fresh, valid copy.
     r.check().unwrap();
     r.download().unwrap();
-    assert!(staged[0].is_file());
+    assert!(paddock_testkit::path::is_file(&staged[0]));
     r.updater.prepare_restart().unwrap();
     assert_eq!(
         r.updater.install_at_exit(),
