@@ -11,6 +11,7 @@
 //!
 //! In-process guarding cannot stop a running call, survive a stack overflow or an abort, or free memory; a guarded call is
 //! meant to wrap the *remote* call to an out-of-process owner, where the process boundary does that.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod crash;
 mod guard;

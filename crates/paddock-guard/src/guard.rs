@@ -145,6 +145,10 @@ impl Guard {
             }
             *p = Phase::Finished;
             // Sent under the lock, so a caller that sees `Finished` finds the result queued.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it fails only when the caller gave the call up, which it has recorded and told already"
+            )]
             let _ = done.send(Msg::Done(outcome));
         })
         .map_err(|e| CallError::Unavailable(unavailable(&what, &e)))?;
@@ -153,6 +157,10 @@ impl Guard {
         // Without a timer thread (it could not start) the call simply runs unbudgeted.
         let _timer = spawn("paddock-guard-timer", move || {
             if clock.wait(budget, &token).is_ok() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it fails only when the call has ended in this moment, and then there is no time-out"
+                )]
                 let _ = tx.send(Msg::Timeout);
             }
         });
