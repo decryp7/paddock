@@ -193,7 +193,9 @@ impl Real {
     pub fn target_dir(&self, workspace: &str) -> Result<PathBuf, String> {
         let base = self.build_root()?;
         let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let key_dir = base.join("gen-check").join(crate::kept_folders::worktree_key(&self.root));
+        let key_dir = base
+            .join(crate::kept_folders::GEN_CHECK_CONTAINER)
+            .join(crate::kept_folders::worktree_key(&self.root));
         let dir = key_dir.join(if slug == "-" { "root".to_string() } else { slug });
         if dir.starts_with(&self.root) {
             return Err(format!(

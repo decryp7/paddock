@@ -113,6 +113,11 @@ pub enum Origin {
     },
 }
 
+/// Whether the running tool is the one `base` has. `Err` says why not, or why it is not known.
+pub fn is_from(root: &Path, base: &str) -> Result<(), String> {
+    check_origin(&Real, root, base).map(|_| ()).map_err(|e| e.message)
+}
+
 /// `dev hooks install`.
 pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
     let cwd = std::env::current_dir().unwrap_or_default();

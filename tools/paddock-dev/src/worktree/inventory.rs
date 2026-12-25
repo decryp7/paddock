@@ -466,32 +466,10 @@ fn clean_in(
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
-    clean_rows(repo, base, dry_run, landed, false, &rows)
+    clean_rows(repo, base, dry_run, landed, &rows)
 }
 
-/// Only the locked worktrees whose owner is released ([`Life::releasable`]), under the same checks as every removal: what `disk clean`
-/// runs before it looks at folders (user decision 380), so the self-clean frees the locks nobody holds any more.
-///
-/// Where the process list cannot be read (Windows) nothing is removed, so the lanes and landing folders there are cleaned by hand; `land`
-/// and the ready-check lanes run on the Mac today.
-pub fn release_expired(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError> {
-    release_expired_in(repo, base, dry_run, procs::process_folders())
-}
-
-/// [`release_expired`] with the process list given.
-fn release_expired_in(repo: &Repo, base: &str, dry_run: bool, folders: Result<Vec<PathBuf>, String>) -> Result<Report, CliError> {
-    let rows = rows_with(repo, base, Some(folders))?;
-    clean_rows(repo, base, dry_run, None, true, &rows)
-}
-
-fn clean_rows(
-    repo: &Repo,
-    base: &str,
-    dry_run: bool,
-    landed: Option<&Landed>,
-    only_expired: bool,
-    rows: &[Row],
-) -> Result<Report, CliError> {
+fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, rows: &[Row]) -> Result<Report, CliError> {
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
@@ -499,7 +477,6 @@ fn clean_rows(
         .iter()
         .filter(|r| !r.primary)
         .filter(|r| landed.is_none_or(|l| r.info.branch.as_deref().is_some_and(|b| l.names(b))))
-        .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
     {
         let k = r.key();
         // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it); a `merge ready-check` lane
@@ -911,26 +888,23 @@ mod tests {
             _ => panic!("the lock was not free"),
         };
         let old_lock = |repo: &Repo, wt: &Path| {
-            // a git lock with a time long ago and no session: `release_expired` would release it
+            // a git lock with a time long ago and no session: `clean` would release it
             let reason = "owner=land:test; branch=detached; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
             repo.git()
                 .text(&["worktree", "lock", "--reason", reason, wt.to_str().unwrap()])
                 .unwrap();
         };
-        // a held landing slot, with an old lock: both functions keep it
+        // a held landing slot, with an old lock
         let (_d, repo, wt) = repo_with_worktree("land-1");
         old_lock(&repo, &wt);
         let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let held = hold(lock);
-        for report in [
-            clean(&repo, "HEAD", false, None, &caller()).unwrap(),
-            release_expired(&repo, "HEAD", false).unwrap(),
-        ] {
-            assert!(wt.exists(), "a held slot stays: {}", report.text);
-        }
+        let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        let report = clean_free(&repo);
+        assert!(wt.exists(), "a held slot stays: {}", report.text);
         drop(held);
-        let report = release_expired(&repo, "HEAD", false).unwrap();
+        let report = clean_free(&repo);
         assert!(wt.exists(), "an idle slot never expires by the age of its lock: {}", report.text);
         assert!(report.text.contains("kept by design"), "{}", report.text);
         // a held lane with an old lock is kept; the same lane idle expires
@@ -939,11 +913,11 @@ mod tests {
         let lane_lock = crate::kept_folders::lanes::lock_path(&repo2, 1);
         std::fs::create_dir_all(lane_lock.parent().unwrap()).unwrap();
         let held = hold(lane_lock);
-        let report = release_expired(&repo2, "HEAD", false).unwrap();
+        let report = clean_free(&repo2);
         assert!(lane.exists(), "a held lane stays: {}", report.text);
         drop(held);
         // The controls name the process list (nobody has a folder inside), so they hold on every system, Windows included.
-        let report = release_expired_in(&repo2, "HEAD", false, Ok(Vec::new())).unwrap();
+        let report = clean_free(&repo2);
         assert!(
             !lane.exists(),
             "the control: an idle lane with a released lock expires: {}",

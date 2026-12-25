@@ -474,11 +474,6 @@ fn lane0(r: &Fixture) -> PathBuf {
     r.wt_root.join(scratch::lane_name(0))
 }
 
-/// The lane's worktree without git's lock: an eviction then judges it by the lane's own lock alone.
-fn unlock(r: &Fixture) {
-    git(r.path(), &["worktree", "unlock", &lane0(r).display().to_string()]);
-}
-
 fn missing_look() -> FakeLook {
     FakeLook {
         required: &["dyno", "pitwall"],

@@ -10,7 +10,7 @@
 //! - [`Life::Unknown`]: the note names no session (an old note, a free-text lock). Releasable only when the lock is older than
 //!   [`UNKNOWN_OWNER_MIN_AGE_SECS`].
 //!
-//! `worktree clean` and `disk clean` release a lock only when [`Life::releasable`] AND the work is safe (HEAD on a remote, clean, no stash,
+//! `worktree clean` releases a lock only when [`Life::releasable`] AND the work is safe (HEAD on a remote, clean, no stash,
 //! no process inside): the same checks every unlocked removal already makes ([`super::inventory::keep_reason`]).
 
 use super::git::{Repo, WorktreeInfo, git_at, key, worktrees};
@@ -99,34 +99,37 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
     Some(life_now(note.as_ref(), lock_age, head_age))
 }
 
-/// Why the worktree at `dir` must not lose its kept folders (a build folder serving it): `None` when it is gone, or when nobody holds it
-/// (not locked, or its lock's owner is released) and no process works inside. A worktree that cannot be read counts as held (ER-33), as
-/// does an unreadable process list.
-pub fn held_reason(dir: &std::path::Path, processes: &crate::safe_remove::ProcessFolders) -> Option<String> {
-    if !dir.exists() {
-        return None;
+/// Why nothing that belongs to the worktree at `dir` may go: a lock that still holds, an agent's claim, or a process in it (`open`: the
+/// paths the processes have open). `None` when it is gone or nobody holds it. What cannot be read is a reason (ER-33). A `land` or
+/// `merge ready-check` run holds a worktree through its lane ([`crate::kept_folders::lanes::hold`]), which the caller takes.
+pub fn held_reason(dir: &std::path::Path, open: &[std::path::PathBuf]) -> Option<String> {
+    match dir.try_exists() {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => return Some(format!("whether its worktree is there is not known ({e})")),
     }
-    // A `merge ready-check` lane a run holds keeps everything, whatever its git lock says (user decision 368): the run builds in it.
-    match crate::kept_folders::lanes::hold(dir) {
-        Ok(crate::kept_folders::lanes::Hold::Held) => return Some("a `merge ready-check` or `land` run holds this lane".to_string()),
-        Err(why) => return Some(format!("whether a `merge ready-check` run holds this lane is not known ({why})")),
-        Ok(_) => {}
+    let real = paddock_env::winpath::real(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if super::procs::any_inside(open, dir) || super::procs::any_inside(open, &real) {
+        return Some("a process works in its worktree".to_string());
     }
-    let Ok(repo) = Repo::discover(dir) else {
-        return Some("its worktree's repository cannot be read".to_string());
+    let repo = match Repo::discover(dir) {
+        Ok(r) => r,
+        Err(e) => return Some(format!("its worktree's repository cannot be read ({e})")),
     };
-    let Ok(list) = worktrees(&repo) else {
-        return Some("its repository's worktrees cannot be listed".to_string());
+    let list = match worktrees(&repo) {
+        Ok(l) => l,
+        Err(e) => return Some(format!("its repository's worktrees cannot be listed ({e})")),
     };
     let me = key(dir);
-    let entry = list.iter().find(|w| key(std::path::Path::new(&w.path)) == me)?;
+    let Some(entry) = list.iter().find(|w| key(std::path::Path::new(&w.path)) == me) else {
+        return Some("git does not list its worktree".to_string());
+    };
     if let Some(life) = lock_life(entry, now_secs()).filter(|l| !l.releasable()) {
-        return Some(format!("the worktree is locked and {}", life.describe()));
+        return Some(format!("its worktree is locked and {}", life.describe()));
     }
-    match processes {
-        Ok(folders) if super::procs::any_inside(folders, dir) => Some("a process works in the worktree".to_string()),
-        Ok(_) => None,
-        Err(why) => Some(format!("whether a process uses the worktree is not known ({why})")),
+    match super::owners::OwnerStore::open(&repo.common_dir).read() {
+        Ok(owners) => owners.get(&me).map(|e| format!("agent {} has claimed its worktree", e.agent_id)),
+        Err(e) => Some(format!("the owner map cannot be read ({e})")),
     }
 }
 

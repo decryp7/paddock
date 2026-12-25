@@ -266,8 +266,11 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
                 Ok(k) => kept_lines(&k.into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect::<Vec<_>>()),
                 Err(e) => vec![format!("health: kept build folders: not measured ({e})")],
             };
-            let server = server_line();
-            Ok(report(&o, true, &[kept_text, vec![server]].concat()))
+            let index = s.dev_targets.as_deref().map(schedule::index_of);
+            let index = index.ok_or_else(|| "the dev-targets folder cannot be derived".to_string());
+            let done = index.and_then(|i| crate::disk::self_clean::read_stamps(&i).map(|s| s.done));
+            let clean = clean_line(done, crate::worktree::note::now_secs());
+            Ok(report(&o, true, &[kept_text, vec![clean, server_line()]].concat()))
         }
     }
 }
@@ -281,6 +284,23 @@ fn kept_lines(kept: &[(PathBuf, u64)]) -> Vec<String> {
     let mut out = vec![format!("health: kept build folders ({}):", v.len())];
     out.extend(v.iter().map(|(p, b)| format!("  {:>10}  {}", judge::gib(*b), p.display())));
     out
+}
+
+/// When the last disk clean finished, with a warning when that is two of its days ago or more.
+fn clean_line(done: Result<Option<u64>, String>, now: u64) -> String {
+    use crate::disk::self_clean::DUE_AFTER_SECS;
+    let next = "Next: it starts with the next heavy step of a checkout that has main's tool, for example `./dev land`";
+    match done {
+        Err(why) => format!("::warning::health: last disk clean: not known ({why})"),
+        Ok(None) => format!("::warning::health: last disk clean: none finished yet. {next}"),
+        Ok(Some(t)) => {
+            let line = format!("health: last disk clean: finished {}", crate::worktree::note::format_utc(t));
+            match now.saturating_sub(t) / DUE_AFTER_SECS {
+                0 | 1 => line,
+                days => format!("::warning::{line}, {days} days ago. {next}"),
+            }
+        }
+    }
 }
 
 /// Whether the CI server answers (the one place the runners' side is known from here; nothing is sent but a GET of its version).
@@ -349,17 +369,24 @@ fn start_prune(_: &Setup, _: &Path) -> Result<u32, String> {
 pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
+    let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
+    let (o, said) = on_heavy_step_as(root, env, test_run)?;
+    for l in said {
+        eprintln!("{l}");
+    }
+    Some(o)
+}
+
+/// [`on_heavy_step`] with "is this a test run" given; the lines it says.
+fn on_heavy_step_as(root: &Path, env: &HashMap<String, String>, test_run: bool) -> Option<(Outcome, Vec<String>)> {
     let get = |k: &str| env.get(k).cloned();
-    let test_run = crate::ci_server::under_test(&get);
     if crate::disk::self_clean::skip_reason(&get, test_run).is_some() {
         return None;
     }
     let s = setup(env.clone(), root, None);
     // Sizes nothing: the detached prune does the measuring, and this step goes on at once.
     let o = check_here(&s, false, false, None);
-    for l in lines(&o, false) {
-        eprintln!("{l}");
-    }
+    let mut said = lines(&o, false);
     let emergency = o
         .findings
         .iter()
@@ -373,17 +400,23 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         let index = s.dev_targets.as_ref().map(|dt| schedule::index_of(dt));
         let skip = index.as_ref().and_then(|i| schedule::due(now, i).err());
         if let Some(why) = skip {
-            eprintln!("health: the disk is at the emergency level; no new prune is started ({why}).");
-        } else if dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
-            match start_prune(&s, root) {
-                Ok(pid) => eprintln!(
-                    "health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10)."
-                ),
-                Err(e) => eprintln!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
-            }
+            said.push(format!(
+                "health: the disk is at the emergency level; no new prune is started ({why})."
+            ));
+        } else if !dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
+            said.push("health: the disk is at the emergency level; a prune or clean is already running.".into());
+        } else if let Err(not) = crate::disk::self_clean::landed(root) {
+            said.push(format!(
+                "::warning::health: the disk is at the emergency level; the prune is not started: {not}."
+            ));
         } else {
-            eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
+            said.push(match start_prune(&s, root) {
+                Ok(pid) => {
+                    format!("health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10).")
+                }
+                Err(e) => format!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
+            });
         }
     }
-    Some(o)
+    Some((o, said))
 }

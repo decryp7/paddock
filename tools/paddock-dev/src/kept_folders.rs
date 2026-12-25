@@ -18,7 +18,6 @@
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
 
-pub mod gen_check;
 pub mod lanes;
 
 use crate::disk::measure::folder_size;
@@ -27,6 +26,9 @@ use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The container under the dev-targets folder that holds each worktree's build folders of the generators.
+pub const GEN_CHECK_CONTAINER: &str = "gen-check";
 
 /// How long the size of a folder is measured for the report of an eviction.
 const MEASURE_LIMIT: Duration = Duration::from_secs(120);

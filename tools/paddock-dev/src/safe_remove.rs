@@ -21,6 +21,8 @@
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
 
 mod guard;
+pub mod leftover;
+mod made_again;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -273,6 +275,7 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
 /// A unit test deletes only below the temp folder, whatever it was given: on 24 December 2026 a test run took seven real worktrees for
 /// its own (all were put back). Every removal asks this in a unit test, right before it deletes.
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let real = |p: &Path| winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
     let parent = path.parent().ok_or("it has no parent folder")?;

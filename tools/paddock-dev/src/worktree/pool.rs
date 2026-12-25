@@ -103,7 +103,7 @@ pub struct Removed {
     _held: Option<paddock_proc::InstanceLock>,
 }
 
-/// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean`, `release_expired`, `disk clean` and
+/// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean` and
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock

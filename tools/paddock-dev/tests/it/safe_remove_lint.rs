@@ -20,7 +20,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "tools/paddock-dev/src/worktree/pool.rs",
-        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean`, `release_expired` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
+        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",
@@ -49,6 +49,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "tools/paddock-dev/src/safe_remove/guard.rs",
         "the shared check itself: the root-and-link guard (`remove_under`) of the CI host steps",
+    ),
+    (
+        "tools/paddock-dev/src/safe_remove/leftover.rs",
+        "the shared check itself: the removal of build output and test leftovers (remove_dir of folders it has emptied)",
     ),
     (
         "tools/paddock-dev/src/ci_host/guardian_as_user.rs",

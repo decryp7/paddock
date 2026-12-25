@@ -1215,3 +1215,46 @@ fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
     assert_eq!(path, tmp.path().join("locked"));
     assert!(note.is_some());
 }
+
+/// A branch's tool would prune by rules that never landed. In a folder without `origin/main` it is not known whose tool this is, so no
+/// prune starts there, however full the disk is.
+#[cfg(unix)]
+#[test]
+fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
+    let tmp = tempfile::tempdir().unwrap();
+    let df = paddock_testkit::StandIn::new(tmp.path(), "df-full")
+        .answers(
+            paddock_testkit::Actions::new()
+                .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+                .stdout("/dev/x 3906000000 3600000000 306000000 93% /"),
+        )
+        .install()
+        .unwrap();
+    let env = HashMap::from([
+        ("PADDOCK_DEV_TARGETS".to_string(), tmp.path().display().to_string()),
+        (
+            paddock_ci_config::settings::PADDOCK_DF.name.to_string(),
+            df.program().display().to_string(),
+        ),
+    ]);
+    let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
+    let said = said.join("\n");
+    assert!(said.contains("the prune is not started: only main's tool starts it"), "{said}");
+    assert!(!tmp.path().join(super::schedule::LOG_FILE).exists(), "nothing was started: {said}");
+}
+
+/// A clean that main's tool should have made and did not is said, with who makes it.
+#[test]
+fn a_disk_clean_that_is_overdue_is_a_warning() {
+    const DAY: u64 = 86_400;
+    let now = 1_800_000_000;
+    for (done, warns, word) in [
+        (Ok(Some(now - DAY)), false, "finished"),
+        (Ok(Some(now - 2 * DAY)), true, "2 days ago"),
+        (Ok(None), true, "none finished yet"),
+        (Err("the index is locked".to_string()), true, "not known (the index is locked)"),
+    ] {
+        let said = super::clean_line(done.clone(), now);
+        assert!(said.starts_with("::warning::") == warns && said.contains(word), "{done:?}: {said}");
+    }
+}

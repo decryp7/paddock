@@ -30,8 +30,8 @@ pub fn real_process_folders() -> Result<Vec<PathBuf>, String> {
     imp::process_folders()
 }
 
-/// Every path some process of this user has open (its current folder, executable, files and mapped libraries), or why that cannot be
-/// read: the stricter half of "not in use" that `disk clean` asks of an orphan folder it has no owner record for. Like
+/// Every path some other process of this user has open (its current folder, executable, files and mapped libraries), or why that cannot
+/// be read: what `disk clean` asks before it deletes. This process is left out: it holds cargo's locks in the folder it asks about. Like
 /// [`process_folders`] it answers an empty list at once in this crate's own unit tests.
 pub fn open_paths() -> Result<Vec<PathBuf>, String> {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -91,7 +91,11 @@ mod imp {
 
     pub fn open_paths() -> Result<Vec<PathBuf>, String> {
         let mut out = Vec::new();
+        let me = Path::new("/proc").join(std::process::id().to_string());
         each(|p| {
+            if p == me {
+                return Ok(());
+            }
             out.extend(std::fs::read_link(p.join("exe")).ok());
             out.push(std::fs::read_link(p.join("cwd"))?);
             out.extend(
@@ -189,7 +193,7 @@ mod imp {
     }
 
     pub fn open_paths() -> Result<Vec<PathBuf>, String> {
-        scan(&["-w", "-n", "-P", "-Fn"], 1 << 28)
+        scan(&["-w", "-n", "-P", "-Fn", "-p", &format!("^{}", std::process::id())], 1 << 28)
     }
 }
 

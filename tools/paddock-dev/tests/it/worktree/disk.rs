@@ -1,5 +1,5 @@
 //! `dev disk` end to end against the throw-away repositories of [`Fixture`] (ER-14): the owner record `worktree add` writes,
-//! the states of real worktrees, what `clean` removes and keeps, and `adopt`.
+//! the states of real worktrees, what `clean` leaves of an old worktree, and `adopt`.
 use super::{Fixture, Run};
 use paddock_testkit::Actions;
 use std::path::{Path, PathBuf};
@@ -82,7 +82,7 @@ fn claim_touches_last_use_but_not_created() {
 }
 
 #[test]
-fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_pushed() {
+fn report_gives_each_worktree_its_state() {
     let fx = Fixture::new();
     // merged: its commit is in origin/main.
     let merged = released(&fx, "merged-one");
@@ -107,34 +107,59 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     assert_eq!(state_of(&r, &dirty), "unsaved");
     assert_eq!(state_of(&r, &locked), "live");
     assert_eq!(state_of(&r, &fx.primary), "orphan", "the primary has no record");
+}
 
-    // Dry run (the default): nothing goes.
-    let dry = disk(&fx, &["clean"]);
-    assert_eq!(dry.code, 0, "{} {}", dry.json, dry.err);
-    let would: Vec<String> = dry.json["removed"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x["path"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(would.len(), 2, "{would:?}");
-    for p in [&merged, &pushed, &unpushed, &dirty, &locked, &fx.primary] {
-        assert!(p.is_dir(), "{p:?} must survive a dry run");
+/// The tool itself, run as the scheduler and a person run it: a merged, pushed, unlocked worktree that nobody has used for years, and one
+/// whose lock names a session that is gone. Both lose their build output and nothing else, and are listed with the command for a person.
+#[cfg(unix)]
+#[test]
+fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
+    let fx = Fixture::new();
+    let merged = released(&fx, "merged-one");
+    fx.land("merged-one");
+    let locked = fx.add("locked-one");
+    for wt in [&merged, &locked] {
+        std::fs::write(wt.join("wip.txt"), "wip\n").unwrap();
+        std::fs::write(wt.join(".gitignore"), "target\n").unwrap();
+        std::fs::create_dir_all(wt.join("target/debug")).unwrap();
+        std::fs::write(wt.join("target/CACHEDIR.TAG"), "Signature").unwrap();
+        std::fs::write(wt.join("target/debug/lib.rlib"), "x").unwrap();
     }
+    age_all(&fx.root);
+    let before = fx.porcelain();
+    for (args, stays) in [(&["clean"][..], true), (&["clean", "--apply"], false)] {
+        let r = disk(&fx, args);
+        assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+        for (list, len) in [("removed", 1), ("old_worktrees", 2)] {
+            let found = r.json[list].as_array().unwrap();
+            assert_eq!(found.len(), len, "{list}: {}", r.json);
+        }
+        assert_eq!(merged.join("target").exists(), stays);
+    }
+    // A lock keeps the output too: whether its owner is gone is `worktree clean`'s question.
+    assert!(locked.join("target").exists());
+    for wt in [&merged, &locked] {
+        assert!(wt.join("wip.txt").exists() && wt.join(".git").exists(), "{wt:?}");
+    }
+    assert_eq!(fx.porcelain(), before, "git lists the same worktrees, with the same locks");
+    fx.git(&fx.primary, &["rev-parse", "--verify", "merged-one"]);
+}
 
-    // --apply: the two go (through git, which also forgets them), everything else stays.
-    let go = disk(&fx, &["clean", "--apply"]);
-    assert_eq!(go.code, 0, "{} {}", go.json, go.err);
-    assert!(!merged.exists() && !pushed.exists());
-    for p in [&unpushed, &dirty, &locked, &fx.primary] {
-        assert!(p.is_dir(), "{p:?} must be kept");
+/// Everything below `dir` was last written in 1970; a link is left.
+#[cfg(unix)]
+fn age_all(dir: &Path) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let m = e.metadata().unwrap();
+        if m.is_dir() {
+            age_all(&e.path());
+        } else if m.is_file() {
+            let mut open = m.permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut open, 0o644);
+            std::fs::set_permissions(e.path(), open).unwrap();
+            age(&e.path());
+        }
     }
-    assert!(!fx.porcelain().contains("merged-one") && fx.porcelain().contains("dirty-one"));
-    assert!(
-        go.err.contains("removed") && go.err.contains("merged-one"),
-        "every path is logged: {}",
-        go.err
-    );
+    age(dir);
 }
 
 #[test]
@@ -148,9 +173,6 @@ fn a_worktree_an_agent_still_owns_is_live_even_when_unlocked() {
     fx.git(&fx.primary, &["worktree", "unlock", s(&p)]);
     let r = disk(&fx, &["report"]);
     assert_eq!(state_of(&r, &p), "live");
-    let c = disk(&fx, &["clean", "--apply"]);
-    assert_eq!(c.json["removed"].as_array().unwrap().len(), 0, "{} {}", c.json, c.err);
-    assert!(p.is_dir());
 }
 
 #[test]
@@ -260,19 +282,12 @@ fn a_build_folder_with_no_link_that_holds_a_repository_with_an_unpushed_commit_i
     let dir = build_with_clone(&fx, "probe-build");
     fx.commit_in(&dir.join("inner"), "unsaved.txt");
     age(&dir);
-    let go = disk(&fx, &["clean", "--apply"]);
-    assert_eq!(go.code, 0, "{} {}", go.json, go.err);
-    assert!(dir.join("inner/unsaved.txt").exists(), "unpushed work must survive: {}", go.err);
-    assert!(
-        go.err.contains("no remote") || go.json.to_string().contains("no remote"),
-        "{} {}",
-        go.json,
-        go.err
-    );
+    let e = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(vec![])).unwrap_err();
+    assert!(e.contains("no remote"), "{e}");
 }
 
 #[test]
-fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_clean_pushed_one_goes() {
+fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_clean_pushed_one_may_go() {
     let fx = Fixture::new();
     let clean = build_with_clone(&fx, "nested-clean");
     let dirty = build_with_clone(&fx, "nested-dirty");
@@ -304,16 +319,15 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
         std::fs::write(&rec, aged.join("\n")).unwrap();
         age(d);
     }
-    let go = disk(&fx, &["clean", "--apply"]);
-    assert_eq!(go.code, 0, "{} {}", go.json, go.err);
-    assert!(!clean.exists(), "{}", go.err);
+    let check = |d: &Path| paddock_dev::safe_remove::check_with(d, std::slice::from_ref(&fx.root), Ok(vec![]));
+    assert!(check(&clean).is_ok(), "{:?}", check(&clean));
     for kept in [&dirty, &stash, &local] {
-        assert!(kept.is_dir(), "{kept:?} must be kept: {}", go.err);
+        assert!(check(kept).is_err(), "{kept:?} must be kept");
     }
 }
 
 #[test]
-fn a_build_folder_linked_to_a_dirty_worktree_is_kept() {
+fn a_build_folder_linked_to_a_dirty_worktree_is_unsaved() {
     let fx = Fixture::new();
     let wt = released(&fx, "linked-wt");
     fx.git(&wt, &["push", "-q", "origin", "linked-wt"]);
@@ -352,8 +366,6 @@ fn a_build_folder_linked_to_a_dirty_worktree_is_kept() {
         "unsaved",
         "a build folder follows the state of the worktree it serves"
     );
-    let go = disk(&fx, &["clean", "--apply"]);
-    assert!(build.is_dir() && wt.is_dir(), "{} {}", go.json, go.err);
 }
 
 #[test]
