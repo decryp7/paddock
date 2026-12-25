@@ -149,8 +149,9 @@ impl World {
         let _ = std::fs::create_dir_all(&p);
         p
     }
+    /// `name` in this world, written with `/` and with the separators of the system.
     pub fn path(&self, name: &str) -> PathBuf {
-        self.base.join(name)
+        paddock_testkit::path::under(&self.base, name)
     }
     pub fn out(&self) -> String {
         std::fs::read_to_string(self.path("out")).unwrap_or_default()

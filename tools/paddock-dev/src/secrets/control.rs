@@ -80,8 +80,9 @@ fn found(ran: &Report, commits: bool) -> Result<BTreeSet<String>, String> {
     Ok(rows.iter().filter_map(file).collect())
 }
 
-/// Shows on planted values that the search of the tree and of commits finds one, and that it does not call clean what it cannot read.
-pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String> {
+/// Shows on planted values that the search of the tree and of commits finds one, and that it does not call clean what it cannot read. The
+/// answer says what it did, for the log.
+pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, String> {
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let dir = tempfile::tempdir().map_err(|e| format!("no folder for the control: {e}"))?;
     let own = Own(dir.path());
@@ -181,12 +182,18 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String>
     }
     // What git does not show, and what is not there.
     let of_three = format!("{three}^1..{three}");
-    for range in [of_three.as_str(), "no-such-branch..HEAD"] {
+    let unread = [of_three.as_str(), "no-such-branch..HEAD"];
+    for range in unread {
         // per-item: two ranges that cannot be read whole.
         match report(own.0, false, Some(range), &env) {
             Err(e) if e.exit == Exit::NotMeasured => {}
             _ => return Err(format!("the control's range {range} was not said to be unsearched")),
         }
     }
-    Ok(())
+    let (tree, commits) = (in_the_tree.len(), in_commits.len());
+    Ok(format!(
+        "gitleaks: the control: the planted value was found in all {} places (the tree {tree}, commits {commits}), and {} ranges that cannot be read were refused",
+        tree + commits,
+        unread.len()
+    ))
 }

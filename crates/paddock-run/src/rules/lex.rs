@@ -292,7 +292,7 @@ impl Simple {
                             && !typed[..at].last().is_some_and(|w| is(w, "--"));
                         &typed[at + if named { 2 } else { 0 }..]
                     } else {
-                        // `cargo run -p paddock-dev -- run -- x`: what stands behind its `--` is what the built program is told.
+                        // `cargo run -p tool -- run -- x`: what stands behind its `--` is what the built program is told.
                         let built = basename(&first.text) == "cargo"
                             && called.is_some_and(|at| is(&rest[at], "run"));
                         let starts = ours || built || basename(&first.text) == "run";

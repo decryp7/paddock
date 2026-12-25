@@ -60,6 +60,10 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
     ] {
         let (code, said) = search(args);
         assert_eq!(code, Some(5), "{args:?}: {said}");
+        // A control that passed says what it did, and nobody reads of one that did not run.
+        let did = "the control: the planted value was found in all 8 places (the tree 1, commits 7), and 2 ranges that cannot be read were refused";
+        assert_eq!(said.contains(did), args[0] == "--control", "{args:?}: {said}");
+        assert_eq!(said.contains("the control"), args[0] == "--control", "{args:?}: {said}");
     }
     // git makes a merge again to show what it adds. The command brings its own merge drivers for that: the ones this checkout is set to talk,
     // as a `./dev` does that is built first, and gitleaks stops reading at any word.
