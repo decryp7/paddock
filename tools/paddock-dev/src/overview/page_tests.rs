@@ -133,15 +133,23 @@ fn full(t: &Texts) -> Facts {
     let mut installer = run(t, 904, "", 5 * DAY, RunState::Red);
     (installer.role, installer.place) = (Role::Rule54, Place::Tag(t.s("house-v1.2.0")));
     installer.jobs = Err(t.s("the list of its jobs is gone"));
-    let mut landed = run(t, 903, "", 6 * DAY, RunState::Red);
-    trial(&mut landed, "fix/window");
+    let some_tests = |id, age, of| {
+        let mut r = later(&odd, id, age, RunState::Red, vec![ended(t, "one", 0, 1)]);
+        (r.workflow, r.place, r.part) = ("run-test.yml".into(), Place::Branch(t.s(of)), Part::Some);
+        r
+    };
+    let landed = some_tests(903, 6 * DAY, "fix/window");
     let mut tried = run(t, 901, "", 7 * DAY, RunState::Red);
     trial(&mut tried, "fix/roof");
+    (tried.part, tried.plain) = (Part::Narrowed, Err("it tested only what its branch changed".into()));
     let mut by_hand = later(&odd, 902, 3 * DAY + HOUR, RunState::Green, vec![ended(t, "rooms", 1, 0)]);
     (by_hand.part, by_hand.plain) = (Part::Some, Err(t.s("its inputs are not in its title")));
     let mut roof = run(t, 919, "fix/roof", 21 * MINUTE, RunState::Green);
     roof.complete = Ok(true);
     roof.jobs = Ok(vec![ended(t, "rooms", 1, 0)]);
+    let single = some_tests(897, 7 * DAY, "feat/key");
+    let mut whole = later(&landed, 898, 7 * DAY, RunState::Red, vec![ended(t, "one", 0, 1)]);
+    whole.place = roof.place.clone();
     let mut cancelled = run(t, 900, "", 7 * DAY, RunState::Cancelled);
     cancelled.place = Place::NotKnown(t.s("its title is empty"));
     let runs = vec![
@@ -160,6 +168,8 @@ fn full(t: &Texts) -> Facts {
         landed,
         tried,
         cancelled,
+        whole,
+        single,
         run(t, 899, "feat/key", 7 * DAY, RunState::Skipped),
     ];
     let mut stopped = landing(t, "batch/one", DAY, 3);
@@ -218,7 +228,7 @@ fn full(t: &Texts) -> Facts {
         going: Ok(vec![Going {
             id: 920,
             workflow: t.s("ci.yml"),
-            branch: t.s("feat/lift"),
+            place: Place::Branch(t.s("feat/lift")),
             jobs: Ok(going),
         }]),
         commands: Ok(Commands {
@@ -461,7 +471,7 @@ fn the_head_counts_every_value_that_is_not_known() {
         (empty(), "All 10 sources were read, and no value is missing.", 0),
         (no_night, "10 of 10 sources read, 1 value not known\n", 1),
         (no_runs, "9 of 10 sources read, 2 values not known Not read: the CI runs.", 2),
-        (plain(), "10 of 10 sources read, 30 values not known\n", 30),
+        (plain(), "10 of 10 sources read, 33 values not known\n", 33),
         (gaps(), "10 of 10 sources read, ", 0),
         (unknown(), "Nothing could be read 13 values not known.", 13),
     ];
@@ -506,7 +516,7 @@ fn the_head_says_what_is_open_and_links_to_it() {
         read_as(html.split_once("</header>").unwrap().0)
     };
     assert!(
-        head(&plain()).contains("5 errors still open 1 thing waits for you"),
+        head(&plain()).contains("6 errors still open, 1 of them a run of single tests 1 thing waits for you"),
         "{}",
         head(&plain())
     );
@@ -533,12 +543,15 @@ fn nothing_below_the_head_is_an_age() {
 
 #[test]
 fn a_run_says_what_it_ran_on_and_that_it_was_only_a_part() {
-    let text = read_as(&page(&plain()).html);
+    let mut facts = plain();
+    facts.runs.as_mut().unwrap()[1].part = Part::Narrowed;
+    let text = read_as(&page(&facts).html);
     for shown in [
         "914 ci.yml, feat/door green only the failed jobs of 913",
         "902 ci.yml, fix/lamp green only some tests",
+        "919 ci.yml, fix/roof green only what its branch changed",
         "904 ci.yml, tag house-v1.2.0",
-        "903 ci.yml, trial of fix/window",
+        "901 ci.yml, trial of fix/roof",
         "900 ci.yml, branch not known: its title is empty",
     ] {
         assert!(text.contains(shown), "{shown}: {text}");
@@ -556,6 +569,48 @@ fn a_failed_job_says_what_its_log_showed() {
     ] {
         assert!(text.contains(shown), "{shown}: {text}");
     }
+}
+
+/// It may be the run of any branch, so no branch is said to have none.
+#[test]
+fn a_run_of_an_unknown_branch_is_no_answer_for_the_others() {
+    let mut facts = plain();
+    let text = read_as(&page(&facts).html);
+    assert!(
+        text.contains("last CI run: not known: it may be a run without a known branch: 900"),
+        "{text}"
+    );
+    facts.runs.as_mut().unwrap().retain(|r| r.id != 900);
+    let text = read_as(&page(&facts).html);
+    assert!(text.contains("last CI run: none in 7 days"), "{text}");
+}
+
+#[test]
+fn a_going_run_is_called_a_tag_only_when_the_server_says_so() {
+    let name = |place| {
+        let mut facts = plain();
+        facts.going.as_mut().unwrap()[0].place = place;
+        let text = read_as(&page(&facts).html);
+        text.split_once("CI: ").unwrap().1.split_once("Jobs:").unwrap().0.trim().to_string()
+    };
+    assert_eq!(name(Place::Tag("house-v1".into())), "920 ci.yml, tag house-v1");
+    assert_eq!(
+        name(Place::NotKnown("the server names none".into())),
+        "920 ci.yml, branch not known: the server names none"
+    );
+}
+
+/// A trial's inputs are not known: who reads that it is settled sees what that rests on.
+#[test]
+fn a_fold_says_when_the_inputs_of_the_red_run_are_not_known() {
+    let mut facts = plain();
+    let words = "its red jobs were green in 919; the inputs of the red run are not recorded";
+    let text = read_as(&page(&facts).html);
+    assert_eq!(text.matches(words).count(), 1, "the trial 901, and not the run 910: {text}");
+    let red = facts.runs.as_mut().unwrap().iter_mut().find(|r| r.id == 910).unwrap();
+    red.plain = Err("not in its title".into());
+    let text = read_as(&page(&facts).html);
+    assert_eq!(text.matches(words).count(), 2, "{text}");
 }
 
 /// Nobody asked the server of the other repository, so the page doesn't say that there was no run.
@@ -661,7 +716,7 @@ fn every_red_run_is_on_the_page_once() {
     let facts = plain();
     let html = page(&facts).html;
     let part = part(&html, "Errors still open");
-    assert!(part.starts_with("<h2>Errors still open (5)"), "{part}");
+    assert!(part.starts_with("<h2>Errors still open (6)"), "{part}");
     let first = |text: &str| -> Vec<u64> {
         // The run a line begins with.
         let ids = text
@@ -670,7 +725,7 @@ fn every_red_run_is_on_the_page_once() {
             .filter_map(|l| l.split_once("actions/runs/")?.1.split_once('"'));
         ids.map(|(id, _)| id.parse().unwrap()).collect()
     };
-    assert_eq!(first(&part), [918, 913, 916, 912, 904, 911, 910, 905, 903, 901, 900]);
+    assert_eq!(first(&part), [918, 913, 916, 912, 904, 897, 911, 910, 905, 903, 901, 898, 900]);
     let text = read_as(&part);
     for why in [
         "Green since then: rooms in 914",
@@ -682,6 +737,8 @@ fn every_red_run_is_on_the_page_once() {
         "Whether it is settled by 902: not known: its inputs are not in its title",
         "Which of its jobs are red: not known: the list of its jobs is gone",
         "Cancelled, with no red job: 1",
+        "Runs of single tests: 1\n",
+        "No later run had this job: stairs\n",
     ] {
         assert!(text.contains(why), "{why}: {text}");
     }
@@ -721,10 +778,34 @@ fn every_list_keeps_its_limit() {
     assert_eq!(rows(&part(&html, "CI time of landings, newest 20 of 23")), 20);
     let open = part(&html, "Errors still open (23)");
     assert_eq!(rows(&open), 23, "all of them, also those that were not read");
-    assert_eq!(open.matches("only those of the newest 20 are.").count(), 3);
+    assert_eq!(
+        read_as(&open)
+            .matches("Its errors: not known: only those of the newest 20 are read")
+            .count(),
+        3
+    );
     let for_you = between("<h3>For you (7)", "<h3>");
     let (seen, folded) = for_you.split_once("<summary>2 more</summary>").unwrap();
     assert_eq!((rows(seen), rows(folded)), (5, 2));
+}
+
+/// Forty of them must not hide the others; none disappears.
+#[test]
+fn runs_of_single_tests_are_folded_below_the_others() {
+    let mut facts = plain();
+    for r in facts.runs.as_mut().unwrap().iter_mut().filter(|r| [903, 898].contains(&r.id)) {
+        r.place = Place::Branch(if r.id == 903 { "feat/bell" } else { "feat/gate" }.into());
+    }
+    let html = page(&facts).html;
+    let part = part(&html, "Errors still open (8)");
+    let (others, single) = part.split_once("<summary>Runs of single tests: 3</summary>").unwrap();
+    let single = single.split_once("</details>").unwrap().0;
+    assert!(
+        ["903", "898", "897"]
+            .iter()
+            .all(|id| single.contains(&format!("runs/{id}")) && !others.contains(&format!("runs/{id}")))
+    );
+    assert!(read_as(&html).contains("8 errors still open, 3 of them runs of single tests"));
 }
 
 #[test]

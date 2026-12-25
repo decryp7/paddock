@@ -145,7 +145,14 @@ impl Show<'_> {
     fn head(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Safe>, not_known: usize) -> Html {
         let made = [(Attribute::Id, "made"), (Attribute::DateTime, &moment(self.now))];
         let errors = match sorted {
-            Ok(red) => words(format!("{} still open", count(red.open.len(), "error", "errors"))),
+            Ok(red) => {
+                let all = format!("{} still open", count(red.open.len(), "error", "errors"));
+                words(match red.groups().1.len() {
+                    0 => all,
+                    1 => format!("{all}, 1 of them a run of single tests"),
+                    n => format!("{all}, {} of them runs of single tests", number(n)),
+                })
+            }
             Err(_) => Html::fixed("Errors still open: not known"),
         };
         let for_you = match &facts.roadmap {
@@ -194,12 +201,7 @@ impl Show<'_> {
 
     fn going(&self, going: &[Going]) -> Html {
         let rows = going.iter().map(|g| {
-            let of = if g.branch.as_str().is_empty() {
-                Html::fixed("a tag")
-            } else {
-                said(&g.branch)
-            };
-            let mut out = paragraph(self.run_name(g.id, &g.workflow, of));
+            let mut out = paragraph(self.run_name(g.id, &g.workflow, &g.place));
             let jobs = known(&g.jobs, |j| {
                 let running = j.running.iter().map(|(name, start)| {
                     let since = known(start, |s| words(self.when(*s)));
@@ -335,13 +337,22 @@ impl Show<'_> {
             Ok(red) => red,
         };
         let all = facts.runs.as_ref().map_or(0, Vec::len);
-        let open = red.open.iter().enumerate().map(|(i, o)| self.open_run(i, o, facts));
+        let mut open: Vec<Html> = red.open.iter().enumerate().map(|(i, o)| self.open_run(i, o, facts)).collect();
+        let single = open.split_off(red.groups().0.len());
+        let empty = match single.len() {
+            // says-none: every run of these days was read.
+            0 => "No red run is open.",
+            _ => "Only runs of single tests are open.",
+        };
         let mut out: Html = [
             soft(words(format!("Of {} in the last {DAYS} days", count(all, "CI run", "CI runs")))),
-            // says-none: every run of these days was read.
-            list(open, red.open.len(), "No red run is open."),
+            list(open.into_iter(), usize::MAX, empty),
         ]
         .into();
+        if !single.is_empty() {
+            let title = format!("Runs of single tests: {}", number(single.len()));
+            out.push(fold(words(title), rows(single.into_iter(), usize::MAX)));
+        }
         out.push(self.folded(&red.folded));
         if !red.cancelled.is_empty() {
             // says-none: the jobs of these runs were read.
@@ -367,11 +378,16 @@ impl Show<'_> {
             let green = green.map(|(job, by)| [said(job), Html::fixed(" in "), self.run_link(*by)].into());
             out.push(soft([Html::fixed("Green since then: "), listed(green)]));
         }
+        if !open.not_again.is_empty() {
+            let these = if open.not_again.len() == 1 { "this job" } else { "these jobs" };
+            // says-none: only of a job that stands in no later run, and the jobs of each of them were read.
+            let never = words(format!("No later run had {these}: "));
+            out.push(soft([never, listed(open.not_again.iter().map(|job| said(job)))]));
+        }
         out.push(self.doubts(open));
         if place >= MOST_READ {
-            out.push(soft(words(format!(
-                "Its errors were not read: only those of the newest {MOST_READ} are."
-            ))));
+            let limit = "only those of the newest 20 are read";
+            out.push(soft([Html::fixed("Its errors: "), not_known(&limit.into())]));
             return out;
         }
         let missing = || not_known(&NOT_READ.into());
@@ -445,6 +461,11 @@ impl Show<'_> {
         }
         let kinds: Vec<String> = kinds.iter().map(|(kind, n)| format!("{} {kind}", number(*n))).collect();
         let lines = folded.iter().map(|(r, why)| {
+            // The inputs of a red run are not asked where the same job settles it: who reads it sees what that rests on.
+            let inputs = match (why, &r.plain) {
+                (Folded::Green(_) | Folded::Again(_), Err(_)) => "; the inputs of the red run are not recorded",
+                _ => "",
+            };
             let why = match why {
                 Folded::Green(by) => [
                     Html::fixed("its red jobs were green in "),
@@ -460,7 +481,8 @@ impl Show<'_> {
                 Folded::Again(by) => [Html::fixed("the same jobs are red in "), self.run_link(*by)].into(),
                 Folded::Measurement => Html::fixed("its branch is only for a measurement"),
             };
-            soft([self.name_of(r), words(format!(" {}: ", self.when(r.made))), why])
+            let made = words(format!(" {}: ", self.when(r.made)));
+            soft([self.name_of(r), made, why, Html::fixed(inputs)])
         });
         if folded.is_empty() {
             return paragraph(Html::fixed("Red, but not in this list: 0."));
@@ -556,8 +578,7 @@ impl Show<'_> {
             Err(why) => not_known(why),
             Ok(runs) => match runs.iter().find(|r| branch(&r.place) == Some(&b.name)) {
                 Some(r) => [self.run_link(r.id), Html::fixed(" "), self.how(r)].into(),
-                // says-none: every run of these days was read.
-                None => words(format!("none in {DAYS} days")),
+                None => self.no_run(runs),
             },
         };
         soft([
@@ -567,6 +588,22 @@ impl Show<'_> {
             Html::fixed(", last CI run: "),
             run,
         ])
+    }
+
+    /// What is said of a branch that no run names: a run without a known branch may be one of it.
+    fn no_run(&self, runs: &[Run]) -> Html {
+        let unknown = runs.iter().filter(|r| matches!(r.place, Place::NotKnown(_)));
+        let unknown = listed(unknown.map(|r| self.run_link(r.id)));
+        if unknown.is_empty() {
+            // says-none: every run of these days was read, and each names its branch.
+            return words(format!("none in {DAYS} days"));
+        }
+        [
+            not_known(&"it may be a run without a known branch".into()),
+            Html::fixed(": "),
+            unknown,
+        ]
+        .into()
     }
 
     fn ci_time(&self, landings: &Known<Landings>) -> Html {
@@ -611,19 +648,19 @@ impl Show<'_> {
     }
 
     /// A run by its number, its workflow and what it ran on. All of it is the link, so that a thumb hits it.
-    fn run_name(&self, id: u64, workflow: &Safe, of: Html) -> Html {
-        let name = [words(format!("{id} ")), said(workflow), Html::fixed(", "), of];
-        Html::link(&self.run_address(id), Html::element("span", &[], name))
-    }
-
-    fn name_of(&self, r: &Run) -> Html {
-        let of = match &r.place {
+    fn run_name(&self, id: u64, workflow: &Safe, place: &Place) -> Html {
+        let of = match place {
             Place::Branch(b) => said(b),
             Place::Trial(b) => [Html::fixed("trial of "), said(b)].into(),
             Place::Tag(t) => [Html::fixed("tag "), said(t)].into(),
             Place::NotKnown(why) => [Html::fixed("branch "), not_known(why)].into(),
         };
-        self.run_name(r.id, &r.workflow, of)
+        let name = [words(format!("{id} ")), said(workflow), Html::fixed(", "), of];
+        Html::link(&self.run_address(id), Html::element("span", &[], name))
+    }
+
+    fn name_of(&self, r: &Run) -> Html {
+        self.run_name(r.id, &r.workflow, &r.place)
     }
 
     /// How a run ended, and that it ran only a part when it did.
@@ -631,6 +668,7 @@ impl Show<'_> {
         let mut out = state(&r.state);
         match r.part {
             Part::Full => {}
+            Part::Narrowed => out.push(Html::fixed(" only what its branch changed")),
             Part::Since(of) => out.push(words(format!(" only the failed jobs of {of}"))),
             Part::Some => out.push(Html::fixed(" only some tests")),
         }

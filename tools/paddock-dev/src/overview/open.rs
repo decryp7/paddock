@@ -13,10 +13,10 @@ use std::collections::BTreeSet;
 pub const MOST_READ: usize = 20;
 /// The workflow whose complete green run a landing needs.
 const COMPLETE: &str = "ci.yml";
-/// The workflow that runs some named tests.
+/// The workflow that runs some named tests. Its job names say nothing of the tests.
 const SOME_TESTS: &str = "run-test.yml";
 
-/// The red runs and the cancelled ones, each list with the newest first.
+/// The red runs and the cancelled ones, each list with the newest first; the open ones of single tests stand behind the other open ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedRuns<'a> {
     /// Those that somebody still has to look at.
@@ -28,6 +28,11 @@ pub struct RedRuns<'a> {
 }
 
 impl<'a> RedRuns<'a> {
+    /// The open runs, and behind them the open ones of single tests.
+    pub fn groups(&self) -> (&[OpenRun<'a>], &[OpenRun<'a>]) {
+        self.open.split_at(self.open.partition_point(|o| !of_single_tests(o.run)))
+    }
+
     /// The open runs whose errors are read.
     pub fn to_read(&self) -> impl Iterator<Item = &'a Run> {
         self.open.iter().take(MOST_READ).map(|o| o.run)
@@ -41,6 +46,8 @@ pub struct OpenRun<'a> {
     pub run: &'a Run,
     /// Its red jobs that no later run settled. Empty when its jobs are not known or the server lists no red one.
     pub left: Vec<&'a Safe>,
+    /// Those of them that no later run had, as far as the server says: neither green nor red.
+    pub not_again: Vec<&'a Safe>,
     /// Its red jobs that were green later, each with the run.
     pub green: Vec<(&'a Safe, u64)>,
     /// What is not known and might settle it.
@@ -96,14 +103,20 @@ pub fn open_errors<'a>(runs: &'a [Run], landings: &'a Known<Landings>) -> RedRun
             },
         }
     }
+    // Nothing tells what they tested, so hardly one of them is ever settled: they must not hide the others or take their place in what is read.
+    out.open.sort_by_key(|o| of_single_tests(o.run));
     out
+}
+
+fn of_single_tests(r: &Run) -> bool {
+    r.workflow.as_str() == SOME_TESTS
 }
 
 /// The runs of which it decides something whether they were complete: `open_errors` asks it of no other.
 pub fn needs_complete(runs: &[Run], landings: &Known<Landings>) -> BTreeSet<u64> {
     let all = ended(runs);
     let open = open_errors(runs, landings).open;
-    let some = open.iter().map(|o| o.run).filter(|r| ran_some_tests(r));
+    let some = open.iter().map(|o| o.run).filter(|r| of_single_tests(r));
     some.filter_map(|r| newest_full_green(r, all.iter().copied().take_while(|l| l.id != r.id)))
         .map(|l| l.id)
         .collect()
@@ -149,6 +162,7 @@ fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open:
     let mut out = OpenRun {
         run: r,
         left: Vec::new(),
+        not_again: Vec::new(),
         green: Vec::new(),
         doubts: Vec::new(),
     };
@@ -159,10 +173,10 @@ fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open:
             why,
         }),
     }
-    if ran_some_tests(r) {
+    if of_single_tests(r) {
         by_branch(later, landings, &mut out)?;
     }
-    let again = |o: &&OpenRun<'_>| same_thing(o.run, r) == Same::Yes && out.left.iter().all(|name| o.left.contains(name));
+    let again = |o: &&OpenRun<'_>| settles(o.run, r) == Settles::Yes && out.left.iter().all(|name| o.left.contains(name));
     match open.iter().find(again) {
         Some(o) if !out.left.is_empty() => Err(Folded::Again(o.run.id)),
         _ => Ok(out),
@@ -172,7 +186,7 @@ fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open:
 /// Looks for each red job in the later runs, the oldest first: the first green one settles it.
 fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Result<(), Folded> {
     let r = out.run;
-    let later: Vec<(&Run, Same<'a>)> = later.iter().rev().map(|l| (*l, same_thing(l, r))).collect();
+    let later: Vec<(&Run, Settles<'a>)> = later.iter().rev().map(|l| (*l, settles(l, r))).collect();
     let was_green = |l: &Run, jobs: &[Job], red: &Job| {
         // A round of only the failed jobs leaves out the green ones of the name; any other run has to have them all.
         let all = if l.part == Part::Since(r.id) {
@@ -184,8 +198,9 @@ fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Resu
     };
     let mut left = Vec::new();
     for red in jobs.iter().filter(|j| j.red > 0) {
-        let settles = |(l, same): &&(&Run, Same<'_>)| *same == Same::Yes && l.jobs.as_ref().is_ok_and(|jobs| was_green(l, jobs, red));
-        match later.iter().find(settles) {
+        let has_it_green =
+            |(l, same): &&(&Run, Settles<'_>)| *same == Settles::Yes && l.jobs.as_ref().is_ok_and(|jobs| was_green(l, jobs, red));
+        match later.iter().find(has_it_green) {
             Some((l, _)) => out.green.push((&red.name, l.id)),
             None => left.push(red),
         }
@@ -193,11 +208,16 @@ fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Resu
     if left.is_empty() && !out.green.is_empty() {
         return Err(Folded::Green(out.green.iter().map(|(_, id)| *id).collect()));
     }
+    let had = |l: &Run, red: &Job| l.jobs.as_ref().map_or(true, |jobs| jobs.iter().any(|j| j.name == red.name));
+    let never = left
+        .iter()
+        .filter(|red| !later.iter().any(|(l, same)| *same != Settles::No && had(l, red)));
+    out.not_again = never.map(|red| &red.name).collect();
     for (l, same) in later {
         let might = l.jobs.as_ref().map(|jobs| left.iter().any(|red| was_green(l, jobs, red)));
         let why = match (same, might) {
-            (Same::No, _) | (_, Ok(false)) | (Same::Yes, Ok(true)) => continue,
-            (Same::NotKnown(why), _) | (Same::Yes, Err(why)) => why,
+            (Settles::No, _) | (_, Ok(false)) | (Settles::Yes, Ok(true)) => continue,
+            (Settles::NotKnown(why), _) | (Settles::Yes, Err(why)) => why,
         };
         out.doubts.push(Doubt {
             about: About::Later(l.id),
@@ -209,6 +229,8 @@ fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Resu
 }
 
 /// A run of some tests is also settled by a complete green run of its branch, or by a landing of the branch after it, which needs one.
+///
+/// Known limit: neither has to run the tests of an app that it doesn't switch on, and nothing here shows that the red run was of such a test.
 fn by_branch<'a>(later: &[&'a Run], landings: &'a Known<Landings>, out: &mut OpenRun<'a>) -> Result<(), Folded> {
     let r = out.run;
     // A name can be used again: only a landing after the run is one of its branch.
@@ -234,15 +256,6 @@ fn by_branch<'a>(later: &[&'a Run], landings: &'a Known<Landings>, out: &mut Ope
     Ok(())
 }
 
-/// Whether `r` tested only a part of what a landing's run tests. Not the trial of another workflow: no landing tests an installer.
-fn ran_some_tests(r: &Run) -> bool {
-    match r.workflow.as_str() {
-        SOME_TESTS => true,
-        COMPLETE => matches!(r.place, Place::Trial(_)) || r.part == Part::Some,
-        _ => false,
-    }
-}
-
 /// The first of `later` that is green and was asked to run everything for the branch of `r`.
 fn newest_full_green<'a>(r: &Run, mut later: impl Iterator<Item = &'a Run>) -> Option<&'a Run> {
     let of = branch(&r.place)?;
@@ -252,28 +265,38 @@ fn newest_full_green<'a>(r: &Run, mut later: impl Iterator<Item = &'a Run>) -> O
     })
 }
 
-/// Whether two runs are for the same thing.
+/// Whether a green job of one run settles the same job of another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Same<'a> {
+enum Settles<'a> {
     Yes,
     No,
-    /// They may be; why nobody knows.
+    /// It may; why nobody knows.
     NotKnown(&'a Safe),
 }
 
-/// The same workflow at the same place, and nobody gave either of them an input of its own.
-fn same_thing<'a>(a: &'a Run, b: &'a Run) -> Same<'a> {
-    if a.workflow != b.workflow {
-        return Same::No;
+/// Whether `l` is for the same thing as the red run `r` before it: the same workflow at the same place, and nobody gave either of them an
+/// input of its own.
+///
+/// Of a red run of `ci.yml` the inputs are not asked: those of a trial are never known as a whole. Known limit: one that somebody started
+/// with more tests than usual (`os_full`) can be settled by a run whose job of that name ran fewer. The page says so where it matters.
+fn settles<'a>(l: &'a Run, r: &'a Run) -> Settles<'a> {
+    // The schedule can test more than a push does under the same job names.
+    if l.workflow != r.workflow || (r.scheduled && !l.scheduled) {
+        return Settles::No;
     }
-    match (&a.place, &b.place) {
-        (Place::NotKnown(why), _) | (_, Place::NotKnown(why)) => return Same::NotKnown(why),
-        (a, b) if a != b => return Same::No,
+    let of_ci = l.workflow.as_str() == COMPLETE;
+    match (&l.place, &r.place) {
+        (Place::NotKnown(why), _) | (_, Place::NotKnown(why)) => return Settles::NotKnown(why),
+        (Place::Branch(of), Place::Trial(tried)) if of_ci && of == tried => {}
+        (l, r) if l != r => return Settles::No,
         _ => {}
     }
-    match (&a.plain, &b.plain) {
-        (Ok(()), Ok(())) => Same::Yes,
-        (Err(why), _) | (_, Err(why)) => Same::NotKnown(why),
+    // A trial that is known to have run a part ran those jobs for the whole change of its branch; how many there were is compared.
+    let known_part = of_ci && matches!(l.place, Place::Trial(_)) && l.part != Part::Full;
+    match (&l.plain, &r.plain) {
+        (Err(why), _) if !known_part => Settles::NotKnown(why),
+        (_, Err(why)) if !of_ci => Settles::NotKnown(why),
+        _ => Settles::Yes,
     }
 }
 
