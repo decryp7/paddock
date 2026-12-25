@@ -195,6 +195,8 @@ pub struct JobPrograms {
     pub at_end: Vec<String>,
     /// That the system ended programs of it because its memory was full.
     pub out_of_memory: Option<String>,
+    /// Why that is not known. It is a gap of the job and of none of its steps: these are measured without it.
+    memory_unread: Option<String>,
 }
 
 /// The records in the zip of a job's artifact; the other files in it are left alone.
@@ -208,9 +210,9 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let mut out = view(&run);
     let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)));
     if let Err(why) = &record {
-        out.unrecorded.push(Gap::Unrecorded(format!(
-            "the job's own record, which says whether its memory was full: {why}"
-        )));
+        out.memory_unread = Some(format!(
+            "whether the system ended programs of it because its memory was full: {why}"
+        ));
     }
     if let Some(m) = record.ok().and_then(|r| r.metrics) {
         out.out_of_memory = reused::out_of_memory(&m);
@@ -295,6 +297,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         unrecorded,
         at_end: Vec::new(),
         out_of_memory: None,
+        memory_unread: None,
     }
 }
 
@@ -467,7 +470,11 @@ impl JobPrograms {
 
     /// The steps and files of which nothing is here, each in a line.
     fn unrecorded(&self) -> impl Iterator<Item = String> + '_ {
-        self.unrecorded.iter().map(|g| format!("not measured: {}", g.why()))
+        self.refused().map(|why| format!("not measured: {why}"))
+    }
+
+    fn refused(&self) -> impl Iterator<Item = String> + '_ {
+        self.unrecorded.iter().map(Gap::why).chain(self.memory_unread.clone())
     }
 
     /// Everything of the job that is missing, for a view that shows only some of its steps: a step nobody saw may be the one it looks for.
@@ -496,7 +503,7 @@ impl JobPrograms {
                 })),
                 "programs": s.groups.iter().map(Group::json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "about": self.about, "refused": self.unrecorded.iter().map(Gap::why).collect::<Vec<_>>(), "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
+            "about": self.about, "refused": self.refused().collect::<Vec<_>>(), "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
         })
     }
 }
@@ -509,16 +516,27 @@ mod unrecorded_tests {
     #[test]
     fn a_step_without_a_record_is_said_to_be_not_measured() {
         let zip = crate::ci_runs::testutil::zip_of("ci-3-1-parts/unrecorded-7-9.txt", b"Test the parts: no thread\nmore", false);
-        let gaps = of_zip(&zip).unwrap().unrecorded;
+        let job = of_zip(&zip).unwrap();
         assert_eq!(
-            gaps[0],
-            Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())
+            job.unrecorded,
+            [Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())]
         );
-        // Nor is it known then whether the system ended programs because its memory was full.
-        assert!(gaps[1].why().contains("whether its memory was full"), "{gaps:?}");
-        let damaged = crate::ci_runs::testutil::zip_of(RECORD_FILE, b"{\"version\":", false);
-        assert_eq!(of_zip(&damaged).unwrap().unrecorded.len(), 1);
         // A sum over the steps that are there would leave that one out.
-        assert!(matches!(of_zip(&zip).unwrap().compile_ms(), Measured::Not(_)));
+        assert!(matches!(job.compile_ms(), Measured::Not(_)));
+    }
+
+    /// The job's own record says whether its memory was full, and nothing of its steps: without it these are measured all the same.
+    #[test]
+    fn a_job_record_that_cannot_be_read_costs_no_step_its_measure() {
+        let damaged = crate::ci_runs::testutil::zip_of(RECORD_FILE, b"{\"version\":", false);
+        let other = crate::ci_runs::testutil::zip_of("notes.txt", b"", false);
+        for zip in [damaged, other] {
+            let job = of_zip(&zip).unwrap();
+            let said = "not measured: whether the system ended programs of it because its memory was full: ";
+            for lines in [job.text(), job.gaps()] {
+                assert_eq!(lines.iter().filter(|l| l.starts_with(said)).count(), 1, "{lines:?}");
+            }
+            assert!(job.whole() && matches!(job.compile_ms(), Measured::Value(_)));
+        }
     }
 }
