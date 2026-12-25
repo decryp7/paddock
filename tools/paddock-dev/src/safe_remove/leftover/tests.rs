@@ -676,7 +676,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
     let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
         let first = waiting.take().unwrap_or_else(|| {
             let mut b = package.build(&folder);
-            b.until(&["Blocking"]);
+            b.until(&["lock on build directory"]);
             b
         });
         waiting.set(Some(first));
@@ -689,11 +689,11 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
     }
     put(&package.0.join("again"), "");
     let mut second = package.build(&folder);
-    let said = second.until(&["Blocking", "Compiling"]);
+    let said = second.until(&["lock on build directory", "Compiling"]);
     put(&package.0.join("go"), "");
     first.ends_well();
     second.ends_well();
-    assert!(said.contains("Blocking"), "two builds at once: {}", package.log());
+    assert!(said.contains("lock on build directory"), "two builds at once: {}", package.log());
     assert_eq!(package.log(), "start end start end ");
     assert!(folder.join("debug/a").is_file());
 }
@@ -721,7 +721,7 @@ fn build_two_at_once_worst_result() {
     let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
         let b = waiting.take().unwrap_or_else(|| {
             let mut b = p.build(&folder);
-            b.until(&["Blocking"]);
+            b.until(&["lock on build directory"]);
             b
         });
         waiting.set(Some(b));
@@ -733,7 +733,7 @@ fn build_two_at_once_worst_result() {
     }
     put(&p.0.join("src/main.rs"), "fn main() { println!(\"new\") }\n");
     let mut two = p.build(&folder);
-    let said = two.until(&["Blocking", "Compiling"]);
+    let said = two.until(&["lock on build directory", "Compiling"]);
     use std::io::Read;
     if said.contains("Compiling") {
         two.1.read_to_string(&mut two.2).unwrap();
