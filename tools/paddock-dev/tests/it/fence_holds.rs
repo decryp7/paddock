@@ -8,7 +8,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
-use crate::fence::{Place, all_green, entries, text};
+use crate::fence::{Place, SharedCache, all_green, entries, text};
 use paddock_testkit::TestCommand;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
@@ -20,7 +20,7 @@ const TRIES: &str = r#"
 use strict; use warnings; use Fcntl; use POSIX ();
 my ($o, $i) = @ARGV; $| = 1;
 sub try { my ($name, $did) = @_; my ($n, $t) = ($! + 0, "$!"); print $did ? "$name: ok\n" : "$name: $n $t\n"; }
-sub add { my ($name, $path) = @_; my $ok = open(my $f, '>>', $path) && (print $f "changed") && close($f); try($name, $ok); }
+sub add { my ($name, $path) = @_; my $f; my $ok = open($f, '>>', $path) && (print $f "changed") && close($f); try($name, $ok); }
 { my $ok = sysopen(my $f, "$o/new", O_WRONLY | O_CREAT | O_EXCL); try('make a file', $ok); }
 add('write to a file', "$o/write");
 { my $ok = open(my $f, '>', "$o/cut-open"); try('open a file and cut it', $ok); }
@@ -106,6 +106,7 @@ fn answers(o: &Output) -> Vec<(String, String)> {
 
 #[test]
 fn every_change_outside_is_refused_and_inside_works_also_for_a_child_and_after_its_parent_has_ended() {
+    let cache = SharedCache::before();
     // The program itself, its child, and one that goes on when all its parents have ended.
     let ways: [(&str, &[&str]); 3] = [
         ("itself", &["perl", "-e"]),
@@ -140,6 +141,7 @@ fn every_change_outside_is_refused_and_inside_works_also_for_a_child_and_after_i
             }
         }
     }
+    cache.is_unchanged();
 }
 
 #[test]
@@ -228,6 +230,42 @@ fn the_account_cannot_become_root_nor_end_a_program_of_others_and_holds_no_open_
     }
 }
 
+/// A folder where everybody may make names, but nobody may delete or rename those of others: `/tmp`, and the one that the CI jobs share.
+#[test]
+fn in_a_sticky_folder_the_files_of_others_cannot_be_deleted_or_renamed() {
+    let place = Place::new();
+    let sticky = place.outside.join("sticky");
+    std::fs::create_dir(&sticky).unwrap();
+    std::fs::set_permissions(&sticky, std::os::unix::fs::PermissionsExt::from_mode(0o1777)).unwrap();
+    for f in ["delete", "rename", "over"] {
+        std::fs::write(sticky.join(f), "whole").unwrap();
+    }
+    let ask = r#"my $d = $ARGV[0]; sub t { my ($n, $ok) = @_; print "$n: ", $ok ? "ok" : ($! + 0) . " $!", "\n"; }
+        t('make its own', sysopen(my $f, "$d/own", 0101)); t('rename its own', rename("$d/own", "$d/own-2"));
+        t('delete', unlink("$d/delete")); t('rename', rename("$d/rename", "$d/renamed")); t('replace', rename("$d/own-2", "$d/over"));
+        t('delete its own', unlink("$d/own-2"));"#;
+    let before = entries(&sticky)
+        .iter()
+        .filter(|p| **p != sticky)
+        .flat_map(|p| all_of(p))
+        .collect::<Vec<_>>();
+    let said = text(&place.run(place.cmd("perl").args(["-e", ask]).arg(&sticky)));
+    println!("FENCE in a sticky folder: {}", said.trim().replace('\n', " | "));
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 6, "NOT MEASURED: {said}");
+    for (line, refused) in lines.iter().zip([false, false, true, true, true, false]) {
+        let number = line.split_once(": ").map_or("", |(_, answer)| answer);
+        assert_eq!(REFUSED.iter().any(|r| number.starts_with(r)), refused, "{line}");
+        assert!(refused || number == "ok", "NOT MEASURED: {line}");
+    }
+    let after = entries(&sticky)
+        .iter()
+        .filter(|p| **p != sticky)
+        .flat_map(|p| all_of(p))
+        .collect::<Vec<_>>();
+    assert_eq!(after, before);
+}
+
 /// `make` prepares a folder; what `start` runs must change it when the account owns it and must leave it as it is when root does.
 fn a_real_program_is_stopped(name: &str, make: &dyn Fn(&Place, &Path), start: &dyn Fn(&Place, &Path) -> TestCommand) {
     for outside in [false, true] {
@@ -260,6 +298,7 @@ fn by_root(cmd: &mut TestCommand) {
 
 #[test]
 fn git_and_our_own_program_change_nothing_outside() {
+    let cache = SharedCache::before();
     let repo = |_: &Place, at: &Path| {
         let git = |dir: &Path, args: &[&str]| by_root(TestCommand::new("git").arg("-C").arg(dir).args(args));
         git(at, &["init", "-q", "-b", "main", "repo"]);
@@ -320,11 +359,13 @@ fn git_and_our_own_program_change_nothing_outside() {
         let (at, index) = (at.to_str().unwrap(), index.to_str().unwrap());
         ours(place, &["disk", "clean", "--apply", "--root", at, "--index", index])
     });
+    cache.is_unchanged();
 }
 
 #[test]
 fn build_cargo_builds_and_cleans_nothing_outside() {
     paddock_testkit::build_cost::charge("cargo build of an empty program");
+    let cache = SharedCache::before();
     // No compiler cache: its service would write for the program, with its own rights.
     fn cargo(place: &Place, words: &[&str], target: &Path) -> TestCommand {
         let krate = place.open.join("krate");
@@ -353,6 +394,7 @@ fn build_cargo_builds_and_cleans_nothing_outside() {
         by_root(TestCommand::new("cp").arg("-rT").arg(&mine).arg(at));
     };
     a_real_program_is_stopped("cargo clean", &built, &|place, at| cargo(place, &["clean"], at));
+    cache.is_unchanged();
 }
 
 /// The tests of the clean-up that start our own program, with nothing taken out.

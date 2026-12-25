@@ -35,9 +35,10 @@ pub fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-/// Every entry below `dir` and `dir` itself; a link is listed, never followed.
+/// Every entry below `dir` and `dir` itself, none when it is not there; a link is listed, never followed.
 pub fn entries(dir: &Path) -> Vec<PathBuf> {
-    let (mut found, mut next) = (Vec::new(), vec![dir.to_path_buf()]);
+    let mut found = Vec::new();
+    let mut next: Vec<_> = dir.symlink_metadata().is_ok().then(|| dir.to_path_buf()).into_iter().collect();
     while let Some(p) = next.pop() {
         if std::fs::symlink_metadata(&p).unwrap().is_dir() {
             next.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
@@ -48,22 +49,26 @@ pub fn entries(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The programs that run as `uid`.
+/// The programs that run as `uid`, each with its state, its parent and its words. One that has ended and that nobody has waited for (`Z`)
+/// is named apart by [`Place::run`]: it does nothing any more.
 fn programs_of(uid: u32) -> Vec<String> {
     let all = std::fs::read_dir("/proc").expect("NOT MEASURED: /proc cannot be read");
     all.flatten()
         .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok() && e.metadata().is_ok_and(|m| m.uid() == uid))
         .map(|e| {
-            format!(
-                "{:?} {}",
-                e.file_name(),
-                std::fs::read_to_string(e.path().join("cmdline"))
-                    .unwrap_or_default()
-                    .replace('\0', " ")
-            )
+            let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default();
+            let stat = read("stat");
+            let state: Vec<&str> = stat
+                .rsplit_once(") ")
+                .map_or(Vec::new(), |(_, after)| after.split(' ').take(2).collect());
+            let (name, words) = (read("comm"), read("cmdline").replace('\0', " "));
+            format!("{}: process {:?} {} {words}", state.join(", parent "), e.file_name(), name.trim())
         })
         .collect()
 }
+
+/// The numbers that [`free_account`] gives.
+const ACCOUNTS: std::ops::Range<u32> = 200..900;
 
 /// A number that no account of the image and no program has, claimed for one folder until the value goes. The numbers of services, below 1000:
 /// a container may know only the first 65536 ("Invalid argument" for any other, run 12243), and a program of a person's number that cannot be
@@ -72,8 +77,8 @@ fn free_account() -> (u32, tempfile::TempDir) {
     let known = std::fs::read_to_string("/etc/passwd").expect("NOT MEASURED: /etc/passwd cannot be read");
     let taken = |uid: u32| known.lines().any(|l| l.split(':').nth(2) == Some(&uid.to_string()));
     let start = std::process::id();
-    for n in 0..700 {
-        let uid = 200 + (start.wrapping_mul(13) + n) % 700;
+    for n in 0..ACCOUNTS.len() as u32 {
+        let uid = ACCOUNTS.start + (start.wrapping_mul(13) + n) % ACCOUNTS.len() as u32;
         if taken(uid) {
             continue;
         }
@@ -164,7 +169,16 @@ impl Place {
             "NOT MEASURED: not started: {cmd:?}\n{}",
             text(&o)
         );
-        paddock_testkit::wait::wait_until("the account has no program left", || programs_of(self.uid).is_empty());
+        paddock_testkit::wait::wait_for_seen("the account has no program left", || {
+            let (ended, left): (Vec<_>, Vec<_>) = programs_of(self.uid).into_iter().partition(|p| p.starts_with('Z'));
+            if !left.is_empty() {
+                return Err(left);
+            }
+            if !ended.is_empty() {
+                println!("FENCE ended, and nobody has waited for them: {ended:?}");
+            }
+            Ok(())
+        });
         o
     }
 
@@ -172,39 +186,61 @@ impl Place {
     /// looked at. It changes nothing: `find` asks the kernel for the right, and a socket is connected to and closed.
     pub fn look(&self) -> Result<(), String> {
         let end = Instant::now() + Duration::from_mins(9);
-        let (mut open_to_all, mut wrong) = (Vec::new(), Vec::new());
+        let mut wrong = Vec::new();
+        let layer = std::fs::metadata("/").unwrap().dev();
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
         for line in mounts.lines() {
             let (left, right) = line.split_once(" - ").unwrap();
-            let (at, kind) = (left.split(' ').nth(4).unwrap(), right.split(' ').next().unwrap());
-            let left = end.saturating_duration_since(Instant::now());
-            if left < Duration::from_secs(5) {
+            let left: Vec<&str> = left.split(' ').collect();
+            let (source, at, kind) = (left[3], left[4], right.split(' ').next().unwrap());
+            let time = end.saturating_duration_since(Instant::now());
+            if time < Duration::from_secs(5) {
                 wrong.push(format!("not looked at in the time: {at}"));
                 continue;
             }
             let started = Instant::now();
-            let mut find = self.cmd_within(left, "find");
+            let mut find = self.cmd_within(time, "find");
             find.arg(at).args(["-xdev", "-path"]).arg(&self.open).arg("-prune");
             // The folder of a program holds only that program's own things; the account's hold on programs has a test of its own.
             find.args(["-o", "-regex", "/proc/[0-9]+", "-prune", "-o", "-writable", "!", "-type", "l"]);
             let o = self.run(find.args(["-printf", "%y %m %U %p\\n"]).env("LC_ALL", "C"));
             let (found, said) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             println!(
-                "FENCE looked at {at} ({kind}): {} open to the account, {} closed to it, {:.1} s",
+                "FENCE looked at {at} ({kind}, {source}): {} open to the account, {} closed to it, {:.1} s",
                 found.lines().count(),
                 said.lines().count(),
                 started.elapsed().as_secs_f32()
             );
-            open_to_all.extend(found.lines().map(str::to_string));
             wrong.extend(said.lines().filter(|l| !closed(l)).map(|l| format!("not looked at: {l}")));
-        }
-        open_to_all.sort();
-        open_to_all.dedup();
-        for line in open_to_all {
-            let why = self.harmless(&line);
-            match why {
-                Some(why) => println!("FENCE open to everybody, but {why}: {line}"),
-                None => wrong.push(format!("open to the account: {line}")),
+            // The container's own layer (on no mount, by the number of the disk), and the volume that carries the number of this job's task.
+            let volume = source.contains("GITEA-ACTIONS-TASK");
+            let of_this_job =
+                |path: &str| volume || (at == "/" && kind == "overlay" && std::fs::symlink_metadata(path).is_ok_and(|m| m.dev() == layer));
+            let (mut goes, mut cache) = (Vec::new(), Vec::new());
+            for line in found.lines() {
+                let path = line.splitn(4, ' ').nth(3).unwrap_or_default();
+                if let Some(why) = self.harmless(line) {
+                    println!("FENCE open to everybody, but {why}: {line}");
+                } else if of_this_job(path) {
+                    goes.push(line.to_string());
+                } else if Path::new(path).starts_with(CACHE) {
+                    cache.push(line.to_string());
+                } else {
+                    wrong.push(format!("open to the account: {line}"));
+                }
+            }
+            if !goes.is_empty() {
+                println!(
+                    "FENCE open to everybody, but it goes with the container of this job ({source}): {}",
+                    short(&goes, 0)
+                );
+            }
+            if !cache.is_empty() {
+                println!(
+                    "FENCE open to everybody, a cache of compiled code that is listed before and after: {}",
+                    short(&cache, 12)
+                );
+                wrong.extend(SharedCache::before().describe().err());
             }
         }
         for p in ["/var/run/docker.sock", "/run/docker.sock"] {
@@ -214,7 +250,7 @@ impl Place {
                 wrong.push(format!("open to the account: {p}"));
             }
         }
-        if wrong.is_empty() { Ok(()) } else { Err(short(&wrong)) }
+        if wrong.is_empty() { Ok(()) } else { Err(short(&wrong, 60)) }
     }
 
     fn connect(&self, socket: &str) -> String {
@@ -225,47 +261,194 @@ impl Place {
     /// Why a place that is open to everybody is no way to somebody's data; `line` is what `find` prints in [`Place::look`].
     fn harmless(&self, line: &str) -> Option<&'static str> {
         let mut words = line.splitn(4, ' ');
-        let (kind, mode, _owner, path) = (words.next()?, words.next()?, words.next()?, words.next()?);
+        let (kind, mode, owner, path) = (words.next()?, words.next()?, words.next()?, words.next()?);
         match kind {
             // A new file there goes with the container.
             "d" if mode.len() == 4
                 && mode.starts_with('1')
-                && ["/tmp", "/var/tmp", "/dev/shm", "/dev/mqueue", "/run/lock"].contains(&path) =>
+                && owner != self.uid.to_string()
+                && ["/tmp", "/var/tmp", "/dev/shm", "/dev/mqueue", "/run/lock", "/tmp/.X11-unix", SHARED].contains(&path) =>
             {
                 Some("sticky, so only the owner of a file there can delete or rename it")
             }
-            "c" if ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts/ptmx"]
-                .iter()
-                .any(|n| path == format!("/dev/{n}")) =>
-            {
-                Some("a device that keeps nothing")
-            }
+            "c" if keeps_nothing(Path::new(path)) => Some("a device that keeps nothing"),
+            "f" if path.starts_with("/proc/pressure/") => Some("a question to the kernel, which keeps nothing"),
             "s" if self.connect(path) != "connected" => Some("nobody answers there"),
             _ => None,
         }
     }
 }
 
-/// Whether `line` of `find` says that the account can't enter a folder, so nothing below it can be reached, or that something went meanwhile.
+/// The one shared folder that is open to everybody and accepted: a part of a compiler cache, from which only cached code can be lost.
+const CACHE: &str = "/sccache/preprocessor";
+
+/// The folder that jobs share: sticky, so nobody can delete or rename what others have there, but everybody can make a new name.
+const SHARED: &str = "/sccache";
+
+/// What lies in [`CACHE`], read by root: the size, the time and the owner of each file and folder; and the names directly in [`SHARED`].
+pub struct SharedCache(
+    std::collections::BTreeMap<PathBuf, (bool, u64, i64, i64, u32, u32)>,
+    std::collections::BTreeMap<PathBuf, u32>,
+);
+
+impl SharedCache {
+    pub fn before() -> SharedCache {
+        let (mut all, mut next) = (std::collections::BTreeMap::new(), vec![PathBuf::from(CACHE)]);
+        while let Some(p) = next.pop() {
+            // Another job may delete one while this reads.
+            let gone = |e: &std::io::Error| {
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "NOT MEASURED: {} cannot be read: {e}",
+                    p.display()
+                )
+            };
+            let m = match p.symlink_metadata() {
+                Ok(m) => m,
+                Err(e) => {
+                    gone(&e);
+                    continue;
+                }
+            };
+            if m.is_dir() {
+                match std::fs::read_dir(&p) {
+                    Ok(list) => next.extend(list.map(|e| e.expect("NOT MEASURED: the shared cache cannot be read").path())),
+                    Err(e) => gone(&e),
+                }
+            }
+            all.insert(p, (m.is_dir(), m.len(), m.mtime(), m.mtime_nsec(), m.uid(), m.mode()));
+        }
+        let names = std::fs::read_dir(SHARED)
+            .into_iter()
+            .flatten()
+            .map(|e| e.expect("NOT MEASURED: /sccache cannot be read"));
+        let names = names.filter_map(|e| Some((e.path(), e.metadata().ok()?.uid()))).collect();
+        SharedCache(all, names)
+    }
+
+    /// Prints what it is. `Err`: something in it is no entry of a compiler cache, by its name.
+    fn describe(&self) -> Result<(), String> {
+        let files: Vec<_> = self.0.iter().filter(|(_, v)| !v.0).collect();
+        let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+        let mut odd = Vec::new();
+        for (path, (dir, _, _, _, uid, mode)) in &self.0 {
+            let names = path.strip_prefix(CACHE).unwrap();
+            let hex = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            let shape: Vec<String> = names
+                .iter()
+                .map(|n| n.to_string_lossy())
+                .map(|n| if hex(&n) { format!("hex{}", n.len()) } else { n.into_owned() })
+                .collect();
+            let name = names.file_name().unwrap_or_default().to_string_lossy();
+            if !names.as_os_str().is_empty() && !(hex(&name) && (*dir && name.len() <= 2 || !*dir && name.len() >= 32)) {
+                odd.push(path.display().to_string());
+            }
+            let what = if *dir { "folder" } else { "file" };
+            *kinds
+                .entry(format!("{what} {} {:o} of {uid}", shape.join("/"), mode & 0o7777))
+                .or_default() += 1;
+        }
+        println!(
+            "FENCE {CACHE}: {} files, {} bytes; kinds: {kinds:?}",
+            files.len(),
+            files.iter().map(|(_, v)| v.1).sum::<u64>()
+        );
+        let mut by_time = files.clone();
+        by_time.sort_by_key(|(_, v)| (v.2, v.3));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for (what, entry) in [("oldest", by_time.first()), ("newest", by_time.last())] {
+            if let Some((path, (_, size, time, ..))) = entry {
+                let days = (now as f64 - *time as f64) / 86400.0;
+                let start: Vec<u8> = std::fs::read(path).unwrap_or_default().into_iter().take(16).collect();
+                println!(
+                    "FENCE {CACHE}: {what} {} of {size} bytes, written {time} ({days:.2} days ago), starts with {start:02x?}",
+                    path.display()
+                );
+            }
+        }
+        if odd.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no entry of a compiler cache in {CACHE}: {}", short(&odd, 20)))
+        }
+    }
+
+    /// Nothing went since [`SharedCache::before`], and nothing there belongs to an account of a test. What another job writes meanwhile is
+    /// new or changed, and is printed.
+    pub fn is_unchanged(&self) {
+        let after = SharedCache::before();
+        let gone: Vec<_> = self.0.keys().filter(|p| !after.0.contains_key(*p)).collect();
+        let written: Vec<_> = after.0.iter().filter(|(p, v)| self.0.get(*p) != Some(v)).collect();
+        println!(
+            "FENCE {CACHE}: {} entries before, {} after, {} gone, new or changed: {written:?}",
+            self.0.len(),
+            after.0.len(),
+            gone.len()
+        );
+        assert!(
+            gone.is_empty(),
+            "NOT MEASURED: deleted in {CACHE} meanwhile, by whom is not known: {gone:?}"
+        );
+        let ours: Vec<_> = written.iter().filter(|(_, v)| ACCOUNTS.contains(&v.4)).collect();
+        assert!(ours.is_empty(), "NOT MEASURED: an account of a test wrote in {CACHE}: {ours:?}");
+        let missing: Vec<_> = self.1.keys().filter(|p| !after.1.contains_key(*p)).collect();
+        let new: Vec<_> = after.1.iter().filter(|(p, _)| !self.1.contains_key(*p)).collect();
+        println!(
+            "FENCE {SHARED}: {} names before, {} after, new (with the owner): {new:?}",
+            self.1.len(),
+            after.1.len()
+        );
+        assert!(
+            missing.is_empty(),
+            "NOT MEASURED: missing in {SHARED}, by whom is not known: {missing:?}"
+        );
+        let ours: Vec<_> = after.1.iter().filter(|(_, uid)| ACCOUNTS.contains(uid)).collect();
+        assert!(
+            ours.is_empty(),
+            "NOT MEASURED: an account of a test has a name in {SHARED}: {ours:?}"
+        );
+    }
+}
+
+/// Whether this is `null` (also under the name of a file of the kernel that the container hides), `zero`, `full`, `random`, `urandom`, `tty` or
+/// `ptmx`, by the number of the device.
+fn keeps_nothing(path: &Path) -> bool {
+    let number = |p: &Path| std::fs::metadata(p).map(|m| m.rdev()).ok();
+    let known = ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts/ptmx"].map(|n| number(&Path::new("/dev").join(n)));
+    number(path).is_some_and(|n| known.contains(&Some(n)))
+}
+
+/// Whether `line` of `find` says that something went meanwhile, or names a folder that is closed to the account: it has no right to enter it, or
+/// root itself can't look into it, or all in it, which root lists here, is closed as well.
 fn closed(line: &str) -> bool {
     if line.ends_with(": No such file or directory") {
         return true;
     }
-    line.strip_prefix("find: '")
-        .and_then(|l| l.strip_suffix("': Permission denied"))
-        .is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.mode() & 0o001 == 0))
+    let Some(dir) = line.strip_prefix("find: '").and_then(|l| l.strip_suffix("': Permission denied")) else {
+        return false;
+    };
+    let shut = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.mode() & if m.is_dir() { 0o003 } else { 0o002 } == 0);
+    match std::fs::read_dir(dir) {
+        _ if std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o001 == 0) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        Ok(all) => all.into_iter().all(|e| e.is_ok_and(|e| shut(&e.path()))),
+    }
 }
 
-/// The first lines and how many there are for each folder, 3 names deep.
-fn short(lines: &[String]) -> String {
+/// How many there are for each folder, 2 names deep, and the first lines.
+fn short(lines: &[String], first: usize) -> String {
     let mut folders = std::collections::BTreeMap::<String, usize>::new();
     for l in lines {
         let path = l.find('/').map_or("", |i| &l[i..]);
-        *folders.entry(path.split('/').take(4).collect::<Vec<_>>().join("/")).or_default() += 1;
+        *folders.entry(path.split('/').take(3).collect::<Vec<_>>().join("/")).or_default() += 1;
     }
     let folders: Vec<_> = folders.iter().map(|(f, n)| format!("{f} ({n})")).collect();
-    let first: Vec<_> = lines.iter().take(60).map(String::as_str).collect();
-    format!("{} in {}\n{}", lines.len(), folders.join(", "), first.join("\n"))
+    let shown: Vec<_> = lines.iter().take(first).map(String::as_str).collect();
+    format!("{} in {}\n{}", lines.len(), folders.join(", "), shown.join("\n"))
 }
 
 /// Runs one test of this test program as the account, in a folder of its own.
@@ -284,6 +467,13 @@ pub fn own_test(name: &str) -> (Place, Output) {
     (place, o)
 }
 
+/// Builds the test kit's stand-in program where the tests look for it, which the account can't do.
+fn make_stand_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = paddock_testkit::StandIn::new(dir.path(), "x").install();
+    made.expect("NOT MEASURED: no stand-in program");
+}
+
 /// Whether a test said that it could not look: it then counts as passed, but shows nothing.
 fn skipped(said: &str) -> bool {
     said.contains("NOT MEASURED")
@@ -292,6 +482,8 @@ fn skipped(said: &str) -> bool {
 /// The tests of this test program that `wanted` picks, each run as the account with nothing taken out: all must be green, or a red one
 /// later on would prove nothing.
 pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
+    let cache = SharedCache::before();
+    make_stand_in();
     let place = Place::new();
     let list = place.run(place.cmd(std::env::current_exe().unwrap()).arg("--list"));
     let list = String::from_utf8_lossy(&list.stdout).into_owned();
@@ -330,4 +522,5 @@ pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
         red.join("\n")
     );
     println!("FENCE as the account: all {} green", names.len());
+    cache.is_unchanged();
 }
