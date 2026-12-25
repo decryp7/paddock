@@ -1078,6 +1078,38 @@ mod tests {
         });
     }
 
+    /// Linux keeps the first 15 bytes of a program's name, so a longer one can end in the middle of a letter, and the line of `/proc` that
+    /// holds it is no UTF-8 text. Such a program is known and ended like any other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_name_is_cut_in_the_middle_of_a_letter_is_known_and_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        // 14 bytes, then a letter of two.
+        let tool = dir.path().join("fourteen-bytes\u{e4}hnlich");
+        std::os::unix::fs::symlink("/bin/sh", &tool).unwrap();
+        let mut cmd = crate::command(&tool);
+        // It ends when this test does: its input is closed then.
+        cmd.args(["-c", "read x"]).stdin(Stdio::piped());
+        let mut s = Supervised::spawn_in(&Registry::new(), cmd, None).unwrap();
+        let input = s.take_stdin();
+        let pid = s.id().unwrap();
+        let line = std::fs::read(format!("/proc/{pid}/stat")).unwrap();
+        assert!(
+            std::str::from_utf8(&line).is_err(),
+            "the name is not cut in a letter: {}",
+            String::from_utf8_lossy(&line)
+        );
+        let known = ProcessId::of(pid);
+        let state = known.map(crate::run_state);
+        let listed = usage::snapshot().contains_key(&pid);
+        let left = s.kill();
+        drop(input);
+        assert_eq!(
+            (known.is_some(), state, listed, left),
+            (true, Some(crate::RunState::Running), true, Leftover::Nobody)
+        );
+    }
+
     /// The answer of [`Supervised::kill`] is its caller's to tell, so it is not in the log as well: said once, not twice.
     #[cfg(unix)]
     #[test]
