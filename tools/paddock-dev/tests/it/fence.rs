@@ -14,10 +14,29 @@
 use landlock::{
     ABI, AccessFs, CompatLevel, Compatible, LandlockStatus, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
 };
+use paddock_testkit::TestCommand;
 use std::path::Path;
 
 /// What git and the shells open for writing: the one place outside the folder that stays open.
 const NULL: &str = "/dev/null";
+
+/// Why there is no Landlock, which the crate leaves out: the kernel's answer to the question for the version (`landlock_create_ruleset`, 444
+/// on x86-64 and arm64, with the flag for the version; it changes nothing), its number, its list of security modules and whether a filter
+/// for system calls is on. "Operation not supported": off since the start of the machine; "Function not implemented": not built in, or a filter
+/// that does not know the call; "Operation not permitted": a filter of the container.
+fn kernel_says() -> String {
+    let ask = r#"my $r = syscall(444, 0, 0, 1); print $r < 0 ? "error " . ($! + 0) . ", $!" : "version $r";"#;
+    let version = TestCommand::new("perl").args(["-e", ask]).output();
+    let version = version.map_or_else(|e| format!("not known ({e})"), |o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let read = |p: &str| std::fs::read_to_string(p).map_or_else(|e| format!("not known ({e})"), |t| t.trim().to_string());
+    let status = read("/proc/self/status");
+    let filter: Vec<&str> = status.lines().filter(|l| l.starts_with("Seccomp")).collect();
+    format!(
+        "asked for its version, the kernel says: {version}; kernel {}; modules: {}; {filter:?}",
+        read("/proc/sys/kernel/osrelease"),
+        read("/sys/kernel/security/lsm")
+    )
+}
 
 /// Runs `f` where it, and all it starts, can write only below `writable` and to [`NULL`]. Gives the version of Landlock with the result.
 pub fn behind<T: Send>(writable: &Path, f: impl FnOnce() -> T + Send) -> (String, T) {
@@ -30,7 +49,12 @@ pub fn behind<T: Send>(writable: &Path, f: impl FnOnce() -> T + Send) -> (String
         .and_then(Ruleset::create)
         .and_then(|r| r.add_rule(PathBeneath::new(open(writable), every)))
         .and_then(|r| r.add_rule(PathBeneath::new(open(NULL.as_ref()), AccessFs::WriteFile)))
-        .unwrap_or_else(|e| panic!("NOT MEASURED: no Landlock of version 3 (kernel 6.2) or later here: {e}"));
+        .unwrap_or_else(|e| {
+            panic!(
+                "NOT MEASURED: no Landlock of version 3 (kernel 6.2) or later here: {}; {e}",
+                kernel_says()
+            )
+        });
     let done = std::thread::scope(|s| {
         s.spawn(move || {
             let now = set
