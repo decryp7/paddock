@@ -22,11 +22,12 @@ Conventional Commits; one semver tag for the whole repo.
 ### Command rules for coding agents, in one program (1554; nothing is switched on yet)
 
 - `.agent-commands.toml` holds the rules, 22 of them, for the main session and every subagent alike. What holds is a copy in the common git folder, taken from `origin`'s default branch: a branch cannot change it, and an old worktree has the new rules.
-- `run hook pre-tool-use` judges a shell line or a file that is written before it runs, in about 5 ms on a Mac, in the place of seven Python guards that take about 95 ms together. They stay until the user has changed the settings (`switch-command-rules.sh`).
+- `run hook pre-tool-use` judges a shell line or a file that is written before it runs, in about 5 ms on a Mac, in the place of seven Python guards that take about 95 ms together. They stay until the user has changed the settings.
 - The fronts of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` and `rustup` refuse an agent's command by the same rules with exit code 77, also when a script starts it. `rustup` has a front now.
 - git's own pre-push hook refuses an agent's push that is no fast-forward and the delete of a remote branch or tag, also from a script. If the old commit is not known here it says so and asks for `git fetch`.
-- `run rules status` says which rules hold, whether the fronts stand first on `PATH`, and what nobody sees.
-- `./dev land` renews the installed program and the rules together after a landing that changed one of them, or neither; `front install` without names renews the fronts that are there.
+- `run rules status` says which rules hold, whether they and the program are those of the default branch, whether the settings call the hook, whether the fronts stand first on `PATH`, and what nobody sees. It ends with 1 when something is not in place.
+- Program and rules are installed together or not at all: the new pair is tried first, and the old one holds again when a step fails. One line, the same in every message, repairs a program or rules that are missing or damaged, from any folder.
+- `./dev land` renews both after every landing, and a renewal that failed is the last thing it says. `front install` without names renews the fronts that are there; an agent's shell cannot change the usual folder.
 
 ### `./dev roadmap`: a push does not wait for a server that says nothing
 
