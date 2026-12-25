@@ -74,6 +74,9 @@ impl Machine {
 
     /// `line` typed into a new terminal, which stands in the home folder and has the front first on its `PATH`.
     fn types(&self, line: &str) -> Said {
+        // Nothing is built there yet: the tool from before would do where a front hides the build. And cargo puts a new file there, while the
+        // stand-in writes over the one that is there, which macOS answers with a kill when a start of it still runs.
+        let _ = std::fs::remove_dir_all(self.tree.join("tools/paddock-dev/target"));
         let mut c = TestCommand::new("/bin/sh");
         crate::dev_bin::harden(&mut c);
         c.args(["-c", line])
@@ -176,11 +179,7 @@ fn the_line_that_is_named_repairs_what_is_damaged() {
         ("damaged rules", &|| std::fs::write(m.rules(), "x").unwrap()),
         ("no program", &|| std::fs::remove_file(m.program()).unwrap()),
         // `cargo` is that program too, and a shell runs an empty file as a script that does nothing and ends well.
-        // Nothing is built in the checkout, or the tool from before would do.
-        ("an empty program", &|| {
-            empty(&m.program());
-            std::fs::remove_dir_all(m.tree.join("tools/paddock-dev/target")).unwrap();
-        }),
+        ("an empty program", &|| empty(&m.program())),
         ("no folder", &|| std::fs::remove_dir_all(&m.front).unwrap()),
     ];
     for (what, damage) in damages {
