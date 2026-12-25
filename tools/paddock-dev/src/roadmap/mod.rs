@@ -11,7 +11,7 @@ use crate::git::Git;
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::{Repo, git_at};
 use devkit_roadmap::{
-    Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Settings, Sight, StartAs, State, Store, about_record, idle,
+    Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Settings, Sight, StartAs, State, Store, Text, about_record, idle,
 };
 use paddock_cli::CliError;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,15 @@ pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
         return Ok(None);
     }
     store(&folder).map(Some)
+}
+
+/// The notes of the roadmap: beside its entries, in the folders its settings name and in those of this machine ([`NOTES`]). Second, what was
+/// not read.
+pub fn notes(repo: &Repo, store: &Store, settings: &Settings) -> (Vec<Text>, Vec<String>) {
+    let set = repo.git().text(&["config", "--type=path", "--get-all", NOTES]);
+    let own = set.as_deref().unwrap_or_default().lines();
+    let more: Vec<PathBuf> = settings.notes.iter().map(String::as_str).chain(own).map(PathBuf::from).collect();
+    store.notes(&more)
 }
 
 /// The moment of this command.

@@ -100,7 +100,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
             &head,
             broken.as_deref(),
         );
-        write_board(&file, &own::typed(&html))?;
+        write_page(&file, BOARD_MARK, &own::typed(&html))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),
@@ -121,18 +121,20 @@ fn page(args: &Args) -> Result<Report, CliError> {
 /// The board's own file in the repository's git folder, where no commit and no clean-up sees it.
 const BOARD: &str = "roadmap-board.html";
 
-/// Writes the board over an older one, never over another file.
-fn write_board(file: &std::path::Path, html: &str) -> Result<(), CliError> {
+/// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
+pub(crate) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
     match std::fs::read(file) {
-        Ok(old) if !old.starts_with(BOARD_MARK.as_bytes()) => {
-            return Err(CliError::refused(format!("{} is there already and is no board.", file.display())).with_hint("Name another file."));
+        Ok(old) if !old.starts_with(mark.as_bytes()) => {
+            return Err(
+                CliError::refused(format!("{} is there already and is no such page.", file.display())).with_hint("Name another file."),
+            );
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(CliError::failure(format!("{} cannot be read: {e}.", file.display())).with_hint("Name another file.")),
     }
     paddock_env::write_atomic(file, html.as_bytes(), false)
-        .map_err(|e| CliError::failure(format!("The board cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
+        .map_err(|e| CliError::failure(format!("The page cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
 }
 
 /// The fields a person writes, as options of `add` and `edit`. An empty text takes a field out.
@@ -374,21 +376,7 @@ impl Here {
             texts.extend(found);
             unread.extend(not_read.iter().map(|why| format!("{what} ({why})")));
         }
-        let set = self
-            .sight
-            .machine
-            .repo
-            .git()
-            .text(&["config", "--type=path", "--get-all", own::NOTES]);
-        let more: Vec<PathBuf> = seen
-            .settings
-            .notes
-            .iter()
-            .map(String::as_str)
-            .chain(set.as_deref().unwrap_or_default().lines())
-            .map(PathBuf::from)
-            .collect();
-        let (notes, missing) = self.store.notes(&more);
+        let (notes, missing) = own::notes(&self.sight.machine.repo, &self.store, &seen.settings);
         texts.extend(notes);
         unread.extend(missing);
         let found = find(&seen.roadmap, &texts, question).map_err(own::refused)?;
