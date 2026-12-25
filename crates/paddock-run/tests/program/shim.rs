@@ -807,7 +807,8 @@ fn a_silent_file_of_facts_does_not_hold_a_step() {
     // The 10 s are no time of the command: nowhere on the screen, and so not in the history either.
     let ran = err.split("summary: exit 0, ").nth(1).unwrap();
     let ran: f64 = ran.split(' ').next().unwrap().parse().unwrap();
-    assert!(ran + 10.0 <= all, "{ran} s of {all} s: {err}");
+    // It is shown in tenths: 0.06 s are "0.1 s".
+    assert!(ran - 0.05 + 10.0 <= all, "{ran} s of {all} s: {err}");
 }
 
 /// What a step teaches the next one is not worth waiting for.
