@@ -210,7 +210,7 @@ mod tests {
         swap_in(&st, &cur, &prev).unwrap();
         assert_eq!(std::fs::read_to_string(&cur).unwrap(), "one");
         assert!(
-            !prev.exists() && !st.exists(),
+            !prev.try_exists().unwrap() && !st.try_exists().unwrap(),
             "first copy: nothing to keep"
         );
         std::fs::write(&st, "two").unwrap();
@@ -223,7 +223,7 @@ mod tests {
             "two",
             "only one older copy is kept"
         );
-        assert!(!st.exists());
+        assert!(!st.try_exists().unwrap());
     }
 
     #[test]

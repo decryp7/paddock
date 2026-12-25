@@ -361,7 +361,7 @@ fn an_external_token_stops_a_download_in_flight_and_the_partial_file_resumes() {
         !ctx.cancel_token().is_cancelled(),
         "the job itself was not cancelled"
     );
-    assert!(!req.dest().exists());
+    assert!(!req.dest().try_exists().unwrap());
     // The state it left is something to continue.
     let r = req.resumable().expect("resumable after a stop");
     assert!(r.bytes > 0 && r.size == data.len() as u64);

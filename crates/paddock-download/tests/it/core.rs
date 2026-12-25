@@ -642,7 +642,7 @@ fn a_stream_that_keeps_failing_or_reconnects_badly_gives_up() {
             actual: 5
         })
     ));
-    assert!(!req.part_path().exists());
+    assert!(!req.part_path().try_exists().unwrap());
 }
 
 #[test]
@@ -1079,7 +1079,7 @@ fn a_pinned_size_that_does_not_fit_the_disk_is_refused_before_connecting() {
         other => panic!("{other:?}"),
     }
     assert_eq!(t.calls.load(Ordering::SeqCst), 0);
-    assert!(!req.part_path().exists());
+    assert!(!req.part_path().try_exists().unwrap());
 }
 
 #[test]
@@ -1104,7 +1104,7 @@ fn the_announced_size_is_checked_once_known_and_a_kept_prefix_counts_as_written(
         tight.download(&ctx, &req),
         Err(DownloadError::NotEnoughSpace { needed, free, .. }) if needed == 200 * 1024 && free == 100 * 1024
     ));
-    assert!(!req.dest().exists());
+    assert!(!req.dest().try_exists().unwrap());
     // A partial file of 150 KiB leaves 50 KiB to write, which fits (without its resume state it is then fetched again).
     std::fs::write(req.part_path(), vec![0u8; 150 * 1024]).unwrap();
     let (ctx, _) = job();
