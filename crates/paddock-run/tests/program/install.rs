@@ -329,6 +329,26 @@ fn rules_of_tomorrow_change_nothing() {
     p.tidy();
 }
 
+/// A folder outside a repository holds no rules: the step does not name that folder once more.
+#[test]
+fn rules_from_no_checkout_name_another_folder() {
+    let p = Project::new();
+    let elsewhere = p.w.path("home");
+    let elsewhere = elsewhere.to_str().unwrap();
+    let front = p.front.to_str().unwrap();
+    let args = ["front", "install", front, "--rules", elsewhere];
+    let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+    let said = all(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("is in no git checkout"), "{said}");
+    let step = said.split_once("Next: ").expect("a next step").1;
+    assert!(
+        step.contains("--rules '<a checkout of the project>'"),
+        "{said}"
+    );
+    assert!(!step.contains(&format!("--rules '{elsewhere}")), "{said}");
+}
+
 /// "The main checkout" is said only of one that is known to be: a folder without a repository, or with one that cannot be read, is none.
 #[test]
 fn only_a_main_checkout_is_called_so() {

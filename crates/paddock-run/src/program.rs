@@ -351,10 +351,16 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
     let rules = match from.as_deref().map(crate::rules::copy::next).transpose() {
         Ok(rules) => rules,
         Err(why) => {
-            let renew = from.map(|from| ways_of(around, &dir, &from).renew);
+            use crate::rules::{copy::Checkout, status::A_CHECKOUT};
+            let from = from.unwrap_or_default();
+            // The folder itself is wrong: named again, the step would lead back here.
+            if matches!(Checkout::of(&from), Ok(None)) {
+                let line = ways_of(around, &dir, Path::new(A_CHECKOUT)).repair;
+                return refused(format!("{why}. Next: name one: `{line}`"));
+            }
             return refused(format!(
                 "{why}. If the rules are newer than this program, it must be the newest too. {}",
-                renew.unwrap_or_default()
+                ways_of(around, &dir, &from).renew
             ));
         }
     };
