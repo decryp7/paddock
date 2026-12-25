@@ -1,9 +1,11 @@
 //! A fence of rights: what [`Place::run`] starts, and all that it starts itself, runs as an account that owns nothing but one fresh folder.
 //! So the kernel refuses every write, rename and delete elsewhere, unless a place is open to everybody; [`Place::look`] finds those.
 //!
-//! The account is a number that nobody else has, with no groups, no capabilities, `no_new_privs` (no program gives it more rights) and only the
-//! listed variables of [`TestCommand`]. Only root on a CI machine can make it; anywhere else nothing starts and it says NOT MEASURED.
-//! Not covered: services reached over the network, which would act with their own rights. No secret and no compiler cache is handed over.
+//! The account is a number that no account, group or running program has, and [`Place::look`] shows that nothing on the machine belongs to one
+//! of these numbers. It has no other groups, no capabilities, `no_new_privs` (no program gives it more rights) and only the listed variables of
+//! [`TestCommand`]. Only root on a CI machine can make it; anywhere else nothing starts and it says NOT MEASURED.
+//! Not covered: services reached over the network, which would act with their own rights; what the account can read; a list of extra rights
+//! (ACL) that names one of the numbers. No secret and no compiler cache is handed over.
 
 // windows-twin: none: setpriv and the accounts of the CI container are Linux's
 #![cfg(target_os = "linux")]
@@ -70,11 +72,15 @@ fn programs_of(uid: u32) -> Vec<String> {
 /// The numbers that [`free_account`] gives.
 const ACCOUNTS: std::ops::Range<u32> = 200..900;
 
-/// A number that no account of the image and no program has, claimed for one folder until the value goes. The numbers of services, below 1000:
-/// a container may know only the first 65536 ("Invalid argument" for any other, run 12243), and a program of a person's number that cannot be
-/// looked at keeps every folder in the clean-up's tests.
+/// The start of the name of each [`Place`]'s folder.
+const PLACE: &str = "fence-place-";
+
+/// A number that no account and no group of the image and no program has, claimed for one folder until the value goes. The numbers of services,
+/// below 1000: a container may know only the first 65536 ("Invalid argument" for any other, run 12243), and a program of a person's number that
+/// cannot be looked at keeps every folder in the clean-up's tests.
 fn free_account() -> (u32, tempfile::TempDir) {
-    let known = std::fs::read_to_string("/etc/passwd").expect("NOT MEASURED: /etc/passwd cannot be read");
+    let known = ["/etc/passwd", "/etc/group"].map(|f| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("NOT MEASURED: {f}: {e}")));
+    let known = known.concat();
     let taken = |uid: u32| known.lines().any(|l| l.split(':').nth(2) == Some(&uid.to_string()));
     let start = std::process::id();
     for n in 0..ACCOUNTS.len() as u32 {
@@ -102,7 +108,7 @@ impl Place {
             "NOT MEASURED: only root on a CI machine can start a program as an account of its own"
         );
         let (uid, claim) = free_account();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().prefix(PLACE).tempdir().unwrap();
         let base = paddock_env::winpath::real(dir.path()).unwrap();
         let (open, outside) = (base.join("open"), base.join("outside"));
         for (path, mode) in [(&open, 0o700), (&outside, 0o755), (&base, 0o755)] {
@@ -182,11 +188,12 @@ impl Place {
         o
     }
 
-    /// Looks for every place outside `open` that the account can write to, on every mounted disk. `Err` names what is of value or could not be
-    /// looked at. It changes nothing: `find` asks the kernel for the right, and a socket is connected to and closed.
+    /// Looks for everything that belongs to one of the numbers of [`ACCOUNTS`], and for every place outside `open` that the account can write
+    /// to, on every mounted disk. `Err` names what is of value or could not be looked at. It changes nothing: `find` asks the kernel for the
+    /// right, and a socket is connected to and closed.
     pub fn look(&self) -> Result<(), String> {
         let end = Instant::now() + Duration::from_mins(9);
-        let mut wrong = Vec::new();
+        let mut wrong = self.of_the_numbers(end);
         let layer = std::fs::metadata("/").unwrap().dev();
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
         for line in mounts.lines() {
@@ -221,7 +228,8 @@ impl Place {
                 let path = line.splitn(4, ' ').nth(3).unwrap_or_default();
                 if let Some(why) = self.harmless(line) {
                     println!("FENCE open to everybody, but {why}: {line}");
-                } else if of_this_job(path) {
+                // Behind a socket or a pipe may be a program of root, wherever its name lies.
+                } else if of_this_job(path) && (line.starts_with("d ") || line.starts_with("f ")) {
                     goes.push(line.to_string());
                 } else if Path::new(path).starts_with(CACHE) {
                     cache.push(line.to_string());
@@ -234,6 +242,10 @@ impl Place {
                     "FENCE open to everybody, but it goes with the container of this job ({source}): {}",
                     short(&goes, 0)
                 );
+                // Later steps of the job may read what lies in its volume.
+                for line in goes.iter().take(if volume { 200 } else { 0 }) {
+                    println!("FENCE open in the volume of this job: {line}");
+                }
             }
             if !cache.is_empty() {
                 println!(
@@ -245,21 +257,53 @@ impl Place {
         }
         for p in ["/var/run/docker.sock", "/run/docker.sock"] {
             let said = self.connect(p);
-            println!("FENCE connect to {p}: {said}");
-            if said == "connected" {
-                wrong.push(format!("open to the account: {p}"));
+            let of = match std::fs::metadata(p) {
+                Ok(m) => format!("{:o}, account {}, group {}", m.mode(), m.uid(), m.gid()),
+                Err(e) => e.to_string(),
+            };
+            println!("FENCE connect to {p} ({of}): {said}");
+            if !shut(&said) {
+                wrong.push(format!("open to the account, or that is not known: {p}: {said}"));
             }
         }
         if wrong.is_empty() { Ok(()) } else { Err(short(&wrong, 60)) }
     }
 
-    fn connect(&self, socket: &str) -> String {
+    /// What belongs to an account or a group of [`ACCOUNTS`], on every mounted disk, as root sees it: a row's account would have rights there
+    /// that this one has not. The folders of the [`Place`]s are left out.
+    fn of_the_numbers(&self, end: Instant) -> Vec<String> {
+        let places = self.open.ancestors().nth(2).unwrap().join(format!("{PLACE}*"));
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let mut all = Numbered::default();
+        for line in mounts.lines() {
+            all.find(
+                Path::new(line.split(' ').nth(4).unwrap()),
+                &places,
+                end.saturating_duration_since(Instant::now()),
+            );
+        }
+        println!(
+            "FENCE accounts and groups from {} to {}: {} of {} files and folders on {} mounts belong to one; {} folders closed to root",
+            ACCOUNTS.start,
+            ACCOUNTS.end - 1,
+            all.found.len(),
+            all.looked,
+            mounts.lines().count(),
+            all.closed
+        );
+        if all.looked == 0 {
+            all.found.push("nothing was looked at for the numbers".into());
+        }
+        all.found
+    }
+
+    pub fn connect(&self, socket: &str) -> String {
         let ask = r#"use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]); print $s ? "connected" : ($! + 0) . " $!";"#;
         String::from_utf8_lossy(&self.run(self.cmd("perl").args(["-e", ask, socket])).stdout).into_owned()
     }
 
     /// Why a place that is open to everybody is no way to somebody's data; `line` is what `find` prints in [`Place::look`].
-    fn harmless(&self, line: &str) -> Option<&'static str> {
+    pub fn harmless(&self, line: &str) -> Option<&'static str> {
         let mut words = line.splitn(4, ' ');
         let (kind, mode, owner, path) = (words.next()?, words.next()?, words.next()?, words.next()?);
         match kind {
@@ -273,8 +317,54 @@ impl Place {
             }
             "c" if keeps_nothing(Path::new(path)) => Some("a device that keeps nothing"),
             "f" if path.starts_with("/proc/pressure/") => Some("a question to the kernel, which keeps nothing"),
-            "s" if self.connect(path) != "connected" => Some("nobody answers there"),
+            "s" if shut(&self.connect(path)) => Some("nobody answers there"),
             _ => None,
+        }
+    }
+}
+
+/// Whether [`Place::connect`] was told that nothing is there (2), that it has no right (13) or that nobody answers (111).
+fn shut(said: &str) -> bool {
+    ["2 ", "13 ", "111 "].iter().any(|n| said.starts_with(n))
+}
+
+/// What `find` said about owners: how much was looked at, what belongs to one of [`ACCOUNTS`] or could not be looked at, and how many folders
+/// are closed to root.
+#[derive(Default)]
+pub struct Numbered {
+    pub looked: usize,
+    pub closed: usize,
+    pub found: Vec<String>,
+}
+
+impl Numbered {
+    /// Adds what is at and below `at` on its disk, without what the pattern `but` names.
+    pub fn find(&mut self, at: &Path, but: &Path, limit: Duration) {
+        let (above, below) = (format!("+{}", ACCOUNTS.start - 1), format!("-{}", ACCOUNTS.end));
+        let mut find = TestCommand::new("timeout");
+        find.arg(limit.as_secs().max(1).to_string()).arg("find").arg(at);
+        find.args(["-xdev", "-regex", "/proc/[0-9]+", "-prune", "-o", "-path"]).arg(but);
+        find.args(["-prune", "-o", "-printf", ".", "("]);
+        find.args(["-uid", &above, "-uid", &below, "-o", "-gid", &above, "-gid", &below, ")"]);
+        let o = find.args(["-printf", "\\n%y %m %U:%G %p\\n"]).env("LC_ALL", "C").output().unwrap();
+        if !matches!(o.status.code(), Some(0 | 1)) {
+            self.found
+                .push(format!("whose it is was not looked at to the end: {}: {}", at.display(), o.status));
+        }
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            if line.bytes().all(|b| b == b'.') {
+                self.looked += line.len();
+            } else {
+                self.found.push(format!("belongs to a number of the accounts: {line}"));
+            }
+        }
+        for line in String::from_utf8_lossy(&o.stderr).lines() {
+            // Gone meanwhile; or a folder that root itself can't enter. Its own group is looked at, so the account can't either.
+            if line.ends_with(": Permission denied") {
+                self.closed += 1;
+            } else if !line.ends_with(": No such file or directory") {
+                self.found.push(format!("whose it is was not looked at: {line}"));
+            }
         }
     }
 }

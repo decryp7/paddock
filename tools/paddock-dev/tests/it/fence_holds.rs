@@ -8,7 +8,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
-use crate::fence::{Place, SharedCache, all_green, entries, text};
+use crate::fence::{Numbered, Place, SharedCache, all_green, entries, text};
 use paddock_testkit::TestCommand;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
@@ -149,6 +149,44 @@ fn what_the_account_can_write_on_this_machine_keeps_nothing_of_value() {
     if let Err(open) = Place::new().look() {
         panic!("NOT MEASURED: {open}");
     }
+}
+
+/// The look sees what a row's account could use: a file or a socket of its group, one of its own, and a socket where somebody answers.
+#[test]
+fn a_file_of_one_of_the_groups_and_a_socket_that_answers_are_seen() {
+    let place = Place::new();
+    let limit = std::time::Duration::from_mins(1);
+    let look = |but: &Path| {
+        let mut all = Numbered::default();
+        all.find(&place.outside, but, limit);
+        (all.looked, all.found)
+    };
+    let nothing = Path::new("nothing");
+    std::fs::write(place.outside.join("roots"), "").unwrap();
+    assert_eq!(look(nothing), (2, Vec::new()));
+    let socket = place.outside.join("socket");
+    let service = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+    let line = format!("s 666 0 {}", socket.display());
+    assert_eq!(
+        (place.connect(socket.to_str().unwrap()).as_str(), place.harmless(&line)),
+        ("connected", None)
+    );
+    std::fs::write(place.outside.join("own"), "").unwrap();
+    std::os::unix::fs::chown(&socket, None, Some(450)).unwrap();
+    std::os::unix::fs::chown(place.outside.join("own"), Some(899), None).unwrap();
+    let (looked, mut found) = look(nothing);
+    found.sort();
+    println!("FENCE of the numbers: {found:?}");
+    assert_eq!((looked, found.len()), (4, 2), "{found:?}");
+    assert!(
+        found[0].contains("f ") && found[0].contains(" 899:0 ") && found[0].ends_with("/own"),
+        "{found:?}"
+    );
+    assert!(found[1].contains("s 666 0:450 ") && found[1].ends_with("/socket"), "{found:?}");
+    assert_eq!(look(&place.outside), (0, Vec::new()), "the folders of the tests are left out");
+    drop(service);
+    assert!(place.harmless(&line).is_some(), "nobody answers any more");
 }
 
 /// Why the CI container offers no Landlock, a fence of the kernel for one program (run 12230). The question changes nothing.

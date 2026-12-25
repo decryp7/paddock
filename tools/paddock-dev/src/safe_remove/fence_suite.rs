@@ -7,5 +7,7 @@ fn build_the_tests_of_the_clean_up_are_green_behind_the_fence() {
         (name.starts_with("safe_remove::") && !name.contains("::fence_suite::"))
             || name.starts_with("pre_push::tests::worktrees::")
             || name.starts_with("disk::self_clean::")
+            // The prune of a nearly full disk.
+            || name.starts_with("env_health::")
     });
 }
