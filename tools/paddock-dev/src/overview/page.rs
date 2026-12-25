@@ -77,24 +77,40 @@ pub fn page(facts: &Facts) -> String {
     FRAME.page(&show.head(facts), &main.into(), &footer.into())
 }
 
+/// The sources that could not be read, each with its reason. The page's head names them; the command prints them too.
+pub fn not_read(facts: &Facts) -> Vec<(&'static str, &Safe)> {
+    let reason = |(name, read)| match read {
+        Read::Not(why) => Some((name, why)),
+        Read::Whole | Read::Partly => None,
+    };
+    sources(facts).into_iter().filter_map(reason).collect()
+}
+
+/// The sources of which a part could not be read. The place of the value says which part.
+pub fn read_in_part(facts: &Facts) -> Vec<&'static str> {
+    let partly = |(name, read)| matches!(read, Read::Partly).then_some(name);
+    sources(facts).into_iter().filter_map(partly).collect()
+}
+
 /// How a source was read.
-enum Read {
+enum Read<'a> {
     Whole,
     /// A part of it could not be read; the place of the value says which.
     Partly,
-    Not,
+    /// It could not, and why.
+    Not(&'a Safe),
 }
 
-fn read<T>(source: &Known<T>, partly: impl Fn(&T) -> bool) -> Read {
+fn read<'a, T>(source: &'a Known<T>, partly: impl Fn(&T) -> bool) -> Read<'a> {
     match source {
         Ok(v) if partly(v) => Read::Partly,
         Ok(_) => Read::Whole,
-        Err(_) => Read::Not,
+        Err(why) => Read::Not(why),
     }
 }
 
 /// Every source of the page and how it was read.
-fn sources(facts: &Facts) -> Vec<(&'static str, Read)> {
+fn sources(facts: &Facts) -> Vec<(&'static str, Read<'_>)> {
     // Without `..`: a new source does not compile until it is counted here.
     let Facts {
         now: _,
@@ -164,12 +180,12 @@ impl Show<'_> {
             Html::fixed("<span id=\"age\"></span></p>\n"),
         ]
         .into();
-        let all = sources(facts);
-        let named = |which: fn(&Read) -> bool| -> Vec<&str> { all.iter().filter(|(_, r)| which(r)).map(|(n, _)| *n).collect() };
-        let (not, partly) = (named(|r| matches!(r, Read::Not)), named(|r| matches!(r, Read::Partly)));
+        let all = sources(facts).len();
+        let not: Vec<&str> = not_read(facts).into_iter().map(|(name, _)| name).collect();
+        let partly = read_in_part(facts);
         let mut line = Html::new();
         if !not.is_empty() {
-            line.push(mark("bad", format!("{} of {} sources could not be read", not.len(), all.len())));
+            line.push(mark("bad", format!("{} of {} sources could not be read", not.len(), all)));
             line.push(words(format!(" {}. ", not.join(", "))));
         }
         if !partly.is_empty() {
@@ -177,7 +193,7 @@ impl Show<'_> {
             line.push(words(format!(" {}. ", partly.join(", "))));
         }
         if line.is_empty() {
-            line = words(format!("All {} sources were read.", all.len()));
+            line = words(format!("All {all} sources were read."));
         }
         out.push(paragraph(line));
         out

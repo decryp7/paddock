@@ -340,6 +340,11 @@ fn a_source_that_failed_leaves_its_reason_and_the_other_parts_whole() {
             assert!(i == j || text.contains(other), "without {shown} there is no {other}");
         }
         assert!(text.contains("sources could not be read"), "{shown}");
+        let named = not_read(&facts);
+        assert!(
+            !named.is_empty() && named.iter().all(|(_, why)| why.as_str() == "it was taken away"),
+            "{named:?}"
+        );
     }
 }
 
