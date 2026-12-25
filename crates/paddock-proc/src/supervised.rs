@@ -749,7 +749,7 @@ impl Supervised {
 #[cfg(not(windows))]
 fn group_members(leader: ProcessId) -> Vec<ProcessId> {
     // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
-    let mut members = tree::members_of(leader.pid()).unwrap_or_default();
+    let mut members = tree::members_of(leader.pid()).unwrap_or_default().running;
     if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
         return Vec::new();
     }

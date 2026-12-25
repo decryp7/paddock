@@ -6131,3 +6131,14 @@ Rule: a check's positive control (the case where the signal must show) is run on
   says so (`./dev sccache restart` in the main checkout), or when what it names is gone. That command itself still moved it from any
   branch until the review of 25 December 2026: a rule about who may move something is checked at every way of moving it.
 - **Check:** `sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configuration_alone` runs the real tool beside the files of an older one, and `a_restart_in_a_branch_moves_the_server_and_nothing_that_the_other_worktrees_use` does it for `restart`.
+
+## "Not known" was read as an answer, or not read at all (2026-12-25, review of `run` parts 7 and 8; ER-21, ER-33)
+
+- **A name cut in the middle of a letter:** Linux keeps 15 bytes of a program's name. The line of `/proc/<pid>/stat` was read as UTF-8 text, so
+  such a program had no identity, and the end of its group said that nobody was in it (run 12047, 3 of 3 red). It is read as bytes now, in one place.
+- **A program on its way out:** macOS still lists it, and `getpgid` no longer finds it. The end of a group counted it as running, the last look as
+  gone, so a busy machine got "not known" (8 of 48 programs of the chain test). Both ask one function, `Listed::judge`, now.
+- **Dropped:** `kill_tree` knew who was left, and most callers threw that away. It writes the warning itself now.
+- **Announced once:** work that goes first took its lock with one try, and those who asked "is somebody first?" took the same lock for a
+  moment. The try failed without a word, and nobody waited (run 12039; 1,651 of 10,000 tries). It is tried again in each round.
+- **Rule:** "could not see" has a value of its own up to where somebody decides on it, and two questions about one thing ask one function.

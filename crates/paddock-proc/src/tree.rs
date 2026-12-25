@@ -389,8 +389,10 @@ pub(crate) fn kill_tree_on(
     }
 }
 
-/// The most looks at what is ended while nothing changes: the pauses add up to 120 ms.
-pub(crate) const LOOKS: u64 = 16;
+/// The most looks at what is ended while nothing changes: the pauses add up to 0.9 s. A program that got its signal needs processor time to
+/// end. Measured on macOS with 48 chains of programs at once, load 60 to 170 (25 December 2026): in 7,680 ends nothing changed for 16 looks
+/// and 920 ms at most. The bound of 16 looks that stood here failed 2 of 3,840.
+pub(crate) const LOOKS: u64 = 64;
 
 /// The most looks at a group that keeps changing, so that a program that starts others without an end can't hold up its own end. Measured on
 /// macOS with 24 such programs at once (25 December 2026): 480 ends needed 5 signals in the middle and 28 at most.
@@ -399,7 +401,7 @@ const MOST_LOOKS: u64 = 500;
 
 /// The pause after look number `look`, the first being 0.
 pub(crate) fn pause_of(look: u64) -> Duration {
-    Duration::from_millis(look)
+    Duration::from_millis(look.min(16))
 }
 
 /// What a look at a group that is being ended found.
@@ -414,6 +416,46 @@ enum Look {
     Same,
 }
 
+/// One pid that the system lists in a group.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    /// This process, which runs.
+    Runs(ProcessId),
+    /// This process, which has ended and waits to be collected.
+    Ended(ProcessId),
+    /// This process is on its way out: still listed, and nobody any more for who asks for it by number (macOS). It starts nobody, and it may
+    /// still hold its files.
+    Leaving(ProcessId),
+    /// Nobody of the group has this pid any more.
+    Gone,
+    /// It is in the group, and which process it is cannot be read.
+    Unread(u32),
+}
+
+#[cfg(unix)]
+impl Listed {
+    /// Looks at `pid`, which was listed in `group`. `read` is [`ProcessId::of`], or what a test puts in its place.
+    fn of(pid: u32, group: u32, read: impl Fn(u32) -> Option<ProcessId>) -> Listed {
+        let id = read(pid);
+        let ended = id.is_some_and(crate::own::has_ended);
+        Listed::judge(pid, group, id, ended, crate::own::group_of(pid))
+    }
+
+    /// What the facts about `pid` mean: which process it is, whether that has ended, and the group that the system finds it in.
+    fn judge(pid: u32, group: u32, id: Option<ProcessId>, ended: bool, now: Option<u32>) -> Listed {
+        match (id, now) {
+            (Some(id), Some(now)) if now == group && !ended => Listed::Runs(id),
+            (None, Some(now)) if now == group => Listed::Unread(pid),
+            // The pid is another program's by now.
+            (_, Some(now)) if now != group => Listed::Gone,
+            (Some(id), None) if !ended => Listed::Leaving(id),
+            (Some(id), _) => Listed::Ended(id),
+            (None, _) => Listed::Gone,
+        }
+    }
+}
+
 /// What the looks at a group have seen so far.
 #[cfg(unix)]
 #[derive(Default)]
@@ -426,24 +468,25 @@ struct Seen {
 
 #[cfg(unix)]
 impl Seen {
-    /// Takes in a new look. A group is over once whoever is listed had ended before that look. Each is given by its identity (`None`:
-    /// listed, but gone since) and by whether it has ended. A system that doesn't answer (`None`) lists nobody, which is not "over".
-    fn look(&mut self, listed: Option<Vec<(Option<ProcessId>, bool)>>) -> Look {
+    /// Takes in a new look. A group is over once whoever is listed had ended before that look. One that cannot be read is no change, and
+    /// not over either. A system that doesn't answer (`None`) lists nobody, which is not "over".
+    fn look(&mut self, listed: Option<Vec<Listed>>) -> Look {
         let Some(listed) = listed else {
             return Look::Same;
         };
-        let (mut running, mut news) = (Vec::new(), false);
-        for (id, ended) in listed {
-            match id {
-                Some(id) if ended => news |= self.ended.insert(id),
-                Some(id) => running.push(id),
-                None => news = true,
+        let (mut running, mut news, mut unread) = (Vec::new(), false, false);
+        for one in listed {
+            match one {
+                Listed::Ended(id) => news |= self.ended.insert(id),
+                Listed::Runs(id) | Listed::Leaving(id) => running.push(id),
+                Listed::Gone => news = true,
+                Listed::Unread(_) => unread = true,
             }
         }
         running.sort_unstable();
         news |= running != self.running;
         self.running = running;
-        match (news, self.running.is_empty()) {
+        match (news, self.running.is_empty() && !unread) {
             (true, _) => Look::Changed,
             (false, true) => Look::Over,
             (false, false) => Look::Same,
@@ -493,12 +536,12 @@ pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover
         if handed_on(group, leader) {
             return Look::Over;
         }
-        let listed = crate::sys::group_pids(group).map(|pids| {
-            let ids = pids.into_iter().map(ProcessId::of);
-            ids.map(|id| (id, id.is_some_and(crate::own::has_ended)))
+        let listed = crate::sys::group_pids(group);
+        seen.look(listed.map(|pids| {
+            pids.into_iter()
+                .map(|p| Listed::of(p, group, ProcessId::of))
                 .collect()
-        });
-        seen.look(listed)
+        }))
     };
     let done = end_until(
         look,
@@ -526,28 +569,58 @@ pub(crate) fn left_in(group: u32, leader: Option<ProcessId>) -> Leftover {
     if handed_on(group, leader) {
         return Leftover::Nobody;
     }
-    match members_of(group) {
-        None => Leftover::NotKnown(format!(
+    left_of(group, members_of(group))
+}
+
+/// [`left_in`] for the members that were found.
+#[cfg(unix)]
+fn left_of(group: u32, members: Option<Members>) -> Leftover {
+    let Some(members) = members else {
+        return Leftover::NotKnown(format!(
             "the system does not say who is in process group {group}"
-        )),
-        Some(ids) if ids.is_empty() => Leftover::Nobody,
-        Some(ids) => Leftover::Programs(ids),
+        ));
+    };
+    if !members.running.is_empty() {
+        return Leftover::Programs(members.running);
     }
+    if members.open.is_empty() {
+        return Leftover::Nobody;
+    }
+    let pids: Vec<String> = members.open.iter().map(u32::to_string).collect();
+    Leftover::NotKnown(format!(
+        "process group {group} still has pid {}, which is on its way out or cannot be read",
+        pids.join(", ")
+    ))
+}
+
+/// Who is in a group.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct Members {
+    /// Those that run.
+    pub(crate) running: Vec<ProcessId>,
+    /// The pids of those that are on their way out or cannot be read: not known to run, and not gone.
+    pub(crate) open: Vec<u32>,
 }
 
 /// The processes that run in the group `group`, its leader among them, each by identity; `None` when the system failed to answer.
 #[cfg(unix)]
-pub(crate) fn members_of(group: u32) -> Option<Vec<ProcessId>> {
-    let listed = crate::sys::group_pids(group)?;
-    Some(
-        listed
-            .into_iter()
-            .filter_map(ProcessId::of)
-            // The group was listed by pid: the group of a pid handed on in between is another.
-            .filter(|id| crate::own::group_of(id.pid()) == Some(group))
-            .filter(|id| !crate::own::has_ended(*id))
-            .collect(),
-    )
+pub(crate) fn members_of(group: u32) -> Option<Members> {
+    members_read(group, ProcessId::of)
+}
+
+/// [`members_of`] with `read` for [`Listed::of`].
+#[cfg(unix)]
+fn members_read(group: u32, read: impl Fn(u32) -> Option<ProcessId>) -> Option<Members> {
+    let mut members = Members::default();
+    for pid in crate::sys::group_pids(group)? {
+        match Listed::of(pid, group, &read) {
+            Listed::Runs(id) => members.running.push(id),
+            Listed::Leaving(_) | Listed::Unread(_) => members.open.push(pid),
+            Listed::Ended(_) | Listed::Gone => {}
+        }
+    }
+    Some(members)
 }
 
 /// Ends the process group `group` while `keeper` (a process that joined the group only to hold its id, see
@@ -1104,24 +1177,30 @@ mod port_tests {
     #[cfg(unix)]
     #[test]
     fn a_group_is_empty_once_everyone_listed_had_ended_before() {
-        let id = |pid| Some(ProcessId::new(pid, StartTime::from_micros(1)));
+        let id = |pid| ProcessId::new(pid, StartTime::from_micros(1));
+        let (runs, ended) = (|pid| Listed::Runs(id(pid)), |pid| Listed::Ended(id(pid)));
         let mut seen = Seen::default();
         // Looks in their order: who is listed, whether it has ended, and what that says.
         for (listed, says) in [
-            (vec![(id(21), false), (id(22), false)], Look::Changed),
-            (vec![(id(22), false), (id(21), false)], Look::Same),
+            (vec![runs(21), runs(22)], Look::Changed),
+            (vec![runs(22), runs(21)], Look::Same),
             // Both have ended, but only now: each may have started another first.
-            (vec![(id(21), true), (id(22), true)], Look::Changed),
+            (vec![ended(21), ended(22)], Look::Changed),
             // One did, and is gone again already; the others wait to be reaped.
-            (
-                vec![(id(21), true), (id(22), true), (None, false)],
-                Look::Changed,
-            ),
-            (vec![(id(21), true), (id(22), true)], Look::Over),
-            (vec![(id(21), true), (id(23), false)], Look::Changed),
-            (vec![(id(21), true), (id(23), false)], Look::Same),
-            (vec![(id(24), false)], Look::Changed),
+            (vec![ended(21), ended(22), Listed::Gone], Look::Changed),
+            (vec![ended(21), ended(22)], Look::Over),
+            (vec![ended(21), runs(23)], Look::Changed),
+            (vec![ended(21), runs(23)], Look::Same),
+            (vec![runs(24)], Look::Changed),
+            // One on its way out is somebody until it is gone.
+            (vec![Listed::Leaving(id(24))], Look::Same),
+            (vec![Listed::Leaving(id(24))], Look::Same),
+            // One that cannot be read is no news, and it is somebody.
+            (vec![runs(24), Listed::Unread(25)], Look::Same),
+            (vec![Listed::Unread(25)], Look::Changed),
+            (vec![Listed::Unread(25)], Look::Same),
             // The last one is gone; whom it started would be listed by the next look.
+            (vec![runs(24)], Look::Changed),
             (vec![], Look::Changed),
             (vec![], Look::Over),
         ] {
@@ -1154,11 +1233,68 @@ mod port_tests {
         assert_eq!(run(3, Look::Same), (true, 3, Duration::from_millis(3)));
         assert_eq!(
             run(u64::MAX, Look::Same),
-            (false, 16, Duration::from_millis(120))
+            (false, 64, Duration::from_millis(888))
         );
         // As long as the group changes, the end is getting somewhere.
         assert_eq!(run(400, Look::Changed), (true, 400, Duration::ZERO));
         assert_eq!(run(u64::MAX, Look::Changed), (false, 500, Duration::ZERO));
+    }
+
+    /// The end of a group and the look for who is left ask the same function what a listed pid is, so they can't disagree about one that is on
+    /// its way out.
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_pid_is_judged_by_its_identity_its_end_and_its_group() {
+        let id = ProcessId::new(21, StartTime::from_micros(1));
+        let cases = [
+            (Some(id), false, Some(7), Listed::Runs(id)),
+            (Some(id), true, Some(7), Listed::Ended(id)),
+            // On its way out, and a zombie.
+            (Some(id), false, None, Listed::Leaving(id)),
+            (Some(id), true, None, Listed::Ended(id)),
+            // Handed on.
+            (Some(id), false, Some(8), Listed::Gone),
+            (Some(id), true, Some(8), Listed::Gone),
+            (None, false, Some(8), Listed::Gone),
+            (None, false, Some(7), Listed::Unread(21)),
+            (None, false, None, Listed::Gone),
+        ];
+        for (known, ended, now, means) in cases {
+            let got = Listed::judge(21, 7, known, ended, now);
+            assert_eq!(got, means, "{known:?}, ended: {ended}, group: {now:?}");
+        }
+    }
+
+    /// Who is left of a group is only "nobody" when everyone listed could be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_member_that_cannot_be_read_or_is_on_its_way_out_is_not_nobody() {
+        let id = ProcessId::new(21, StartTime::from_micros(1));
+        let left = |running: &[ProcessId], open: &[u32]| {
+            let (running, open) = (running.to_vec(), open.to_vec());
+            left_of(7, Some(Members { running, open }))
+        };
+        assert_eq!(left(&[], &[]), Leftover::Nobody);
+        assert_eq!(left(&[id], &[]), Leftover::Programs(vec![id]));
+        assert_eq!(left(&[id], &[25]), Leftover::Programs(vec![id]));
+        for (open, named) in [(&[25][..], "pid 25,"), (&[25, 26], "pid 25, 26,")] {
+            let said = left(&[], open);
+            assert!(
+                matches!(&said, Leftover::NotKnown(why) if why.contains(named)),
+                "{said:?}"
+            );
+        }
+        assert!(matches!(left_of(7, None), Leftover::NotKnown(_)));
+        // This test's own group, read by one that finds nobody, and as it is.
+        let me = std::process::id();
+        let group = crate::own::group_of(me).unwrap();
+        let blind = members_read(group, |_| None).unwrap();
+        assert!(blind.running.is_empty() && blind.open.contains(&me));
+        assert!(matches!(left_of(group, Some(blind)), Leftover::NotKnown(_)));
+        let seen = members_of(group).unwrap();
+        assert!(seen.running.contains(&ProcessId::of(me).unwrap()) && !seen.open.contains(&me));
+        // A pid that is in another group by now is nobody of this one.
+        assert_eq!(Listed::of(me, group + 1, |_| None), Listed::Gone);
     }
 
     /// One link of a chain is named, and it has ended since: whom it started before that is not known, so this is not "nobody".
