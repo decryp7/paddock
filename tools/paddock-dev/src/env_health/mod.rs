@@ -293,6 +293,10 @@ fn clean_line(done: Result<Option<u64>, String>, now: u64) -> String {
     match done {
         Err(why) => format!("::warning::health: last disk clean: not known ({why})"),
         Ok(None) => format!("::warning::health: last disk clean: none finished yet. {next}"),
+        Ok(Some(t)) if t > now + crate::disk::self_clean::AHEAD_SECS => format!(
+            "::warning::health: last disk clean: its time {} is in the future, so it counts as none. {next}",
+            crate::worktree::note::format_utc(t)
+        ),
         Ok(Some(t)) => {
             let line = format!("health: last disk clean: finished {}", crate::worktree::note::format_utc(t));
             match now.saturating_sub(t) / DUE_AFTER_SECS {

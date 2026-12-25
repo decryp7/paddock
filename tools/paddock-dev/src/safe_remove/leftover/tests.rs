@@ -528,12 +528,13 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
         bytes: None,
         parts: Vec::new(),
         locks: CargoLocks::default(),
+        lane: None,
         free: &|_| Ok(()),
         step: &|_| {},
     };
     let got = going.remove();
     assert!(
-        matches!(&got, Err(Stays::Kept(why)) if why.contains("this is a unit test")),
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("this is a test run")),
         "{got:?}"
     );
 }

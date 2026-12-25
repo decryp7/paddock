@@ -42,6 +42,8 @@ pub struct Going<'a> {
     pub parts: Vec<PathBuf>,
     /// Cargo's locks in it.
     pub locks: CargoLocks,
+    /// The lock of the lane or landing slot it belongs to; it goes with cargo's.
+    pub lane: Option<paddock_proc::InstanceLock>,
     /// The last question, for the folder and the place its parts are in by then: `Err` says who uses it, or why that is not known.
     pub free: &'a dyn Fn(&[&Path]) -> Result<(), String>,
     /// Called with each part right before it is moved, with the place of the moved ones before the last question, and with each path right
@@ -88,7 +90,6 @@ fn list(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> std::io::Result<boo
 impl Going<'_> {
     /// Moves the parts away, asks the last question and deletes them.
     pub fn remove(self) -> Result<Gone, Stays> {
-        #[cfg(test)]
         super::only_a_tests_own(self.path).map_err(Stays::Kept)?;
         let away = self.place()?;
         let mut moved = Vec::new();
@@ -102,7 +103,7 @@ impl Going<'_> {
         }
         let (path, root, step) = (self.path, self.root, self.step);
         let went = self.bytes.zip(bytes_in(path)).map(|(b, stays)| b.saturating_sub(stays));
-        drop(self.locks);
+        drop((self.locks, self.lane));
         let home = home_dir();
         // The owner record last: it is what the next clean knows the rest by.
         for p in [away.join("it"), away.clone()] {
@@ -112,7 +113,7 @@ impl Going<'_> {
                 return Err(Stays::Partly {
                     freed: went.zip(rest).map(|(w, r)| w.saturating_sub(r)),
                     left: rest,
-                    why: format!("{e}. The rest is in {} and goes with a clean in a week", away.display()),
+                    why: format!("{e}. The rest is in {}; a clean in a week tries again", away.display()),
                 });
             }
         }
@@ -175,7 +176,7 @@ impl Going<'_> {
                 freed: Some(0),
                 left: bytes_in(away),
                 why: format!(
-                    "{why}. Not put back: {}. The old ones are in {} and go with a clean in a week",
+                    "{why}. Not put back: {}. The old ones are in {}; a clean in a week deletes them, or tries to",
                     not.join(", "),
                     away.display()
                 ),

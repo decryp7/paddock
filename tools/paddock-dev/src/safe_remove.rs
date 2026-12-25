@@ -257,7 +257,6 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
 
 /// [`remove`] with the process list given.
 pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Removed, Refusal> {
-    #[cfg(test)]
     only_a_tests_own(path)?;
     let proof = check_with(path, roots, processes)?;
     if proof.linked_worktree {
@@ -276,18 +275,24 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
     })
 }
 
-/// A unit test deletes only below the temp folder, whatever it was given: on 24 December 2026 a test run took seven real worktrees for
-/// its own (all were put back). Every removal asks this in a unit test, right before it deletes.
-#[cfg(test)]
+/// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven
+/// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
+/// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
-    let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
-    // The nearest folder that is there: a path of a test may name one that is not.
-    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
-    if around.is_some_and(|p| p.starts_with(temp)) {
+    let env = |k: &str| std::env::var(k).ok();
+    if !crate::ci_server::under_test(&env) {
         return Ok(());
     }
-    Err(format!("{} is outside the temp folder, and this is a unit test", path.display()))
+    // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).
+    let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
+    // The nearest folder that is there: a path of a test may name one that is not.
+    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    let mut temps = std::iter::once(std::env::temp_dir()).chain(of_the_test.map(PathBuf::from));
+    if around.is_some_and(|p| temps.any(|t| winpath::real(&t).is_ok_and(|t| p.starts_with(t)))) {
+        return Ok(());
+    }
+    Err(format!("{} is outside the temp folder, and this is a test run", path.display()))
 }
 
 /// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
@@ -336,7 +341,7 @@ mod tests {
     fn a_unit_test_deletes_nothing_outside_the_temp_folder() {
         let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder").join("x");
         let roots = [outside.parent().unwrap().to_path_buf()];
-        let says = |why: String| assert!(why.contains("this is a unit test"), "{why}");
+        let says = |why: String| assert!(why.contains("this is a test run"), "{why}");
         says(only_a_tests_own(&outside).unwrap_err());
         says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
         says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());

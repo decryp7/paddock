@@ -60,6 +60,7 @@ pub mod train_split;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
+use crate::safe_remove::leftover::{self, Look, Stays, What};
 use crate::throttle::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
@@ -172,8 +173,9 @@ const BUILDS: Builds = Builds {
 };
 
 /// Removes the throw-away worktree `tree` and then its build folder, which nobody can use again: its name holds the run and the commit.
-/// Only the folder of exactly this tree, only when the tree is gone, and through the one removal with its questions. The answer says what
-/// went and what stays; it never fails the push.
+/// Only the folder of exactly this tree, only when the tree is gone, and the way every build folder goes ([`crate::safe_remove::away`]): a
+/// push that is killed meanwhile leaves a test leftover, which the daily clean finds. The answer says what went and what stays; it never
+/// fails the push.
 fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
     // By the tree's real path, also when it is gone already: the folder has its name from that.
     let folder = winpath::real(tree.parent().unwrap_or(tree))
@@ -201,10 +203,19 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
         Ok(true) => {}
         Err(e) => return vec![format!("the build folder {} stays: it cannot be read ({e})", folder.display())],
     }
-    let root = folder.parent().map(Path::to_path_buf);
-    match crate::safe_remove::remove_with(&folder, root.as_slice(), (builds.open)()) {
+    let root = folder.ancestors().nth(2).map(Path::to_path_buf);
+    // Its run has ended, so nothing in it is too young to go.
+    let look = Look {
+        now: u64::MAX,
+        open: &builds.open,
+        step: &|_| {},
+    };
+    let folder_is = |what: String| vec![format!("the build folder {} {what}", folder.display())];
+    match leftover::remove(What::Build, &folder, root.as_slice(), &look) {
         Ok(_) => vec![format!("removed the build folder {}", folder.display())],
-        Err(why) => vec![format!("the build folder {} stays: {why}", folder.display())],
+        Err(Stays::Kept(why) | Stays::NotOurs(why)) => folder_is(format!("stays: {why}")),
+        Err(Stays::Partly { why, .. }) => folder_is(format!("went only in part: {why}")),
+        Err(Stays::Young | Stays::Empty) => folder_is("stays: the time of something in it cannot be read".into()),
     }
 }
 

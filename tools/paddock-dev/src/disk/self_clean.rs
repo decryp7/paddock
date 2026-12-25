@@ -28,6 +28,9 @@ const KEY_OLD_CHECKOUTS: &str = "last_clean_started";
 /// How far ahead of the clock a heavy step puts that time, so that no old checkout cleans for as long after the last heavy step.
 const OLD_HOLD_SECS: u64 = 30 * 86_400;
 
+/// A stamp this far ahead of now is no fault of the clock worth a clean.
+pub const AHEAD_SECS: u64 = 3_600;
+
 /// Why a clean is due: none finished yet (`None`), or the last one finished this many whole hours ago.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Why(pub Option<u64>);
@@ -52,8 +55,14 @@ pub struct Stamps {
     pub started: Option<u64>,
 }
 
-/// The verdict.
+/// The verdict. A stamp more than an hour ahead counts as none: the clock was wrong when it was written, and nothing would start until
+/// that day.
 pub fn decide(now: u64, stamps: &Stamps) -> Verdict {
+    let of = |t: Option<u64>| t.filter(|t| *t <= now + AHEAD_SECS);
+    let stamps = Stamps {
+        done: of(stamps.done),
+        started: of(stamps.started),
+    };
     if stamps.started.is_some_and(|t| now.saturating_sub(t) < RETRY_AFTER_SECS) {
         return Verdict::RecentAttempt;
     }
@@ -322,8 +331,8 @@ pub fn run_scheduled(
 ) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use crate::wait_lock::LockError;
     use paddock_cli::{CliError, Report};
-    super::clean::only_named_in_a_test(a, env)?;
     let s = Settings::resolve(&a.common, env);
+    super::clean::only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = match take_lock(&lock_dir_of(&index)) {
         Ok(l) => l,

@@ -111,6 +111,7 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
         bytes: Some(r.bytes),
         parts: r.parts,
         locks: r.builds,
+        lane: r.lane,
         // Also by the name the caller has: a process may know it by that.
         free: &|paths| in_use(&[paths, &[path]].concat(), r.worktree.as_deref(), look),
         step: look.step,
@@ -128,7 +129,7 @@ struct Ready {
     bytes: u64,
     parts: Vec<PathBuf>,
     builds: CargoLocks,
-    _lane: Option<paddock_proc::InstanceLock>,
+    lane: Option<paddock_proc::InstanceLock>,
 }
 
 /// `real_run`: the removal follows, so the lock files that cargo's folders lack are made.
@@ -140,6 +141,20 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     let root = root.ok_or_else(|| kept("its root cannot be resolved".into()))?;
     let worktree = ours(what, &real, &roots)?;
 
+    let since = look.now.saturating_sub(IDLE_SECS) + 1;
+    let old = || {
+        let seen = match what {
+            // One form of the path for both, or nothing in the worktree would be in the folder.
+            What::InWorktree(w) => winpath::real_verbatim(w)
+                .map_err(|e| format!("its worktree cannot be resolved ({e})"))
+                .and_then(|w| idle_worktree(&w, &real, look.now)),
+            _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
+        };
+        seen.map_err(Stays::Kept)?.ok_or(Stays::Young)
+    };
+    // Before anything is held: a folder in daily use is never locked, and an old one is held for one walk and not two.
+    let mut seen = old()?;
+
     let lane = match worktree.as_deref().map(lanes::hold) {
         Some(Ok(lanes::Hold::Held)) => return Err(kept("a `merge ready-check` or `land` run holds its worktree".into())),
         Some(Err(why)) => return Err(kept(format!("whether a run holds its worktree is not known ({why})"))),
@@ -150,21 +165,14 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     let mut builds = CargoLocks::default();
     if what != What::TestTmp && !npm {
         builds = hold_locks(&real).map_err(kept)?;
-        // Before the next question, which then sees a build that ran until they were held.
         if real_run {
             builds.make_missing(&real).map_err(kept)?;
         }
     }
-
-    let since = look.now.saturating_sub(IDLE_SECS) + 1;
-    let seen = match what {
-        // One form of the path for both, or nothing in the worktree would be in the folder.
-        What::InWorktree(w) => winpath::real_verbatim(w)
-            .map_err(|e| format!("its worktree cannot be resolved ({e})"))
-            .and_then(|w| idle_worktree(&w, &real, look.now)),
-        _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
-    };
-    let seen = seen.map_err(kept)?.ok_or(Stays::Young)?;
+    // Again: something may have been written until the locks were held.
+    if real_run {
+        seen = old()?;
+    }
     for repo in seen.repos.iter().filter(|r| r.starts_with(&real)) {
         let why = match what {
             What::TestTmp => outside_of(repo, &roots).map_err(|e| kept(format!("{}: {e}", repo.display())))?,
@@ -195,7 +203,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
         bytes: seen.bytes,
         parts,
         builds,
-        _lane: lane,
+        lane,
     })
 }
 

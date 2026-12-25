@@ -21,8 +21,6 @@ use crate::safe_remove::leftover::{self, Look, Stays, What};
 use crate::worktree::note::now_secs;
 use crate::worktree::procs;
 use clap::Args;
-use paddock_ci_config::settings::PADDOCK_DEV_TARGETS;
-use paddock_ci_config::settings::declared::{PADDOCK_DISK_INDEX, PADDOCK_DISK_ROOTS};
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -87,6 +85,8 @@ struct Tally<'a> {
     unrecorded: Vec<String>,
     /// The bytes that went of folders that did not go whole.
     partly: u64,
+    /// The bytes of `node_modules` among those that went.
+    npm: u64,
     /// Folders of which it is not known how much went.
     unknown: usize,
     looked: usize,
@@ -132,7 +132,11 @@ impl Tally<'_> {
         match done {
             Ok(Gone { freed, left }) => {
                 let verb = if self.apply { "removed" } else { "would remove" };
-                let mut line = format!("{verb} {} ({}, {kind})", path.display(), size(freed));
+                // `./dev deps install` clones it from a cache: the disk counts a shared block once, and nothing here can tell which are shared.
+                let npm = path.ends_with("node_modules");
+                self.npm += if npm { freed.unwrap_or(0) } else { 0 };
+                let most = if npm { "at most " } else { "" };
+                let mut line = format!("{verb} {} ({most}{}, {kind})", path.display(), size(freed));
                 if left != Some(0) {
                     line.push_str(&format!("; {} is in the folder now (cargo's lock files and marks stay, and so does what was written meanwhile)", size(left)));
                 }
@@ -184,7 +188,7 @@ impl Tally<'_> {
             bytes = bytes.zip(freed).map(|(b, f)| b.saturating_sub(f));
         }
         self.text.push_str(&format!(
-            "old worktree {} ({} without its build output)\n",
+            "old worktree {} ({} without the build output of it that goes)\n",
             path.display(),
             size(bytes)
         ));
@@ -210,6 +214,12 @@ impl Tally<'_> {
             self.empty,
             self.kept.len()
         ));
+        if self.npm > 0 {
+            self.text.push_str(&format!(
+                "{} of it is node_modules: how much of that comes free is not known, since they may share their space with the npm cache\n",
+                gib(self.npm)
+            ));
+        }
         if self.unknown > 0 {
             self.text
                 .push_str(&format!("The size of {} of them is not known and not in the sums\n", self.unknown));
@@ -238,8 +248,9 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
         return run_locked(a, env, note);
     }
     use crate::wait_lock::LockError;
-    only_named_in_a_test(a, env)?;
-    let index = Settings::resolve(&a.common, env).index_file()?.to_path_buf();
+    let s = Settings::resolve(&a.common, env);
+    only_a_tests_folders(&s)?;
+    let index = s.index_file()?.to_path_buf();
     let _lock = self_clean::take_lock(&self_clean::lock_dir_of(&index)).map_err(|e| match e {
         LockError::Held { pid, .. } => CliError::refused(format!("Another clean or prune is running (pid {pid})."))
             .with_hint("Run this again when it has ended; its log is disk-clean-last.log or health-prune-last.log beside the index."),
@@ -248,15 +259,14 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
     run_locked(a, env, note)
 }
 
-/// Under a test run a real clean takes only folders that the test names: never those a git setting of this machine leads to.
-pub(super) fn only_named_in_a_test(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<(), CliError> {
-    let set = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
-    let root = !a.common.roots.is_empty() || set(PADDOCK_DISK_ROOTS.name);
-    let index = a.common.index.is_some() || set(PADDOCK_DISK_INDEX.name);
-    if !crate::ci_server::under_test(env) || set(PADDOCK_DEV_TARGETS.name) || (root && index) {
-        return Ok(());
+/// Under a test run a real clean works only in folders below the temp folder, whatever named them: `./dev throttle` names the machine's real
+/// ones to every command. The removals ask this too; here the clean also writes no index and takes no lock beside a real one.
+pub(super) fn only_a_tests_folders(s: &Settings) -> Result<(), CliError> {
+    for p in s.roots.iter().chain(&s.index) {
+        crate::safe_remove::only_a_tests_own(p)
+            .map_err(|why| CliError::refused(format!("{why}.")).with_hint("Give --root and --index with folders of the test."))?;
     }
-    Err(CliError::refused("A test run cleans only the folders it names.").with_hint("Give --root and --index, or PADDOCK_DEV_TARGETS."))
+    Ok(())
 }
 
 /// [`run`] for a caller that holds the lock (or removes nothing).
@@ -287,6 +297,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         old_worktrees: Vec::new(),
         unrecorded: Vec::new(),
         partly: 0,
+        npm: 0,
         unknown: 0,
         looked: 0,
         young: 0,
@@ -308,7 +319,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
                 Kind::Build => {
                     t.one(What::Build, "build folder", &f.path, true);
                 }
-                // CI sweeps its slots itself, and the maker of a scratch folder removes it.
+                // CI sweeps its slots itself, and the maker of a scratch folder removes it; that of a killed run stays (docs/dev-setup.md).
                 Kind::Slot | Kind::Scratch => {}
             },
         }
@@ -369,6 +380,8 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
 mod tests {
     use super::*;
     use crate::disk::record::{self, Record};
+    use paddock_ci_config::settings::PADDOCK_DEV_TARGETS;
+    use paddock_ci_config::settings::declared::PADDOCK_DISK_ROOTS;
 
     /// A cargo output, a test leftover and a folder of somebody, eight days old, and an output of today.
     fn setup() -> (tempfile::TempDir, CleanArgs) {
@@ -470,27 +483,38 @@ mod tests {
         assert_eq!(there(&a), ALL);
     }
 
-    /// The night of 24 December 2026: a test's clean found the machine's own folders through a git setting.
+    /// The night of 24 December 2026: a test's clean found the machine's own folders. Whatever names a folder, an option or a variable, it must
+    /// lie below the temp folder; the ones here are never there, so nothing could go even without the guard.
     #[test]
-    fn a_test_run_cleans_only_the_folders_it_names() {
-        let (_d, mut a) = setup();
-        a.apply = true;
-        let given = std::mem::take(&mut a.common.roots);
-        let root = given[0].display().to_string();
-        let set = |name: &'static str| {
-            let root = root.clone();
-            move |k: &str| (k == name).then(|| root.clone())
+    fn a_test_run_cleans_only_below_the_temp_folder() {
+        let (d, a) = setup();
+        let of = |a: &CleanArgs, set: &dyn Fn(&str) -> Option<String>| only_a_tests_folders(&Settings::resolve(&a.common, set));
+        assert!(of(&a, &|_| None).is_ok());
+        let elsewhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
+        let set = |name: &'static str, p: &Path| {
+            let p = p.display().to_string();
+            move |k: &str| (k == name).then(|| p.clone())
         };
-        for run in [run, self_clean::run_scheduled] {
-            let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
-            assert!(e.message.contains("only the folders it names"), "{}", e.message);
+        let none = || CleanArgs {
+            common: CommonArgs::default(),
+            ..a.clone()
+        };
+        for name in [PADDOCK_DEV_TARGETS.name, PADDOCK_DISK_ROOTS.name] {
+            let mut a = none();
+            a.common.index.clone_from(&Some(d.path().join("i.sqlite")));
+            assert!(of(&a, &set(name, d.path())).is_ok(), "{name}");
+            assert!(of(&a, &set(name, &elsewhere)).is_err(), "{name}");
         }
-        assert!(only_named_in_a_test(&a, &set(PADDOCK_DEV_TARGETS.name)).is_ok());
-        assert!(only_named_in_a_test(&a, &set(PADDOCK_DISK_ROOTS.name)).is_ok());
-        a.common.roots = given;
-        assert!(only_named_in_a_test(&a, &|_| None).is_ok());
-        a.common.index = None;
-        assert!(only_named_in_a_test(&a, &|_| None).is_err());
+        for (root, index) in [(&elsewhere, d.path()), (&d.path().join("dev-targets"), elsewhere.as_path())] {
+            let mut a = none();
+            a.apply = true;
+            a.common.roots = vec![root.join("x")];
+            a.common.index = Some(index.join("i.sqlite"));
+            for run in [run, self_clean::run_scheduled] {
+                let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
+                assert!(e.message.contains("is outside the temp folder"), "{}", e.message);
+            }
+        }
     }
 
     /// ER-51, one clean-up: `disk clean` also sweeps the temp folder the environment names (`disk temp`), dry run and apply alike, and
