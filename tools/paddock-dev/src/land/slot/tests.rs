@@ -723,6 +723,13 @@ fn a_checkout_written_with_crlf_by_the_machines_git_is_clean_with_its_line_endin
         std::fs::read(path.join("a.txt")).unwrap().windows(2).any(|w| w == b"\r\n"),
         "the checkout holds CRLF files"
     );
+    // The index is written a second after the file: git would then not read the file at all.
+    let index = PathBuf::from(git_in(&path, &["rev-parse", "--absolute-git-dir"])).join("index");
+    let written = std::fs::metadata(path.join("a.txt")).unwrap().modified().unwrap();
+    paddock_env::file_time::set_modified(&index, written + std::time::Duration::from_secs(1)).unwrap();
+    // Git trusts size and time and reads the content only when they differ from its index (Documentation/technical/racy-git): another time
+    // makes it read the file in every run, whichever second the index was written in.
+    paddock_env::file_time::set_modified(&path.join("a.txt"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
     f.write_record(1, State::Ended, "earlier", &f.a, &[]);
     let crlf = |_: &Path| vec!["core.autocrlf=true".to_string()];
     let none = |_: &Path| Vec::<String>::new();
