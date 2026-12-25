@@ -993,7 +993,10 @@ fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
     let mut f = red_run();
     earlier(&mut f, &[(6, "crate (windows)", RED_LOG)]);
     let asked = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap();
-    assert!(asked.red[0].seen_before.as_ref().unwrap().starts_with("SEEN BEFORE in 6"), "{asked:?}");
+    assert!(
+        asked.red[0].seen_before.as_ref().unwrap().starts_with("SEEN BEFORE in 6"),
+        "{asked:?}"
+    );
     let day = |d| (crate::rfc3339::parse_ms(&format!("2026-12-{d}T00:00:00Z")).unwrap() * 1000.0) as i64;
     let mut all = client(&mut f).failed_jobs_between(day("01"), day("24")).unwrap();
     // One from before the days that are looked at.
