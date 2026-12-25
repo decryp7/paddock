@@ -1,0 +1,593 @@
+// ci-runs-reader: the tests serve invented runs through the one Gitea reader; no pass/fail verdict on a commit
+//! The reader on an invented server, a small repository with a roadmap, and invented logs and landings.
+
+use super::*;
+use crate::ci_runs::testutil::Fake;
+use paddock_run::capture::{Keep, RunEnd, RunLog};
+use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+
+const SERVER: &str = "https://gitea.invalid";
+const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
+const TOKEN: &str = "0123456789abcdef0123456789abcdef01234567";
+const HOUR: Micros = 3_600_000_000;
+
+/// 2026-12-25T12:00:00Z; the local time is 8 hours ahead, so the day began at 2026-12-24T16:00:00Z.
+fn noon() -> Micros {
+    (crate::rfc3339::parse_ms("2026-12-25T12:00:00Z").unwrap() * 1000.0) as Micros
+}
+
+fn at(micros: Micros) -> String {
+    paddock_run::timefmt::rfc3339_micros(u64::try_from(micros).unwrap())
+}
+
+fn git(dir: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let mut child = crate::git_env::git()
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+const ENTRIES: &str = r#"format = 1
+
+[[entry]]
+id = 1
+title = "Answer the letter"
+state = "next"
+owner = "Ann Tide"
+added = 2026-12-01
+
+[[entry]]
+id = 2
+title = "Tables with leap seconds"
+state = "building"
+branch = ["feat/leap", "feat/new", "other:feat/x"]
+hours = 3.0
+note = "Run 9007 is red, 19007 is another."
+added = 2026-12-01
+started = 2026-12-24T10:00:00Z
+moved = 2026-12-24T10:00:00Z
+"#;
+
+/// The main branch with a roadmap, and a branch with a commit of its own that names a run.
+fn repository(dir: &Path, _: &Path) {
+    git(dir, &["init", "-q", "-b", "main"], "");
+    let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    config.push_str(LF_CONFIG);
+    config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
+    std::fs::write(dir.join(".git/config"), config).unwrap();
+    let secs = noon() / 1_000_000;
+    let one = |mark: u32, on: &str, from: &str, at: i64, said: &str, files: &[(&str, &str)]| {
+        let mut s = format!("commit {on}\nmark :{mark}\ncommitter Ann Tide <ann@example.invalid> {at} +0000\n");
+        s.push_str(&format!("data {}\n{said}\n{from}", said.len()));
+        for (path, text) in files {
+            s.push_str(&format!("M 100644 inline {path}\ndata {}\n{text}\n", text.len()));
+        }
+        s
+    };
+    let files = [
+        ("roadmap/roadmap.toml", ENTRIES),
+        ("roadmap/roadmap-done.toml", "format = 1\n"),
+        ("roadmap/notes/2.md", "What run 9007 said.\n"),
+    ];
+    let stream = [
+        one(1, "refs/heads/main", "", secs - 7200, "first tables", &files),
+        one(
+            2,
+            "refs/heads/feat/leap",
+            "from :1\n",
+            secs - 3600,
+            "fix: the red of 9007\n\nIt was the clock.",
+            &[("a", "b")],
+        ),
+        "reset refs/remotes/origin/main\nfrom :1\n\n".to_string(),
+    ];
+    git(dir, &["fast-import", "--quiet"], &stream.concat());
+    git(dir, &["reset", "-q", "--hard"], "");
+}
+
+/// One [`Fake`] behind every connection, so that it knows all that was asked.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<Fake>>);
+
+impl Shared {
+    fn change(&self, change: impl FnOnce(&mut Fake)) {
+        change(&mut self.0.lock().unwrap());
+    }
+}
+
+impl Http for Shared {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.0.lock().unwrap().get_json(url, token)
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        self.0.lock().unwrap().get_text(url, token)
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, most: u64) -> Result<Vec<u8>, String> {
+        self.0.lock().unwrap().get_bytes(url, token, most)
+    }
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    files: Files,
+    server: Shared,
+    token: Result<String, String>,
+}
+
+/// The repository, no log, no landing, and a server without a run.
+fn world() -> World {
+    let of = template("overview-tide-tables", include_str!("read_tests.rs"), repository);
+    let dir = paddock_testkit::tempdir();
+    let root = dir.path().join("project");
+    copy_tree(&of, &root);
+    let state = dir.path().join("state");
+    let files = Files {
+        runs: state.join("runs"),
+        landings: state.join("land"),
+        ended: state.join("land-records.jsonl"),
+        flaky: state.join("fix-items.md"),
+    };
+    std::fs::create_dir_all(&files.runs).unwrap();
+    std::fs::create_dir_all(&files.landings).unwrap();
+    let server = Shared::default();
+    server.change(|f| {
+        f.json(
+            &format!("{API}/jobs?status=failure&limit=50&page=1"),
+            json!({"total_count": 0, "jobs": []}),
+        );
+    });
+    World {
+        _dir: dir,
+        root,
+        files,
+        server,
+        token: Ok(TOKEN.into()),
+    }
+}
+
+impl World {
+    fn facts(&self) -> Facts {
+        let clock = paddock_env::clock::ManualClock::at_unix(u64::try_from(noon() / 1_000_000).unwrap());
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+        let connect = || Box::new(self.server.clone()) as Box<dyn Http>;
+        facts(&Place::new(
+            Repo::discover(&self.root).unwrap(),
+            self.files.clone(),
+            (SERVER.into(), "o/r".into()),
+            self.token.clone(),
+            &connect,
+            Now::in_zone(&clock, zone).unwrap(),
+            [],
+        ))
+    }
+
+    /// The server's list of runs, the newest first as it gives them.
+    fn runs(&self, runs: &[Value]) {
+        self.server.change(|f| {
+            for (n, page) in runs.chunks(50).enumerate() {
+                f.json(
+                    &format!("{API}/runs?limit=50&page={}", n + 1),
+                    json!({"total_count": runs.len(), "workflow_runs": page}),
+                );
+            }
+            for r in runs {
+                f.json(&format!("{API}/runs/{}", r["id"]), r.clone());
+            }
+        });
+    }
+
+    /// One failed job of `run`, with `log`.
+    fn red_job(&self, run: u64, name: &str, log: &str) {
+        let made = at(noon() - HOUR);
+        self.server.change(|f| {
+            let job = json!({
+                "id": run * 10, "run_id": run, "name": name, "runner_id": 3, "runner_name": "a", "status": "completed", "conclusion": "failure",
+                "created_at": made, "started_at": made, "completed_at": at(noon() - HOUR + 60_000_000),
+                "steps": [{"name": "Test", "status": "completed", "conclusion": "failure", "started_at": made, "completed_at": at(noon() - HOUR + 60_000_000)}],
+            });
+            f.json(&format!("{API}/runs/{run}/jobs?limit=50&page=1"), json!({"total_count": 1, "jobs": [job]}));
+            f.json(&format!("{API}/runs/{run}/artifacts"), json!({"artifacts": []}));
+            f.log(run * 10, log);
+        });
+    }
+
+    fn log(&self, stamp: &str) -> RunLog {
+        RunLog::create(
+            "r",
+            &self.files.runs,
+            &"ann".into(),
+            stamp,
+            &"sh".into(),
+            Keep::Masked(Secrets::default()),
+        )
+        .unwrap()
+    }
+}
+
+/// A run of `ci.yml` that is over.
+fn run(id: u64, branch: &str, hours_ago: i64, conclusion: &str) -> Value {
+    let made = noon() - hours_ago * HOUR;
+    json!({
+        "id": id, "path": format!("ci.yml@refs/heads/{branch}"), "event": "push", "status": "completed", "conclusion": conclusion,
+        "head_sha": "1111111111111111111111111111111111111111", "head_branch": branch, "run_attempt": 1, "display_title": "ci",
+        "created_at": at(made), "started_at": at(made), "completed_at": at(made + 10 * 60_000_000),
+    })
+}
+
+fn log_of(lines: &[&str]) -> String {
+    lines.iter().map(|l| format!("{} {l}\n", at(noon() - HOUR + 30_000_000))).collect()
+}
+
+#[test]
+fn everything_is_read_from_its_own_source() {
+    let w = world();
+    let main = git(&w.root, &["rev-parse", "main"], "").trim().to_string();
+    let mut on_main = run(9001, "feat/old", 30, "failure");
+    on_main["head_sha"] = json!(main);
+    let mut again = run(9006, "feat/leap", 2, "success");
+    again["display_title"] = json!("ci [dispatch 1a2b3c4d5e6f7a8b.since-9005]");
+    let mut odd = run(9003, "measure/speed", 6, "timed_out");
+    odd["event"] = json!("schedule");
+    w.runs(&[run(9007, "feat/leap", 1, "failure"), again, odd, on_main]);
+    w.red_job(
+        9007,
+        "crates",
+        &log_of(&[
+            "    Starting 1 test across 1 binary",
+            "        FAIL [   0.010s] (1/1) tides it::rises",
+            "     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped",
+            "##[error]Process completed with exit code 100.",
+        ]),
+    );
+    std::fs::write(w.root.join(".git/FETCH_HEAD"), "").unwrap();
+    let f = w.facts();
+    let runs = f.runs.as_ref().unwrap();
+    let seen: Vec<_> = runs.iter().map(|r| (r.id, r.state.clone(), r.part, r.on_main.clone())).collect();
+    let unknown = RunState::Unknown("timed_out".into());
+    assert_eq!(
+        seen,
+        [
+            (9007, RunState::Red, Part::Full, Ok(false)),
+            (9006, RunState::Green, Part::Since(9005), Ok(false)),
+            (9003, unknown, Part::Full, Ok(false)),
+            (9001, RunState::Red, Part::Full, Ok(true)),
+        ]
+    );
+    assert!(runs[2].measurement && runs[2].scheduled && !runs[0].measurement && !runs[0].scheduled);
+    assert_eq!(
+        (runs[0].workflow.as_str(), runs[0].branch.as_str(), runs[0].made),
+        ("ci.yml", "feat/leap", noon() - HOUR)
+    );
+    assert_eq!(f.lengths.len(), 4);
+    assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
+    // The one that is followed by nothing is read; the other is on the main branch.
+    assert_eq!(f.errors.keys().collect::<Vec<_>>(), [&9007]);
+    let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
+    assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
+    assert_eq!(job.failed, ["tides it::rises".into()]);
+    assert!(job.seen_before.as_str().starts_with("seen before: "), "{job:?}");
+    assert!(matches!(&job.cause, Cause::NotKnown(_)), "{job:?}");
+    let m = &f.mentions[&9007];
+    assert_eq!((m.entries.as_slice(), m.notes.as_slice()), (&[2][..], &["notes/2.md".into()][..]));
+    assert_eq!(m.commits.len(), 1);
+    assert_eq!(m.commits[0].1.as_str(), "fix: the red of 9007");
+    assert_eq!(m.unread, []);
+    let road = f.roadmap.unwrap();
+    assert_eq!((road.for_you.len(), road.for_you[0].title.as_str()), (1, "Answer the letter"));
+    let building = &road.building[0];
+    assert_eq!((building.id, building.hours), (2, Some(3.0)));
+    let last: Vec<_> = building.branches.iter().map(|b| b.last.clone()).collect();
+    assert_eq!(last[..2], [Ok(Some(noon() - HOUR)), Ok(None)]);
+    assert!(last[2].is_err(), "a branch of another repository");
+    assert!(f.fetched.is_ok());
+    assert_eq!((f.now, f.offset, f.server.repo.as_str()), (noon(), 8 * 3600, "o/r"));
+    assert_eq!((f.nightly, f.flaky, f.going), (Ok(None), Ok(None), Ok(vec![])));
+}
+
+/// A server that answers nothing, or that nobody may ask, takes its own parts away, each with the reason; the others stay whole.
+#[test]
+fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
+    let mut w = world();
+    w.token = Err("no token here".into());
+    let f = w.facts();
+    let why = |e: Safe| e.as_str().to_string();
+    for (what, said) in [
+        ("runs", f.runs.map(drop).map_err(why)),
+        ("going", f.going.map(drop).map_err(why)),
+        ("nightly", f.nightly.map(drop).map_err(why)),
+    ] {
+        assert_eq!(said, Err("no token here".into()), "{what}");
+    }
+    assert!(f.roadmap.is_ok() && f.commands.is_ok() && f.today.is_ok() && f.landings.is_ok());
+    assert_eq!(w.server.0.lock().unwrap().requested().len(), 0);
+    // This machine's parts fail alone too.
+    std::fs::remove_dir(&w.files.runs).unwrap();
+    std::fs::remove_dir(&w.files.landings).unwrap();
+    std::fs::write(&w.files.landings, "no folder").unwrap();
+    std::fs::create_dir(&w.files.flaky).unwrap();
+    std::fs::write(w.root.join("roadmap/roadmap.toml"), "format = 99\n").unwrap();
+    w.token = Ok(TOKEN.into());
+    w.runs(&[run(9007, "feat/leap", 1, "failure")]);
+    let f = w.facts();
+    assert!(
+        f.commands.is_err() && f.today.is_err() && f.landing.is_err() && f.flaky.is_err(),
+        "{f:?}"
+    );
+    assert_eq!(f.runs.unwrap().len(), 1);
+    // The red run is there, and why nothing is known of it.
+    assert!(f.errors[&9007].is_err(), "{:?}", f.errors);
+    let road = f.roadmap.unwrap();
+    assert!(
+        road.broken.is_some() && road.building.len() == 1,
+        "the last committed version: {road:?}"
+    );
+    // A commit nobody can judge stays open.
+    git(&w.root, &["update-ref", "-d", "refs/remotes/origin/main"], "");
+    std::fs::remove_dir_all(w.root.join("roadmap")).unwrap();
+    let f = w.facts();
+    assert!(f.runs.unwrap()[0].on_main.is_err());
+    assert!(f.fetched.is_err() && f.roadmap.is_err());
+    assert_eq!(f.mentions[&9007].unread.len(), 1, "{:?}", f.mentions);
+}
+
+#[test]
+fn a_server_that_answers_half_gives_that_half() {
+    let w = world();
+    w.runs(&[run(9008, "feat/b", 1, "failure"), run(9007, "feat/leap", 2, "failure")]);
+    w.red_job(
+        9007,
+        "crates",
+        &log_of(&["error: it broke", "##[error]Process completed with exit code 1."]),
+    );
+    w.server.change(|f| {
+        f.error(&format!("{API}/runs/9008/jobs?limit=50&page=1"), "HTTP 502");
+        f.error(&format!("{API}/runs/9008"), "HTTP 502");
+        f.error(&format!("{API}/jobs?status=failure&limit=50&page=1"), "HTTP 503");
+        f.error(&format!("{API}/runs?status=queued&limit=50&page=1"), "HTTP 504");
+    });
+    let f = w.facts();
+    assert_eq!(f.errors[&9008], Err("HTTP 502".into()));
+    assert_eq!(f.lengths[&9008], Err("HTTP 502".into()));
+    assert!(f.lengths[&9007].is_ok());
+    let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
+    assert!(job.error.as_ref().unwrap().as_str().contains("it broke"), "{job:?}");
+    assert!(job.seen_before.as_str().ends_with("HTTP 503"), "{job:?}");
+    assert_eq!(f.going, Err("HTTP 504".into()));
+}
+
+/// The token in every place that a text comes from, also with a colour in its middle, which would hide it from a mask that looked first.
+#[test]
+fn a_token_reaches_no_fact() {
+    let w = world();
+    let torn = format!("{}\u{1b}[31m{}\u{200b}{}", &TOKEN[..10], &TOKEN[10..20], &TOKEN[20..]);
+    let mut named = run(9007, &format!("feat/{TOKEN}"), 1, "failure");
+    named["path"] = json!(format!("{torn}.yml@refs/heads/x"));
+    w.runs(&[named, run(9006, "feat/leap", 2, "failure"), run(9005, "feat/c", 3, "failure")]);
+    w.red_job(
+        9006,
+        &format!("job {torn}"),
+        &log_of(&[
+            "    Starting 1 test across 1 binary",
+            &format!("        FAIL [   0.010s] (1/1) tides {torn}"),
+            "     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped",
+            &format!("::error::it said {torn}"),
+            "##[error]Process completed with exit code 1.",
+        ]),
+    );
+    w.server.change(|f| {
+        f.error(&format!("{API}/runs/9005/jobs?limit=50&page=1"), &format!("curl said {torn}"));
+        f.error(&format!("{API}/jobs?status=failure&limit=50&page=1"), &format!("{TOKEN} refused"));
+    });
+    std::fs::write(
+        w.root.join("roadmap/roadmap.toml"),
+        ENTRIES.replace("Answer the letter", &format!("Answer {TOKEN}")),
+    )
+    .unwrap();
+    std::fs::write(&w.files.flaky, format!("a line with {torn}\n")).unwrap();
+    std::fs::write(
+        &w.files.ended,
+        format!("{{\"branch\": \"{TOKEN}\", \"outcome\": \"stopped\", \"head\": \"h\", \"ended_at\": \"{TOKEN}\"}}\n"),
+    )
+    .unwrap();
+    let said = format!("{:?}", w.facts());
+    for half in [&TOKEN[..10], &TOKEN[10..20], &TOKEN[20..]] {
+        assert!(!said.contains(half), "{said}");
+    }
+    assert!(said.matches("***").count() >= 8, "{said}");
+    assert!(!said.contains("\\u{1b}"), "{said}");
+}
+
+#[test]
+fn a_text_is_one_line_masked_and_then_cut() {
+    let connect = || Box::new(Shared::default()) as Box<dyn Http>;
+    let w = world();
+    let place = Place::new(
+        Repo::discover(&w.root).unwrap(),
+        w.files.clone(),
+        (SERVER.into(), "o/r".into()),
+        Ok(TOKEN.into()),
+        &connect,
+        Now::read(&paddock_env::clock::SystemClock).unwrap(),
+        [("MY_PASSWORD".to_string(), "correct horse".to_string())],
+    );
+    assert_eq!(place.safe("a\n\u{1b}[1mb\u{1b}[0m\u{7}\u{202e}c\td").as_str(), "a bc d");
+    assert_eq!(place.safe("with correct horse in it").as_str(), "with *** in it");
+    let long = format!("{} {TOKEN}", "x".repeat(WIDE - 11));
+    let cut = place.safe(&long);
+    assert!(cut.as_str().ends_with(" ***"), "{cut}");
+    assert_eq!(place.safe(&"y".repeat(1000)).as_str().len(), WIDE);
+}
+
+/// Every file with its content, and what git says: the read leaves the repository as it was.
+#[test]
+fn the_read_changes_nothing_in_the_repository() {
+    fn tree(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                tree(&path, out);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let w = world();
+    // This landing would be closed, committed and pushed by `./dev roadmap`.
+    let landed = json!({"branch": "feat/leap", "head": "abc", "outcome": "landed", "run": 9007, "ended_at": at(noon())});
+    std::fs::write(&w.files.ended, format!("{landed}\n")).unwrap();
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    tree(&w.root, &mut before);
+    assert_eq!(w.facts().roadmap.unwrap().building.len(), 1);
+    tree(&w.root, &mut after);
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
+    let changed: Vec<_> = before
+        .iter()
+        .filter(|(path, was)| after[*path] != **was)
+        .map(|(path, _)| path)
+        .collect();
+    // `git status` notes there what it saw of the files' times.
+    let index = w.root.join(".git/index");
+    assert!(changed.iter().all(|path| **path == index), "{changed:?}");
+    assert!(w.server.0.lock().unwrap().posted().is_empty());
+}
+
+/// Rule 85: with hundreds of runs the number of requests stays what the page shows, and only the newest 20 open errors are read.
+#[test]
+fn the_requests_grow_with_what_is_shown_and_not_with_the_runs() {
+    let w = world();
+    let runs: Vec<Value> = (0..300_u64)
+        .map(|n| run(9999 - n, &format!("feat/{n}"), i64::try_from(n / 2).unwrap(), "failure"))
+        .collect();
+    w.runs(&runs);
+    let f = w.facts();
+    assert_eq!(f.runs.unwrap().len(), 300);
+    assert_eq!(f.errors.keys().copied().collect::<Vec<_>>(), (9980..=9999).collect::<Vec<_>>());
+    let asked = w.server.0.lock().unwrap().requested().to_vec();
+    let of = |part: &str| asked.iter().filter(|u| u.contains(part)).count();
+    assert_eq!(of("/jobs?status=failure"), 1, "the list of failed jobs is shared");
+    // 6 pages of runs, 3 lists of what is not over, the nightly's, 10 lengths, 20 lists of jobs and the failed jobs.
+    assert!(asked.len() <= 45, "{}: {asked:#?}", asked.len());
+}
+
+#[test]
+fn the_commands_of_the_day_are_counted_by_how_their_logs_end() {
+    let w = world();
+    let end = |exit, hung| RunEnd {
+        exit,
+        seconds: 1.0,
+        hung,
+        class: None,
+        quiet_max_secs: None,
+        held_secs: None,
+    };
+    let said = Safe::default();
+    // One minute before the local day began.
+    w.log("20261224T155900.000Z").finish(&said, &end(1, false));
+    w.log("20261224T160000.000Z").finish(&said, &end(0, false));
+    w.log("20261225T010000.000Z").finish(&said, &end(1, false));
+    w.log("20261225T020000.000Z").finish(&said, &end(81, true));
+    drop(w.log("20261225T030000.000Z"));
+    let running = w.log("20261225T040000.000Z");
+    let f = w.facts();
+    let today = f.today.unwrap();
+    assert_eq!((today.ended, today.not_zero, today.hung, today.no_end), (3, 2, 1, 1), "{today:?}");
+    let commands = f.commands.unwrap();
+    assert_eq!(commands.running.len(), 1);
+    let (who, what, start) = &commands.running[0];
+    assert_eq!((who.as_str(), what.is_err(), *start), ("ann", true, noon() - 8 * HOUR));
+    drop(running);
+}
+
+#[test]
+fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
+    let w = world();
+    let record = |branch: &str, outcome: &str, hours_ago: i64, run: Option<u64>, id: &str| json!({"branch": branch, "head": "h", "outcome": outcome, "run": run, "ended_at": at(noon() - hours_ago * HOUR), "land_run": id});
+    let lines = [
+        record("feat/a", "stopped", 9, None, "land-20261225020000-1").to_string(),
+        "{\"branch\": \"feat/cu".to_string(),
+        record("feat/b", "landed", 1, Some(9007), "land-20261225100000-2").to_string(),
+        record("feat/gone", "skipped", 12, None, "land-20261224230000-3").to_string(),
+    ];
+    std::fs::write(&w.files.ended, lines.join("\n")).unwrap();
+    let events = |id: &str, lines: &[Value]| {
+        let dir = w.files.landings.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("events.clef"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    };
+    let step = |n: u32, branch: &str, name: &str, from: i64, to: i64, detail: &str| {
+        let time = |minutes: i64| at(noon() - 10 * HOUR + minutes * 60_000_000);
+        [
+            json!({"@t": time(from), "Event": "start", "SpanId": n.to_string(), "Step": name, "Branch": branch}),
+            json!({"@t": time(to), "Event": "end", "SpanId": n.to_string(), "Step": name, "Branch": branch, "Outcome": "ok", "Detail": detail}),
+        ]
+    };
+    let red = "Red { run: 9004, reason: \"crates\" }";
+    let of_a = [
+        step(1, "feat/a", "fetch", 0, 1, ""),
+        step(2, "feat/a", "verdict", 1, 60, red),
+        step(3, "feat/z", "fetch", 60, 70, ""),
+    ];
+    events("land-20261225020000-1", &of_a.concat());
+    events("land-20261225100000-2", &step(1, "feat/b", "fetch", 0, 20, ""));
+    // Killed: a folder and no record. A dry run writes no events; the one of before the first record may have been cut away.
+    events("land-20261225110000-4", &step(1, "feat/c", "fetch", 0, 1, ""));
+    events("land-20261201110000-5", &step(1, "feat/d", "fetch", 0, 1, ""));
+    std::fs::create_dir(w.files.landings.join("land-20261225113000-6")).unwrap();
+    w.runs(&[run(9007, "feat/b", 2, "success")]);
+    w.server.change(|f| {
+        let job = |id: u64, runner: &str, end: &str| json!({"id": id, "name": "x", "runner_name": runner, "status": "completed", "conclusion": end});
+        let jobs = [job(1, "a", "success"), job(2, "", "skipped"), job(3, "b", "failure")];
+        f.json(&format!("{API}/runs/9007/jobs?limit=50&page=1"), json!({"total_count": 3, "jobs": jobs}));
+    });
+    let l = w.facts().landings.unwrap();
+    let names: Vec<_> = l.ended.iter().map(|l| l.branch.as_str()).collect();
+    assert_eq!(names, ["feat/b", "feat/a", "feat/gone"]);
+    assert_eq!((&l.ended[0].end, &l.ended[0].whole), (&LandingEnd::Landed, &Ok(20 * 60_000_000)));
+    let counted = LandingCi {
+        run: 9007,
+        length: Ok(10 * 60_000_000),
+        jobs: Ok(2),
+    };
+    assert_eq!(l.ended[0].ci, Ok(Some(counted)));
+    assert_eq!((&l.ended[1].whole, &l.ended[1].ci), (&Ok(60 * 60_000_000), &Ok(None)));
+    let why = |n: usize| match &l.ended[n].end {
+        LandingEnd::NotLanded { word, why } => (word.as_str(), why.clone()),
+        LandingEnd::Landed => panic!("it did not land"),
+    };
+    let stopped = why(1).1.unwrap();
+    assert_eq!((why(1).0, stopped.0.as_str(), stopped.1.as_str()), ("stopped", "verdict", red));
+    assert!(why(2).1.unwrap_err().as_str().contains("gone") && l.ended[2].whole.is_err());
+    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    assert_eq!(unread.len(), 2, "{unread:?}");
+    assert!(unread[0].starts_with("line 2 of land-records.jsonl"), "{unread:?}");
+    assert_eq!(unread[1], "land-20261225110000-4: no end written");
+}
+
+#[test]
+fn a_number_is_mentioned_only_as_a_word_of_its_own() {
+    for (text, there) in [
+        ("run 9007 is red", true),
+        ("(9007)", true),
+        ("runs/9007/jobs", true),
+        ("19007 and 90071", false),
+        ("commit a9007", false),
+        ("90079007", false),
+        ("", false),
+    ] {
+        assert_eq!(names(text, "9007"), there, "{text}");
+    }
+}

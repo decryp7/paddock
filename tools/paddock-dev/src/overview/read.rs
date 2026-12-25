@@ -1,0 +1,666 @@
+// ci-runs-reader: lists what the server says of the runs, for a person; no pass/fail verdict on a commit
+//! Fills [`Facts`]: the only part of the overview with input. It reads and changes nothing, in the roadmap's folder too: that is
+//! [`Store::read`](devkit_roadmap::Store::read), never the command's own reading, which closes entries and pushes.
+//!
+//! **Parallelism and cost.** The sources are independent, so each has a thread and a client of its own; then the open errors are read,
+//! [`READERS`] runs at a time (each reads its logs together already), beside the lengths, for which the server has no bulk request. What
+//! several of them need is read once: the list of failed jobs, the commits of the main branch and the notes.
+//!
+//! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Safe`].
+
+use super::facts::{
+    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, JobsNow, Known, Landing, LandingCi, LandingEnd, LandingNow, Landings,
+    Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
+};
+use super::open::open_errors;
+use super::page::{LANDINGS, bars, shown_runs};
+use crate::ci_runs::client::{Client, JobTimes, ListedJob, RunInfo};
+use crate::ci_runs::dispatch::{DispatchTag, RunKind};
+use crate::ci_runs::{fix_items, nightly_hold, role};
+use crate::http::Http;
+use crate::job_outcome::JobOutcome;
+use crate::land::records;
+use crate::roadmap::{self, Machine};
+use crate::runs::model::Micros;
+use crate::runs::{landing_events, log, seen, watch};
+use crate::trailers;
+use crate::worktree::REMOTE_MAIN;
+use crate::worktree::git::Repo;
+use devkit_roadmap::{Now, Sight, State};
+use paddock_run::capture::{opened_since, read_end_of};
+use paddock_run::mask::Secrets;
+use paddock_run::safe::Safe;
+use paddock_run::timefmt::stamp_text;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+
+/// How many days of runs are listed.
+pub const DAYS: i64 = 7;
+/// How many days of commits are searched for the number of a run.
+const COMMIT_DAYS: i64 = 14;
+const DAY: Micros = 86_400_000_000;
+/// The longest text from outside, in characters.
+const WIDE: usize = 240;
+/// How many runs are read at once: each asks for up to eight logs together.
+const READERS: usize = 4;
+
+/// Makes the connection of one thread.
+pub type Connect<'a> = &'a (dyn Fn() -> Box<dyn Http> + Sync);
+
+/// The files on this machine that are read.
+#[derive(Debug, Clone)]
+pub struct Files {
+    /// The folder of the run logs.
+    pub runs: PathBuf,
+    /// The folder of the landings, one folder of events for each.
+    pub landings: PathBuf,
+    /// The record of the landings that ended.
+    pub ended: PathBuf,
+    /// The note of the flaky tests.
+    pub flaky: PathBuf,
+}
+
+/// Where everything is read from.
+pub struct Place<'a> {
+    /// The repository on this machine.
+    pub repo: Repo,
+    /// The other files.
+    pub files: Files,
+    /// The CI server's address and the repository on it.
+    pub server: (String, String),
+    /// The token to read it with, or why there is none.
+    pub token: Result<String, String>,
+    /// The connections to it.
+    pub connect: Connect<'a>,
+    /// The moment of the page.
+    pub now: Now,
+    secrets: Secrets,
+}
+
+/// What the runs' numbers are looked for in.
+struct Written {
+    entries: Vec<(u32, String)>,
+    notes: Vec<(String, String)>,
+    commits: Vec<(String, String, String)>,
+    unread: Vec<Safe>,
+}
+
+impl<'a> Place<'a> {
+    /// The place, with the values of `vars` whose name says secret, and the token, hidden in every text.
+    pub fn new(
+        repo: Repo,
+        files: Files,
+        server: (String, String),
+        token: Result<String, String>,
+        connect: Connect<'a>,
+        now: Now,
+        vars: impl IntoIterator<Item = (String, String)>,
+    ) -> Place<'a> {
+        let own = token.iter().map(|t| ("GITEA_TOKEN".to_string(), t.clone()));
+        let secrets = Secrets::of(vars.into_iter().chain(own.collect::<Vec<_>>()));
+        Place {
+            repo,
+            files,
+            server,
+            token,
+            connect,
+            now,
+            secrets,
+        }
+    }
+
+    /// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
+    /// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
+    pub fn safe(&self, text: &str) -> Safe {
+        let seen = |c: char| match c {
+            '\n' | '\t' => Some(' '),
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
+            c => (!c.is_control()).then_some(c),
+        };
+        let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
+        self.secrets.text(line.trim()).cut(WIDE)
+    }
+
+    fn known<T>(&self, value: Result<T, String>) -> Known<T> {
+        value.map_err(|e| self.safe(&e))
+    }
+
+    fn all(&self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Safe> {
+        texts.into_iter().map(|t| self.safe(t.as_ref())).collect()
+    }
+
+    fn now(&self) -> Micros {
+        self.now.secs * 1_000_000
+    }
+
+    /// Asks the server with a connection of its own.
+    fn ask<T>(&self, question: impl FnOnce(&mut Client<'_>) -> Result<T, String>) -> Result<T, String> {
+        let token = self.token.as_ref().map_err(Clone::clone)?;
+        let mut http = (self.connect)();
+        question(&mut Client::new(&mut *http, &self.server.0, &self.server.1, token))
+    }
+}
+
+/// `answer` of each of `items`, by its number: [`READERS`] at a time.
+fn each<T: Send>(items: impl IntoIterator<Item = u64>, answer: impl Fn(u64) -> T + Sync) -> BTreeMap<u64, T> {
+    let items: Vec<u64> = items.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let (next, out) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
+    thread::scope(|s| {
+        for _ in 0..READERS.min(items.len()) {
+            s.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let answer = answer(*item);
+                    out.lock().unwrap_or_else(PoisonError::into_inner).insert(*item, answer);
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a thread found; its panic goes on here.
+fn got<T>(t: thread::ScopedJoinHandle<'_, T>) -> T {
+    t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Reads everything. A source that fails gives its reason and stops no other.
+pub fn facts(p: &Place<'_>) -> Facts {
+    let now = p.now();
+    // The clock of the server can be ahead of ours.
+    let until = now + DAY;
+    let (runs, failed, main, going, nightly, (commands, today, landing, landings), flaky, (roadmap, written)) = thread::scope(|s| {
+        let runs = s.spawn(|| p.ask(|c| c.runs_between(now - DAYS * DAY, until)));
+        let failed = s.spawn(|| p.ask(|c| c.failed_jobs_between(now - (DAYS + seen::DAYS) * DAY, until)));
+        let main = s.spawn(|| on_main(p));
+        let going = s.spawn(|| going(p));
+        let nightly = s.spawn(|| nightly(p));
+        let here = s.spawn(|| here(p));
+        let flaky = s.spawn(|| flaky(p));
+        let roadmap = s.spawn(|| waiting(p));
+        (
+            got(runs),
+            got(failed),
+            got(main),
+            got(going),
+            got(nightly),
+            got(here),
+            got(flaky),
+            got(roadmap),
+        )
+    });
+    let runs = p.known(runs).map(|runs| {
+        let mut runs: Vec<Run> = runs.iter().map(|r| run_of(p, r, &main)).collect();
+        runs.sort_by_key(|r| std::cmp::Reverse((r.made, r.id)));
+        runs
+    });
+    let listed = runs.as_deref().unwrap_or_default();
+    let red = open_errors(listed);
+    let to_read: Vec<u64> = red.to_read().map(|r| r.id).collect();
+    let ended = landings.as_ref().map_or(&[][..], |l| &l.ended);
+    let of_landings: Vec<u64> = bars(ended)
+        .chain(ended.iter().take(LANDINGS))
+        .filter_map(|l| Some(l.ci.as_ref().ok()?.as_ref()?.run))
+        .collect();
+    let (errors, lengths, counted) = thread::scope(|s| {
+        let errors = s.spawn(|| each(to_read.iter().copied(), |run| errors(p, run, &failed)));
+        let lengths = s.spawn(|| each(shown_runs(listed).map(|r| r.id), |run| length(p, run)));
+        let counted = s.spawn(|| each(of_landings.iter().copied(), |run| (length(p, run), jobs_that_ran(p, run))));
+        (got(errors), got(lengths), got(counted))
+    });
+    let mentions = to_read.iter().map(|run| (*run, mentions(p, *run, &written))).collect();
+    let landings = landings.map(|mut l| {
+        for ci in l.ended.iter_mut().filter_map(|l| l.ci.as_mut().ok()?.as_mut()) {
+            if let Some((length, jobs)) = counted.get(&ci.run) {
+                (ci.length, ci.jobs) = (length.clone(), jobs.clone());
+            }
+        }
+        l
+    });
+    Facts {
+        now,
+        offset: p.now.offset,
+        server: Server {
+            address: p.safe(p.server.0.trim_end_matches('/')),
+            repo: p.safe(&p.server.1),
+        },
+        fetched: fetched(p),
+        runs,
+        lengths,
+        going,
+        commands,
+        landing,
+        landings,
+        nightly,
+        today,
+        errors,
+        mentions,
+        flaky,
+        roadmap,
+    }
+}
+
+fn run_of(p: &Place<'_>, r: &RunInfo, main: &Known<HashSet<String>>) -> Run {
+    let tag = DispatchTag::of_title(&r.title);
+    let on_main = match main {
+        _ if r.head_sha.is_empty() => Err("the server does not name its commit".into()),
+        Ok(main) => Ok(main.contains(&r.head_sha)),
+        Err(why) => Err(why.clone()),
+    };
+    Run {
+        id: r.id,
+        workflow: p.safe(r.workflow()),
+        branch: p.safe(&r.head_branch),
+        // The list leaves out no run without a time: it is an error there.
+        made: crate::rfc3339::parse_ms(&r.created_at).map_or(0, |ms| (ms * 1000.0) as Micros),
+        state: state_of(p, r),
+        part: match tag.map(|t| t.kind) {
+            // A member's run is narrowed to what its branch changed: that is all its change needs.
+            None | Some(RunKind::Full | RunKind::Member) => Part::Full,
+            Some(RunKind::Since(run)) => Part::Since(run),
+            Some(RunKind::Part) => Part::Some,
+        },
+        role: role::of_run(r),
+        scheduled: r.event == "schedule",
+        measurement: trailers::measurement_refusal(&r.head_branch).is_some(),
+        on_main,
+    }
+}
+
+fn state_of(p: &Place<'_>, r: &RunInfo) -> RunState {
+    if !r.finished() {
+        return RunState::Going;
+    }
+    // Older servers have the end in the status.
+    let word = if r.conclusion.is_empty() { &r.status } else { &r.conclusion };
+    match JobOutcome::from_api(word) {
+        JobOutcome::Passed => RunState::Green,
+        JobOutcome::Failed => RunState::Red,
+        JobOutcome::Cancelled => RunState::Cancelled,
+        JobOutcome::Skipped => RunState::Skipped,
+        JobOutcome::Unfinished | JobOutcome::Unknown(_) => RunState::Unknown(p.safe(word)),
+    }
+}
+
+/// Every commit of the main branch, as git last saw the server.
+fn on_main(p: &Place<'_>) -> Known<HashSet<String>> {
+    let all = p.repo.git().text(&["rev-list", REMOTE_MAIN]).map_err(|e| e.to_string());
+    p.known(all).map(|all| all.lines().map(str::to_string).collect())
+}
+
+fn fetched(p: &Place<'_>) -> Known<Micros> {
+    let file = p.repo.common_dir.join("FETCH_HEAD");
+    let at = std::fs::metadata(&file).and_then(|m| m.modified()).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => "git never read the server here".to_string(),
+        _ => format!("{} cannot be read: {e}", file.display()),
+    });
+    let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
+    p.known(at).map(|at| Micros::try_from(since(at)).unwrap_or(Micros::MAX))
+}
+
+fn going(p: &Place<'_>) -> Known<Vec<Going>> {
+    let runs = p.known(p.ask(watch::ci))?;
+    Ok(runs
+        .into_iter()
+        .map(|(r, jobs)| Going {
+            id: r.id,
+            workflow: p.safe(r.workflow()),
+            branch: p.safe(&r.head_branch),
+            jobs: p.known(jobs).map(|jobs| jobs_now(p, &jobs)),
+        })
+        .collect())
+}
+
+fn jobs_now(p: &Place<'_>, jobs: &[JobTimes]) -> JobsNow {
+    let mut out = JobsNow {
+        all: jobs.len(),
+        ..JobsNow::default()
+    };
+    for j in jobs {
+        match j.status.as_str() {
+            "completed" => out.over += 1,
+            "in_progress" => out.running.push((
+                p.safe(&j.name),
+                j.started.ok_or_else(|| "the server does not say when it started".into()),
+            )),
+            _ => out.waiting.push(p.safe(&j.name)),
+        }
+    }
+    out
+}
+
+fn nightly(p: &Place<'_>) -> Known<Option<Night>> {
+    let night = p.known(p.ask(nightly_hold::latest))?;
+    Ok(night.map(|n| Night {
+        run: n.run,
+        made: n
+            .created_ms
+            .and_then(|ms| Micros::try_from(ms * 1000).ok())
+            .ok_or_else(|| "the server does not say when it was made".into()),
+        red: n.red.iter().map(|j| (p.safe(&j.job), p.safe(&j.error))).collect(),
+        not_tested: p.all(&n.not_tested),
+    }))
+}
+
+fn length(p: &Place<'_>, run: u64) -> Known<Micros> {
+    let times = p.known(p.ask(|c| c.run_times(run)))?.ok_or("the server has no such run")?;
+    match (times.started, times.completed) {
+        (Some(from), Some(to)) => Ok(to - from),
+        _ => Err("the server does not say when it started and ended".into()),
+    }
+}
+
+/// How many jobs of a run a machine worked on.
+fn jobs_that_ran(p: &Place<'_>, run: u64) -> Known<usize> {
+    let jobs = p.known(p.ask(|c| c.job_times(run)))?.ok_or("the server has no jobs of it")?;
+    Ok(jobs.iter().filter(|j| j.runner.is_some() && j.conclusion != "skipped").count())
+}
+
+fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> Known<Errors> {
+    let red = p.known(p.ask(|c| log::red_jobs(c, run, &[], Some(earlier))))?;
+    let job = |j: log::RedJob| RedJob {
+        name: p.safe(&j.name),
+        step: j.step.map(|s| p.safe(&s)).ok_or_else(|| "the server lists no failed step".into()),
+        error: match j.error {
+            Ok(error) if j.nothing_found => Err(p.safe(&format!("its log names no test and no error that says why ({error})"))),
+            error => error.map(|e| p.safe(&e)).map_err(|e| p.safe(&e)),
+        },
+        failed: p.all(&j.failed),
+        flaky: p.all(&j.flaky),
+        tests_cut: j.tests_cut.map(|why| p.safe(&why)),
+        seen_before: p.safe(&j.seen_before),
+        cause: match j.fault {
+            Ok(fault) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
+            Ok(crate::ci_runs::infra::Fault::Real) => Cause::NotKnown("its log shows no fault of a machine".into()),
+            Ok(fault) => Cause::NotKnown(p.safe(&fault.to_string())),
+            Err(why) => Cause::NotKnown(p.safe(&why)),
+        },
+    };
+    Ok(Errors {
+        jobs: red.red.into_iter().map(job).collect(),
+        cancelled: red.cancelled,
+    })
+}
+
+type Here = (Known<Commands>, Known<Today>, Known<Option<LandingNow>>, Known<Landings>);
+
+/// What this machine knows of itself.
+fn here(p: &Place<'_>) -> Here {
+    let midnight = (p.now.secs + p.now.offset).div_euclid(86_400) * 86_400 - p.now.offset;
+    let since = stamp_text(u64::try_from(midnight * 1_000_000).unwrap_or(0));
+    // The logs first, then what runs: a log without an end belongs to a command that runs, or its end is there when it is read again.
+    let logs = opened_since(&p.files.runs, &since).map_err(|e| format!("{} cannot be read: {e}", p.files.runs.display()));
+    let look = watch::Watcher::default().look(&p.files.runs);
+    let today = p.known(logs).map(|logs| today(p, logs, &look));
+    let commands = p.known(look).map(|here| Commands {
+        running: here
+            .commands
+            .iter()
+            .map(|l| {
+                let what = l.facts.command.as_ref().map(|c| p.safe(c));
+                (p.safe(&l.agent), what.ok_or_else(|| "it is not recorded".into()), l.start)
+            })
+            .collect(),
+        unread: p.all(&here.unread),
+    });
+    let landing = watch::landing(&p.files.landings);
+    let landings = landings(p, &landing);
+    let landing = p.known(landing).map(|l| {
+        l.map(|l| LandingNow {
+            id: p.safe(&l.id),
+            steps: l
+                .steps
+                .iter()
+                .map(|(step, branch, start)| (p.safe(step), p.safe(branch), *start))
+                .collect(),
+        })
+    });
+    (commands, today, landing, landings)
+}
+
+fn today(p: &Place<'_>, logs: paddock_run::capture::Logs, look: &Result<watch::Here, String>) -> Today {
+    let mut out = Today {
+        unread: p.all(&logs.unread),
+        ..Today::default()
+    };
+    let running: HashSet<&PathBuf> = look.iter().flat_map(|h| h.commands.iter().map(|l| &l.log)).collect();
+    for f in logs.found {
+        let end = match f.end {
+            Ok(None) if running.contains(&f.path) => continue,
+            // per-item: a log is read again only when it had no end, a few of a day
+            Ok(None) => read_end_of(&f.path),
+            end => end.map_err(std::io::Error::other),
+        };
+        match end {
+            Ok(Some(end)) => {
+                out.ended += 1;
+                out.not_zero += usize::from(end.exit != 0);
+                out.hung += usize::from(end.hung);
+            }
+            Ok(None) => match look {
+                Ok(_) => out.no_end += 1,
+                Err(why) => out
+                    .unread
+                    .push(p.safe(&format!("{} has no end, and what runs is not known: {why}", f.path.display()))),
+            },
+            // The clean-up took it meanwhile.
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => out.unread.push(p.safe(&format!("{} cannot be read: {e}", f.path.display()))),
+        }
+    }
+    out
+}
+
+fn landings(p: &Place<'_>, now: &Result<Option<watch::Landing>, String>) -> Known<Landings> {
+    let read = p.known(records::ended(&p.files.ended))?;
+    let folder = &p.files.landings;
+    let events = |id: &str| std::fs::read_to_string(folder.join(id).join("events.clef"));
+    let mut known: HashMap<&str, std::io::Result<String>> = HashMap::new();
+    for id in read.ends.iter().filter_map(|e| e.land_run.as_deref()) {
+        known.entry(id).or_insert_with(|| events(id));
+    }
+    let mut ended: Vec<Landing> = read
+        .ends
+        .iter()
+        .map(|e| landing_of(p, e, e.land_run.as_deref().and_then(|id| known.get(id))))
+        .collect();
+    ended.sort_by_key(|l| std::cmp::Reverse(l.at));
+    let mut unread = p.all(&read.unread);
+    // One that was killed leaves its folder and no record. Before the first record that is no sign: it may have been cut away.
+    if let Some(first) = read.ends.iter().map(|e| e.ended).min() {
+        let stamp = stamp_text(u64::try_from(first).unwrap_or(0) * 1_000_000);
+        let first: String = stamp.chars().filter(char::is_ascii_digit).take(14).collect();
+        match std::fs::read_dir(folder).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => unread.push(p.safe(&format!("{} cannot be read: {e}", folder.display()))),
+            Ok(folders) => {
+                let names = folders.iter().map(|f| f.file_name().to_string_lossy().into_owned());
+                let mut ids: Vec<String> = names
+                    .filter(|id| !known.contains_key(id.as_str()))
+                    .filter(|id| {
+                        id.strip_prefix("land-")
+                            .is_some_and(|t| t.get(..14).is_some_and(|t| t > first.as_str()))
+                    })
+                    .collect();
+                ids.sort();
+                for id in ids {
+                    let lost = match (events(&id), now) {
+                        // A dry run writes no events: it was no landing.
+                        (Err(e), _) if e.kind() == ErrorKind::NotFound => continue,
+                        (_, Ok(Some(now))) if now.id == id => continue,
+                        (Err(e), _) => format!("{id}: its events cannot be read: {e}"),
+                        (Ok(_), Ok(_)) => format!("{id}: no end written"),
+                        (Ok(_), Err(why)) => format!("{id}: no end written, and whether it still runs is not known: {why}"),
+                    };
+                    unread.push(p.safe(&lost));
+                }
+            }
+        }
+    }
+    Ok(Landings { ended, unread })
+}
+
+fn landing_of(p: &Place<'_>, e: &records::End, events: Option<&std::io::Result<String>>) -> Landing {
+    let steps: Known<Vec<landing_events::LandingSpan>> = match events {
+        None => Err("its record does not name its events".into()),
+        Some(Err(e)) if e.kind() == ErrorKind::NotFound => Err("its events are gone, they are kept for 14 days".into()),
+        Some(Err(e)) => Err(p.safe(&format!("its events cannot be read: {e}"))),
+        Some(Ok(text)) => {
+            let mut steps = landing_events::parse(text).0;
+            steps.retain(|s| s.branch == e.branch);
+            Ok(steps)
+        }
+    };
+    let whole = steps.clone().and_then(|steps| {
+        let from = steps.iter().map(|s| s.start).min();
+        let to = steps.iter().filter_map(|s| s.end).max();
+        from.zip(to)
+            .map(|(from, to)| to - from)
+            .ok_or_else(|| "its events name no step of it".into())
+    });
+    let end = if e.outcome == "landed" {
+        LandingEnd::Landed
+    } else {
+        // Whatever its outcome: a red verdict is a step that went well and says red.
+        let last = steps.and_then(|steps| {
+            let last = steps.into_iter().filter(|s| s.end.is_some()).max_by_key(|s| s.end);
+            last.ok_or_else(|| "its events name no step of it that ended".into())
+        });
+        LandingEnd::NotLanded {
+            word: p.safe(&e.outcome),
+            why: last.and_then(|s| match &s.detail {
+                Some(said) => Ok((p.safe(&s.step), p.safe(said))),
+                None => Err(p.safe(&format!("it ended in {}, which said nothing", s.step))),
+            }),
+        }
+    };
+    let not_asked = "it is asked only for the newest landings";
+    Landing {
+        branch: p.safe(&e.branch),
+        at: e.ended * 1_000_000,
+        end,
+        whole,
+        ci: Ok(e.run.map(|run| LandingCi {
+            run,
+            length: Err(not_asked.into()),
+            jobs: Err(not_asked.into()),
+        })),
+    }
+}
+
+fn flaky(p: &Place<'_>) -> Known<Option<Flaky>> {
+    let file = &p.files.flaky;
+    match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(p.safe(&format!("{} cannot be read: {e}", file.display()))),
+        Ok(text) => {
+            let noted = fix_items::noted(&text);
+            Ok(Some(Flaky {
+                tests: noted.tests.iter().map(|(test, run)| (p.safe(test), *run)).collect(),
+                unread: p.all(&noted.unread),
+            }))
+        }
+    }
+}
+
+/// What waits, and every text a run's number may stand in.
+fn waiting(p: &Place<'_>) -> (Known<Waiting>, Written) {
+    let mut written = Written {
+        entries: Vec::new(),
+        notes: Vec::new(),
+        commits: Vec::new(),
+        unread: Vec::new(),
+    };
+    let since = format!("--since={}", p.now.secs - COMMIT_DAYS * 86_400);
+    match p
+        .repo
+        .git()
+        .text(&["log", "--branches", "--remotes", &since, "--format=%h%x09%s%x09%b%x00"])
+    {
+        Err(e) => written.unread.push(p.safe(&format!("the commits: {e}"))),
+        Ok(log) => written.commits.extend(log.split('\0').filter_map(|c| {
+            let (hash, said) = c.trim_start().split_once('\t')?;
+            let (subject, _) = said.split_once('\t')?;
+            Some((hash.to_string(), subject.to_string(), said.to_string()))
+        })),
+    }
+    let read = roadmap::find(&p.repo)
+        .and_then(|store| store.ok_or_else(|| paddock_cli::CliError::failure("this repository has no roadmap")))
+        .and_then(|store| Ok((store.read().map_err(roadmap::told)?, store)));
+    let (seen, store) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            let why = p.safe(&e.text());
+            written.unread.push(p.safe(&format!("the entries and notes: {why}")));
+            return (Err(why), written);
+        }
+    };
+    let map = &seen.roadmap;
+    written.entries = map.all().map(|e| (e.id, texts_of(e))).collect();
+    let (notes, unread) = roadmap::notes(&p.repo, &store, &seen.settings);
+    written.notes = notes.into_iter().map(|t| (t.file, t.text)).collect();
+    written.unread.extend(p.all(unread));
+    let branches: Known<BTreeMap<String, Micros>> = p
+        .known(Machine::new(p.repo.clone()).branches())
+        .map(|all| all.into_iter().map(|b| (b.name, b.last.saturating_mul(1_000_000))).collect());
+    let entry = |e: &devkit_roadmap::Entry| Entry {
+        id: e.id,
+        title: p.safe(&e.title),
+        hours: e.hours,
+        note: e.note.as_ref().map(|n| p.safe(n)),
+        branches: e
+            .branch
+            .iter()
+            .map(|b| EntryBranch {
+                name: p.safe(b),
+                last: match &branches {
+                    _ if b.contains(':') => Err("it is a branch of another repository".into()),
+                    Ok(all) => Ok(all.get(b).copied()),
+                    Err(why) => Err(why.clone()),
+                },
+            })
+            .collect(),
+    };
+    let of = |state: State| map.open().iter().filter(|e| e.state == state).map(entry).collect();
+    let waiting = Waiting {
+        broken: seen.broken.as_ref().map(|b| p.safe(&b.to_string())),
+        for_you: map.for_you(&seen.settings).into_iter().map(entry).collect(),
+        building: of(State::Building),
+        review: of(State::Review),
+        landing: of(State::Landing),
+    };
+    (Ok(waiting), written)
+}
+
+/// Everything that is written in an entry, but its own number and its estimate.
+fn texts_of(e: &devkit_roadmap::Entry) -> String {
+    let fields = e.fields().into_iter().filter(|(name, _)| !["id", "hours"].contains(name));
+    fields.map(|(_, value)| value.to_string()).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether `number` stands in `text` as a word of its own.
+fn names(text: &str, number: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(number)
+        .any(|(at, _)| !word(text[..at].chars().next_back()) && !word(text[at + number.len()..].chars().next()))
+}
+
+fn mentions(p: &Place<'_>, run: u64, written: &Written) -> Mentions {
+    let number = run.to_string();
+    let entries = written.entries.iter().filter(|(_, text)| names(text, &number));
+    let notes = written.notes.iter().filter(|(_, text)| names(text, &number));
+    let commits = written.commits.iter().filter(|(_, _, text)| names(text, &number));
+    Mentions {
+        entries: entries.map(|(id, _)| *id).collect(),
+        notes: notes.map(|(file, _)| p.safe(file)).collect(),
+        commits: commits.map(|(hash, subject, _)| (p.safe(hash), p.safe(subject))).collect(),
+        unread: written.unread.clone(),
+    }
+}
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;
