@@ -10,13 +10,7 @@ const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
 /// The rules of the table that are not built yet; empty when this work is done.
-const NOT_BUILT: &[&str] = &[
-    "no-foreign-containers",
-    "no-foreign-kill",
-    "no-loose-scratch-files",
-    "no-loose-cd",
-    "no-loose-push",
-];
+const NOT_BUILT: &[&str] = &["no-foreign-containers", "no-foreign-kill", "no-loose-scratch-files"];
 
 /// How many different commands the tests of the seven old guards refused.
 const REFUSED_BEFORE: usize = 308;

@@ -28,6 +28,8 @@ pub mod lex;
 pub mod loops;
 mod no_hook_bypass;
 mod no_kill_by_name;
+mod no_loose_cd;
+mod no_loose_push;
 mod no_main_checkout_writes;
 mod no_pgrep_wait;
 pub mod no_plain_cargo_test;
@@ -112,6 +114,8 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
         "no-force-push" => Box::new(no_push_harm::NoPushHarm(push::Harm::Force)),
         "no-hook-bypass" => Box::new(no_hook_bypass::NoHookBypass),
         "no-kill-by-name" => Box::new(no_kill_by_name::NoKillByName),
+        "no-loose-cd" => Box::new(no_loose_cd::NoLooseCd),
+        "no-loose-push" => Box::new(no_loose_push::NoLoosePush),
         "no-main-checkout-writes" => Box::new(no_main_checkout_writes::NoMainCheckoutWrites),
         "no-pgrep-wait" => Box::new(no_pgrep_wait::NoPgrepWait),
         "no-plain-cargo-test" => Box::new(no_plain_cargo_test::NoPlainCargoTest),

@@ -40,6 +40,16 @@ kind = "built-in"
 instead = "Leave it and name it in your report; the user deletes it."
 
 [[rule]]
+id = "no-loose-cd"
+kind = "built-in"
+instead = "Write `cd X && ...`, or `cd X || exit 1` on a line of its own, or name the folder: `git -C <path> ...` and full paths."
+
+[[rule]]
+id = "no-loose-push"
+kind = "built-in"
+instead = "Write `git commit ... && git push`, or `git commit ... || exit 1` before it."
+
+[[rule]]
 id = "no-hook-bypass"
 kind = "built-in"
 instead = "Run it without that. If a hook fails, repair what it found; if you cannot, stop and say what it printed."
