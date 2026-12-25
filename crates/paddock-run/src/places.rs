@@ -5,7 +5,7 @@
 //! through the user database. The core here is pure: the machine is the [`Host`].
 
 use crate::program::Around;
-use paddock_env::Os;
+use paddock_env::{Os, There, there};
 use std::path::{Path, PathBuf};
 
 /// The name of its folder among those of other programs.
@@ -20,8 +20,8 @@ pub struct Host<'a> {
     pub os: Os,
     /// The home folder from the user database (asked only when the environment gives none).
     pub user_home: &'a dyn Fn() -> Option<PathBuf>,
-    /// A small text file's contents, if it can be read.
-    pub read_file: &'a dyn Fn(&Path) -> Option<String>,
+    /// A small text file's contents; `None`: there is no such file. An error says why nobody knows what it holds.
+    pub read_file: &'a dyn Fn(&Path) -> Result<Option<String>, String>,
     /// The state folder of the program around it ([`crate::program::Around::state`]).
     pub state: Option<PathBuf>,
     /// Its folder of the run logs ([`crate::program::Around::runs`]).
@@ -36,7 +36,7 @@ impl Host<'static> {
         Host {
             os: Os::Linux,
             user_home: &|| None,
-            read_file: &|_| None,
+            read_file: &|_| Ok(None),
             state: None,
             runs: None,
             earlier: Vec::new(),
@@ -48,10 +48,11 @@ impl Host<'static> {
         Host {
             os: Os::current(),
             user_home: &crate::userdb::home_of_current_user,
-            read_file: &|p| {
-                std::fs::read_to_string(p)
-                    .ok()
-                    .filter(|t| t.len() <= 1 << 16)
+            read_file: &|p| match there(std::fs::read_to_string(p)) {
+                There::Yes(text) if text.len() > 1 << 16 => Err("it is larger than 64 KiB".into()),
+                There::Yes(text) => Ok(Some(text)),
+                There::No => Ok(None),
+                There::NotKnown(e) => Err(e.to_string()),
             },
             state: around.state.clone(),
             runs: around.runs.clone(),
@@ -211,7 +212,8 @@ pub fn resolve_root(
         return (PathBuf::from(v), Source::Env);
     }
     if let Some(file) = config_file(get, host)
-        && let Some(text) = (host.read_file)(&file)
+        // One that cannot be read is said by the reader of all its settings (`boot::config_of`).
+        && let Ok(Some(text)) = (host.read_file)(&file)
     {
         match dir_from_config(&text, host.os) {
             Ok(Some(dir)) => return (dir, Source::ConfigFile(file)),
@@ -260,7 +262,7 @@ mod tests {
     fn host(
         os: Os,
         user_home: &'static dyn Fn() -> Option<PathBuf>,
-        read: &'static dyn Fn(&Path) -> Option<String>,
+        read: &'static dyn Fn(&Path) -> Result<Option<String>, String>,
     ) -> Host<'static> {
         Host {
             os,
@@ -278,7 +280,7 @@ mod tests {
     fn the_default_is_the_platforms_per_user_state_folder() {
         let m = env(&[("HOME", "/Users/u")]);
         let none = &|| None;
-        let nofile = &|_: &Path| None;
+        let nofile = &|_: &Path| Ok(None);
         let (d, s) = root_of(&m, &host(Os::MacOs, none, nofile));
         assert_eq!(
             (d, s),
@@ -313,8 +315,8 @@ mod tests {
     fn precedence_is_the_environment_then_the_config_file_then_the_default() {
         let none = &|| None;
         let file = &|p: &Path| {
-            p.ends_with("devkit-run/config.toml")
-                .then(|| "dir = \"/from/config\"\n".to_string())
+            Ok(p.ends_with("devkit-run/config.toml")
+                .then(|| "dir = \"/from/config\"\n".to_string()))
         };
         let h = host(Os::Linux, none, file);
         let m = env(&[("HOME", "/h")]);
@@ -331,7 +333,7 @@ mod tests {
         let m = env(&[("HOME", "/h"), ("PLOCK_DIR", "/e2")]);
         assert_eq!(root_of(&m, &h).0, PathBuf::from("/from/config"));
         // Without the file the default is used.
-        let nofile = &|_: &Path| None;
+        let nofile = &|_: &Path| Ok(None);
         assert_eq!(
             root_of(&env(&[("HOME", "/h")]), &host(Os::Linux, none, nofile)).0,
             PathBuf::from("/h/.local/state/devkit-run")
@@ -341,7 +343,7 @@ mod tests {
     #[test]
     fn a_daemon_without_home_finds_it_through_the_user_database() {
         let db = &|| Some(PathBuf::from("/Users/runner"));
-        let nofile = &|_: &Path| None;
+        let nofile = &|_: &Path| Ok(None);
         let (d, s) = root_of(&HashMap::new(), &host(Os::MacOs, db, nofile));
         assert_eq!(
             (d, s),
@@ -352,8 +354,8 @@ mod tests {
         );
         // The config file is looked up under the same home.
         let file = &|p: &Path| {
-            (p == Path::new("/Users/runner/Library/Application Support/devkit-run/config.toml"))
-                .then(|| "dir = '/cfg'".to_string())
+            let its = "/Users/runner/Library/Application Support/devkit-run/config.toml";
+            Ok((p == Path::new(its)).then(|| "dir = '/cfg'".to_string()))
         };
         assert_eq!(
             root_of(&HashMap::new(), &host(Os::MacOs, db, file)).0,
@@ -413,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_bad_config_file_is_reported_and_the_default_used() {
-        let file = &|_: &Path| Some("dir = \"rel\"".to_string());
+        let file = &|_: &Path| Ok(Some("dir = \"rel\"".to_string()));
         let none = &|| None;
         let h = host(Os::Linux, none, file);
         let m = env(&[("HOME", "/h")]);
@@ -440,7 +442,7 @@ mod tests {
         );
         let named = env(&[("HOME", "/h"), ("DEVKIT_RUN_DIR", "/e")]);
         assert_eq!(root_of(&named, &h).1, Source::Env);
-        h.read_file = &|_| Some("dir = '/cfg'".into());
+        h.read_file = &|_| Ok(Some("dir = '/cfg'".into()));
         assert_eq!(root_of(&home, &h).0, PathBuf::from("/cfg"));
     }
 

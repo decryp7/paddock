@@ -59,6 +59,13 @@ struct Signals {
     any: Arc<AtomicBool>,
 }
 
+/// What to say when the system does not tell this program of a stop.
+fn unheard(e: &dyn std::fmt::Display) -> String {
+    format!(
+        "run: a stop (Ctrl-C, or one from another program) is not heard here: {e}. It ends this run at once: its record then has no end, and what it started may go on"
+    )
+}
+
 impl Signals {
     /// Hears them from now on: they no longer end this process by themselves.
     fn hear() -> Signals {
@@ -69,22 +76,43 @@ impl Signals {
             any: Arc::default(),
         };
         #[cfg(unix)]
-        {
-            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-            for (signal, flag) in [(SIGINT, &s.int), (SIGTERM, &s.term), (SIGHUP, &s.hup)] {
-                let _ = signal_hook::flag::register(signal, Arc::clone(flag));
-                let _ = signal_hook::flag::register(signal, Arc::clone(&s.any));
-            }
-        }
+        let refused = s.ask(&|signal, flag| signal_hook::flag::register(signal, flag).map(drop));
         #[cfg(windows)]
-        {
+        let refused = {
             let (i, a) = (Arc::clone(&s.int), Arc::clone(&s.any));
-            let _ = ctrlc::set_handler(move || {
+            let handler = move || {
                 i.store(true, Ordering::SeqCst);
                 a.store(true, Ordering::SeqCst);
-            });
+            };
+            ctrlc::set_handler(handler).err().map(|e| unheard(&e))
+        };
+        if let Some(refused) = refused {
+            eprintln!("{refused}");
         }
         s
+    }
+
+    /// Asks the system, through `register`, to raise the flags on each stop; what to say when it refused one.
+    #[cfg(unix)]
+    fn ask(
+        &self,
+        register: &dyn Fn(i32, Arc<AtomicBool>) -> std::io::Result<()>,
+    ) -> Option<String> {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let stops = [
+            (SIGINT, &self.int),
+            (SIGTERM, &self.term),
+            (SIGHUP, &self.hup),
+        ];
+        let mut refused = None;
+        for (signal, own) in stops {
+            for flag in [own, &self.any] {
+                if let Err(e) = register(signal, Arc::clone(flag)) {
+                    refused = Some(unheard(&e));
+                }
+            }
+        }
+        refused
     }
 
     /// The exit code of the stop that was asked for.
@@ -140,13 +168,23 @@ pub fn leave(code: i32) -> ! {
 
 /// This program's own file, and the folder of the fronts that it was installed into, if it was (by its name too: an install that was cut
 /// has not written its last file).
-fn own_place() -> (PathBuf, Option<PathBuf>) {
+fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
-        .unwrap_or_default();
-    let copy = crate::front::install::is_copy(&exe);
-    let dir = exe.parent().map(Path::to_path_buf);
-    (exe, dir.filter(|d| copy || crate::front::is_installed(d)))
+        .map_err(|e| format!("this program cannot find its own file: {e}"));
+    let dir = exe.as_deref().ok().and_then(Path::parent);
+    let copy = exe.as_deref().is_ok_and(crate::front::install::is_copy);
+    // A folder that cannot be looked at is not known to be one of fronts.
+    let front = dir.filter(|d| copy || crate::front::is_installed(d).unwrap_or(false));
+    let front = front.map(Path::to_path_buf);
+    (exe, front)
+}
+
+/// The folder `dir` in full, for a relative one from where this program runs.
+fn in_full(dir: &str) -> Result<PathBuf, String> {
+    std::path::absolute(dir).map_err(|e| {
+        format!("{dir}: the folder that this runs in is not known: {e}. Next: give the full path")
+    })
 }
 
 /// The usual folder of the fronts, for this user.
@@ -179,7 +217,10 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
 fn repair(around: &Around, rules: &Path) -> String {
     use crate::rules::copy::quoted;
     let (exe, installed) = own_place();
-    let left = installed.as_deref().and_then(crate::front::settings::left);
+    // Where that cannot be read, the line does without it: this is the way back from such a folder too.
+    let left = installed
+        .as_deref()
+        .and_then(|dir| crate::front::settings::left(dir).ok().flatten());
     let (called, tree) = match left {
         Some(left) => (left.called, left.tree),
         None => (around.called.clone(), called_in(&around.called)),
@@ -192,7 +233,10 @@ fn repair(around: &Around, rules: &Path) -> String {
     let dir = installed.or_else(usual_front).unwrap_or_default();
     match tree.filter(|t| t.is_dir()) {
         Some(tree) => repair_line(&called, Some(&tree), &dir, rules),
-        None => repair_line(&quoted(&own.unwrap_or(exe)), None, &dir, rules),
+        None => {
+            let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
+            repair_line(&quoted(&program), None, &dir, rules)
+        }
     }
 }
 
@@ -238,7 +282,10 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         exit::REFUSED
     };
     let (exe, own) = own_place();
-    let dir = std::path::absolute(&ask.dir).unwrap_or_else(|_| (&ask.dir).into());
+    let (exe, dir) = match exe.and_then(|exe| Ok((exe, in_full(&ask.dir)?))) {
+        Ok(places) => places,
+        Err(why) => return refused(why),
+    };
     if let Some(why) = not_for_agents(&dir).filter(|_| ask.landed.is_none()) {
         return refused(why);
     }
@@ -263,14 +310,26 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         Err(why) => return refused(why),
     };
     // All that is there is renewed, so no name goes on with an older program. The one that judges goes last.
-    let there = names_in(&dir, &exe);
+    let there = match names_in(&dir, &exe) {
+        Ok(there) => there,
+        Err(e) => {
+            return refused(format!(
+                "{} cannot be looked through, so it is not known which names are there: {e}. Next: make it readable and run this again",
+                dir.display()
+            ));
+        }
+    };
     let new = ask.names.iter().filter(|n| !there.contains(n));
     let mut names: Vec<&str> = there.iter().chain(new).map(String::as_str).collect();
     if names.is_empty() {
         names.extend(DEFAULT_NAMES);
     }
     names.push(NAME);
-    let earlier = settings::left(&dir);
+    // One that is damaged stops nothing: this install writes it anew.
+    let earlier = settings::left(&dir).unwrap_or_else(|why| {
+        eprintln!("run: what the last install left is not known: {why}. It is written anew");
+        None
+    });
     let done = install(
         &dir,
         &exe,
@@ -285,7 +344,12 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
     let program = done.copy.file_name().unwrap_or_default().to_string_lossy();
     let tree = called_in(&around.called);
     let commit = ask.landed.clone().or_else(|| commit_of(tree.as_deref()?));
-    let (cfg, _) = boot::config(around);
+    let (cfg, warnings) = boot::config(around);
+    for warning in warnings {
+        eprintln!(
+            "run: {warning}. It is so from now on for the installed program too. Next: put that right and run this again"
+        );
+    }
     let mut left = Left {
         state: cfg.root.clone(),
         runs: cfg.runs_dir(),
@@ -318,10 +382,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         println!("{name}: {how} {}", link.display());
     }
     for old in &done.stay {
-        println!(
-            "an older program is still in use and stays until the next install: {}",
-            old.display()
-        );
+        println!("not cleaned up, the next install tries it again: {old}");
     }
     if let Some((copy, rules, commit)) = done.last {
         println!(
@@ -351,20 +412,19 @@ fn hook(around: &Around) -> i32 {
 
 /// `front remove <dir>`: what the install wrote goes, and nothing else.
 fn front_remove(dir: &str) -> i32 {
-    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
-    let gone = not_for_agents(&dir)
-        .map_or(Ok(()), Err)
-        .and_then(|()| crate::front::install::lock(&dir))
-        .and_then(|_held| {
-            crate::front::install::remove(&dir, &[crate::front::FRONTED, &[NAME]].concat())
-        });
+    let gone = in_full(dir).and_then(|dir| {
+        not_for_agents(&dir).map_or(Ok(()), Err)?;
+        let _held = crate::front::install::lock(&dir)?;
+        crate::front::install::remove(&dir, &[crate::front::FRONTED, &[NAME]].concat())
+    });
     match gone {
         Ok(gone) => {
+            if gone.is_empty() {
+                println!("nothing of the front lies in {dir}");
+            }
             for file in gone {
                 println!("removed {}", file.display());
             }
-            let _ = std::fs::remove_file(dir.join(crate::front::settings::FILE));
-            let _ = std::fs::remove_dir(dir);
             0
         }
         Err(why) => {
@@ -412,7 +472,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         Cli::FrontRemove { dir } => return front_remove(dir),
         Cli::Hook => return hook(around),
         Cli::RulesStatus => {
-            let usual = usual_front().filter(|d| crate::front::is_installed(d));
+            let usual = usual_front().filter(|d| crate::front::is_installed(d).unwrap_or(true));
             let front = own_place().1.or(usual);
             let (lines, whole) =
                 crate::rules::status::here(front.as_deref(), &|root| repair(around, root));
@@ -613,4 +673,34 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A stop that the system refuses to tell of is said, and the others are asked for all the same.
+    #[test]
+    fn a_stop_that_is_not_heard_is_said() {
+        let signals = Signals {
+            int: Arc::default(),
+            term: Arc::default(),
+            hup: Arc::default(),
+            any: Arc::default(),
+        };
+        assert_eq!(signals.ask(&|_, _| Ok(())), None);
+        let asked = std::cell::Cell::new(0);
+        let said = signals.ask(&|_, _| {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => Err(std::io::Error::other("no room for a handler")),
+                _ => Ok(()),
+            }
+        });
+        assert!(
+            said.is_some_and(|said| said.contains("no room for a handler")),
+            "it is said"
+        );
+        assert_eq!(asked.get(), 6);
+    }
 }

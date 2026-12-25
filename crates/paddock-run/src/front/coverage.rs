@@ -125,11 +125,16 @@ impl Coverage {
 pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
     let mut dirs = std::env::split_paths(path);
     let first = dirs.find(|dir| tool_in(dir, tool).is_some())?;
-    Some(super::is_installed(&first))
+    // A folder that cannot be looked at: nobody can say that it judges and records.
+    Some(super::is_installed(&first).unwrap_or(false))
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.
-fn why_off(records: bool, off: Option<&str>) -> Option<String> {
+fn why_off(records: Result<bool, String>, off: Option<&str>) -> Option<String> {
+    let records = match records {
+        Ok(records) => records,
+        Err(why) => return Some(why),
+    };
     if !records {
         return Some(
             "recording is off on this machine. Next: `record = true` in its config.toml".into(),
@@ -244,7 +249,7 @@ mod tests {
                 super::super::shim::switched_off(&project, &|_| variable.map(String::from), &|p| {
                     file && p == project.join(".devkit-front-off")
                 });
-            let found = of(&all, why_off(records, off), &cfg);
+            let found = of(&all, why_off(Ok(records), off), &cfg);
             assert!(found.fronted.is_empty(), "{why}");
             let said = found.text("x");
             assert!(

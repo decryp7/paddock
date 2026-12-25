@@ -203,13 +203,18 @@ fn age_of_program(front: Option<&Path>, dir: &Path) -> Age {
     };
     let run = front.join(format!("run{}", std::env::consts::EXE_SUFFIX));
     let run = paddock_env::winpath::real_or_given(&run);
-    let left = settings::left(front).filter(|l| install::is_the_copy(front, &l.program, &run));
-    let Some(left) = left else {
-        return Age::Other(
-            "the last install did not come to its end, so program and rules may not belong together"
-                .into(),
-        );
+    let cut =
+        "the last install did not come to its end, so program and rules may not belong together";
+    let left = match settings::left(front) {
+        Ok(Some(left)) => left,
+        Ok(None) => return Age::Other(cut.into()),
+        Err(why) => return Age::Unknown(why),
     };
+    match install::is_the_copy(front, &left.program, &run) {
+        Ok(true) => {}
+        Ok(false) => return Age::Other(cut.into()),
+        Err(e) => return Age::Unknown(format!("{}: {e}", run.display())),
+    }
     let Some(from) = left.commit else {
         return Age::Unknown("the commit that it was built from was not written down".into());
     };

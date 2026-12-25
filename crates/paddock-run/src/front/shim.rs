@@ -151,10 +151,16 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         }
     }
     let mut real = real_command(&real, argv0, args, &own);
+    let recorded_here = || {
+        boot::records(&env_get).unwrap_or_else(|why| {
+            aside(move || note("a typed command is not recorded", &[("Error", &why)]));
+            false
+        })
+    };
     let plan = plan(
         switched_off(&cwd, &env_get, &|p| p.exists()).is_some(),
         part_of(&env_get).is_some(),
-        records(tool) && boot::records(&env_get),
+        records(tool) && recorded_here(),
     );
     if plan == Plan::Straight {
         return straight(real);
@@ -203,7 +209,12 @@ fn straight(mut cmd: Command) -> i32 {
     {
         // A Ctrl-C goes to every program of the console, and what it means is the tool's to say. Only by a handler: the way that needs none is
         // handed on to the tool, which would then not hear it either.
-        let _ = ctrlc::set_handler(|| {});
+        if let Err(e) = ctrlc::set_handler(|| {}) {
+            eprintln!(
+                "front: a Ctrl-C may end this front before {} has ended: {e}",
+                cmd.get_program().display()
+            );
+        }
         match cmd.status() {
             Ok(s) => exit::describe_status(Some(s)).0,
             Err(e) => {
@@ -226,11 +237,12 @@ fn is_step(tool: &str) -> bool {
 /// The session of a record: what the program that installed this folder told the front of itself, and the machine's settings.
 fn session_of(run_id: &str) -> Session {
     let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
-    let around = here
+    let (around, wrong) = here
         .ok()
         .and_then(|e| e.parent().map(settings::read))
         .unwrap_or_default();
-    let (cfg, warnings) = boot::config(&around);
+    let (cfg, mut warnings) = boot::config(&around);
+    warnings.extend(wrong);
     // The front is silent: the tool's own output is all there is to see.
     boot::session_with(cfg, &warnings, run_id, Arc::new(|_: &str| {}))
 }

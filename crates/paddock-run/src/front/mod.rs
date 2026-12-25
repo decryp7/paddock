@@ -28,6 +28,7 @@ pub(crate) mod settings;
 pub(crate) mod shim;
 pub(crate) mod tryout;
 
+use paddock_env::{There, there};
 pub(crate) use shim::{FRONTED, called_as, run};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,14 @@ pub fn in_home(home: &Path) -> PathBuf {
 }
 
 /// Whether `run front install` has put its files into `dir`.
-pub fn is_installed(dir: &Path) -> bool {
-    dir.join(settings::FILE).is_file()
+///
+/// # Errors
+///
+/// When that cannot be looked at.
+pub fn is_installed(dir: &Path) -> std::io::Result<bool> {
+    match there(std::fs::metadata(dir.join(settings::FILE))) {
+        There::Yes(file) => Ok(file.is_file()),
+        There::No => Ok(false),
+        There::NotKnown(e) => Err(e),
+    }
 }
