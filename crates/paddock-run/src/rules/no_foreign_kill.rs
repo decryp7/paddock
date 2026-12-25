@@ -7,6 +7,9 @@
 //! machine shows to be the caller's: started from this session, and at work in the checkout the command runs in. A subagent's checkout is
 //! never the main one, which all share.
 //!
+//! A gap that is known: which checkout is whose cannot be told, and all agents of a session have the same parent. So `cd <another's checkout>
+//! && kill <pid>` ends the process of another agent of this session. It takes the `cd`, so it does not happen by mistake.
+//!
 //! Not looked at: `taskkill /PID` and `Stop-Process -Id`. No agent works on Windows today.
 
 use crate::rules::lex::{Fill, Sep, Word, basename};
@@ -45,7 +48,7 @@ fn harm(ask: &Ask, k: usize, step: &Step) -> Option<String> {
     }
     match name.as_str() {
         "pkill" if !only_own_children(rest) => by_name(),
-        "killall" | "killall5" => by_name(),
+        "killall" | "killall5" | "pgrep-kill" => by_name(),
         "fuser" if rest.iter().any(ends_the_users_of_a_file) => {
             Some("`fuser -k` ends every process that uses a file, whoever owns it.".into())
         }
@@ -140,11 +143,11 @@ fn not_mine(ask: &Ask, step: &Step, pid: u32) -> Result<(), String> {
     ask.see.process(pid, &place.root)
 }
 
-/// `$!`, and a variable that holds it.
+/// `$!`, a variable that holds it, and the group of that job (`-$!`).
 fn is_last_job(word: &Word) -> bool {
     let holds = |fill: &Fill| matches!(fill, Fill::Var(name) if name == "!");
     matches!(&word.holes[..], [one] if holds(&one.fill))
-        && matches!(word.text.as_str(), "$!" | "${!}")
+        && matches!(word.text.as_str(), "$!" | "${!}" | "-$!" | "-${!}")
 }
 
 /// Whether a program that is known only at run time gets the arguments of a `kill`: a number, a job or a listing behind any signal, or all

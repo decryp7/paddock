@@ -41,10 +41,12 @@ impl Rule for NoLooseScratchFiles {
         let written = ask.steps.iter().flat_map(|step| {
             let path = |w: &Word| resolve(step.folder.as_deref(), w, &|name| ask.see.var(name));
             let (files, target) = changes(step);
-            let files = step.writes.iter().chain(files).filter_map(path);
             // What is copied to a folder goes into it.
             let into = target.filter(|w| !w.text.ends_with('/')).and_then(path);
-            files
+            step.writes
+                .iter()
+                .chain(&files)
+                .filter_map(path)
                 .chain(into.filter(|t| !ask.see.is_folder(t)))
                 .collect::<Vec<_>>()
         });
@@ -56,12 +58,16 @@ impl Rule for NoLooseScratchFiles {
 }
 
 /// The files that `step` writes or removes, and the file or folder that it copies to.
-fn changes(step: &Step) -> (Vec<&Word>, Option<&Word>) {
+fn changes(step: &Step) -> (Vec<Word>, Option<&Word>) {
     let args = step.args();
     let plain = || args.iter().filter(|w| !w.text.starts_with('-'));
     match step.program() {
-        "tee" | "touch" | "truncate" => (plain().collect(), None),
-        "rm" if !args.iter().any(removes_folders) => (plain().collect(), None),
+        "tee" | "touch" | "truncate" => (plain().cloned().collect(), None),
+        "rm" if !args.iter().any(removes_folders) => (plain().cloned().collect(), None),
+        "dd" => {
+            let of = args.iter().filter(|w| w.text.starts_with("of="));
+            (of.map(|w| w.part(3..w.text.len())).collect(), None)
+        }
         "curl" => (behind(args, ["-o", "--output"]), None),
         "wget" => (behind(args, ["-O", "--output-document"]), None),
         // With `-t`, the folder is named, and it stays one.
@@ -75,11 +81,11 @@ fn changes(step: &Step) -> (Vec<&Word>, Option<&Word>) {
 }
 
 /// The words behind the options `names`.
-fn behind<'a>(args: &'a [Word], names: [&str; 2]) -> Vec<&'a Word> {
+fn behind(args: &[Word], names: [&str; 2]) -> Vec<Word> {
     let named = args
         .windows(2)
         .filter(|pair| names.contains(&pair[0].text.as_str()));
-    named.map(|pair| &pair[1]).collect()
+    named.map(|pair| pair[1].clone()).collect()
 }
 
 /// `-r`, alone or among other letters.

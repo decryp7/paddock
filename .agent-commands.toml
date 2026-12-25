@@ -10,7 +10,7 @@ runs_what_follows = true
 [[tool]]
 name = "cargo"
 commands = ["cargo", "*/cargo"]
-valued = ["-C", "--config", "-Z", "--color", "--manifest-path", "--target-dir"]
+valued = ["-C", "--config", "-Z", "--color", "--explain", "--manifest-path", "--target-dir"]
 
 [[tool]]
 name = "cargo-llvm-cov"
@@ -22,7 +22,7 @@ commands = ["rustup", "*/rustup"]
 
 [[tool]]
 name = "playwright"
-commands = ["playwright", "*/playwright"]
+commands = ["playwright", "*/playwright", "playwright@*"]
 
 [[tool]]
 name = "container-app"
@@ -30,8 +30,21 @@ commands = ["orb", "*/orb", "orbctl", "*/orbctl"]
 valued = ["-m", "--machine", "-u", "--user", "-w", "--workdir"]
 
 [[tool]]
-name = "app-control"
-commands = ["osascript", "*/osascript", "open", "*/open", "launchctl", "*/launchctl", "docker", "*/docker"]
+name = "container-engine"
+commands = ["docker", "*/docker"]
+valued = ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"]
+
+[[tool]]
+name = "app-script"
+commands = ["osascript", "*/osascript"]
+
+[[tool]]
+name = "app-start"
+commands = ["open", "*/open"]
+
+[[tool]]
+name = "service-control"
+commands = ["launchctl", "*/launchctl"]
 
 [[rule]]
 id = "no-pgrep-wait"
@@ -73,12 +86,12 @@ instead = "Run it without that. If a hook fails, repair what it found; if you ca
 id = "no-protected-config"
 kind = "built-in"
 names = ["paddock.*", "devkit.*"]
-instead = "If the setting is wrong, say which value it needs and why; the user sets it."
+instead = "If the setting is wrong, say which value it needs and why; the user sets it. For a repository that this line makes itself: make it in one call and set it in the next, with the folder written out (`git -C <folder> config ...`)."
 
 [[rule]]
 id = "no-main-checkout-writes"
 kind = "built-in"
-instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one."
+instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one. For a folder that this line makes itself: make it in one call and write out its path in the next."
 
 [[rule]]
 id = "no-worktree-prune"
@@ -97,15 +110,46 @@ tool = "container-app"
 starts = [["stop"], ["start"], ["restart"], ["shutdown"], ["quit"], ["reset"], ["config"], ["delete"], ["update"]]
 reason = "This controls the container program itself, which all work on this machine shares."
 instead = "Leave it running. If it is in the way, say so and stop."
+unless = ["--help"]
 
 [[rule]]
-id = "no-engine-control-from-outside"
+id = "no-engine-desktop-control"
 kind = "arguments"
-tool = "app-control"
+tool = "container-engine"
+starts = [["desktop", "stop"], ["desktop", "start"], ["desktop", "restart"], ["desktop", "reset"], ["desktop", "uninstall"], ["desktop", "update"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+unless = ["--help"]
+
+[[rule]]
+id = "no-engine-control-by-script"
+kind = "arguments"
+tool = "app-script"
+any_case = true
+starts = [["*docker*"], ["*orbstack*"], ["*", "*docker*"], ["*", "*orbstack*"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-engine-control-by-open"
+kind = "arguments"
+tool = "app-start"
+any_case = true
 starts = [
-  ["*OrbStack*"], ["*orbstack*"], ["*Docker*"],
+  ["docker"], ["docker desktop"], ["*docker.app*"], ["com.docker.*"], ["orbstack"], ["*orbstack.app*"], ["dev.orbstack*"],
+  ["*", "docker"], ["*", "docker desktop"], ["*", "orbstack"],
+]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-engine-control-by-service"
+kind = "arguments"
+tool = "service-control"
+any_case = true
+starts = [
+  ["unload", "*docker*"], ["bootout", "*docker*"], ["stop", "*docker*"], ["kill", "*docker*"], ["remove", "*docker*"], ["disable", "*docker*"],
   ["unload", "*orbstack*"], ["bootout", "*orbstack*"], ["stop", "*orbstack*"], ["kill", "*orbstack*"], ["remove", "*orbstack*"], ["disable", "*orbstack*"],
-  ["desktop", "stop"], ["desktop", "start"], ["desktop", "restart"],
 ]
 reason = "This controls the container program itself, which all work on this machine shares."
 instead = "Leave it running. If it is in the way, say so and stop."
@@ -131,7 +175,9 @@ instead = "Use `./dev wait ... --max <duration>`, a counted `for` loop, or `time
 id = "no-toolchain-installs"
 kind = "arguments"
 tool = "rustup"
-starts = [["install"], ["update"], ["self", "update"], ["default", "*"], ["toolchain", "install"], ["toolchain", "add"], ["component", "add"], ["target", "add"]]
+unless = ["--help"]
+starts = [["install"], ["update"], ["self", "update"], ["default", "*"], ["toolchain", "install"], ["toolchain", "add"], ["component", "add"], ["target", "add"],
+  ["uninstall"], ["self", "uninstall"], ["toolchain", "uninstall"], ["toolchain", "remove"], ["component", "remove"], ["target", "remove"], ["override", "*set"]]
 reason = "Agents don't change the toolchains of this machine: other work is running on them."
 instead = "If one is missing, say which and stop; the user installs it."
 
@@ -139,7 +185,7 @@ instead = "If one is missing, say which and stop; the user installs it."
 id = "no-local-coverage"
 kind = "arguments"
 tool = "cargo"
-starts = [["llvm-cov"], ["install", "cargo-llvm-cov*"]]
+starts = [["llvm-cov"], ["install", "cargo-llvm-cov*"], ["install", "*/cargo-llvm-cov*"]]
 reason = "Coverage is measured in CI; here it would install tools and build everything a second time."
 instead = "Read the result of CI's llvm-cov step."
 
@@ -164,6 +210,7 @@ id = "no-dev-pipe"
 kind = "pipe-into"
 tool = "dev"
 starts = [["run", "*"], ["throttle", "*"], ["heavy", "*"], ["check"], ["land"]]
+unless = ["--help", "--dry-run"]
 into = ["tail", "head", "less"]
 reason = "The pipe hides the exit code and throws away the output you will need."
 instead = "Run the command alone: `run` prints the path of its run log first and a summary last; then read that file."

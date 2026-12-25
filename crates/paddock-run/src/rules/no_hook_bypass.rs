@@ -2,6 +2,7 @@
 //!
 //! It is `--no-verify` (`commit -n`), a switch of the hook runner in the environment, or any other configuration for this one call
 //! (`-c`, `--config-env`, `--exec-path`, `GIT_CONFIG_*`, another `HOME`): each can point git at other hooks, so none is told from the next.
+//! Only `-c user.*` passes: a name and an address switch nothing off.
 
 use crate::rules::git::Git;
 use crate::rules::lex::Word;
@@ -48,7 +49,11 @@ impl Rule for NoHookBypass {
 }
 
 fn bypass(step: &Step, git: &Git) -> Option<String> {
-    let option = git.options.iter().find(|o| OPTIONS.contains(&o.0));
+    let who = |o: &(&str, &str)| o.0 == "-c" && o.1.to_ascii_lowercase().starts_with("user.");
+    let option = git
+        .options
+        .iter()
+        .find(|o| OPTIONS.contains(&o.0) && !who(o));
     if let Some((name, _)) = option {
         return Some(format!("`{name}`"));
     }
