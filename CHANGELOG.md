@@ -14,6 +14,7 @@ Conventional Commits; one semver tag for the whole repo.
 - A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
 - `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
 - `./dev runs watch` shows every CI run that isn't over (before: the newest 50), and `runs log` every job of a run. A list that changes while it is read is read again, three times at most; then it is an error.
+- On Windows, a server that can't be reached is recognised as one, and the read is tried again as on the other systems. Before, it failed at once.
 - A landing writes one last line for each of its branches. So a branch that was already on main, or that was skipped, is no longer taken for one that was killed.
 - `./dev roadmap` says how old git's view of the server is by the last fetch of all branches, in whichever worktree. A fetch that failed, or that read one branch, doesn't count.
 - A git setting of the roadmap that git can't read is an error; before, it was taken as not set. A dispatch says when it can't see whether its runner is online. The note of the flaky tests says when its oldest entries were dropped.

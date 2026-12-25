@@ -1117,7 +1117,7 @@ impl CurlOnce {
             let (err, body) = (mask(&out.stderr), mask(&out.stdout));
             return Err(format!(
                 "curl exited with {}: {} {}",
-                out.status,
+                exit_text(out.status),
                 truncate(err.trim(), 200),
                 truncate(body.trim(), 200)
             ));
@@ -1174,7 +1174,7 @@ impl Http for CurlOnce {
         if !out.status.success() {
             return Err(format!(
                 "curl exited with {}: {}",
-                out.status,
+                exit_text(out.status),
                 truncate(String::from_utf8_lossy(&out.stderr).trim(), 200)
             ));
         }
@@ -1216,7 +1216,14 @@ pub(crate) fn is_down(error: &str) -> bool {
     is_blip(error) && http_status(error).is_none_or(|s| matches!(s, 502..=504))
 }
 
-/// The exit status of a failed curl call, from the text [`CurlOnce`] makes (`curl exited with exit status: 7: ...`).
+/// How curl ended, in the same words on every system: Rust says "exit code" on Windows, and [`curl_exit`] would not know it there.
+fn exit_text(status: std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map_or_else(|| status.to_string(), |code| format!("exit status: {code}"))
+}
+
+/// The exit status of a failed curl call, from the text of [`exit_text`] (`curl exited with exit status: 7: ...`).
 fn curl_exit(error: &str) -> Option<u32> {
     let rest = error.split("exit status: ").nth(1)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
