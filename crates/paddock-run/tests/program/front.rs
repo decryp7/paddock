@@ -183,7 +183,7 @@ fn rules_that_cannot_be_read_leave_the_names_as_they_were_too() {
     let (code, _, err) = run_out(&w, &["front", "install", dir_word, "--rules", nowhere], &[]);
     assert_ne!(code, 0);
     assert!(
-        err.contains("nothing was installed") && err.contains("no git checkout"),
+        err.contains("not installed") && err.contains("no git checkout"),
         "{err}"
     );
     assert!(!dir.exists());

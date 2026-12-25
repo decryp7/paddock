@@ -26,6 +26,7 @@ mod record;
 pub(crate) mod resolve;
 pub(crate) mod settings;
 pub(crate) mod shim;
+pub(crate) mod tryout;
 
 pub(crate) use shim::{FRONTED, called_as, run};
 use std::path::{Path, PathBuf};
