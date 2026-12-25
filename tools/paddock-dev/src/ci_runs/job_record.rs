@@ -767,7 +767,7 @@ mod tests {
             _ => None,
         };
         let trace = super::super::step::trace(&get).unwrap();
-        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread", &Default::default());
+        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread", &Default::default()).unwrap();
         let log = format!(
             "::group::{RECORD_STEP}\n{WRITTEN}x (artifact {}; job y)\n{}",
             artifact_name(JOB, 1),
@@ -779,7 +779,7 @@ mod tests {
         let run = steps_in_log(&format!("{log}{IN_LOG}{{\"half\n"), JOB, 77, 1, true).unwrap();
         assert_eq!(run.parts().1[1], "1 lines of its record in its log cannot be read");
         for n in 0..MOST_MISSING + 5 {
-            paddock_run::launch::not_recorded(dir.path(), &trace, &format!("Test {n}"), "no thread", &Default::default());
+            paddock_run::launch::not_recorded(dir.path(), &trace, &format!("Test {n}"), "no thread", &Default::default()).unwrap();
         }
         let many = steps_for_the_log(dir.path(), &get);
         assert_eq!(many.lines().count(), MOST_MISSING);

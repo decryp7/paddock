@@ -63,10 +63,15 @@ pub const REPEATS_VAR: &str = "DEVKIT_REPEATS";
 pub const FACTS_FILE_VAR: &str = "DEVKIT_FACTS_FILE";
 
 /// Appends what a tool did to the facts file of its step ([`FACTS_FILE_VAR`]). Without a launcher around it nothing is written, and a file that
-/// cannot be written costs only the facts, never the tool's work.
-pub fn tell(facts: impl IntoIterator<Item = Fact>) {
-    if let Some(file) = std::env::var_os(FACTS_FILE_VAR).filter(|f| !f.is_empty()) {
-        let _ = tell_to(Path::new(&file), facts);
+/// cannot be written costs only the facts, never the tool's work: the tool says so on its own output, which is the step's log.
+///
+/// # Errors
+///
+/// When the file cannot be written.
+pub fn tell(facts: impl IntoIterator<Item = Fact>) -> std::io::Result<()> {
+    match std::env::var_os(FACTS_FILE_VAR).filter(|f| !f.is_empty()) {
+        Some(file) => tell_to(Path::new(&file), facts),
+        None => Ok(()),
     }
 }
 

@@ -216,7 +216,7 @@ impl S3Store {
 fn told<E>(tries: usize, begun: std::time::Instant, codes: &[Result<u16, E>]) {
     if !codes.is_empty() {
         let answered = codes.iter().any(Result::is_ok);
-        paddock_run::programs::tell(crate::facts::service("test-result-store", tries, begun.elapsed(), answered));
+        crate::facts::tell(crate::facts::service("test-result-store", tries, begun.elapsed(), answered));
     }
 }
 

@@ -228,8 +228,18 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
 }
 
 /// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"
-/// and not nothing (ER-33). The values of `secrets` are taken out of it. Where the folder itself cannot be written, only the caller's line on the screen says it.
-pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str, secrets: &Secrets) {
+/// and not nothing (ER-33). The values of `secrets` are taken out of it.
+///
+/// # Errors
+///
+/// When it cannot be written: a sentence for the caller to say, because nothing else tells of it then.
+pub fn not_recorded(
+    folder: &Path,
+    trace: &Id,
+    step: &str,
+    why: &str,
+    secrets: &Secrets,
+) -> Result<(), String> {
     let dir = folder.join(trace.as_str());
     let name = format!(
         "{}{}-{}.txt",
@@ -244,7 +254,9 @@ pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str, secrets: &
         .map(|w| w.rsplit(['/', '\\']).next().unwrap_or(w))
         .collect::<Vec<_>>()
         .join(" ");
-    let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), text));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(name), text))
+        .map_err(|e| format!("nothing beside the records says so either: {e}"))
 }
 
 /// [`run`], for a step that runs without its record when that cannot be made: `said` hears why, and a note where the records would be
@@ -264,8 +276,10 @@ pub fn run_or_unrecorded(
     run(step, record, stop).or_else(|e| match e {
         NotRun::Unrecorded(step, why) => {
             said(&why);
-            if let Some((folder, trace)) = &at {
-                not_recorded(folder, trace, &step.program, &why, secrets);
+            if let Some((folder, trace)) = &at
+                && let Err(why) = not_recorded(folder, trace, &step.program, &why, secrets)
+            {
+                said(&why);
             }
             run(*step, None, stop)
         }
@@ -434,9 +448,11 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         // No test reaches this: a process this launcher has just started cannot be made unreadable to it.
         let why = "its process could not be looked at";
         tell(&format!("this step is not recorded: {why}"));
-        if let Some((folder, trace, step)) = &said_at {
-            // Words of this file alone: nothing in them can be a secret.
-            not_recorded(folder, trace, step, why, &Secrets::default());
+        // Words of this file alone: nothing in them can be a secret.
+        if let Some((folder, trace, step)) = &said_at
+            && let Err(why) = not_recorded(folder, trace, step, why, &Secrets::default())
+        {
+            tell(&why);
         }
     }
     Ok(Ended {

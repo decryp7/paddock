@@ -77,7 +77,9 @@ impl Recorder {
                 // Also where the records are read, when the job says where that is.
                 if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
                     let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
-                    launch::not_recorded(&folder, &trace, step, &why, &secrets());
+                    if let Err(why) = launch::not_recorded(&folder, &trace, step, &why, &secrets()) {
+                        launch::say(&why);
+                    }
                 }
                 None
             }
@@ -176,8 +178,10 @@ impl Recorder {
         step.facts = room.facts();
         let ended = recorded(step, record, stop).inspect_err(|e| {
             // The step runs without a record: its reader is told so beside the records of the others.
-            if let NotRun::Unrecorded(_, why) = e {
-                launch::not_recorded(&self.folder, &self.trace, &title, why, &secrets());
+            if let NotRun::Unrecorded(_, why) = e
+                && let Err(why) = launch::not_recorded(&self.folder, &self.trace, &title, why, &secrets())
+            {
+                launch::say(&why);
             }
         })?;
         self.learn(&title, work, &ended);

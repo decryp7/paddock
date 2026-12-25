@@ -725,7 +725,11 @@ mod tests {
         };
         let err = acquire_judged(&args(&d.path().join("ci"), &job), silent.program(), wait).unwrap_err();
         assert_eq!(err.exit, paddock_cli::Exit::Failure);
-        assert!(err.text().contains("The slot holder did not answer and is stuck"), "{}", err.text());
+        assert!(
+            err.text().contains("The slot holder gave no answer that can be used: "),
+            "{}",
+            err.text()
+        );
         // The dying half uses the production patience: a start that is slow before it dies must not read as stuck.
         let dead = paddock_testkit::StandIn::new(d.path(), "dead-dev").install().unwrap();
         let err = acquire_with(&args(&d.path().join("ci"), &job), dead.program()).unwrap_err();

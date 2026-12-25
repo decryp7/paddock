@@ -763,24 +763,36 @@ fn children_of(_pid: u32) -> Option<Vec<u32>> {
 }
 
 /// The children of `pid` from `<proc_root>/<pid>/task/<tid>/children` (every thread lists the children it forked).
-/// `Some(empty)` when the process is gone, `None` when the kernel has no `children` files (CONFIG_PROC_CHILDREN off).
+/// `Some(empty)` when the process is gone. `None`: not known, and the whole process list has to say it. The kernel has no `children` files
+/// (CONFIG_PROC_CHILDREN off), or a part of them cannot be read.
 pub fn read_children(proc_root: &Path, pid: u32) -> Option<Vec<u32>> {
-    let Ok(tasks) = std::fs::read_dir(proc_root.join(pid.to_string()).join("task")) else {
-        return Some(Vec::new());
+    use paddock_env::{There, there};
+    let tasks = match there(std::fs::read_dir(
+        proc_root.join(pid.to_string()).join("task"),
+    )) {
+        There::Yes(tasks) => tasks,
+        There::No => return Some(Vec::new()),
+        There::NotKnown(_) => return None,
     };
     let mut kids = Vec::new();
-    for task in tasks.flatten() {
-        match std::fs::read_to_string(task.path().join("children")) {
-            Ok(text) => kids.extend(
-                text.split_whitespace()
-                    .filter_map(|t| t.parse::<u32>().ok()),
-            ),
-            // No `children` file in a task that is still there: the kernel does not offer them. A thread that ended while
-            // listing, or an unreadable entry, is skipped.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && task.path().exists() => {
-                return None;
+    for task in tasks {
+        let task = match there(task) {
+            There::Yes(task) => task.path(),
+            // The process ended while it was listed.
+            There::No => continue,
+            There::NotKnown(_) => return None,
+        };
+        match std::fs::read_to_string(task.join("children")) {
+            Ok(text) => {
+                for kid in text.split_whitespace() {
+                    kids.push(kid.parse().ok()?);
+                }
             }
-            Err(_) => {}
+            // A thread that ended meanwhile has no list. The error does not say that by its kind (it can be ESRCH), so the thread is looked at.
+            Err(_) => match there(task.metadata()) {
+                There::No => {}
+                There::Yes(_) | There::NotKnown(_) => return None,
+            },
         }
     }
     Some(kids)
@@ -1483,9 +1495,30 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         // A kernel without the files.
         std::fs::create_dir_all(proc.path().join("20/task/20")).unwrap();
         assert_eq!(read_children(proc.path(), 20), None);
-        // A thread that ended while listing, and an unreadable entry, are skipped.
-        std::fs::create_dir_all(proc.path().join("30/task/30/children")).unwrap();
-        assert_eq!(read_children(proc.path(), 30), Some(vec![]));
+    }
+
+    /// A list that is not whole is not known, whichever part of it cannot be read; the whole process list is read then.
+    #[test]
+    fn the_children_are_not_known_when_a_part_of_them_cannot_be_read() {
+        let proc = tempfile::tempdir().unwrap();
+        let task = |pid: &str, tid: &str| {
+            let dir = proc.path().join(pid).join("task").join(tid);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        for pid in ["10", "20"] {
+            std::fs::write(task(pid, "1").join("children"), "11\n").unwrap();
+        }
+        assert_eq!(read_children(proc.path(), 10), Some(vec![11]));
+        // One thread of two: a folder stands in the place of its list, then what it lists is no pid.
+        std::fs::create_dir(task("10", "2").join("children")).unwrap();
+        assert_eq!(read_children(proc.path(), 10), None);
+        std::fs::write(task("20", "2").join("children"), "12 x\n").unwrap();
+        assert_eq!(read_children(proc.path(), 20), None);
+        // The threads themselves.
+        std::fs::create_dir(proc.path().join("30")).unwrap();
+        std::fs::write(proc.path().join("30/task"), "").unwrap();
+        assert_eq!(read_children(proc.path(), 30), None);
     }
 
     /// Without a children-of-one-pid call, a whole walk scans the machine once, however many nodes it has.

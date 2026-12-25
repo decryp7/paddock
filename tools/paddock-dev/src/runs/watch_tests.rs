@@ -114,7 +114,8 @@ fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
         "cargo",
         "no thread",
         &Default::default(),
-    );
+    )
+    .unwrap();
     let view = View {
         local: Watcher::default().look(dir.path()),
         ..View::default()
