@@ -2106,9 +2106,15 @@ fn the_watcher_waits_for_the_end_without_a_look() {
         ask.send(Ask::Last(say)).unwrap();
         answer.recv().unwrap();
         let last = SystemClock.now_micros();
+        let late = |l: &Line| l.at > last && matches!(l.event, Event::Sample(_));
         if asks {
-            // clock: absence — the next look would come after a second
-            std::thread::sleep(Duration::from_millis(1500));
+            // clock: absence — a next look would come after a second, and write a sample
+            let looked =
+                paddock_testkit::wait::poll_until_within(Duration::from_millis(1500), || {
+                    let steps = steps(dir.path(), "miss");
+                    steps.iter().any(|s| s.lines.iter().any(late))
+                });
+            assert!(!looked, "it looked after the last look");
             let end = Finish {
                 end: good(),
                 left: Vec::new(),
@@ -2124,8 +2130,7 @@ fn the_watcher_waits_for_the_end_without_a_look() {
                 panic!("one step")
             };
             step_end(step);
-            let late = |l: &&Line| l.at > last && matches!(l.event, Event::Sample(_));
-            assert_eq!(step.lines.iter().filter(late).count(), 0);
+            assert!(!step.lines.iter().any(late));
         }
         drop(ask);
         paddock_testkit::wait::wait_until("the watcher ends", || watches.is_finished());
