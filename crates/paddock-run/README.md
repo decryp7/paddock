@@ -88,8 +88,9 @@ slept is no silence. Today it only reports, in one line and in the record. What 
 - a program it cannot read, such as one of another user: while that one runs, a silence of the others is not known;
 - output that nobody takes: the step is excused, and no line can say so.
 
-The record says "alive" only when a look saw a sign of life within the last 30 minutes, else that it is not known. A line says that too, after
-33 minutes without one.
+The record says "alive" when less than 30 minutes have passed since the last sign of life, or since the start, and at least one look could
+read the step; how many could stands beside it. So a step that stood still for all of its 20 minutes is "alive" too. Otherwise it is not known,
+and after 33 minutes a line says so.
 
 A program that is paused anywhere in the step excuses a silence, and when that lasts for the whole limit without a break, one line says so. On
 Windows we do not ask whether a program is paused (it could be read from the wait reason "Suspended" of its threads): there it is a silence.
