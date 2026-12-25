@@ -976,7 +976,7 @@ mod tests {
                 2 * HOUR,
                 |s| {
                     (
-                        (s < 9 || s > HOUR).then_some(s as f64 / 100.0),
+                        (!(9..=HOUR).contains(&s)).then_some(s as f64 / 100.0),
                         false,
                         false,
                     )
