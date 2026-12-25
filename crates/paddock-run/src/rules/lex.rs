@@ -230,7 +230,8 @@ impl Simple {
     }
 
     /// The words from the program on that really starts: past [`Self::command`]'s wrappers, `xargs`, `npx`, and `run` and every program of
-    /// `starters` (globs), which start the command behind their `--`.
+    /// `starters` (globs), which start the command behind their `--`
+    /// (`throttle`, the earlier name of `run`, also without one).
     pub fn program(&self, starters: &[String]) -> &[Word] {
         self.program_or_unknown(starters).0
     }
@@ -252,11 +253,28 @@ impl Simple {
                     break;
                 }
                 _ => {
-                    let starts = matches!(basename(&first.text), "run" | "throttle" | "heavy")
-                        || starters.iter().any(|s| super::file::glob(s, &first.text));
-                    match rest.iter().position(|w| w.text == "--").filter(|_| starts) {
-                        Some(at) => &rest[at + 1..],
-                        None => break,
+                    let is = |w: &Word, text: &str| w.text == text;
+                    let ours = starters.iter().any(|s| super::file::glob(s, &first.text));
+                    let earlier = matches!(basename(&first.text), "throttle" | "heavy");
+                    let called = rest.iter().position(|w| !w.text.starts_with('-'));
+                    let of_ours = called.filter(|at| ours && is(&rest[*at], "throttle"));
+                    // `run` starts what stands behind its `--` and nothing without one; `throttle` also starts a command without it.
+                    if let Some(typed) = of_ours
+                        .map(|at| &rest[at + 1..])
+                        .or(earlier.then_some(rest))
+                    {
+                        let at = crate::cli::of_the_earlier_name(typed).1;
+                        // `heavy <name> -- <command>`, as the installed tools took it.
+                        let named = earlier
+                            && typed.get(at + 1).is_some_and(|w| is(w, "--"))
+                            && !typed[..at].last().is_some_and(|w| is(w, "--"));
+                        &typed[at + if named { 2 } else { 0 }..]
+                    } else {
+                        let starts = ours || basename(&first.text) == "run";
+                        match rest.iter().position(|w| is(w, "--")).filter(|_| starts) {
+                            Some(at) => &rest[at + 1..],
+                            None => break,
+                        }
                     }
                 }
             };
@@ -512,6 +530,12 @@ struct Lexer {
     arith_work: usize,
     /// How deep the lexer's own recursion is (see `MAX_LEX_NEST`).
     nest: usize,
+}
+
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
 }
 
 impl From<String> for Word {
