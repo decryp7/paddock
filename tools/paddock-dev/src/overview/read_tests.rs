@@ -4,7 +4,7 @@
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog};
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
+use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template_with};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
@@ -73,15 +73,15 @@ fn by_hand(inputs: &str) -> String {
 }
 
 /// The main branch with a roadmap and some workflows, and a branch with a commit of its own that names a run.
-fn repository(dir: &Path, _: &Path) {
+fn repository(dir: &Path, _: &Path, inputs: &[&str]) {
     git(dir, &["init", "-q", "-b", "main"], "");
     let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
     config.push_str(LF_CONFIG);
     config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).unwrap();
-    let secs = noon() / 1_000_000;
-    let one = |mark: u32, on: &str, from: &str, at: i64, said: &str, files: &[(&str, &str)]| {
-        let mut s = format!("commit {on}\nmark :{mark}\ncommitter Ann Tide <ann@example.invalid> {at} +0000\n");
+    let secs: i64 = inputs[0].parse().unwrap();
+    let one = |mark: u32, on: &str, from: &str, time: i64, said: &str, files: &[(&str, &str)]| {
+        let mut s = format!("commit {on}\nmark :{mark}\ncommitter Ann Tide <ann@example.invalid> {time} +0000\n");
         s.push_str(&format!("data {}\n{said}\n{from}", said.len()));
         for (path, text) in files {
             s.push_str(&format!("M 100644 inline {path}\ndata {}\n{text}\n", text.len()));
@@ -145,7 +145,8 @@ struct World {
 
 /// The repository, no log, no landing, and a server without a run.
 fn world() -> World {
-    let of = template("overview-tide-tables", include_str!("read_tests.rs"), repository);
+    let secs = (noon() / 1_000_000).to_string();
+    let of = template_with("overview-tide-tables", include_str!("read_tests.rs"), &[&secs], repository);
     let dir = paddock_testkit::tempdir();
     let root = dir.path().join("project");
     copy_tree(&of, &root);
@@ -330,8 +331,9 @@ fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
     assert!(f.roadmap.is_ok() && f.commands.is_ok() && f.today.is_ok() && f.landings.is_ok());
     assert_eq!(w.server.0.lock().unwrap().requested().len(), 0);
     // This machine's parts fail alone too.
-    std::fs::remove_dir(&w.files.runs).unwrap();
-    std::fs::remove_dir(&w.files.landings).unwrap();
+    let away = |path: &Path| std::fs::rename(path, w.root.with_file_name(format!("{} away", path.file_name().unwrap().display()))).unwrap();
+    away(&w.files.runs);
+    away(&w.files.landings);
     std::fs::write(&w.files.landings, "no folder").unwrap();
     std::fs::create_dir(&w.files.flaky).unwrap();
     std::fs::write(w.root.join("roadmap/roadmap.toml"), "format = 99\n").unwrap();
@@ -350,8 +352,12 @@ fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
         road.broken.is_some() && road.building.len() == 1,
         "the last committed version: {road:?}"
     );
-    git(&w.root, &["update-ref", "-d", "refs/remotes/origin/main"], "");
-    std::fs::remove_dir_all(w.root.join("roadmap")).unwrap();
+    git(
+        &w.root,
+        &["symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/gone"],
+        "",
+    );
+    away(&w.root.join("roadmap"));
     let f = w.facts();
     assert!(f.fetched.is_err() && f.roadmap.is_err());
     assert_eq!(f.mentions[&9007].unread.len(), 1, "{:?}", f.mentions);
