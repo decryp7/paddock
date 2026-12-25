@@ -274,8 +274,8 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
-        if let Some(secs) = r.max_wait {
-            cfg.wait.longest = std::time::Duration::from_secs_f64(secs);
+        if let Some(time) = r.max_wait {
+            cfg.wait.longest = time;
         }
     }
     if matches!(parsed, Cli::Dir) {
@@ -298,12 +298,13 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     }
 }
 
-/// `--look`: whether a step that compiles or tests would start now, or within `max_wait` seconds. The exit code: 0 yes, 1 no, 2 when neither
+/// `--look`: whether a step that compiles or tests would start now, or within `max_wait`. The exit code: 0 yes, 1 no, 2 when neither
 /// the processor nor the memory can be read.
-fn look(h: &Session, max_wait: Option<f64>) -> i32 {
+fn look(h: &Session, max_wait: Option<std::time::Duration>) -> i32 {
     let mut limits = h.cfg.wait;
     // One look at the least: a longest wait of nothing means no wait at all.
-    limits.longest = std::time::Duration::from_secs_f64(max_wait.unwrap_or(0.0).max(0.001));
+    let least = std::time::Duration::from_millis(1);
+    limits.longest = max_wait.unwrap_or_default().max(least);
     let signals = Signals::hear();
     let stop = || signals.code();
     let room = crate::room::Ask {
@@ -439,12 +440,11 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
     let stop = move || signals.code();
     let opts = RunOpts {
         low: r.low,
-        run_max: r.run_max.map(std::time::Duration::from_secs_f64),
+        run_max: r.run_max,
         // The flag wins over DEVKIT_RUN_STALL; with neither, the usual limit applies (decision 411).
         stall: crate::quiet::resolve(
             match r.stall {
-                Some(0.0) => crate::quiet::Stall::Off,
-                Some(s) => crate::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
+                Some(time) => crate::quiet::Stall::of(time),
                 None => h.cfg.stall,
             },
             h.cfg.judge.silence,

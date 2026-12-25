@@ -94,6 +94,17 @@ pub enum Stall {
     After(Duration),
 }
 
+impl Stall {
+    /// What a given time says: none at all turns the detector off.
+    pub fn of(time: Duration) -> Stall {
+        if time.is_zero() {
+            Stall::Off
+        } else {
+            Stall::After(time)
+        }
+    }
+}
+
 /// The limit a run uses: the explicit one, the `usual` one, or none when switched off.
 pub fn resolve(setting: Stall, usual: Duration) -> Option<Duration> {
     match setting {

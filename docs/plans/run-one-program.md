@@ -83,7 +83,7 @@ A second program would save 0.6 ms per start here and cost a second file in the 
 
 One case stays: a copy that is damaged on the disk after a good install. The system refuses it, and so would any other tool on `PATH`; `front install` repairs it.
 
-**Options.** `--max-wait <s>`, `--no-wait`, `--stall <s>` (0 turns it off), `--run-max <s>`, `--priority low`, `--threads <n>`, `--no-copy`, `--name <n>`. `./dev run --look` only answers whether a heavy step would start now. One function builds and reads this line (1655), and a test refuses a second place that puts it together.
+**Options.** `--max-wait <time>`, `--no-wait`, `--stall <time>` (0 turns it off), `--run-max <time>` (`90s`, `30m`, `2h`; a plain number is seconds), `--priority low`, `--threads <n>`, `--no-copy`, `--name <n>`. `./dev run --look` only answers whether a heavy step would start now. One function builds and reads this line (1655), and a test refuses a second place that puts it together.
 
 ## 3. Order
 

@@ -372,12 +372,12 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 
 ## Testing and quality gates
 
-- **One way to run long commands (user, 2026-11-25).** Builds, tests and gates go through `./dev run [--name N] [--stall S] -- <command>`
+- **One way to run long commands (user, 2026-11-25).** Builds, tests and gates go through `./dev run [--name N] [--stall 30m] -- <command>`
   (its earlier name, `throttle`, still works), never wrapped in `timeout` or piped through `| tail`: an outer timeout ends `run` and
   orphans the command it started, and a tail throws away the output you then need. `run` writes the whole output to
   `<dev-targets>/runs/<name>/<start>-<command>.log`, prints that path first and a summary line (exit code, seconds, ran or hung) last;
-  read the log instead of re-running. `--stall S` ends a command whose whole process tree wrote no output, used no CPU and read or
-  wrote no bytes for `S` seconds (exit 81); without it the default of the kind of command applies (30 minutes), and it is a hang detector, never a
+  read the log instead of re-running. `--stall <time>` ends a command whose whole process tree wrote no output, used no CPU and read or
+  wrote no bytes for that long (exit 81); without it the default of the kind of command applies (30 minutes), and it is a hang detector, never a
   speed limit (ER-12; crates/paddock-run/README.md, "The hang detector").
 - **Time limits are hang detectors only (user decisions 693, 699, 707, 2026-12-18; ER-12).** A test gets one guard, the same for every
   test: nextest reports it SLOW at 60 s (a note that fails nothing) and stops it at 15 minutes (`[profile.default]` of each

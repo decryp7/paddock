@@ -1,6 +1,9 @@
 //! The command line: `[options] [name] -- <command...>`. Hand parsed: options first, a name for the logs if one is given, the two dashes,
 //! the command. What stands behind the dashes is never read as an option.
 
+use paddock_env::parse_duration;
+use std::time::Duration;
+
 /// What was asked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
@@ -10,8 +13,8 @@ pub enum Cli {
     Run(RunArgs),
     /// `--look`: say whether a step that compiles or tests would start now ([`crate::room`]).
     Look {
-        /// Wait this many seconds for a yes.
-        max_wait: Option<f64>,
+        /// Wait this long for a yes.
+        max_wait: Option<Duration>,
     },
     /// `front install <dir> [names]`: put the front (`cargo`, `git`, ... as this program) into `<dir>` ([`crate::front::install`]).
     FrontInstall {
@@ -36,12 +39,12 @@ pub enum Cli {
 pub struct RunArgs {
     /// Run the command at lower priority.
     pub low: bool,
-    /// End the command (exit 80) when it has run this many seconds.
-    pub run_max: Option<f64>,
-    /// End the command (exit 81) when it has written nothing and its process tree used no CPU for this many seconds (a hang detector).
-    pub stall: Option<f64>,
-    /// The longest wait for room, in seconds, in the place of the machine's setting.
-    pub max_wait: Option<f64>,
+    /// End the command (exit 80) when it has run this long.
+    pub run_max: Option<Duration>,
+    /// End the command (exit 81) when it has written nothing and its process tree used no CPU for this long (a hang detector); zero turns that off.
+    pub stall: Option<Duration>,
+    /// The longest wait for room, in the place of the machine's setting.
+    pub max_wait: Option<Duration>,
     /// Do not wait for room.
     pub no_wait: bool,
     /// How many threads the command gets, where it takes a number.
@@ -63,7 +66,7 @@ pub struct RunArgs {
 /// The help, for a program that is called as `called`.
 pub fn usage(called: &str) -> String {
     format!(
-        "usage: {called} [--name NAME] [--low] [--max-wait S | --no-wait] [--threads N] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
+        "usage: {called} [--name NAME] [--low] [--max-wait TIME | --no-wait] [--threads N] [--no-copy] [--run-max TIME] [--stall TIME] [--verbose] [--log-file FILE] -- <command...>
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
@@ -71,11 +74,13 @@ pub fn usage(called: &str) -> String {
        \
          {called} front remove <dir>
 \
-         {called} --look [--max-wait S]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
+         {called} --look [--max-wait TIME]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
        \
          A command that compiles or runs tests waits while the machine is full, 10 minutes at most; then it starts with one thread.
 \
          Its output goes on to you and into a log, whose path is printed first.
+\
+         TIME is 90s, 30m, 2h or 1h30m; a plain number is seconds. `--stall 0` turns the hang detector off.
 \
          Exit codes: the command's own; 64 usage, 78 refused (home guard), 80 run limit, 81 hung (--stall, or the judge of a recorded step where the settings let it end one), 126/127 cannot run it, 129/130/143 stopped by a signal.
 "
@@ -122,10 +127,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["dir"] => return Ok(Cli::Dir),
         ["--look"] => return Ok(Cli::Look { max_wait: None }),
         ["--look", "--max-wait", s] => {
-            let max_wait = Some(seconds("--max-wait", s, true)?);
+            let max_wait = Some(time("--max-wait", s, true)?);
             return Ok(Cli::Look { max_wait });
         }
-        ["--look", ..] => return Err("usage: --look [--max-wait S]".into()),
+        ["--look", ..] => return Err("usage: --look [--max-wait TIME]".into()),
         ["--help" | "-h"] => return Ok(Cli::Help),
         ["--version" | "-V"] => return Ok(Cli::Version),
         ["front", "install", dir, ref names @ ..]
@@ -175,10 +180,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             "--no-copy" => r.no_copy = true,
             "--verbose" => r.verbose = true,
             // `--stall 0` turns the hang detector off (decision 411); the other limit stays > 0.
-            "--stall" => r.stall = Some(seconds(a, &value("a number of seconds")?, true)?),
-            "--run-max" => r.run_max = Some(seconds(a, &value("a number of seconds")?, false)?),
+            "--stall" => r.stall = Some(time(a, &value("a time")?, true)?),
+            "--run-max" => r.run_max = Some(time(a, &value("a time")?, false)?),
             "--max-wait" => {
-                r.max_wait = Some(seconds(a, &value("a number of seconds")?, true)?);
+                r.max_wait = Some(time(a, &value("a time")?, true)?);
             }
             "--no-wait" => r.no_wait = true,
             "--threads" => {
@@ -209,10 +214,11 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     Ok(Cli::Run(r))
 }
 
-fn seconds(option: &str, text: &str, zero: bool) -> Result<f64, String> {
-    let number = text.parse::<f64>().ok();
-    let fits = number.filter(|x| x.is_finite() && (*x > 0.0 || (zero && *x == 0.0)));
-    fits.ok_or_else(|| format!("{option} {text:?} is not a number of seconds > 0"))
+fn time(option: &str, text: &str, zero: bool) -> Result<Duration, String> {
+    match parse_duration(text).map_err(|e| format!("{option}: {e}"))? {
+        Duration::ZERO if !zero => Err(format!("{option} must be longer than 0")),
+        time => Ok(time),
+    }
 }
 
 #[cfg(test)]
@@ -309,7 +315,10 @@ mod tests {
         );
         assert_eq!(
             (r.run_max, r.command),
-            (Some(9.0), vec!["c".into(), "--high".into()])
+            (
+                Some(Duration::from_secs(9)),
+                vec!["c".into(), "--high".into()]
+            )
         );
         assert!(p("--slots").is_err(), "a value is still asked for");
     }
@@ -335,13 +344,79 @@ mod tests {
         }
     }
 
+    /// As the other commands take them, and a plain number is seconds as before.
+    #[test]
+    fn a_time_has_a_unit_or_is_a_number_of_seconds() {
+        for (text, millis) in [
+            ("90s", 90_000),
+            ("30m", 1_800_000),
+            ("2h", 7_200_000),
+            ("1h30m", 5_400_000),
+            ("250ms", 250),
+            ("600", 600_000),
+            ("900.5", 900_500),
+        ] {
+            let time = Some(Duration::from_millis(millis));
+            let r = run(&format!(
+                "--stall {text} --run-max {text} --max-wait {text} A -- c"
+            ));
+            assert_eq!(
+                (r.stall, r.run_max, r.max_wait),
+                (time, time, time),
+                "{text}"
+            );
+            let look = p(&format!("--look --max-wait {text}"));
+            assert_eq!(look, Ok(Cli::Look { max_wait: time }), "{text}");
+        }
+        for zero in ["0", "0s", "0m"] {
+            let r = run(&format!("--stall {zero} --max-wait {zero} A -- c"));
+            assert_eq!(
+                (r.stall, r.max_wait),
+                (Some(Duration::ZERO), Some(Duration::ZERO))
+            );
+            let e = p(&format!("--run-max {zero} A -- c")).unwrap_err();
+            assert!(
+                e.contains("--run-max") && e.contains("longer than 0"),
+                "{e}"
+            );
+        }
+        for bad in [
+            "30x", "1.5h", "", "-1", "-5m", "5 m", "1h30", "m", "nan", "inf", "99999h", "1e30",
+        ] {
+            for option in ["--stall", "--run-max", "--max-wait"] {
+                let words = [option, bad, "A", "--", "c"].map(String::from);
+                let e = parse(&words).expect_err(bad);
+                assert!(
+                    e.starts_with(option) && e.contains("write 90s, 5m, 2h or 1h30m"),
+                    "{e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_readme_shows_the_command_line_of_the_help() {
+        let help = usage("run");
+        let line = help
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("usage: ")
+            .unwrap();
+        assert!(
+            line.contains("--max-wait") && line.ends_with("-- <command...>"),
+            "{line}"
+        );
+        let readme = include_str!("../README.md");
+        assert!(readme.lines().any(|l| l == line), "README.md lacks: {line}");
+    }
+
     #[test]
     fn limits_and_the_other_options() {
         let r = run("--run-max 900.5 --stall 600 --low --no-copy --verbose --log-file /x/y A -- c");
-        assert_eq!((r.run_max, r.stall), (Some(900.5), Some(600.0)));
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!((r.run_max, r.stall), (ms(900_500), ms(600_000)));
         assert!(r.low && r.no_copy && r.verbose);
         assert_eq!(r.log_file.as_deref(), Some("/x/y"));
-        // `--stall 0` turns the detector off.
-        assert_eq!(run("--stall 0 A -- c").stall, Some(0.0));
     }
 }

@@ -440,7 +440,7 @@ folder and a `throttle` settings folder are read by older worktrees only and can
 
 **How many at a time.** As many as the machine has room for. A run waits once, before its first compile or test step, while every processor is
 in use or too little memory is free, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
-says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 900` waits for a yes): ask it before starting
+says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 15m` waits for a yes): ask it before starting
 another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
 a folder that all its jobs share, else each job looks for itself.
 

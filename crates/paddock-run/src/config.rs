@@ -4,7 +4,6 @@
 use crate::capture::OWN_LOG;
 use crate::places::{self, Host};
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Everything a run needs to know.
 #[derive(Debug, Clone)]
@@ -33,7 +32,7 @@ pub struct Config {
     pub record: bool,
     /// The values the run log masks; the program reads them at its edge ([`crate::boot::config`]).
     pub secrets: crate::mask::Secrets,
-    /// The hang detector's setting (`DEVKIT_RUN_STALL`, seconds; `--stall` wins): the usual limit unless set, 0 turns it off ([`crate::quiet`]).
+    /// The hang detector's setting (`DEVKIT_RUN_STALL`, read as `--stall`, which wins): the usual limit unless set, 0 turns it off ([`crate::quiet`]).
     pub stall: crate::quiet::Stall,
     /// When a step counts as stuck ([`crate::program::Around::judge`]).
     pub judge: crate::launch::Limits,
@@ -120,14 +119,11 @@ impl Config {
             judge: crate::launch::Limits::default(),
             stall: match first(get, &["DEVKIT_RUN_STALL"]) {
                 None => crate::quiet::Stall::Default,
-                Some(v) => match v.trim().parse::<f64>() {
-                    Ok(0.0) => crate::quiet::Stall::Off,
-                    Ok(x) if x.is_finite() && x > 0.0 => {
-                        crate::quiet::Stall::After(Duration::from_secs_f64(x))
-                    }
-                    _ => {
+                Some(v) => match paddock_env::parse_duration(&v) {
+                    Ok(time) => crate::quiet::Stall::of(time),
+                    Err(e) => {
                         w.push(format!(
-                            "DEVKIT_RUN_STALL={v:?} is not a number of seconds (0 turns the hang detector off); the usual limit applies"
+                            "DEVKIT_RUN_STALL: {e} (0 turns the hang detector off); the usual limit applies"
                         ));
                         crate::quiet::Stall::Default
                     }
@@ -158,6 +154,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     use paddock_testkit::path::abs;
 
@@ -180,6 +177,10 @@ mod tests {
         assert_eq!(cfg(&[]).0.stall, Stall::Default);
         assert_eq!(
             cfg(&[("DEVKIT_RUN_STALL", "900")]).0.stall,
+            Stall::After(Duration::from_secs(900))
+        );
+        assert_eq!(
+            cfg(&[("DEVKIT_RUN_STALL", "15m")]).0.stall,
             Stall::After(Duration::from_secs(900))
         );
         let (c, w) = cfg(&[("DEVKIT_RUN_STALL", "0")]);

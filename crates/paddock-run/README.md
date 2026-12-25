@@ -36,10 +36,13 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ## Command line
 
 ```sh
-run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
+run [--name NAME] [--low] [--max-wait TIME | --no-wait] [--threads N] [--no-copy] [--run-max TIME] [--stall TIME] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
 run front install <dir>      # links that run cargo, npm, ... through this program
 ```
+
+`TIME` is `90s`, `30m`, `2h` or `1h30m`; a plain number is seconds. The variable `DEVKIT_RUN_STALL` takes the same; the settings of
+[the short wait](#the-short-wait) are plain numbers.
 
 The two dashes are required: what stands behind them belongs to the command and is never read as an option. `--name` names the folder of the
 run log (else the command's program does); `--low` lowers the command's priority; it sets no job or thread number, so every tool uses its own
@@ -69,7 +72,7 @@ known token shapes, and passwords in addresses and options are `***`.
 ## The hang detector
 
 A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
-and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
+and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
 (`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
 
 **The judge** (`src/launch/judge.rs`) looks at a step that is recorded: once a second, and at least every 10 seconds when a look is slow. It calls
@@ -125,7 +128,7 @@ below it do not wait again.
   warning says "threads unchanged".
 - While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
 
-Options: `--max-wait <s>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
+Options: `--max-wait <time>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
 
 | `config.toml` | Variable | Default |
 | --- | --- | --- |
