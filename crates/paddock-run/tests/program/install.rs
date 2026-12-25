@@ -12,7 +12,7 @@ const RULE: &str = "[[rule]]\nid='no-force-push'\nkind='built-in'\ninstead='x'\n
 const ONE_MORE: &str = "[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n";
 const COPY: &str = ".git/devkit/agent-commands.toml";
 
-/// A home with the usual folder of the fronts in it, and a clone of a server whose default branch holds rules.
+/// A home with the usual folder of the fronts in it, and a clone of a server whose default branch holds rules; all of it behind a link.
 struct Project {
     w: World,
     server: PathBuf,
@@ -40,15 +40,15 @@ fn started(command: TestCommand) -> Guard {
 
 impl Project {
     fn new() -> Project {
-        let w = World::new();
+        let w = World::linked();
         let (server, here) = (w.path("server"), w.path("here"));
         for dir in [&server, &w.path("home")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let front = real(&w.path("home")).unwrap().join(".devkit/front");
+        let front = w.path("home").join(".devkit/front");
         // Before anything is written: this home is the test's own, and no folder of the person who runs it.
         let own = real(&w.path("")).unwrap();
-        assert!(front.starts_with(&own), "{front:?}");
+        assert!(real(&w.path("home")).unwrap().starts_with(&own));
         assert!(Some(own) != std::env::home_dir().and_then(|h| real(&h).ok()));
         git(&server, &["init", "-q", "-b", "trunk"]);
         let here_text = here.to_str().unwrap().to_string();
@@ -434,8 +434,12 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
         let out = p.command(Path::new(BIN), args, "1").output().unwrap();
         (out.status.success(), all(&out))
     };
-    let (done, said) = ask(&p.install_args());
-    assert!(!done && said.contains("a folder of your own"), "{said}");
+    // Nothing is there yet, and the home has two names.
+    let other = real(&p.w.path("home")).unwrap().join(".devkit/front");
+    for folder in [front, other.to_str().unwrap()] {
+        let (done, said) = ask(&["front", "install", folder]);
+        assert!(!done && said.contains("a folder of your own"), "{said}");
+    }
     assert!(!p.front.exists() && !p.here.join(COPY).exists());
     assert!(ask(&["front", "install", own]).0);
     assert!(ask(&["front", "remove", own]).0);
@@ -445,6 +449,27 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     assert!(!done && p.run().exists(), "{said}");
     let mut person = p.command(Path::new(BIN), &["front", "remove", front], "");
     assert!(person.output().unwrap().status.success() && !p.front.exists());
+}
+
+/// The folder of the fronts may be a link to another disk: it is one folder, with one lock, by both of its names.
+#[test]
+fn a_linked_folder_of_the_fronts_is_one_folder() {
+    let p = Project::new();
+    let far = p.w.path("far");
+    std::fs::create_dir_all(p.front.parent().unwrap()).unwrap();
+    link_folder(&far, &p.front);
+    let args = ["front", "install", far.to_str().unwrap()];
+    let out = p.command(Path::new(BIN), &args, "1").output().unwrap();
+    assert!(!out.status.success(), "an agent: {}", all(&out));
+    p.installed(Path::new(BIN));
+    let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+    assert!(out.status.success(), "{}", all(&out));
+    let locks = [
+        far.with_file_name("far.lock"),
+        p.front.with_file_name("front.lock"),
+    ];
+    assert_eq!(locks.map(|l| l.exists()), [true, false]);
+    assert_eq!(p.hook("ls"), "");
 }
 
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.

@@ -179,17 +179,24 @@ fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     (exe, front)
 }
 
-/// The folder `dir` in full, for a relative one from where this program runs.
+/// The folder `dir` under its one real name: in full, links followed as far as it is there. Every folder that this file compares, locks or
+/// writes into a line comes through here or from [`own_place`], so one that is reached through a link is not taken for another.
 fn in_full(dir: &str) -> Result<PathBuf, String> {
-    std::path::absolute(dir).map_err(|e| {
-        format!("{dir}: the folder that this runs in is not known: {e}. Next: give the full path")
-    })
+    let here = match Path::new(dir).is_absolute() {
+        true => PathBuf::new(),
+        false => std::env::current_dir().map_err(|e| {
+            format!(
+                "{dir}: the folder that this runs in is not known: {e}. Next: give the full path"
+            )
+        })?,
+    };
+    Ok(paddock_env::home_guard::abs_path(dir, None, &here))
 }
 
 /// The usual folder of the fronts, for this user.
 fn usual_front() -> Option<PathBuf> {
     let home = env_get("HOME").or_else(|| env_get("USERPROFILE"))?;
-    Some(crate::front::in_home(Path::new(&home)))
+    in_full(crate::front::in_home(Path::new(&home)).to_str()?).ok()
 }
 
 /// The checkout in which the caller calls this program as `called`; `None` for a program that is called by its own name anywhere.
@@ -215,7 +222,8 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
 /// [`repair_line`], because that works without anything in the folder of the fronts.
 fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
     let dir = own_place().1.or_else(usual_front).unwrap_or_default();
-    ways_of(around, &dir, rules)
+    // The hook knows the project as the session names it, the status as the system does: one line for both.
+    ways_of(around, &dir, &paddock_env::winpath::real_or_given(rules))
 }
 
 /// [`ways`] for the folder of the fronts `dir`.
@@ -285,13 +293,7 @@ pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String
 /// trying a branch's program there, where it would judge every session from then on; an agent that wants to gets past it.
 fn not_for_agents(dir: &Path) -> Option<String> {
     env_get(crate::rules::AGENT_VAR)?;
-    // Its folder may be a link, and it need not be there yet.
-    let real = |p: &Path| {
-        let parent = p.parent().unwrap_or(p);
-        paddock_env::winpath::real_or_given(parent).join(p.file_name().unwrap_or_default())
-    };
-    let usual = usual_front();
-    if usual.as_ref().is_some_and(|u| real(u) != real(dir)) {
+    if usual_front().is_some_and(|usual| usual != dir) {
         return None;
     }
     Some(format!(
@@ -419,7 +421,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
         commit,
     };
     // The installed program that installs itself again, as one way back does, is still the one from there.
-    let itself = own.is_some_and(|own| own == paddock_env::winpath::real_or_given(&dir));
+    let itself = own.is_some_and(|own| own == dir);
     if let Some(earlier) = earlier.filter(|_| itself) {
         let known = earlier.commit.filter(|_| earlier.program == left.program);
         left = Left {
