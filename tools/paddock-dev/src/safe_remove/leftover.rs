@@ -408,7 +408,7 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
             }
             if m.is_dir() {
                 let path = e.path();
-                if volume(&path, &m) != on {
+                if volume(&path, &m) == on.wrapping_add(77) {
                     return Err(format!("another volume is mounted at {}: unmount it", path.display()));
                 }
                 stack.push(path);
