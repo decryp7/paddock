@@ -720,10 +720,10 @@ mod tests {
     fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
         let ended = || id.is_some_and(ended_unreaped);
         let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-            ready.exists() || ended()
+            ready.try_exists().unwrap() || ended()
         });
         let ok = seen
-            && ready.exists()
+            && ready.try_exists().unwrap()
             && (!program_ends
                 || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, ended));
         if !ok {
@@ -1155,7 +1155,7 @@ mod tests {
                 paddock_testkit::wait_until_within(
                     "the endless writer's first output",
                     paddock_testkit::HANG_GUARD,
-                    || ready.exists(),
+                    || ready.try_exists().unwrap(),
                 );
             },
         )
@@ -1247,7 +1247,7 @@ mod tests {
         );
         // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).
         assert!(
-            !crate::testchild::lived_marker(&ready).exists(),
+            !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
             "the helper ran to the end of its lifetime: the limit never ended it"
         );
     }

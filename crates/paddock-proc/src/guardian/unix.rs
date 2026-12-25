@@ -36,7 +36,7 @@ pub(crate) fn hold_after_spawn() {
         waiting.push(".waiting");
         crate::cleanup::logged("marking the test hold", std::fs::write(&waiting, b""));
         if !paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            hold.exists()
+            hold.try_exists().unwrap()
         }) {
             log::warn!("the test hold never opened");
         }
@@ -1123,7 +1123,7 @@ fn serve(input: impl BufRead) -> i32 {
         waiting.push(".waiting");
         crate::cleanup::logged("marking the test gate", std::fs::write(&waiting, b""));
         if !paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            gate.exists()
+            gate.try_exists().unwrap()
         }) {
             ends.log("the test gate never opened");
         }

@@ -429,7 +429,7 @@ fn forged_owner(act_as_user: bool) {
     let alive =
         crate::statewait::still_running_after(victim_id, || ended = Some(g.wait().unwrap()));
     let status = ended.unwrap();
-    let kept = folder.exists();
+    let kept = folder.try_exists().unwrap();
     // Ended through the handles of this test's own children before any assert can fail (ER-14).
     let _ = keeper.kill();
     let _ = keeper.wait();
@@ -721,7 +721,7 @@ fn owner_killed(act_as_user: bool) {
         .iter()
         .all(|id| crate::statewait::wait_exited(*id, paddock_testkit::wait::HANG_GUARD))
         && paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     if !gone {
         fail(
@@ -771,7 +771,7 @@ fn an_owner_killed_the_moment_its_guarded_spawn_returns_leaves_no_child() {
     // is the only order, so the report has to carry the child's identity, which no look-up of the pid can give any more.
     let guarded =
         paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     let mut ids = Vec::new();
     for line in BufReader::new(owner.stdout.take().unwrap()).lines() {
@@ -847,7 +847,7 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
         "the keeper is ended and reaped with the registration"
     );
     assert!(
-        folder.exists(),
+        folder.try_exists().unwrap(),
         "a child its owner ended keeps its folder for the owner"
     );
 }
@@ -1258,7 +1258,7 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("gate.waiting");
     let held = paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     });
     if !held {
         fail(&[owner_id], "the owner's guardian never reached the gate");
@@ -1354,7 +1354,7 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("hold.waiting");
     if !paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     }) {
         fail(
             &[owner_id],

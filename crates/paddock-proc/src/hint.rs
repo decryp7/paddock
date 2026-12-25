@@ -137,11 +137,11 @@ mod tests {
         let path = tmp.path().join("agent.json");
         write_private_atomic(&path, b"7,5").unwrap();
         remove_if_same(&path, &H(7, 6), read);
-        assert!(path.exists(), "a newer start is not removed");
+        assert!(path.try_exists().unwrap(), "a newer start is not removed");
         remove_if_same(&path, &H(8, 5), read);
-        assert!(path.exists(), "another pid is not removed");
+        assert!(path.try_exists().unwrap(), "another pid is not removed");
         remove_if_same(&path, &H(7, 5), read);
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
         remove_if_same(&path, &H(7, 5), read);
     }
 
@@ -151,10 +151,10 @@ mod tests {
         let path = tmp.path().join("agent.json");
         write_private_atomic(&path, format!("{},1", std::process::id() + 1).as_bytes()).unwrap();
         remove_if_mine(&path, read);
-        assert!(path.exists());
+        assert!(path.try_exists().unwrap());
         write_private_atomic(&path, format!("{},1", std::process::id()).as_bytes()).unwrap();
         remove_if_mine(&path, read);
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
     }
 
     #[cfg(unix)]

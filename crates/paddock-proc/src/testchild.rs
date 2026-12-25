@@ -362,7 +362,8 @@ fn helper_main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(u64::MAX, |d| d.as_secs());
-            let told = std::env::var_os(STOP).is_none_or(|f| std::path::Path::new(&f).exists());
+            let told = std::env::var_os(STOP)
+                .is_none_or(|f| std::path::Path::new(&f).try_exists().unwrap());
             let over = left == 0 || now >= until || told;
             let mark = |text: &str| {
                 if let Some(links) = std::env::var_os(READY_FILE) {
