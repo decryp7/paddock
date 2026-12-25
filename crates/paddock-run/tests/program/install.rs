@@ -501,6 +501,10 @@ fn a_folder_that_cannot_be_told_is_refused() {
     // The folder of all sessions by the name that it will have: only the look at the usual one can tell.
     let said = ask("install", &away.join("front"), "1");
     assert!(said.contains("leads to nothing"), "{said}");
+    assert!(
+        said.contains(NOT_KNOWN) && !said.contains("another folder"),
+        "{said}"
+    );
     for (what, agent) in [("install", ""), ("remove", ""), ("install", "1")] {
         let said = ask(what, &p.front, agent);
         assert!(
@@ -549,6 +553,29 @@ fn a_disk_that_is_away_does_not_mean_nothing_is_installed() {
     );
     std::fs::rename(&away, &disk).unwrap();
     assert!(!status().contains("leads to nothing"));
+}
+
+/// What an agent is told when nobody can say which folder judges all sessions: to stop, for no folder of its own would help.
+const NOT_KNOWN: &str = "the usual folder of the fronts is not known";
+
+#[test]
+fn an_agent_without_a_known_home_is_told_to_ask() {
+    let p = Project::new();
+    let own = p.w.path("mine");
+    let args = ["front", "install", own.to_str().unwrap()];
+    let mut c = p.command(Path::new(BIN), &args, "1");
+    let out = c
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+    let said = all(&out);
+    assert!(!out.status.success() && !own.exists(), "{said}");
+    assert!(
+        said.contains(NOT_KNOWN) && said.contains("tell the user"),
+        "{said}"
+    );
+    assert!(!said.contains("folder of your own"), "{said}");
 }
 
 /// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.

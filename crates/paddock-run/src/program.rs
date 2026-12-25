@@ -301,11 +301,15 @@ pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String
 /// trying a branch's program there, where it would judge every session from then on; an agent that wants to gets past it.
 fn not_for_agents(dir: &Path) -> Option<String> {
     env_get(crate::rules::AGENT_VAR)?;
-    match usual_front().map(|usual| in_full(&usual.to_string_lossy())) {
-        Some(Ok(usual)) if usual != dir => return None,
-        // It may be this one.
-        Some(Err(why)) => return Some(why),
-        _ => {}
+    match usual_in_full() {
+        Ok(usual) if usual != dir => return None,
+        Ok(_) => {}
+        Err(why) => {
+            return Some(format!(
+                "the usual folder of the fronts is not known, and {} may be it: {why}. Next: stop and tell the user",
+                dir.display()
+            ));
+        }
     }
     Some(format!(
         "{} judges the commands of every session, so an agent does not change it: a landing renews it. Next: try the program in a folder of \
