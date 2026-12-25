@@ -38,7 +38,9 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ```sh
 run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
-run front install <dir>      # links that run cargo, npm, ... through this program
+run front install <dir> [<tool>...] [--rules <checkout>]   # links that run cargo, npm, ... through this program
+run rules status             # which command rules hold for a coding agent here, and what nobody sees
+run hook pre-tool-use        # the hook of Claude Code: judges one call from standard input
 ```
 
 The two dashes are required: what stands behind them belongs to the command and is never read as an option. `--name` names the folder of the
@@ -46,7 +48,7 @@ run log (else the command's program does); `--low` lowers the command's priority
 default and a variable the caller set reaches the command as it is. The options of the former queue (`--high`, `--queue-max`, ...) are
 accepted, named as without effect, and will go.
 
-**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 78 refused (a build folder inside the home folder), 80 ended at
+**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 77 refused by a command rule, 78 refused (a build folder inside the home folder), 80 ended at
 `--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
 the failure line on standard error and the end record tell them apart. A
 stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
@@ -98,6 +100,23 @@ program can know what it means, so give a script its secrets in variables.
   `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
+
+## Command rules for a coding agent
+
+A repository can say in `.agent-commands.toml` which commands a coding agent must not run, for example a force push. The file is read from the
+default branch of `origin`, never from a working tree, and its copy in the common git folder (`devkit/agent-commands.toml`) is what holds, so no
+branch can change the rules and an old worktree has the new ones. `run front install <dir> --rules <checkout>` writes that copy.
+
+- **Two places ask the same rules.** The front of a tool asks them for the command it stands before, also when a script starts it; `git` has none
+  there. The hook asks them for the text of a shell line and the path of a file that is written, before anything runs.
+- **Only an agent is judged,** known by `CLAUDE_CODE_CHILD_SESSION`. A person's terminal is never refused.
+- **A refusal** names the rule, the reason and what to do instead. The front ends with 77 and starts nothing.
+- **Not known is refused by the hook:** no copy, a damaged one, or a line that cannot be read. The front lets such a command run, because it
+  stands before a person's tools too, and says so in the troubleshooting log.
+- A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
+  `wrapped-by`. The file gives each its `instead`.
+
+It guards against mistakes and is no wall: `run rules status` lists what nobody sees.
 
 ## The short wait
 

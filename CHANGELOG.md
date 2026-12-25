@@ -19,13 +19,22 @@ Conventional Commits; one semver tag for the whole repo.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
 - The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
 
+### Command rules for coding agents, in one program (1554; nothing is switched on yet)
+
+- `.agent-commands.toml` holds the rules, 22 of them, for the main session and every subagent alike. What holds is a copy in the common git folder, taken from `origin`'s default branch: a branch cannot change it, and an old worktree has the new rules.
+- `run hook pre-tool-use` judges a shell line or a file that is written before it runs, in about 5 ms on a Mac, in the place of seven Python guards that take about 95 ms together. They stay until the user has changed the settings (`switch-command-rules.sh`).
+- The fronts of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` and `rustup` refuse an agent's command by the same rules with exit code 77, also when a script starts it. `rustup` has a front now.
+- git's own pre-push hook refuses an agent's push that is no fast-forward and the delete of a remote branch or tag, also from a script. If the old commit is not known here it says so and asks for `git fetch`.
+- `run rules status` says which rules hold, whether the fronts stand first on `PATH`, and what nobody sees.
+- `./dev land` renews the installed program and the rules together after a landing that changed one of them, or neither; `front install` without names renews the fronts that are there.
+
 ### `./dev roadmap`: a push does not wait for a server that says nothing
 
 - A push that moves has no time limit any more, however slow the machine is (it was 30 s). A server that takes the connection and then sends nothing is given up after 60 s. One that does not even answer the TLS greeting holds it for 5 minutes: that is the limit of git's http library, and git has no setting for it.
 
 ### `./dev`: build folders that go with their worktree, and typed commands that nobody records
 
-- `./dev land` says when a landing changed `run`: the fronts that are installed are copies and keep working, and `./dev run front install <folder>` in a checkout of the new main renews them.
+- `./dev land` says when a landing changed `run`. What is installed in `~/.devkit/front` is a copy, and the landing renews it; for another folder it names the command.
 - `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), how many since yesterday should be and are not, and how many are there without their exit code (every one on Linux before 6.15). Where the front is switched off it says that none is, and why.
 - `./dev worktree build-dir <workspace> --windows-lint` prints the folder of the Windows lint (`cargo xwin clippy`), the one the push check uses.
 - A build folder that `./dev run -- cargo ...` names by hand gets an owner record when it has none, so it goes with its worktree. Only a folder directly in the dev-targets folder that is new or that cargo made.

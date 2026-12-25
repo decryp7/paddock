@@ -53,6 +53,10 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   date in a file or an entry, an entry that does not move and an accepted record without an entry; a warning stops nothing, and its text holds the
   command that settles it (the days, words and folders are in the folder's `settings.toml`). `./dev roadmap --board` writes the entries as cards into
   one HTML file and prints where it is; the file is a picture of that moment, only for reading (`--tag <tag>` shows a part).
+- **Command rules for agents: one file, one program (1554).** [.agent-commands.toml](.agent-commands.toml) says which commands an agent must not run, and what to do instead. The rules hold
+  from the copy in the common git folder, taken from `origin/main`; a change on a branch changes nothing until it has landed. `run rules status` shows what holds and what nobody sees. A new
+  rule is one entry there with rows in `tools/paddock-dev/tests/fixtures/command-rules/samples.tsv`; code only when words are not enough (`crates/paddock-run/src/rules`). A refusal names
+  its way out: take that, never a way around it. Until the user has changed the settings, the Python guards in `.claude/hooks` hold.
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
   declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
