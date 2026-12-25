@@ -113,6 +113,13 @@ fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut 
 
 /// Searches `part` of the repository at `root`.
 pub fn search(root: &Path, part: Part<'_>, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    search_with(root, part, env, crate::git::driver_exe().as_deref())
+}
+
+/// [`search`] with `drivers` as the program of the merge drivers. git makes each merge again to show what the merge commit adds, and starts
+/// them for it. The ones a checkout is set to go through its `./dev`, which first builds a tool that is not there and says so on the error
+/// output: gitleaks takes that for a fault of git and stops reading.
+fn search_with(root: &Path, part: Part<'_>, env: &HashMap<String, String>, drivers: Option<&str>) -> Result<Vec<Found>, String> {
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let version = pinned(&action).ok_or_else(|| format!("{ACTION} names no VERSION="))?;
     let mut log = Vec::new();
@@ -124,7 +131,11 @@ pub fn search(root: &Path, part: Part<'_>, env: &HashMap<String, String>) -> Res
         // `remerge`: what a merge commit holds beyond git's own merge of its parents, which a plain log never shows.
         Part::Commits(range) => ("git", Some(format!("--log-opts=--diff-merges=remerge {range}"))),
     };
-    let ran = ToolCall::new(tool)
+    let mut call = ToolCall::new(tool);
+    for (key, value) in drivers.map(crate::merge_drivers::config_env).unwrap_or_default() {
+        call = call.env(key, value);
+    }
+    let ran = call
         .args([mode, "."])
         .args(OPTIONS.iter().copied())
         .args(["-r".to_string(), report.to_string_lossy().into_owned()])
@@ -399,6 +410,31 @@ mod tests {
         let found = search(s.root(), Part::Commits(&format!("{}..{merge}", s.start)), &s.env).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(merge.starts_with(&found[0].commit), "{found:?} {merge}");
+    }
+
+    /// The merge is made again by the tool's own program and not by the checkout's `./dev`, which may have to be built first and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_is_made_again_without_the_drivers_of_the_checkout() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let ours = s.root().join("ours.sh");
+        std::fs::write(&ours, "#!/bin/sh\ncat \"$5\" >> \"$4\"\n").unwrap();
+        std::fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        s.commit(".gitattributes", "notes.md merge=lessons\n");
+        let dev = "echo 'dev: building' >&2; cat %B >> %A; true";
+        s.git(&["config", "merge.lessons.driver", dev]);
+        s.git(&["checkout", "-q", "-b", "side"]);
+        s.commit("notes.md", "of the side\n");
+        s.git(&["checkout", "-q", "main"]);
+        s.commit("notes.md", "of main\n");
+        s.git(&["merge", "-q", "--no-edit", "side"]);
+        let range = format!("{}..HEAD", s.start);
+        let look = |drivers| search_with(s.root(), Part::Commits(&range), &s.env, drivers);
+        assert!(look(None).is_err_and(|why| why.contains("dev: building")), "the control");
+        assert_eq!(look(ours.to_str()), Ok(vec![]));
     }
 
     /// Another version than CI's is not the check: the machine has not looked, and says where the right one belongs.
