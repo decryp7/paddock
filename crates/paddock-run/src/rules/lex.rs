@@ -110,6 +110,8 @@ pub struct Word {
     pub assignment: bool,
     /// Any part of it was quoted or escaped (`'a'`, `"a"`, `\a`, `$'a'`).
     pub quoted: bool,
+    /// A `{` stands in it that is not quoted, so the shell may make several words of it: see [`Word::braces`].
+    pub brace: bool,
 }
 
 /// What separates two commands.
@@ -581,6 +583,7 @@ impl Word {
             holes: holes.collect(),
             text: self.text[range.clone()].to_string(),
             quoted: self.quoted,
+            brace: self.brace,
             ..Word::default()
         }
     }
@@ -597,7 +600,7 @@ impl Word {
             .text
             .split_once('{')
             .and_then(|(_, behind)| behind.rsplit_once('}'));
-        !self.quoted && inside.is_some_and(|(inside, _)| list(inside))
+        self.brace && inside.is_some_and(|(inside, _)| list(inside))
     }
 }
 
@@ -892,6 +895,7 @@ impl Lexer {
                     if plain_prefix && w.text.is_empty() && c.is_ascii_digit() {
                         plain_prefix = false;
                     }
+                    w.brace |= c == '{';
                     w.text.push(c);
                     self.i += 1;
                 }

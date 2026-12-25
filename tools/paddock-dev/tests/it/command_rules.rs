@@ -142,6 +142,16 @@ fn every_sample_gets_its_answer() {
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A list in braces is no folder that the line shows; the refusal says what to write in its place.
+#[test]
+fn a_loop_over_braces_is_refused_with_the_way_to_write_it() {
+    let line = "for w in /repo/dev/wt/{own,other}; do git -C $w commit -m a; done";
+    let call = json!({"tool_name": "Bash", "agent_id": "a1", "cwd": "/repo/dev/wt/own", "tool_input": {"command": line}});
+    let call = ToolCall::parse(&call.to_string()).unwrap();
+    let said = decide(&call, &Rules::parse(RULES).unwrap(), &Machine).unwrap().reason;
+    assert!(said.contains("write the folders out"), "{said}");
+}
+
 /// Every case of the old guards that they refused stands in the table (counted when their tests were read out), and where our answer is
 /// another one than theirs the row says why.
 #[test]

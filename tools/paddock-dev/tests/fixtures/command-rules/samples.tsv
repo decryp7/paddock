@@ -1622,6 +1622,10 @@ no-unbounded-wait	new	sub	{WT}	Bash	time until x; do sleep 5; done
 no-unbounded-wait	new	sub	{WT}	Bash	coproc W while x; do sleep 5; done
 no-main-checkout-writes	new	sub	{WT}	Bash	for w in {MAIN} {WT}; do time for i in 1 2; do ls; done; git -C $w reset --hard; done
 no-main-checkout-writes	new	sub	{WT}	Bash	for d in {MAIN}/../{paddock,other}; do git -C $d reset --hard; done
+no-main-checkout-writes	new	sub	{WT}	Bash	P={MAIN}/..; for d in "$P"/{main,x}; do git -C $d reset --hard; done
+no-main-checkout-writes	new	sub	{WT}	Bash	for d in '{MAIN}/..'/{main,x}; do git -C $d reset --hard; done
+-	new	sub	{WT}	Bash	for d in {WT}"/{a,b}"; do git -C "$d" reset --hard; done
+-	new	sub	{WT}	Bash	for d in {WT}/\\{a,b}; do git -C "$d" reset --hard; done
 # `./dev throttle` starts its command without `--` too
 no-toolchain-installs	new	sub	{WT}	Bash	./dev throttle rustup update
 no-toolchain-installs	new	sub	{WT}	Bash	./dev throttle rustup update -- x
