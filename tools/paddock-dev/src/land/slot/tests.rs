@@ -723,6 +723,11 @@ fn a_checkout_written_with_crlf_by_the_machines_git_is_clean_with_its_line_endin
         std::fs::read(path.join("a.txt")).unwrap().windows(2).any(|w| w == b"\r\n"),
         "the checkout holds CRLF files"
     );
+    // Git trusts size and time and reads the content only when they differ from its index (Documentation/technical/racy-git): another time
+    // makes it read the file in every run, not only when file and index were written in the same second.
+    let a = std::fs::File::options().write(true).open(path.join("a.txt")).unwrap();
+    a.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+    drop(a);
     f.write_record(1, State::Ended, "earlier", &f.a, &[]);
     let crlf = |_: &Path| vec!["core.autocrlf=true".to_string()];
     let none = |_: &Path| Vec::<String>::new();
@@ -765,4 +770,100 @@ fn only_the_line_ending_settings_of_the_machines_configuration_are_taken_over_an
     let why = busy_of(claim_with_line_endings(&f, &from_config));
     assert!(why[0].contains("notes.local"), "the file the global ignore hides is named: {why:?}");
     assert!(path.join("notes.local").exists(), "and it is not deleted");
+}
+
+// ---- measurement only (roadmap 1771), never lands ----
+
+fn crlf_checkout(f: &Fixture, name: &str) -> (PathBuf, PathBuf) {
+    let path = f.root.join(name);
+    let p = path.to_str().unwrap();
+    git_in(&f.main, &["-c", "core.autocrlf=true", "worktree", "add", "--detach", "-q", p, &f.a]);
+    let index = PathBuf::from(git_in(&path, &["rev-parse", "--absolute-git-dir"])).join("index");
+    (path, index)
+}
+
+fn written(p: &Path) -> std::time::Duration {
+    let at = std::fs::metadata(p).unwrap().modified().unwrap();
+    at.duration_since(std::time::UNIX_EPOCH).unwrap()
+}
+
+fn set_written(p: &Path, at: std::time::SystemTime) {
+    let file = std::fs::File::options().write(true).open(p).unwrap();
+    file.set_modified(at).unwrap();
+}
+
+fn reads_as_changed(path: &Path, cfg: &[&str]) -> bool {
+    let git = SlotGit::new(path, cfg.iter().map(|c| c.to_string()).collect());
+    let tree = read_tree_with(&git).unwrap();
+    tree.tracked_changed.iter().any(|l| l.contains("a.txt"))
+}
+
+/// 300 checkouts as the test makes them, no time touched: what the control sees against the second of the file and of the index.
+#[test]
+fn measure_slot_cause_as_it_comes() {
+    let f = fixture();
+    let (mut same_changed, mut same_clean, mut later_changed, mut later_clean) = (0, 0, 0, 0);
+    let mut gaps = Vec::new();
+    for n in 0..300 {
+        let (path, index) = crlf_checkout(&f, &format!("m{n}"));
+        let (file, idx) = (written(&path.join("a.txt")), written(&index));
+        gaps.push(idx.saturating_sub(file).as_micros());
+        match (idx.as_secs() > file.as_secs(), reads_as_changed(&path, &[])) {
+            (false, true) => same_changed += 1,
+            (false, false) => same_clean += 1,
+            (true, true) => later_changed += 1,
+            (true, false) => later_clean += 1,
+        }
+    }
+    gaps.sort_unstable();
+    println!(
+        "MEASURE as it comes: same second changed={same_changed} clean={same_clean}; index in a later second changed={later_changed} clean={later_clean}; file to index us: median={} p95={} max={}",
+        gaps[150], gaps[285], gaps[299]
+    );
+    assert_eq!((same_clean, later_changed), (0, 0));
+}
+
+/// The cause put in and taken out 60 times each, and the proposed fix with the cause in.
+#[test]
+fn measure_slot_cause_on_purpose() {
+    let f = fixture();
+    let second = std::time::Duration::from_secs(1);
+    let (mut with, mut without, mut fixed, mut fixed_clean) = (0, 0, 0, 0);
+    for n in 0..60 {
+        let (path, index) = crlf_checkout(&f, &format!("p{n}"));
+        let a = path.join("a.txt");
+        let at = std::fs::metadata(&a).unwrap().modified().unwrap();
+        set_written(&index, at + second);
+        with += usize::from(reads_as_changed(&path, &[]));
+        set_written(&index, at);
+        without += usize::from(reads_as_changed(&path, &[]));
+        set_written(&index, at + second);
+        set_written(&a, std::time::UNIX_EPOCH + second);
+        fixed += usize::from(reads_as_changed(&path, &[]));
+        fixed_clean += usize::from(!reads_as_changed(&path, &["core.autocrlf=true"]));
+    }
+    println!(
+        "MEASURE on purpose, of 60: index a second later changed={with}; same second changed={without}; fix with index a second later changed={fixed}, clean with the setting={fixed_clean}"
+    );
+    assert_eq!((with, without, fixed, fixed_clean), (0, 60, 60, 60));
+}
+
+/// A real edit of the same length: seen with its own time; with its old time put back only where git can see another sign.
+#[test]
+fn measure_slot_cause_real_edit() {
+    let f = fixture();
+    let (path, index) = crlf_checkout(&f, "e");
+    let a = path.join("a.txt");
+    let at = std::fs::metadata(&a).unwrap().modified().unwrap();
+    set_written(&index, at + std::time::Duration::from_secs(1));
+    // the edit is made in a later second than the checkout
+    while std::time::SystemTime::now().duration_since(at).unwrap().as_secs() < 2 {
+        std::thread::yield_now();
+    }
+    std::fs::write(&a, "two\r\n").unwrap();
+    let own = reads_as_changed(&path, &["core.autocrlf=true"]);
+    set_written(&a, at);
+    let back = reads_as_changed(&path, &["core.autocrlf=true"]);
+    println!("MEASURE real edit, same length: own time seen={own}; old time put back seen={back}");
+    assert!(own);
 }
