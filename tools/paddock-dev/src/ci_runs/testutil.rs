@@ -103,6 +103,12 @@ impl Fake {
         self.json.insert(url.to_string(), body);
     }
 
+    /// The same server with `body` at `url`.
+    pub fn with(mut self, url: &str, body: Value) -> Fake {
+        self.json(url, body);
+        self
+    }
+
     /// Answer the raw file at `url` with `text`.
     pub fn file(&mut self, url: &str, text: &str) {
         self.json.insert(url.to_string(), Value::String(text.to_string()));

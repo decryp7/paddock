@@ -348,6 +348,8 @@ pub struct ListedJob {
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
+/// How often a list that grows while it is read is read: a run is made every few minutes, a read takes seconds.
+const READS: usize = 3;
 
 /// A time field of `v` in microseconds; `None` when it is missing, empty or not a time (Gitea writes `0001-01-01` for "never").
 fn micros(v: &Value, key: &str) -> Option<i64> {
@@ -545,29 +547,55 @@ impl<'a> Client<'a> {
     }
 
     /// The items of `list` (the path with its `?` and its own filters) created from `from` to `to`, oldest first. The server sorts its lists by id, which is the order of creation:
-    /// `newest_first` says from which end.
+    /// `newest_first` says from which end. From that end a new item moves all others, so one may have gone onto a page that was read before: then
+    /// the list is read again. What the server's answer does not tell (a page without its list, an item without its time) is an error.
     fn window(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<Vec<Value>, String> {
+        for _ in 0..READS {
+            let (items, moved) = self.window_once(list, key, newest_first, from, to)?;
+            if !(newest_first && moved) {
+                return Ok(items);
+            }
+        }
+        Err(format!(
+            "the server's list of {key} kept growing while it was read {READS} times: try again"
+        ))
+    }
+
+    /// The items, and whether the list changed its length meanwhile.
+    fn window_once(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<(Vec<Value>, bool), String> {
         let base = format!("{}/{list}limit=50&page=", self.api());
         let first = self.http.get_json(&format!("{base}1"), &self.token)?;
-        let pages = first["total_count"]
+        let total = first["total_count"]
             .as_u64()
-            .ok_or_else(|| format!("the server's list of {key} has no `total_count`"))?
-            .div_ceil(50);
+            .ok_or_else(|| format!("the server's list of {key} has no `total_count`"))?;
+        let pages = total.div_ceil(50);
+        let mut moved = false;
         // Places count from the oldest page, whatever end the server begins at.
         let page = |place: u64| if newest_first { pages + 1 - place } else { place };
-        let mut read = |places: &[u64]| -> Result<Vec<Vec<Value>>, String> {
+        let mut read = |places: &[u64]| -> Result<Vec<Vec<(i64, Value)>>, String> {
             let urls: Vec<String> = places.iter().map(|p| format!("{base}{}", page(*p))).collect();
-            let bodies: Result<Vec<Value>, String> = self.http.get_json_many(&urls, &self.token).into_iter().collect();
-            Ok(bodies?
-                .into_iter()
-                .map(|b| {
-                    let mut items = b[key].as_array().cloned().unwrap_or_default();
-                    items.sort_by_key(|i| i["id"].as_u64());
-                    items
+            let bodies = self.http.get_json_many(&urls, &self.token);
+            std::iter::zip(places, bodies)
+                .map(|(place, body)| {
+                    let mut body = body?;
+                    moved |= body["total_count"].as_u64() != Some(total);
+                    let Value::Array(items) = body[key].take() else {
+                        return Err(format!("page {} of the server's list of {key} holds no list", page(*place)));
+                    };
+                    let timed = |i: Value| match micros(&i, "created_at") {
+                        Some(at) => Ok((at, i)),
+                        None => Err(format!(
+                            "{} in the server's list of {key} has no time: whether it belongs here is not known",
+                            i["id"]
+                        )),
+                    };
+                    let mut items = items.into_iter().map(timed).collect::<Result<Vec<_>, String>>()?;
+                    items.sort_by_key(|(_, i)| i["id"].as_u64());
+                    Ok(items)
                 })
-                .collect())
+                .collect()
         };
-        let starts = |items: &[Value]| items.first().and_then(|i| micros(i, "created_at"));
+        let starts = |items: &[(i64, Value)]| items.first().map(|(at, _)| *at);
         // The last page that begins before the window: eight looks at a time.
         let (mut low, mut high) = (1, pages.max(1));
         while high - low > TOGETHER {
@@ -580,7 +608,7 @@ impl<'a> Client<'a> {
             high = looks.get(before).map_or(high, |p| p - 1);
             low = if before == 0 { low } else { looks[before - 1] };
         }
-        let mut out: Vec<Value> = Vec::new();
+        let mut out: Vec<(i64, Value)> = Vec::new();
         for place in (low..=pages).step_by(usize::try_from(TOGETHER).unwrap_or(1)) {
             if place - low > MAX_PAGES {
                 return Err(format!(
@@ -596,10 +624,10 @@ impl<'a> Client<'a> {
                 break;
             }
         }
-        out.retain(|i| micros(i, "created_at").is_some_and(|t| (from..=to).contains(&t)));
-        out.sort_by_key(|i| i["id"].as_u64());
-        out.dedup_by_key(|i| i["id"].as_u64());
-        Ok(out)
+        out.retain(|(at, _)| (from..=to).contains(at));
+        out.sort_by_key(|(_, i)| i["id"].as_u64());
+        out.dedup_by_key(|(_, i)| i["id"].as_u64());
+        Ok((out.into_iter().map(|(_, i)| i).collect(), moved))
     }
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
@@ -934,5 +962,73 @@ mod tests {
             .jobs_between(minute(0), minute(30_000))
             .unwrap_err();
         assert!(e.contains("more than 10000 jobs"), "{e}");
+    }
+
+    /// What a window cannot tell is an error: a page without its list, and an item without its time, which belongs in some window.
+    #[test]
+    fn a_window_says_what_of_the_list_it_cannot_read() {
+        let page = |n| format!("https://gitea.invalid/api/v1/repos/o/r/actions/jobs?limit=50&page={n}");
+        let minute = |m: i64| (crate::rfc3339::parse_ms("2026-12-01T00:00:00Z").unwrap() * 1000.0) as i64 + m * 60_000_000;
+        let ask = |f: &mut Fake| {
+            let jobs = Client::new(f, "https://gitea.invalid", "o/r", "t").jobs_between(minute(0), minute(500));
+            jobs.map(|j| j.len())
+        };
+        assert_eq!(ask(&mut listed(120)), Ok(120));
+        assert_eq!(
+            ask(&mut listed(0).with(&page(1), serde_json::json!({"total_count": 0, "jobs": null}))),
+            Ok(0)
+        );
+        for odd in [
+            serde_json::json!({"total_count": 120}),
+            serde_json::json!({"total_count": 120, "jobs": null}),
+        ] {
+            let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
+            assert!(e.contains("page 2") && e.contains("holds no list"), "{e}");
+        }
+        let odd = serde_json::json!({"total_count": 120, "jobs": [{"id": 77, "run_id": 1}]});
+        let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
+        assert!(e.contains("77") && e.contains("no time"), "{e}");
+    }
+
+    /// The server's list of runs begins at the newest, so one that is made while the pages are read moves the others: page by page the last run
+    /// of one page goes onto the page that was read before.
+    #[test]
+    fn a_run_made_while_the_list_is_read_hides_no_other_run() {
+        /// `runs` runs, and `more` that are made after so many requests.
+        struct Growing {
+            runs: u64,
+            more: u64,
+            after: usize,
+            asked: usize,
+        }
+        impl crate::http::Http for Growing {
+            fn get_json(&mut self, url: &str, _: &str) -> Result<Value, String> {
+                self.asked += 1;
+                if self.asked > self.after && self.more > 0 {
+                    (self.runs, self.more, self.after) = (self.runs + 1, self.more - 1, self.asked + 4);
+                }
+                let page: u64 = url.rsplit('=').next().unwrap().parse().unwrap();
+                let newest = self.runs.saturating_sub((page - 1) * 50);
+                let of: Vec<Value> = (newest.saturating_sub(50)..newest)
+                    .rev()
+                    .map(|i| serde_json::json!({"id": i + 1, "created_at": format!("2026-12-01T{:02}:{:02}:00Z", i / 60, i % 60)}))
+                    .collect();
+                Ok(serde_json::json!({"total_count": self.runs, "workflow_runs": of}))
+            }
+        }
+        let day = (crate::rfc3339::parse_ms("2026-12-01T00:00:00Z").unwrap() * 1000.0) as i64;
+        let ask = |more| {
+            let mut http = Growing {
+                runs: 600,
+                more,
+                after: 9,
+                asked: 0,
+            };
+            let runs = Client::new(&mut http, "https://gitea.invalid", "o/r", "t").runs_between(day, day + 86_400_000_000);
+            runs.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>())
+        };
+        assert_eq!(ask(0).unwrap(), (1..=600).collect::<Vec<_>>());
+        assert_eq!(ask(1).unwrap(), (1..=601).collect::<Vec<_>>());
+        assert!(ask(100).unwrap_err().contains("kept growing"));
     }
 }
