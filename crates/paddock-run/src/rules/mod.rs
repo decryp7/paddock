@@ -41,6 +41,7 @@ mod no_unbounded_wait;
 mod no_worktree_prune;
 pub mod push;
 pub mod see;
+mod starters;
 pub mod status;
 pub mod walk;
 
@@ -183,13 +184,18 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
                 see,
             })
             .map(said),
-        Err(why) => Some(Denial {
-            rule: UNREADABLE.into(),
-            reason: format!(
-                "This command could not be read ({why}), so no rule could judge it. Check its quotes and brackets. If they are right, \
-                 split it, or write it into a file and run the file."
-            ),
-        }),
+        Err(why) => Some(unreadable(&why)),
+    }
+}
+
+/// The refusal of a command that could not be read.
+fn unreadable(why: &LexError) -> Denial {
+    Denial {
+        rule: UNREADABLE.into(),
+        reason: format!(
+            "This command could not be read ({why}), so no rule could judge it. {}",
+            why.next_step()
+        ),
     }
 }
 
@@ -204,6 +210,9 @@ pub fn decide_call(
         words: words.map(Word::from).collect(),
         ..Simple::default()
     };
+    if let Some(option) = line.unknown_option(rules.starters()) {
+        return Some(unreadable(&LexError::Option(option)));
+    }
     let step = Step {
         words: line.program(rules.starters()).to_vec(),
         folder: folder.map(str::to_string),
@@ -277,5 +286,23 @@ pub(crate) mod try_out {
     /// What `rule` says to `line`.
     pub fn verdict(rule: &dyn Rule, line: &str) -> Option<String> {
         asked(line, &["*/dev".into()], |ask| rule.check(ask))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The front refuses what the hook refuses: a call that does not show what it starts.
+    #[test]
+    fn a_call_with_an_option_nobody_knows_is_not_judged_and_not_allowed() {
+        let ask = |line: &str| {
+            let words = line.split(' ').map(str::to_string);
+            decide_call(words, Some("/w"), &Rules::default(), &try_out::Nothing)
+        };
+        let denial = ask("npx --frob playwright install").unwrap();
+        assert_eq!(denial.rule, UNREADABLE);
+        assert!(denial.reason.contains("--frob"), "{}", denial.reason);
+        assert!(ask("npx --yes playwright --version").is_none());
     }
 }

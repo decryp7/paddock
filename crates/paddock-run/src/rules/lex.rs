@@ -5,17 +5,19 @@
 //! `$(...)` and backticks, `bash -c '...'`, `eval ...`, and a heredoc or here-string fed to a shell. Quoted text and heredoc
 //! bodies fed to anything else are data, never commands, so a commit message that mentions `git push -f` does not match.
 //!
-//! It is not a shell. It never expands variables or globs and never fails on odd input beyond [`LexError`]; the rules fail open
-//! on an error (ADR 0083 D7). Every loop is bounded by a limit with its own error: the input size (`MAX_SOURCE`, 1 MiB), the nesting
+//! It is not a shell. It never expands variables or globs and never fails on odd input beyond [`LexError`]; a line with such an error is
+//! refused ([`super::decide`]). Every loop is bounded by a limit with its own error: the input size (`MAX_SOURCE`, 1 MiB), the nesting
 //! depth (`MAX_DEPTH`), the number of nested pieces (`MAX_NESTED`) and the characters the `((`...`))` scans pass over
 //! (`MAX_ARITH_WORK`); a test feeds 1 MiB of `(` with a time bound as a hang guard.
 //!
 //! brush-parser 0.4.0 was measured first and not taken: it pulls 94 crates (`bon`, `darling`, `cached`, a second `syn` major) for a
 //! walk over an AST of which the rules need the flat command list. The numbers are in `docs/benchmarks.md`.
 
+use super::starters::{Kind, Starter};
+
 /// The longest command text parsed (the whole input and every nested piece count against it).
 pub const MAX_SOURCE: usize = 1 << 20;
-/// The deepest nesting of `$(...)`, `bash -c` and `eval`; past a limit the rules check the raw text instead (`hook::decide`).
+/// The deepest nesting of `$(...)`, `bash -c` and `eval`; a line past a limit is refused ([`super::decide`]).
 const MAX_DEPTH: usize = 16;
 /// The most nested pieces parsed for one command.
 const MAX_NESTED: usize = 10_000;
@@ -37,6 +39,23 @@ pub enum LexError {
     TooDeep,
     /// More than `MAX_NESTED` nested pieces. No ordinary command has that; the hook denies it.
     TooMany,
+    /// An option of a program that starts another one is not known (`timeout --frob`), so neither is where that command begins.
+    Option(String),
+}
+
+impl LexError {
+    /// What to do about it.
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            LexError::Option(_) => {
+                "Leave the option out, or write its value into the same word (`--option=value`). If it must stand like this, write the command \
+                 into a file and run the file."
+            }
+            _ => {
+                "Check its quotes and brackets. If they are right, split it, or write it into a file and run the file."
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for LexError {
@@ -46,6 +65,10 @@ impl std::fmt::Display for LexError {
             LexError::TooLarge => write!(f, "command text or arithmetic scanning past the limit"),
             LexError::TooDeep => write!(f, "shell text nested more than {MAX_DEPTH} levels deep"),
             LexError::TooMany => write!(f, "more than {MAX_NESTED} nested pieces of shell text"),
+            LexError::Option(which) => write!(
+                f,
+                "the check does not know the option `{which}`, so not which command it starts either"
+            ),
         }
     }
 }
@@ -146,91 +169,102 @@ pub struct Script {
 
 /// Words that may stand before a command without being it.
 const PREFIX: &[&str] = &[
-    "!", "{", "then", "do", "else", "elif", "if", "while", "until", "time",
+    "!", "{", "then", "do", "else", "elif", "if", "while", "until",
 ];
-/// Shells whose `-c` argument, heredoc or here-string is shell text.
-const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 
 /// The last path component.
 pub fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// `words` from the first on that is no option; an option of `valued` takes the next word with it.
-fn past_options<'a>(words: &'a [Word], valued: &[&str]) -> &'a [Word] {
-    let mut at = 0;
-    while let Some(w) = words
-        .get(at)
-        .filter(|w| w.text.starts_with('-') && w.text.len() > 1)
-    {
-        at += if valued.contains(&w.text.as_str()) {
-            2
-        } else {
-            1
+/// `words` from the command itself on ([`Simple::command`]), and the first option before it that is not known.
+fn past_wrappers(mut words: &[Word]) -> (&[Word], Option<String>) {
+    let mut unknown = None;
+    // `env` takes more options behind an assignment.
+    let mut last: Option<&Starter> = None;
+    while let Some((word, rest)) = words.split_first() {
+        if word.text == "coproc" {
+            // `coproc NAME { ...; }`
+            let named = rest.get(1).is_some_and(|w| w.text == "{");
+            words = &rest[usize::from(named)..];
+            continue;
+        }
+        if !word.assignment {
+            if PREFIX.contains(&word.text.as_str()) {
+                (words, last) = (rest, None);
+                continue;
+            }
+            last = Starter::of(word).filter(|s| s.kind == Kind::Command);
+            if last.is_none() {
+                break;
+            }
+        }
+        let Some(starter) = last else {
+            words = rest;
+            continue;
         };
+        words = behind(starter, word, rest, &mut unknown);
     }
-    words.get(at..).unwrap_or_default()
+    (words, unknown)
 }
 
-/// `words` from the command itself on ([`Simple::command`]).
-fn past_wrappers(mut words: &[Word]) -> &[Word] {
-    // The options of the last wrapper that take a value in the next word: `env` takes more of them behind an assignment.
-    let mut valued: &[&str] = &[];
-    while let Some((word, rest)) = words.split_first() {
-        valued = match basename(&word.text) {
-            _ if word.assignment => valued,
-            "sudo" | "doas" => &[
-                "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
-            ],
-            "env" => &["-u", "-C", "-S"],
-            "nice" => &["-n"],
-            "timeout" | "gtimeout" => &["-s", "-k"],
-            "time" => &["-o", "-f"],
-            "ionice" => &["-c", "-n", "-p"],
-            "stdbuf" => &["-i", "-o", "-e"],
-            "command" | "exec" | "nohup" | "builtin" | "caffeinate" | "setsid" | "busybox" => &[],
-            _ if PREFIX.contains(&word.text.as_str()) => &[],
-            _ => break,
-        };
-        words = past_options(rest, valued);
-        if matches!(basename(&word.text), "timeout" | "gtimeout") {
-            words = words.get(1..).unwrap_or_default(); // the duration
-        }
+/// The command behind the options `rest` of `starter`, which the line calls `name`.
+fn behind<'a>(
+    starter: &Starter,
+    name: &Word,
+    rest: &'a [Word],
+    unknown: &mut Option<String>,
+) -> &'a [Word] {
+    let read = starter.read(rest);
+    if let Some(option) = read.unknown {
+        unknown.get_or_insert_with(|| format!("{} {option}", basename(&name.text)));
     }
-    words
+    read.rest.get(starter.words..).unwrap_or_default()
 }
 
 impl Simple {
-    /// The words from the command itself on: assignments, `!`, reserved words (`do`, `then`, `while`...) and wrappers (`sudo`,
-    /// `env`, `command`, `exec`, `nohup`, `nice`, `timeout`, `gtimeout`) with their options are skipped.
+    /// The words from the command itself on: assignments, `!`, reserved words (`do`, `then`, `while`...) and the programs that start another
+    /// one (`sudo`, `env`, `timeout`...: [`Starter`]) with their options are skipped.
     pub fn command(&self) -> &[Word] {
-        past_wrappers(&self.words)
+        past_wrappers(&self.words).0
     }
 
     /// The words from the program on that really starts: past [`Self::command`]'s wrappers, `xargs`, `npx`, and `run` and every program of
     /// `starters` (globs), which start the command behind their `--`.
     pub fn program(&self, starters: &[String]) -> &[Word] {
-        let mut words = self.command();
+        self.program_or_unknown(starters).0
+    }
+
+    /// The option that leaves open what this line starts, `timeout --frob`: the program that has it starts what stands behind its options, and
+    /// whether the next word is still a value of this one is not known.
+    pub fn unknown_option(&self, starters: &[String]) -> Option<String> {
+        self.program_or_unknown(starters).1
+    }
+
+    fn program_or_unknown(&self, starters: &[String]) -> (&[Word], Option<String>) {
+        let (mut words, mut unknown) = past_wrappers(&self.words);
         while let Some((first, rest)) = words.split_first() {
-            let name = basename(&first.text);
-            let valued: &[&str] = match name {
-                "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J"],
-                "parallel" => &["-j", "-n", "-a", "-I", "-S", "--jobs", "--arg-file"],
-                "npx" => &["-p", "--package"],
+            let starter = Starter::of(first);
+            let command = match starter.map(|s| (s, s.kind)) {
+                Some((starter, Kind::Fed)) => behind(starter, first, rest, &mut unknown),
+                Some((starter, Kind::Shell | Kind::Text)) => {
+                    behind(starter, first, rest, &mut unknown);
+                    break;
+                }
                 _ => {
-                    let starts = matches!(name, "run" | "throttle" | "heavy")
+                    let starts = matches!(basename(&first.text), "run" | "throttle" | "heavy")
                         || starters.iter().any(|s| super::file::glob(s, &first.text));
-                    let behind = rest.iter().position(|w| w.text == "--");
-                    match behind.filter(|_| starts) {
-                        Some(at) => words = past_wrappers(&rest[at + 1..]),
+                    match rest.iter().position(|w| w.text == "--").filter(|_| starts) {
+                        Some(at) => &rest[at + 1..],
                         None => break,
                     }
-                    continue;
                 }
             };
-            words = past_wrappers(past_options(rest, valued));
+            let (next, open) = past_wrappers(command);
+            words = next;
+            unknown = unknown.or(open);
         }
-        words
+        (words, unknown)
     }
 
     /// The command line starts a `while` or `until` loop: its condition follows.
@@ -271,62 +305,57 @@ impl Simple {
     }
 
     /// Shell text this command runs: the argument of `eval`, of a shell's `-c` (a shell may stand after any word: `xargs sh -c`,
-    /// `find -exec bash -c`, `nohup sh -c`, `ssh host bash -c`), of `env -S`, and the input of a shell that reads a heredoc or
-    /// here-string.
+    /// `find -exec bash -c`, `nohup sh -c`, `ssh host bash -c`), of `env -S`, `watch` and `script`, and the input of a shell that reads a
+    /// heredoc or here-string.
     ///
     /// `piped` are the heredocs of the command before it in the pipeline (`cat <<EOF | sh`).
     fn nested_sources(&self, piped: &[String]) -> Vec<String> {
         let mut out = Vec::new();
-        let w = &self.words;
-        let cmd = self.command();
-        if let Some((first, args)) = cmd.split_first() {
-            let joined = |words: &[Word]| {
-                let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-                words.join(" ")
-            };
-            match basename(&first.text) {
-                "eval" => out.push(joined(args)),
-                "watch" => out.push(joined(past_options(args, &["-n", "--interval"]))),
-                // `script -c 'command' file`, or `script file command...`.
-                "script" => match args
-                    .iter()
-                    .position(|w| matches!(w.text.as_str(), "-c" | "--command"))
-                {
-                    Some(at) => out.extend(args.get(at + 1).map(|w| w.text.clone())),
-                    None => {
-                        let behind = past_options(
-                            args,
-                            &["-F", "-t", "-T", "-I", "-O", "-B", "-E", "-o", "-m"],
-                        );
-                        out.push(joined(behind.get(1..).unwrap_or_default()));
-                    }
-                },
-                _ => {}
-            }
+        let joined = |words: &[Word]| {
+            let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+            words.join(" ")
+        };
+        if let Some((first, args)) = self.command().split_first()
+            && first.text == "eval"
+        {
+            out.push(joined(args));
         }
+        let command = self.words.len() - self.command().len();
         let mut shell_reads_stdin = false;
-        for (k, word) in w.iter().enumerate() {
-            let name = basename(&word.text);
-            if SHELLS.contains(&name) {
-                match shell_script(&w[k + 1..]) {
-                    ShellInput::Script(text) => out.push(text),
-                    ShellInput::Stdin => shell_reads_stdin = true,
-                    ShellInput::File => {}
+        for (k, word) in self.words.iter().enumerate() {
+            let Some(starter) = Starter::of(word) else {
+                continue;
+            };
+            // The others are read only where they are the command: their names are ordinary words.
+            let anywhere = starter.kind == Kind::Shell || word.text.ends_with("env");
+            if !(anywhere || k == command) {
+                continue;
+            }
+            let read = starter.read(&self.words[k + 1..]);
+            let has = |name: &str| read.options.iter().any(|(n, _)| *n == name);
+            if starter.kind == Kind::Shell {
+                match read.rest.first().map(|w| w.text.as_str()) {
+                    Some(script) if has("c") => out.push(script.to_string()),
+                    Some(file) if !has("s") && !STDIN.contains(&file) => {}
+                    _ => shell_reads_stdin = true,
                 }
-            } else if name == "env" {
-                let mut args = w[k + 1..].iter();
-                while let Some(a) = args.next() {
-                    let t = a.text.as_str();
-                    if t == "-S" || t == "--split-string" {
-                        if let Some(script) = args.next() {
-                            out.push(script.text.clone());
-                        }
-                    } else if let Some(rest) = t.strip_prefix("--split-string=") {
-                        out.push(rest.to_string());
-                    } else if let Some(rest) = t.strip_prefix("-S").filter(|r| !r.is_empty()) {
-                        out.push(rest.to_string());
-                    }
+                continue;
+            }
+            let given: Vec<&str> = read
+                .options
+                .iter()
+                .filter(|(n, _)| starter.text.contains(n))
+                .filter_map(|(_, v)| *v)
+                .collect();
+            match given[..] {
+                [] if starter.kind == Kind::Text => {
+                    out.push(joined(read.rest.get(starter.words..).unwrap_or_default()))
                 }
+                // `env -S 'a b' c`: the words behind it are its arguments.
+                [text] if starter.kind == Kind::Command => {
+                    out.push(format!("{text} {}", joined(read.rest)))
+                }
+                _ => out.extend(given.iter().map(|t| t.to_string())),
             }
         }
         if out.is_empty() && shell_reads_stdin {
@@ -336,36 +365,8 @@ impl Simple {
     }
 }
 
-/// What a shell is given.
-enum ShellInput {
-    /// `-c SCRIPT`.
-    Script(String),
-    /// No script and no file: it reads standard input (a heredoc or here-string).
-    Stdin,
-    /// A script file: its text is not in the command line, and standard input is the script's.
-    File,
-}
-
-/// The input of a shell whose arguments (after its name) are `args`.
-fn shell_script(args: &[Word]) -> ShellInput {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let t = a.text.as_str();
-        if t == "--" {
-            return ShellInput::Stdin;
-        }
-        // `-c`, or a cluster ending in c (`-lc`, `-ec`).
-        if t.starts_with('-') && !t.starts_with("--") && t.ends_with('c') {
-            return it
-                .next()
-                .map_or(ShellInput::Stdin, |s| ShellInput::Script(s.text.clone()));
-        }
-        if !t.starts_with('-') {
-            return ShellInput::File;
-        }
-    }
-    ShellInput::Stdin
-}
+/// Names of standard input.
+const STDIN: &[&str] = &["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
 
 impl Script {
     /// Parses `src` and everything nested in it.

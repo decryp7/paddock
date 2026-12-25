@@ -260,6 +260,7 @@ impl Walker<'_> {
         if let Some(meant) = line.words.get(front).and_then(|w| st.aliases.get(&w.text)) {
             line.words.splice(front..=front, meant.iter().cloned());
         }
+        self.readable(&line)?;
         let mut condition = false;
         for word in &line.words[..front] {
             match word.text.as_str() {
@@ -308,8 +309,16 @@ impl Walker<'_> {
         };
         self.effect(&mut step, st)?;
         self.steps.push(step.clone());
-        self.found(&step);
+        self.found(&step)?;
         Ok(step)
+    }
+
+    /// Whether the line says which program it starts.
+    fn readable(&self, line: &Simple) -> Result<(), LexError> {
+        match line.unknown_option(self.start.starters) {
+            Some(option) => Err(LexError::Option(option)),
+            None => Ok(()),
+        }
     }
 
     /// What `step` changes in the shell it runs in.
@@ -398,9 +407,9 @@ impl Walker<'_> {
     }
 
     /// `find ... -exec command {} \;` starts that command on what it finds.
-    fn found(&mut self, step: &Step) {
+    fn found(&mut self, step: &Step) -> Result<(), LexError> {
         if step.program() != "find" {
-            return;
+            return Ok(());
         }
         let mut rest = step.args();
         while let Some(k) = rest
@@ -416,6 +425,7 @@ impl Walker<'_> {
                 words: call.to_vec(),
                 ..Simple::default()
             };
+            self.readable(&found)?;
             self.steps.push(Step {
                 words: found.program(self.start.starters).to_vec(),
                 fed: Some(Vec::new()),
@@ -425,6 +435,7 @@ impl Walker<'_> {
             });
             rest = behind;
         }
+        Ok(())
     }
 
     fn set(&mut self, st: &mut State, name: String, value: Word) -> Result<(), LexError> {
@@ -604,6 +615,40 @@ mod tests {
         found
             .unwrap_or_else(|| panic!("{line}: {:?}", all.iter().map(text).collect::<Vec<_>>()))
             .clone()
+    }
+
+    #[test]
+    fn a_line_that_does_not_show_what_it_starts_is_not_read() {
+        let walked = |line: &str| {
+            let start = Start {
+                folder: Some("/w"),
+                starters: &["*/dev".into()],
+                var: &|_| None,
+            };
+            walk(&Script::parse(line).unwrap(), &start)
+                .map(|steps| steps.iter().map(text).collect::<Vec<_>>())
+        };
+        for (line, option) in [
+            ("timeout --frob 5 git push", "--frob"),
+            ("sudo --frob x git push", "--frob"),
+            ("bash --frob -c 'git push'", "--frob"),
+            ("O=--frob; timeout $O 5 git push", "--frob"),
+            ("find . -exec nice --frob git push \\;", "--frob"),
+        ] {
+            let why = walked(line).unwrap_err();
+            assert!(
+                matches!(&why, LexError::Option(o) if o.contains(option)),
+                "{line}: {why:?}"
+            );
+        }
+        for line in [
+            "timeout --signal=KILL 5 x",
+            "sudo -u me x",
+            "nice -n 5 x",
+            "ls --frob",
+        ] {
+            assert!(walked(line).is_ok(), "{line}");
+        }
     }
 
     #[test]
