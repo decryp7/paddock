@@ -99,15 +99,59 @@ update the shell profile's `SCCACHE_DIR` and `PADDOCK_DEV_HOME`, and change the 
 
 ### The disk cleans itself (user decision 2026-11-29, ER-62)
 
-No CI job and no CI variable cleans a developer's disk: the machine does it. The first heavy `./dev` step of a process (every gate row,
-build and test run goes through `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
-table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
-`./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
-(`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
-outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns once. It never runs in a CI job (`CI`, `GITHUB_ACTIONS` or
-`GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`). Everything is derived from
-`git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
-moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
+No CI job and no CI variable cleans a developer's disk: the machine does it, once a day and however full the disk is (roadmap 1116 and 1734).
+
+**What goes.** Folders with nothing written in them for 7 days that nobody uses:
+
+- the build folders of our tools, with an owner record, and folders directly below `<dev-targets>` that hold nothing but cargo's output;
+- `target` and `node_modules` inside a worktree in which nothing at all was written for 7 days. The next build there starts cold;
+- the folders of temp folders that tests ran in (`<dev-targets>/tt`), and the declared leftovers in the system's temp folder.
+
+**What never goes.** A worktree, a branch, a source or a commit. The clean lists the worktrees that are 7 days old with their size; remove
+one that nobody needs with `./dev worktree drop <path>` (a locked one first needs `./dev worktree release <path>`).
+
+**What it asks,** right before each delete and in the function that deletes (`tools/paddock-dev/src/safe_remove/leftover.rs` has the table):
+is it ours, is it old, does a process, a build, a lock, an agent's claim or a landing use it or its worktree, and is there a repository in it.
+An answer that cannot be had keeps the folder. In `tt` only a repository that leads outside (a server, a path, a worktree) keeps it, so files
+without a repository and a repository that never got a remote go 7 days after the last write: keep nothing there that you need.
+
+**How it goes.** A folder that is not old is passed over without being locked. In an old one the clean takes cargo's locks and the lock of the
+landing slot, asks everything again, moves the parts to `<dev-targets>/tt/removing-...` and asks once more whether somebody uses them: if so,
+everything is moved back, else the locks are given back and the parts are deleted there. A clean that is stopped leaves a folder in `tt` that a
+later clean removes after 7 days. The prune at 85 % goes the same way (`tools/paddock-dev/src/safe_remove/away.rs`).
+
+**What starts in the folder at that moment** never works with half of the files. A cargo build waits for the clean's second look at the times
+and the move, not for the delete, and then builds from the start: under a second in a folder of 156,000 files on the CI machines, a few seconds
+more on a busy machine ([measured](benchmarks.md#what-a-build-waits-for-while-the-clean-removes-its-folder-2026-12-25-disk-daily-clean)). A
+landing asks for half a second and then takes the next slot; when no other is free it ends and says so. The clean holds a slot only while it
+looks at a build folder of it in which nothing was written for 7 days. The slot itself may be in daily use: a build folder of Debrief there
+gets old when no landing reaches Debrief. The lock files stay in the folder, so that two builds never write into it at once,
+and so do cargo's marks and the owner record: a few bytes. npm and test runs have no such lock: one that started just before is seen, and its
+folder is moved back; one that starts later makes a new folder. One started in that moment can fail and is then run again.
+
+**What it says.** One line for each folder: what went, what is left and why it stays. A folder without an owner record that holds anything but
+build output is somebody's; it stays, and the report names it. When only the lock files of a folder without a record are left, nothing removes
+them: delete the folder by hand when nobody builds there. How much of a `node_modules` comes free is not known: it may share its space with the
+npm cache, so its line says "at most".
+
+**What it leaves to you.** A folder recorded as scratch, whose maker was killed, stays and is named. `<dev-targets>/mutants` (runs of
+`./dev mutants`) is not looked at, as before: delete what a killed run left there by hand.
+
+**When it runs.** The first heavy `./dev` step of a process (every gate row, build and test run goes through
+`heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`, table `meta`). When the last
+clean finished a day ago or more, it starts `./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the
+clean and never fails the step. Only main's tool starts it; the tool of a branch says that one is due. It never runs in a CI job (`CI`,
+`GITHUB_ACTIONS` or `GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`); a test run that starts one by
+hand is refused for every folder outside the temp folder, in the function that deletes. One lock
+(`<dev-targets>/disk-clean-lock`) is held by every clean and by the prune at 85 % that starts by itself; `./dev health check` by hand takes
+none, and each folder's own locks keep the two apart. A clean that started in the last 6 hours
+is not started again whatever its outcome. A stamp more than an hour ahead of the clock counts as none. Its log is `<dev-targets>/disk-clean-last.log`, and `./dev health` says when the last one finished.
+`./dev disk clean` shows what would go and `./dev disk clean --apply` does it now. On Windows it only shows: there it is not known what other
+processes have open. Everything is derived from `git config paddock.worktreeRoot`; a new or moved machine needs only that.
+
+Others do much the same: Cargo clears its own download cache once a day, Gradle its caches once a day with 7 days for a project's, and
+systemd clears `/tmp` daily after 10 days without use and skips what is locked (read on 25 December 2026). Cargo does not clean `target`
+(cargo issue 13136), and `cargo-sweep` and `cargo-clean-all` do not say that they protect a build that is running, so this one is our own.
 
 ## Shared npm cache (`./dev deps`)
 

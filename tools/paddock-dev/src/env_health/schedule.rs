@@ -25,7 +25,7 @@ pub fn index_of(dev_targets: &Path) -> PathBuf {
 
 /// Whether a prune started at `started` (seconds since the epoch) is recent enough that none is started now.
 pub fn recent(now: u64, started: Option<u64>) -> bool {
-    started.is_some_and(|t| now.saturating_sub(t) < RETRY_AFTER_SECS)
+    started.is_some_and(|t| t <= now + crate::disk::self_clean::AHEAD_SECS && now.saturating_sub(t) < RETRY_AFTER_SECS)
 }
 
 /// The stamp of the last start: `Ok(None)` when there is no index yet (a machine that never pruned or cleaned), `Err` when it exists and

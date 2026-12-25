@@ -4,6 +4,23 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The disk cleans itself once a day, and never a worktree (roadmap 1116, 1683, 1734, 1735)
+
+- `./dev disk clean` deletes only build output and test leftovers with nothing written for 7 days and nobody using them: our build folders,
+  `target` and `node_modules` inside worktrees that are idle for 7 days, and `tt`. It no longer removes a worktree, releases a lock or keeps
+  `gen-check` under a size; it lists old worktrees with their size, and `./dev worktree drop <path>` removes one.
+- One function deletes, `safe_remove::leftover::remove`, and it asks every question itself right before: ours, old, in use, a repository. An
+  answer that cannot be had keeps the folder. Everything goes one way, also at the prune at 85 % (`safe_remove::away`): it is moved to `tt`
+  while the clean holds all of cargo's locks, the clean asks once more whether somebody uses it, and deletes it there. A build that starts
+  meanwhile waits, and cargo's lock files stay, so two builds never write into the folder at once. A clean that was stopped is finished by a
+  later one. The report says for each folder what went, what is left and why, and names the folders without an owner record.
+- The first heavy `./dev` step of the day starts it, in place of 7 days or a disk above 70 %, and only main's tool does; the prune at 85 % asks
+  that too. A test run, also under `./dev throttle`, deletes no folder, worktree or local branch outside the temp folder: every such delete in the
+  Rust code of `tools/` asks this itself, but for the few that the audit `safe_remove_lint.rs` lists with their reason; the audit refuses
+  a new one, and its text names what it does not see. `./dev health` says when the last clean finished. The hidden flag `--gen-check-cap` is gone.
+- A push that is checked in a throw-away worktree takes that worktree's build folder in `gen-check` with it (2.5 to 27 GiB a push stayed
+  until now), also after a crash. A folder that cannot be judged stays, and the push says why; it never turns the push red.
+
 ### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
 
 - `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that

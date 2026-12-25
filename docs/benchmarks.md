@@ -5289,3 +5289,23 @@ Masking was the slow part. It now looks for all values and all token shapes in o
 | 200 MB of `y` lines | 17.6 MB, 795 | 105.6 MB, 1,202 |
 
 A command that writes more than about 100 MB in a tenth of a second still loses part of it, and the log says where and how much.
+
+## What a build waits for while the clean removes its folder (2026-12-25, disk-daily-clean)
+
+The removal of `./dev disk clean` on a made-up folder, while one thread asks for cargo's lock and one for the lock of the landing slot, over and
+over. "Waits" is the longest time between two asks that got it. 156,000 small files (0.6 GiB) are as many as the largest worktree in the dry-run
+list of that day has. One run each, on the CI machines (runs 12170 and 12171), with the files just written, so nothing had to come from the disk.
+
+| Folder | System | A build waits | The slot is held | The whole removal |
+|---|---|---|---|---|
+| `target` in a worktree, 156,000 files | Linux | 0.50 s | 0.60 s | 3.07 s |
+| | macOS | 0.86 s | 0.87 s | 9.16 s |
+| a build folder of our tools, 156,000 files | Linux | 0.52 s | 0.60 s | 2.65 s |
+| | macOS | 0.78 s | 0.85 s | 9.08 s |
+| the same, 20,000 files | Linux | 0.08 s | 0.10 s | 0.46 s |
+| | macOS | 0.41 s | 0.43 s | 1.44 s |
+
+- Nearly all of it is one walk over the folder, or over the whole worktree for a `target` inside one. On the busy Mac mini `find` took 3.7 s and
+  4.1 s for idle worktrees of about 150,000 files, so expect about that there; the removal itself was not measured on it.
+- An old folder keeps a build waiting as long as before the change measured here. New is that a folder in use is not locked at all, and that the
+  slot is free as soon as the delete begins: until then it was held for the whole removal.

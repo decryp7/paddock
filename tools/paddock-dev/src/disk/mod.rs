@@ -17,7 +17,6 @@ pub mod config;
 pub mod grown;
 pub mod index;
 pub mod measure;
-pub mod orphan;
 pub mod record;
 pub mod report;
 pub mod scan;
@@ -41,8 +40,10 @@ pub enum DiskCommand {
     Report(report::ReportArgs),
     /// Refresh the usage index: the folders, their states and their sizes (parallel, bounded, a time limit per folder).
     Scan(ScanArgs),
-    /// Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan
-    /// folders, CI slots, runners, sccache, VMs or Docker.
+    /// Remove build output (our build folders, and target and node_modules inside worktrees) and old test leftovers with nothing
+    /// written for 7 days and nobody using them. A dry run unless --apply; starts by itself once a day. It never removes a worktree, a
+    /// branch or a source: it lists old worktrees, and `./dev worktree drop` removes one. A repository in a test leftover keeps it when
+    /// it has a server, a path or a worktree outside; files without a repository and a repository without a remote go with it.
     Clean(clean::CleanArgs),
     /// Write owner records for the existing worktrees and the build folders named after them.
     Adopt(adopt::AdoptArgs),

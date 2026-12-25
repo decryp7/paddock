@@ -217,6 +217,10 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
             }
             Claim::Free(lock) => lock,
         };
+        if let Err(why) = crate::safe_remove::only_a_tests_own(&d) {
+            io.say(format!("::warning::git-private: kept {why}"));
+            continue;
+        }
         let gone = PathBuf::from(format!("{}.removing-{}", d.display(), std::process::id()));
         if let Err(e) = std::fs::rename(&d, &gone) {
             io.say(format!(
