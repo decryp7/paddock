@@ -277,24 +277,30 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) {
     let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
 }
 
-/// Deletes an internal job folder and then its owner file, which a folder that stays keeps: by it the next sweep finds the folder.
-fn remove_internal(dir: &Path, why: &str, io: &mut Sinks<'_>) {
+/// Deletes an internal job folder and then its owner file, which a folder that stays keeps: by it the next sweep finds the folder. `Err`
+/// says that it stays and how to find out why.
+fn remove_internal(dir: &Path, why: &str, io: &mut Sinks<'_>) -> Result<(), String> {
     let gone = match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => crate::safe_remove::delete_folder(dir),
     };
     match gone.and_then(|()| std::fs::remove_file(dir.with_extension("owner"))) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            io.say(format!(
-                "::warning::job-tmpdir: cannot remove the internal job folder {}: {e}",
-                dir.display()
-            ));
+            let at = dir.display();
+            let look = crate::ci_tool::quote(&at.to_string());
+            Err(format!(
+                "cannot remove the internal job folder {at}: {e}. Something in it cannot be deleted. Next step: `ls -leAR {look}` on the runner shows the rights of each entry; a test that takes rights away has to give them back"
+            ))
         }
-        _ => io.say(format!("job-tmpdir: removed the internal job folder {}{why}", dir.display())),
+        _ => {
+            io.say(format!("job-tmpdir: removed the internal job folder {}{why}", dir.display()));
+            Ok(())
+        }
     }
 }
 
-/// `remove`: the socket folder (after the folder check) and the internal job folder.
+/// `remove`: the internal job folder and the socket folder (after the folder check), each also when the other one stays. A folder that
+/// stays is an error: 594 of them had piled up on the Mac runner by 25 December 2026 while nothing said so.
 pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
         return Ok(());
@@ -307,13 +313,20 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         && std::fs::symlink_metadata(j).is_ok_and(|m| m.is_dir())
         && Path::new(j).parent().is_some_and(|p| p.to_string_lossy() == iroot)
         && Some(j) != ctx.get("RUNNER_TEMP");
-    if is_internal {
-        remove_internal(Path::new(j), "", io);
+    let internal = if is_internal {
+        remove_internal(Path::new(j), "", io).map_err(die)
+    } else {
+        Ok(())
+    };
+    let sockets = remove_sockets(ctx, base);
+    if let (Err(e), Err(_)) = (&sockets, &internal) {
+        io.say(&e.text);
     }
-    if base.is_empty() {
-        return Ok(());
-    }
-    if std::fs::symlink_metadata(base).is_err() {
+    internal.and(sockets)
+}
+
+fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
+    if base.is_empty() || std::fs::symlink_metadata(base).is_err() {
         return Ok(());
     }
     if !ours(ctx, base) {
@@ -350,7 +363,10 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             let owner = first_line(&f);
             let d = f.with_extension("");
             if !owner.is_empty() && !Path::new(&owner).exists() {
-                remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io);
+                // An earlier job's folder: this job goes on, and each sweep tries and says it again.
+                if let Err(e) = remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io) {
+                    io.say(format!("::warning::job-tmpdir: {e}"));
+                }
             }
         }
     }
@@ -512,6 +528,52 @@ mod tests {
         ]);
         assert_eq!(go(&c2, &["tmpdir", "remove"]).0, 0);
         assert!(!Path::new(&base).exists());
+    }
+
+    /// A folder that a test left undeletable turns the job red and is named, the socket folder still goes, and the sweep of a later job
+    /// says it again without failing that job. With the rights back both succeed (the control).
+    #[cfg(unix)]
+    #[test]
+    fn a_job_folder_that_stays_fails_the_release_and_is_named() {
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!("root may delete it", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _, sockets) = job(d.path());
+        let internal = d.path().join("internal");
+        let mine = internal.join("0123456789abcdef");
+        let base = format!("{sockets}/pd-x");
+        let c = ctx(&[
+            ("RUNNER_OS", "macOS"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_SOCKET_BASE", &base),
+            ("PADDOCK_JOB_TEMP", &mine.display().to_string()),
+            ("PADDOCK_INTERNAL_TMP_ROOT", &internal.display().to_string()),
+        ]);
+        std::fs::create_dir_all(mine.join("ok/in")).unwrap();
+        std::fs::write(mine.with_extension("owner"), "/nonexistent\n").unwrap();
+        std::fs::create_dir(&base).unwrap();
+        let shut = paddock_testkit::shut_folder(&mine.join("ok"), 0o555);
+        let red = go(&c, &["release"]);
+        let swept = go(&c, &["tmpdir", "sweep"]);
+        let left = (
+            mine.join("ok/in").exists(),
+            mine.with_extension("owner").exists(),
+            Path::new(&base).exists(),
+        );
+        drop(shut);
+        assert_eq!(red.0, 1, "{}", red.2);
+        let named = format!("job-tmpdir: cannot remove the internal job folder {}", mine.display());
+        assert!(red.2.contains(&format!("::error::{named}")), "{}", red.2);
+        assert!(red.2.contains("this job holds no slot"), "the slot is still seen to: {}", red.2);
+        assert_eq!(left, (true, true, false), "{}", red.2);
+        assert_eq!(swept.0, 0, "{}", swept.2);
+        assert!(swept.2.contains(&format!("::warning::{named}")), "{}", swept.2);
+        std::fs::create_dir(&base).unwrap();
+        let green = go(&c, &["release"]);
+        assert_eq!(green.0, 0, "{}", green.2);
+        assert!(!mine.exists() && !mine.with_extension("owner").exists() && !Path::new(&base).exists());
     }
 
     #[test]

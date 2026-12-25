@@ -502,7 +502,8 @@ fn held_by_us(ctx: &Ctx, home: &str, slot: &str, token: &str) -> Result<bool, ()
     Ok(state.as_deref() == Some("busy"))
 }
 
-/// `release`: gives the slot back (last step, `if: always()`); fails when the slot's holder died during the job.
+/// `release`: removes the job's folders and gives the slot back (last step, `if: always()`); fails when a folder stays or the slot's holder
+/// died during the job.
 pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if is_linux(ctx)? {
         return Ok(());
@@ -515,13 +516,13 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             io.say(String::from_utf8_lossy(&said).trim_end());
         }
     }
-    // The job's socket folder goes whether or not this job got a slot (acquire made it).
-    if let Err(e) = tmpdir::remove(ctx, io) {
-        if !e.text.is_empty() {
-            io.say(&e.text);
-        }
-        io.say("::warning::job-isolation: the job's socket folder could not be removed");
-    }
+    // The job's temp and socket folders go whether or not this job got a slot (acquire made them). The slot is given back also when one stays.
+    let folders = tmpdir::remove(ctx, io).inspect_err(|e| io.say(&e.text));
+    release_slot(ctx, io)?;
+    folders.map_err(|_| Stop::silent(1))
+}
+
+fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     let s = ctx.get(PADDOCK_CI_SLOT.name).unwrap_or("").to_string();
     let token = ctx.get(PADDOCK_CI_SLOT_TOKEN.name).unwrap_or("").to_string();
     if !valid_slot(&s) {

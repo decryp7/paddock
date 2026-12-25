@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Test leftovers that nobody could delete (roadmap 1762)
+
+- A test that takes rights away gives them back, also when it fails halfway (`paddock_testkit::shut_folder`, Unix). One macOS test left its temp
+  folder in every run since 11 November 2026: 594 on the Mac runner, 110 on the development Mac.
+- `./dev disk clean` goes on after an entry it cannot delete. It names at most 20 that stay, each with its error, says whether a later clean can
+  help and prints the command that deletes them. It takes no rights off by itself. Each line of its log starts with the time.
+- On the Mac runner a job whose temp or socket folder stays is red, and the message names the folder. Until 25 December nothing said so, then a
+  warning. An earlier job's folder is still a warning.
+
 ### The disk cleans itself once a day, and never a worktree (roadmap 1116, 1683, 1734, 1735)
 
 - `./dev disk clean` deletes only build output and test leftovers with nothing written for 7 days and nobody using them: our build folders,
