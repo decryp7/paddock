@@ -875,19 +875,23 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
     let w = world("w");
     let _unlock = Unlock(w.root.clone());
     let t = w.at(TESTS).join(".tmpX");
-    for f in ["ro/in", "shut/in", "free/a", "free/b", "acl/g", "flag/g"] {
+    for f in ["big/20/ro/in", "shut/in", "free/a", "flag/g"] {
         put(&t.join(f), "x");
+    }
+    // A big leftover, with what cannot be deleted in its middle.
+    for i in 0..2000 {
+        put(&t.join(format!("big/{}/{}", i / 50, i % 50)), "x");
     }
     std::fs::create_dir_all(t.join("empty")).unwrap();
     w.age();
     let mode = |f: &str, m| std::fs::set_permissions(t.join(f), std::fs::Permissions::from_mode(m)).unwrap();
-    let mut stay = vec![".tmpX/ro/in", ".tmpX/shut"];
+    let mut stay = vec![".tmpX/big/20/ro/in", ".tmpX/shut"];
     if cfg!(target_os = "macos") {
-        run("/bin/chmod", &["+a", "everyone deny delete", t.join("acl/g").to_str().unwrap()]);
+        run("/bin/chmod", &["+a", "everyone deny delete", t.join("big/20/25").to_str().unwrap()]);
         run("/usr/bin/chflags", &["uchg", t.join("flag/g").to_str().unwrap()]);
-        stay.extend([".tmpX/acl/g", ".tmpX/flag/g"]);
+        stay.extend([".tmpX/big/20/25", ".tmpX/flag/g"]);
     }
-    mode("ro", 0o555);
+    mode("big/20/ro", 0o555);
     mode("shut", 0o000);
     mode("empty", 0o000);
 
@@ -907,6 +911,23 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
         assert_eq!(why.matches(" (os error").count(), 0, "{why}");
         assert_eq!(why.matches("(os error").count(), stay.len(), "{round}: only these: {why}");
         assert!(why.contains("a later clean cannot delete them either"), "{round}: {why}");
+        let mut big = 0;
+        let mut look_in: Vec<_> = w.moved().iter().map(|m| m.join("it")).collect();
+        while let Some(d) = look_in.pop() {
+            for e in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap()) {
+                let p = e.path();
+                if p.ends_with("shut") {
+                    continue;
+                }
+                if e.file_type().unwrap().is_dir() {
+                    look_in.push(p);
+                } else {
+                    big += usize::from(p.to_string_lossy().contains("/big/"));
+                }
+            }
+        }
+        let refused = stay.iter().filter(|f| f.contains("/big/")).count();
+        assert_eq!(big, refused, "{round}: the other files of the big folder went");
         if round == "now" {
             let [at] = &w.moved()[..] else { panic!("{:?}", w.moved()) };
             got = remove(What::TestTmp, at, std::slice::from_ref(&w.root), &look);
