@@ -25,6 +25,11 @@ on:
         required: false
         default: ""
   workflow_call:
+    inputs:
+      rehearsal:
+        description: "Called by a rehearsal of a tag (tag-rehearsal.yml): its steps are not recorded, as on the tag"
+        type: boolean
+        default: false
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
@@ -37,13 +42,14 @@ on:
 permissions:
   contents: read
 
-env:
-  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
+
+env:
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
 
 jobs:
   setup-windows-tests:
@@ -103,7 +109,7 @@ jobs:
         working-directory: crates
         env:
           PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
-        run: cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+        run: ../dev ci step --name "The ignored tests of tests/vm" --kind test -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
 
       # What was not measured: `not measured: <n> tests (<names>)` as a warning (rule 111, 113); a test that is not one of the three by design, or a file nobody can read, fails the job.
       - name: Say what was not measured
@@ -140,3 +146,11 @@ jobs:
         if: always()
         with:
           mode: release
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: paddock-setup Windows tests (confined)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}

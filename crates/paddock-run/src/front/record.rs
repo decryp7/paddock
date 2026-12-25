@@ -66,14 +66,31 @@ pub struct Ended {
     pub took: Duration,
 }
 
+/// What a record lacks, and why.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gap {
+    /// All of it, or its end.
+    Missing(String),
+    /// The exit code alone: nobody can say it.
+    NoCode(String),
+}
+
+impl<T: Into<String>> From<T> for Gap {
+    fn from(why: T) -> Gap {
+        Gap::Missing(why.into())
+    }
+}
+
 /// The record in the making, beside the command.
 pub struct Beside {
     end: Sender<Ended>,
-    done: Receiver<Result<(), String>>,
+    done: Receiver<Result<(), Gap>>,
 }
 
 /// Runs `work` on the thread of the record; what it answers comes back, or nothing when it fails or there is no thread.
-fn on_its_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub(super) fn on_its_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
     let (say, done) = channel();
     let thread = std::thread::Builder::new().name(THREAD.into());
     drop(thread.spawn(move || say.send(work())));
@@ -83,7 +100,7 @@ fn on_its_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -
 impl Beside {
     /// Runs `record` on a thread of its own. It is handed the command's end when that comes, and answers why there is no whole record.
     pub fn start(
-        record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+        record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
     ) -> Beside {
         let (end, ended) = channel();
         let done = on_its_thread(move || record(&ended));
@@ -91,7 +108,7 @@ impl Beside {
     }
 
     /// Tells the end, and waits `limit` at most until it is written. When there is no whole record, `gap` is told why, for as long again.
-    pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&str) + Send + 'static) {
+    pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&Gap) + Send + 'static) {
         // Whoever is not there any more says so below.
         let _ = self.end.send(end);
         let why = match self.done.recv_timeout(limit) {
@@ -171,15 +188,15 @@ impl Typed {
     ///
     /// # Errors
     ///
-    /// Why it could not be written.
-    pub fn end(self, end: &Ended) -> Result<(), String> {
+    /// Why it could not be written, or that it has no exit code.
+    pub fn end(self, end: &Ended) -> Result<(), Gap> {
         let exit = match &end.how {
             Ok(code) => *code,
             Err(why) => {
                 // No end record: that one says how a command ended.
                 self.log
                     .note(&"front: the command has ended, and its exit code is not known".into());
-                return Err(why.clone());
+                return Err(Gap::NoCode(why.clone()));
             }
         };
         let end = RunEnd {
@@ -192,7 +209,7 @@ impl Typed {
         };
         let lost = self.log.finish(&Default::default(), &end);
         lost.why.map_or(Ok(()), |why| {
-            Err(format!("its end could not be written: {why}"))
+            Err(format!("its end could not be written: {why}").into())
         })
     }
 }
@@ -237,8 +254,22 @@ mod tests {
             let log = RunLog::over("x.log".into(), false, disk, Default::default()).unwrap();
             Typed { log }.end(&end)
         };
-        assert!(ends_on(Box::new(Full)).unwrap_err().contains("end"));
+        assert!(matches!(ends_on(Box::new(Full)), Err(Gap::Missing(why)) if why.contains("end")));
         assert_eq!(ends_on(Box::new(std::io::sink())), Ok(()));
+    }
+
+    /// Linux before 6.15 tells no exit code of a program that is somebody else's child: the command is on record all the same.
+    #[test]
+    fn a_record_without_an_exit_code_is_not_a_missing_one() {
+        let log = RunLog::over("x.log".into(), false, std::io::sink(), Default::default()).unwrap();
+        let end = Ended {
+            how: Err("the kernel does not tell it".into()),
+            took: Duration::ZERO,
+        };
+        assert_eq!(
+            Typed { log }.end(&end),
+            Err(Gap::NoCode("the kernel does not tell it".into()))
+        );
     }
 
     /// What the end tells a view when there is no whole record; the limit is only waited for by the one that never answers.
@@ -254,14 +285,17 @@ mod tests {
         }));
         quiet_panics();
         let long = paddock_testkit::HANG_GUARD;
-        type Record = Box<dyn FnOnce(&Receiver<Ended>) -> Result<(), String> + Send>;
+        type Record = Box<dyn FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send>;
         let gap = |limit, record: Record| {
             let (say, said) = channel();
             let end = Ended {
                 how: Ok(7),
                 took: Duration::ZERO,
             };
-            Beside::start(record).finish(end, limit, move |why| say.send(why.to_string()).unwrap());
+            Beside::start(record).finish(end, limit, move |gap| match gap {
+                Gap::Missing(why) => say.send(why.clone()).unwrap(),
+                Gap::NoCode(_) => unreachable!("no record here lacks its code alone"),
+            });
             said.recv().ok()
         };
         let failed = gap(long, Box::new(|_| panic!("the test's own panic")));

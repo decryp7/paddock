@@ -5,7 +5,7 @@ use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
-use paddock_run::front::coverage::Coverage;
+use paddock_run::front::coverage::{Coverage, Gaps};
 use paddock_run::launch::{self, By, LocalFacts, Record, Step};
 use paddock_run::mask::Secrets;
 use paddock_run::programs::About;
@@ -231,10 +231,14 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     let view = View {
         local: Ok(vec![local]),
         typed: Some(Coverage {
-            records: true,
+            off: None,
             fronted: vec!["cargo".into()],
             bare: vec!["git".into()],
-            gaps: Ok((1, Some("the disk is full".into()))),
+            gaps: Ok(Gaps {
+                missing: 1,
+                last: Some("the disk is full".into()),
+                no_code: 0,
+            }),
         }),
         landing: Ok(Some(Landing {
             id: "land-1".into(),

@@ -1,0 +1,856 @@
+# Commands and what the rules say about each. Tab separated: the rule that refuses it now (- lets it pass), the guard that refused it
+# before 25 December 2026 (- let it pass, `warn:` only warned, `new` is a sample of our own), who asks (main session or sub agent), the
+# folder, the tool, and the command or path (\n, \t and \\ stand for a line end, a tab and a backslash). A seventh column says why the
+# new answer differs from the old one. {MAIN} is the main checkout, {WT} an agent's own worktree, {OTHER} another agent's, {ELSE}/repo a
+# foreign repository, {NOREPO} a folder of no repository, {SCRATCH} the shared scratch folder. Process 34522 is another agent's.
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop $(docker ps -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm -f $(docker ps -aq)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker kill `docker ps -q`
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -aq | xargs docker rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | xargs -I{} docker stop {}
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker kill
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker restart
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rm -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker container stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop --all
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker restart -a
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker -H tcp://x stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop -t 5
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker system prune -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker container prune -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker volume prune -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker network prune -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image prune -a -f
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image prune --all
+no-foreign-containers	-	sub	{WT}	Bash	docker image prune -f	the unused images may be another agent's
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose down
+no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker-compose down -v
+-	-	sub	{WT}	Bash	docker compose down
+no-foreign-containers	-	sub	{MAIN}	Bash	docker compose -f {DEV}/scratch/x/compose.yml down	a folder outside every checkout shows no owner; docker rm -f <name> removes what is one's own
+-	-	sub	{MAIN}	Bash	docker compose up -d
+no-engine-control	docker-guard	sub	{WT}	Bash	orb stop	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl stop	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl restart docker	a rule of its own, without code
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "OrbStack"'	a rule of its own, without code
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	killall Docker	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pkill -f OrbStack	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	sudo killall com.docker.backend	that rule refuses it whatever the program is called
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/dev.orbstack.plist	a rule of its own, without code
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	docker desktop stop	a rule of its own, without code
+-	-	sub	{WT}	Bash	orbctl status
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill -f my-test-server
+-	-	sub	{WT}	Bash	docker stop my-test-container
+-	-	sub	{WT}	Bash	docker stop -t 5 c1 c2
+-	-	sub	{WT}	Bash	docker rm -f my-test-container
+-	-	sub	{WT}	Bash	docker container rm c1
+no-plain-cargo-test	-	sub	{WT}	Bash	docker run --rm --cpus 4 --memory 12g img cargo test	the rule takes any word cargo for the program
+-	-	sub	{WT}	Bash	docker ps
+-	-	sub	{WT}	Bash	docker ps -a
+-	-	sub	{WT}	Bash	docker ps -aq
+-	-	sub	{WT}	Bash	docker logs c1
+-	-	sub	{WT}	Bash	echo 'docker system prune'
+-	-	sub	{WT}	Bash	cat > /x/n.md <<'EOF'\ndocker stop $(docker ps -q)\nEOF
+no-foreign-containers	docker-guard	sub	{WT}	Bash	for c in $(docker ps -q); do docker stop $c; done
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | while read id; do docker rm -f $id; done
+no-foreign-containers	docker-guard	sub	{WT}	Bash	ids=$(docker ps -aq); docker rm -f $ids
+no-foreign-containers	docker-guard	sub	{WT}	Bash	bash -c 'docker stop $(docker ps -q)'
+no-foreign-containers	docker-guard	sub	{WT}	Bash	sh -c 'docker system prune -f'
+no-engine-control	docker-guard	sub	{WT}	Bash	zsh -lc 'orb stop'	a rule of its own, without code
+no-foreign-containers	docker-guard	sub	{WT}	Bash	eval "docker kill"
+no-foreign-containers	docker-guard	sub	{WT}	Bash	bash <<'EOF'\ndocker stop $(docker ps -q)\nEOF
+no-foreign-containers	docker-guard	sub	{WT}	Bash	cat <<'EOF' | sh\ndocker system prune -f\nEOF
+-	-	sub	{WT}	Bash	bash -c 'docker stop my-test'
+no-foreign-containers	docker-guard	sub	{WT}	Bash	timeout 30 docker stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	timeout -s KILL 30 docker rm $(docker ps -aq)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	watch -n 5 docker stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | parallel docker stop {}
+no-foreign-containers	docker-guard	sub	{WT}	Bash	find /x -name y -exec docker rm {} \\;
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose -p userproj down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose --project-name userproj down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker compose -p some-agent down
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker volume rm $(docker volume ls -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker network ls -q | xargs docker network rm
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image rm $(docker images -q)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi -f $(docker images -aq)
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi
+-	-	sub	{WT}	Bash	docker volume rm my-test-vol
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	kill $(pgrep -f docker)	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pgrep OrbStack | xargs kill	that rule refuses it whatever the program is called
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $(pgrep -f my-test-server)
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	open -a OrbStack --args quit	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orb -m ubuntu stop	a rule of its own, without code
+-	-	sub	{WT}	Bash	orb -m ubuntu list
+-	-	sub	{WT}	Bash	docker stop $(docker ps -q --filter name=mytest-)
+-	-	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter label=agent=scratch-guard)
+-	-	sub	{WT}	Bash	docker ps -q --filter name=mytest- | xargs docker stop
+no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop $(docker ps -q --filter status=running)
+-	-	sub	{WT}	Bash	docker stop --help
+-	-	sub	{WT}	Bash	docker rm --help
+no-foreign-containers	-	main	{MAIN}	Bash	docker stop $(docker ps -q)	the main session is bound too (decision 1700)
+no-engine-control	-	main	{MAIN}	Bash	orb stop	the main session is bound too (decision 1700)
+no-foreign-containers	docker-guard	sub	{NOREPO}	Bash	docker compose down
+no-foreign-containers	docker-guard	sub	/x	Bash	docker stop
+no-foreign-kill	kill-guard	sub	/x	Bash	pkill -f lefthook
+no-foreign-kill	kill-guard	sub	/x	Bash	killall node
+no-foreign-kill	kill-guard	sub	/x	Bash	killall5 -9
+no-foreign-kill	kill-guard	sub	/x	Bash	fuser -k 8080/tcp
+no-foreign-kill	kill-guard	sub	/x	Bash	fuser -km /Volumes/x
+no-foreign-kill	kill-guard	sub	/x	Bash	pgrep -f lefthook | xargs kill
+no-foreign-kill	kill-guard	sub	/x	Bash	kill $(pgrep -f lefthook)
+no-foreign-kill	kill-guard	sub	/x	Bash	for p in $(pgrep x); do kill $p; done
+no-foreign-kill	kill-guard	sub	/x	Bash	bash -c 'kill 34522'
+no-foreign-kill	kill-guard	sub	/x	Bash	kill -9 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	$'\\x6bill' -9 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	$'k\\151ll' 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	$'pkill' -f lefthook
+no-foreign-kill	kill-guard	sub	/x	Bash	alias k=kill; k 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	alias kk='kill -9'; kk 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	script -q /dev/null kill 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	script -q -c 'kill -9 34522' /dev/null
+no-foreign-kill	kill-guard	sub	/x	Bash	env FOO=1 kill 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	timeout 5 kill 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	command kill 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	eval kill 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	$(echo kill) 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	`which kill` -9 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	${K} 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	"$KILLER" $(pgrep -f lefthook)
+no-foreign-kill	kill-guard	sub	/x	Bash	$KILLER `pgrep x`
+no-foreign-kill	kill-guard	sub	/x	Bash	pgrep x | xargs "$KILLER"
+no-foreign-kill	kill-guard	sub	/x	Bash	cat pids | xargs "$K"
+no-foreign-kill	kill-guard	sub	/x	Bash	"$(printf 'k%sll' i)" $(pgrep x)
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" -9 34522
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" -- -34522
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" 34522 x
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" -9 34522 x
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" 34522 ""
+no-foreign-kill	kill-guard	sub	/x	Bash	"$K" $(pgrep x) x
+no-foreign-kill	kill-guard	sub	/x	Bash	K=kill; ${K:-echo} 34522
+-	-	sub	/x	Bash	"$HOME/.cargo/bin/cargo" test -- --test-threads 1
+-	-	sub	/x	Bash	"$CARGO" build -j 2
+-	-	sub	/x	Bash	"$NODE" server.mjs --port 8080
+-	-	sub	/x	Bash	"${PYTHON:-python3}" bench.py 100
+-	-	sub	/x	Bash	"${PYTHON:-python3}" -I x.py
+-	-	sub	/x	Bash	$EDITOR file 3
+-	-	sub	/x	Bash	${K:-echo} 34522
+-	-	sub	/x	Bash	$(command -v cargo) build --release
+-	-	sub	/x	Bash	fuser -v 8080/tcp
+-	-	sub	/x	Bash	echo $'kill 1\\n'
+-	-	sub	/x	Bash	alias ll="ls -l"; ll /tmp
+-	-	sub	/x	Bash	script -q /dev/null cargo build
+-	-	sub	/x	Bash	git commit -m "fix: kill 34522 safely"
+-	-	sub	/x	Bash	kill -0 34522
+-	-	sub	/x	Bash	kill %1
+-	-	sub	/x	Bash	sleep 100 & kill $!
+no-foreign-containers	docker-guard	sub	/x	Bash	$'docker' stop $(docker ps -q)
+no-foreign-containers	docker-guard	sub	/x	Bash	alias d=docker; d system prune -f
+no-protected-config	worktree-guard	sub	/x	Bash	git config --fixed-value paddock.worktreeRoot /x /old
+no-protected-config	worktree-guard	sub	/x	Bash	git config --replace-all --fixed-value paddock.worktreeRoot /x /old
+no-protected-config	worktree-guard	sub	/x	Bash	git config -z paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	/x	Bash	git config --null paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	/x	Bash	git config --includes paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	/x	Bash	git config --no-includes paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	/x	Bash	git config --show-scope paddock.worktreeRoot x
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill -f lefthook
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill cargo
+no-foreign-kill	kill-guard	sub	{WT}	Bash	killall node
+no-foreign-kill	kill-guard	sub	{WT}	Bash	sudo killall -9 node
+no-foreign-kill	kill-guard	sub	{WT}	Bash	/usr/bin/pkill -9 lefthook
+no-foreign-kill	kill-guard	sub	{WT}	Bash	pgrep -f lefthook | xargs kill
+no-foreign-kill	kill-guard	sub	{WT}	Bash	ps aux | grep cargo | awk '{print $2}' | xargs kill -9
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $(pgrep -f lefthook)
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 `cat pidfile`
+no-foreign-kill	kill-guard	sub	{WT}	Bash	p=$(pgrep x); kill $p
+no-foreign-kill	kill-guard	sub	{WT}	Bash	for p in $(pgrep x); do kill $p; done
+no-foreign-kill	kill-guard	sub	{WT}	Bash	bash -c 'kill 34522'
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill 1
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill 999999
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $PID
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill 0
+no-foreign-kill	kill-guard	sub	{WT}	Bash	kill -9 -1
+-	-	sub	{WT}	Bash	kill %1
+-	-	sub	{WT}	Bash	kill -9 %build
+-	-	sub	{WT}	Bash	sleep 100 & kill $!
+-	-	sub	{WT}	Bash	sleep 100 & pid=$!; kill -TERM "$pid"
+-	-	sub	{WT}	Bash	kill -0 34522
+-	-	sub	{WT}	Bash	kill -l
+-	-	sub	{WT}	Bash	./dev wait --pid 34522 --max 5m
+-	-	sub	{WT}	Bash	git commit -m "fix: kill 34522 safely"
+-	-	sub	{WT}	Bash	echo pkill -f x
+no-foreign-kill	-	main	{WT}	Bash	pkill -f my-server	the main session is bound too (decision 1700)
+no-foreign-kill	-	main	{WT}	Bash	kill 1234	the main session is bound too (decision 1700)
+no-force-push	no-force-push	main	/x	Bash	git push -f origin x
+no-force-push	no-force-push	main	/x	Bash	git push --force origin x
+no-force-push	no-force-push	main	/x	Bash	git push origin x --force-with-lease
+no-force-push	no-force-push	main	/x	Bash	git push --force-with-lease=x:abc origin x
+no-force-push	no-force-push	main	/x	Bash	git push --force-if-includes origin x
+no-force-push	no-force-push	main	/x	Bash	git push origin +main:main
+no-force-push	no-force-push	main	/x	Bash	git -C /x push -f
+no-force-push	no-force-push	main	/x	Bash	env GIT_SSH=x git push -f
+no-force-push	no-force-push	main	/x	Bash	cd /x && git push -f
+no-force-push	no-force-push	main	/x	Bash	git push -uf origin x
+-	-	main	/x	Bash	git push origin x
+-	-	main	/x	Bash	git push -u origin x
+-	-	main	/x	Bash	git push --set-upstream origin x
+-	-	main	/x	Bash	git status
+-	-	main	/x	Bash	git push origin x\nrm -f /x/y
+-	-	main	/x	Bash	git push origin x && git branch -f foo HEAD
+-	-	main	/x	Bash	git push origin x; ls -f
+-	-	main	/x	Bash	cat > /x/n.md <<'EOF'\ngit push -f origin x\nEOF
+-	-	main	/x	Bash	echo 'git push -f origin x'
+-	-	main	/x	Bash	git commit -m 'never git push -f'
+no-force-push	no-force-push	main	/x	Bash	git push -f
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo llvm-cov --lcov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo +nightly llvm-cov --html
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo -q llvm-cov
+no-local-coverage-program	no-local-installs	sub	/x	Bash	cargo-llvm-cov llvm-cov report
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup component add llvm-tools-preview
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup toolchain install 1.100.0 --profile minimal
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup target add x86_64-pc-windows-msvc --toolchain 1.100.0
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup install stable
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup +1.100.0 component add clippy
+no-local-coverage	no-local-installs	sub	/x	Bash	cd /x && cargo llvm-cov --lcov
+no-toolchain-installs	no-local-installs	sub	/x	Bash	env CARGO_BUILD_JOBS=2 rustup component add rustfmt
+no-local-coverage	no-local-installs	sub	/x	Bash	throttle run X -- cargo llvm-cov --workspace
+no-local-coverage	no-local-installs	sub	/x	Bash	heavy run X -- cargo llvm-cov --workspace
+no-toolchain-installs	no-local-installs	sub	/x	Bash	bash -c 'rustup target add wasm32-unknown-unknown'
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo --config build.jobs=2 llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo --config=build.jobs=2 llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo -C /x llvm-cov --lcov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo -Z unstable-options llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo install cargo-llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo install --locked cargo-llvm-cov --version 0.6.1
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup update
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup update stable
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup self update
+no-toolchain-installs	no-local-installs	sub	/x	Bash	rustup default 1.100.0
+no-local-coverage	no-local-installs	sub	/x	Bash	timeout 10 cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	./dev run -- cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	./dev run --name x --stall 60 -- cargo llvm-cov
+-	no-local-installs	sub	/x	Bash	./dev run cargo llvm-cov	without `--` before the command `run` starts nothing
+-	-	sub	/x	Bash	npm run install-something
+-	-	sub	/x	Bash	npm run install -- cargo-llvm-cov
+-	-	sub	/x	Bash	cargo run -- install
+-	-	sub	/x	Bash	cargo run -- llvm-cov
+-	-	sub	/x	Bash	run install x
+-	-	sub	/x	Bash	./dev run -- npm run install-something
+-	no-local-installs	sub	/x	Bash	./dev throttle cargo llvm-cov	without `--` before the command `run` starts nothing
+-	no-local-installs	sub	/x	Bash	./dev heavy cargo llvm-cov	without `--` before the command `run` starts nothing
+-	-	sub	/x	Bash	xargs echo cargo llvm-cov
+-	-	sub	/x	Bash	time echo rustup update
+-	-	sub	/x	Bash	cargo install ripgrep
+-	-	sub	/x	Bash	rustup default
+no-plain-cargo-test	-	sub	/x	Bash	cargo --config build.jobs=2 test	a rule that was built and never switched on
+no-local-coverage	no-local-installs	sub	/x	Bash	env -u RUSTUP_HOME cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	env -C /x cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	env -S FOO=1 cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	timeout -s KILL 10 cargo llvm-cov
+no-toolchain-installs	no-local-installs	sub	/x	Bash	timeout -k 5 10 rustup update
+no-local-coverage	no-local-installs	sub	/x	Bash	nice -n 10 cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	xargs -I X cargo llvm-cov
+no-toolchain-installs	no-local-installs	sub	/x	Bash	xargs -n 1 rustup component add
+no-toolchain-installs	no-local-installs	sub	/x	Bash	xargs -P 4 rustup target add
+no-local-coverage	no-local-installs	sub	/x	Bash	xargs -L 1 cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	time -o /x/t cargo llvm-cov
+no-local-coverage	no-local-installs	sub	/x	Bash	time -f %e cargo llvm-cov
+-	-	sub	/x	Bash	env -u X echo cargo llvm-cov
+no-plain-cargo-test	-	sub	/x	Bash	cargo test --workspace	a rule that was built and never switched on
+-	-	sub	/x	Bash	echo cargo llvm-cov
+-	-	sub	/x	Bash	rustup show
+-	-	sub	/x	Bash	rustup component list --installed
+-	-	sub	/x	Bash	rustup toolchain list
+-	-	sub	/x	Bash	cat > /x/n.md <<'EOF'\ncargo llvm-cov\nrustup component add x\nEOF
+-	-	sub	/x	Bash	git commit -m 'never run cargo llvm-cov here'
+no-local-coverage	-	main	/x	Bash	cargo llvm-cov --lcov	the main session is bound too (decision 1700)
+no-local-coverage	no-local-installs	sub	/x	Bash	cargo llvm-cov
+no-pgrep-wait	no-pgrep-wait	main	/x	Bash	while pgrep -f "cargo build"; do sleep 5; done
+no-pgrep-wait	no-pgrep-wait	main	/x	Bash	until ! pgrep -f "x y"; do sleep 2; done
+no-pgrep-wait	no-pgrep-wait	main	/x	Bash	while pgrep -f "x"\ndo sleep 1\ndone
+no-pgrep-wait	no-pgrep-wait	main	/x	Bash	while pgrep -fl "x"; do sleep 1; done
+-	-	main	/x	Bash	pgrep -f "cargo build"
+no-unbounded-wait	-	main	/x	Bash	while pgrep -x cargo; do sleep 1; done	a rule that was built and never switched on
+-	-	main	/x	Bash	./dev wait --pid 123 --max 5m
+-	-	main	/x	Bash	cat > /x/notes.md <<'EOF'\nwhile pgrep -f x; do sleep 1; done\nEOF
+no-unbounded-wait	warn:no-pgrep-wait	main	/x	Bash	while ! grep -q ok /x/log\ndo\n  sleep 3\ndone	a rule that was built and never switched on
+no-pgrep-wait	no-pgrep-wait	main	/x	Bash	while pgrep -f x; do sleep 1; done
+no-unbounded-wait	warn:no-pgrep-wait	main	/x	Bash	while ! grep -q ok /x/log; do sleep 1; done	a rule that was built and never switched on
+no-unbounded-wait	warn:no-pgrep-wait	main	/x	Bash	while ! curl -s localhost:8080 | grep -q ok; do sleep 1; done	a rule that was built and never switched on
+-	-	main	/x	Bash	./dev wait --ci-run 8112 --max 1h
+-	-	main	/x	Bash	./dev wait --file /x/log --line y --max 5m
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while pgrep -f 'cargo build'; do sleep 5; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	until ! pgrep -fl x; do sleep 2; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while true && pgrep -f x >/dev/null; do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	bash -c 'while pgrep -f x; do sleep 1; done'
+-	-	sub	/x	Bash	pgrep -f 'cargo build'
+-	-	sub	/x	Bash	if pgrep -f x; then echo up; fi
+-	-	sub	/x	Bash	git commit -m 'docs: never use while pgrep -f x; do sleep 1; done'
+no-unbounded-wait	warn:no-pgrep-wait	sub	/x	Bash	while ! grep -q 'done' /x/log; do sleep 5; done	a rule that was built and never switched on
+no-unbounded-wait	warn:no-pgrep-wait	sub	/x	Bash	until grep -q ok /x/log; do sleep 1; done	a rule that was built and never switched on
+no-unbounded-wait	warn:no-pgrep-wait	sub	/x	Bash	while ! tail -n 5 /x/log | grep -q ok; do sleep 2; done	a rule that was built and never switched on
+-	-	sub	/x	Bash	while grep -q x f; do sed -i 1d f; done
+-	-	sub	/x	Bash	if ! grep -q ok /x/log; then sleep 1; fi
+-	-	sub	/x	Bash	./dev wait --file /x/log --line a --max 5m & ./dev wait --file /x/log --line b --max 5m
+-	warn:no-pgrep-wait	sub	/x	Bash	./dev wait --ci-run 8112 --max 1h; ./dev wait --ci-run 8112 --max 1h
+-	warn:no-pgrep-wait	sub	/x	Bash	./dev wait --pid=4242 --max 5m & ./dev wait --pid 4242 --max 5m
+-	-	sub	/x	Bash	./dev wait --ci-run 8112 --max 1h && ./dev wait --ci-run 8113 --max 1h
+-	-	sub	/x	Bash	./dev wait --file /x/log --line done --max 30m
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while [ -n "$(pgrep -f cargo)" ]; do sleep 2; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	until [ -z "$(pgrep -f "cargo build")" ]; do sleep 2; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while kill -0 $(pgrep -f foo); do sleep 1; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while true; do pgrep -f x >/dev/null || break; sleep 1; done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	for i in 1 2; do while pgrep -f x; do sleep 1; done; done
+-	-	sub	/x	Bash	pgrep -f x | while read p; do echo $p; done
+-	-	sub	/x	Bash	for p in $(pgrep -f x); do echo $p; done
+-	warn:no-pgrep-wait	sub	/x	Bash	./dev wait --file /x/log --line a --max 5m & ./dev wait --file /x/log --line a --max 5m
+-	-	sub	/x	Bash	./dev wait --file /x/a/./b --line x --max 1m; ./dev wait --file /x/a/b --line y --max 1m
+no-unbounded-wait	warn:no-pgrep-wait	sub	/x	Bash	while ! curl -s localhost:8080 | grep -q ok; do sleep 1; done	a rule that was built and never switched on
+-	warn:no-pgrep-wait	sub	/x	Bash	while read n; do pgrep -f "$n" || echo gone; done < names
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while [ "$i" -lt 9 ]; do pgrep -f x && break; sleep 1; i=$((i+1)); done
+no-pgrep-wait	no-pgrep-wait	sub	/x	Bash	while :; do pgrep -f x || break; done
+no-loose-scratch-files	scratch-root-guard	main	/x	Write	{SCRATCH}/notes.md
+no-loose-scratch-files	scratch-root-guard	main	/x	Edit	{SCRATCH}/notes.md
+-	-	main	/x	Write	{SCRATCH}/implementer-x/notes.md
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	echo hi > {SCRATCH}/out.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	echo hi >> {SCRATCH}/out.txt
+-	-	main	/x	Bash	echo hi > {SCRATCH}/mine/out.txt
+-	-	main	/x	Bash	rm -rf {SCRATCH}/old-run
+-	-	main	/x	Bash	rm -rf {SCRATCH}/old-run/
+-	-	main	/x	Bash	rm -rf {SCRATCH}/mine/old
+-	-	main	/x	Bash	mkdir -p {SCRATCH}/newdir
+-	-	main	/x	Bash	mkdir -p {SCRATCH}/mine/newdir
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	cp a.txt {SCRATCH}/a.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	rm {SCRATCH}/a.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	touch {SCRATCH}/a.txt
+-	-	main	/x	Bash	ls {SCRATCH}/ && cat {SCRATCH}/notes.md
+-	-	main	/x	Write	/somewhere/else/x/a.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Write	{SCRATCH}/c.md
+-	-	main	/x	Write	{SCRATCH}/foo/bar/baz.txt
+-	-	main	/x	NotebookEdit	{SCRATCH}/foo/n.ipynb
+no-loose-scratch-files	scratch-root-guard	main	/x	NotebookEdit	{SCRATCH}/n.ipynb
+-	-	main	/x	Bash	mkdir -p {SCRATCH}/reviewer-x
+-	-	main	/x	Bash	mkdir -p {SCRATCH}/reviewer-x/
+-	-	main	/x	Bash	mkdir -p {SCRATCH}/reviewer-x/out
+-	-	main	/x	Bash	rm -rf {SCRATCH}/reviewer-x
+-	-	main	/x	Bash	cp {SCRATCH}/old.txt {SCRATCH}/mine/old.txt
+-	-	main	/x	Bash	diff {SCRATCH}/a {SCRATCH}/b > {SCRATCH}/mine/d.txt
+-	-	main	/x	Bash	grep x {SCRATCH}/a.log | tee {SCRATCH}/mine/x.log
+-	-	main	/x	Bash	echo hi > "{SCRATCH}/mine/out.txt"
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	echo hi > "{SCRATCH}/out.txt"
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	make 2> {SCRATCH}/err.log
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	make &> {SCRATCH}/all.log
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	echo x | tee -a {SCRATCH}/a.log
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	cd {SCRATCH} && echo hi > notes.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	S={SCRATCH}; echo hi > $S/notes.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Bash	echo hi > {SCRATCH-TMP}/n.txt
+no-loose-scratch-files	scratch-root-guard	main	/x	Write	{SCRATCH-TMP}/n.txt
+-	-	main	/x	Bash	cat > {SCRATCH}/mine/s.sh <<'EOF'\nmkdir -p {SCRATCH}/x\nEOF
+-	-	main	/x	Bash	docker run --rm img cat {SCRATCH}/notes.md
+-	-	main	/x	Bash	git rm -q old.txt; cat {SCRATCH}/notes.md
+-	-	main	/x	Bash	ls -la {SCRATCH}
+no-loose-cd	worktree-guard	sub	{WT}	Bash	cd /missing/worktree; git switch -c foo
+no-loose-cd	worktree-guard	sub	{WT}	Bash	cd {DEV}/wt/train-wt; git merge fix/x
+no-loose-cd	worktree-guard	main	{MAIN}	Bash	cd /x\ngit status
+no-loose-cd	worktree-guard	sub	{WT}	Bash	( cd /x; git status )
+no-loose-cd	worktree-guard	sub	{WT}	Bash	cd /x || echo no; git status
+-	-	sub	{WT}	Bash	cd {WT} && git status
+-	-	sub	{WT}	Bash	cd {WT} || exit 1; git status
+-	-	sub	{WT}	Bash	cd {WT} || return; git status
+-	-	sub	{WT}	Bash	cd {WT}
+-	-	sub	{WT}	Bash	cd {WT};
+-	-	sub	{WT}	Bash	( cd {WT} && git status )
+-	-	sub	{WT}	Bash	cd {WT} && echo 'a; b'
+-	-	sub	{WT}	Bash	if cd {WT}; then echo ok; fi
+-	-	sub	{WT}	Bash	git status; git log -1
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git switch -c foo
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	git -C {MAIN} commit -m x
+no-main-checkout-writes	worktree-guard	sub	{WT}	Bash	cd {MAIN} && git merge fix/x
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git push origin main
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git branch -D old
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git worktree remove /x
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git tag v1
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git fetch origin && git reset --hard origin/main
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git cherry-pick abc
+-	-	sub	{MAIN}	Bash	git fetch origin
+-	-	sub	{MAIN}	Bash	git status && git log -3 && git diff HEAD~1
+-	-	sub	{MAIN}	Bash	git worktree add {DEV}/wt/x -b b origin/main
+-	-	sub	{MAIN}	Bash	git worktree list && git worktree lock /x
+-	-	sub	{MAIN}	Bash	git branch --list
+-	-	sub	{MAIN}	Bash	git tag -l 'dyno-*'
+-	-	sub	{WT}	Bash	git commit -m x
+-	-	sub	{MAIN}	Bash	git -C {WT} commit -m x
+-	-	sub	{MAIN}	Bash	cd {WT} && git merge x
+-	-	main	{MAIN}	Bash	git merge --ff-only origin/main
+-	-	main	{MAIN}	Bash	git push origin main
+-	-	main	{MAIN}	Bash	cat > /x/s.sh <<'EOF'\ncd /a\nmake\nEOF\nchmod +x /x/s.sh
+-	-	main	{MAIN}	Bash	cat > /x/s.sh <<EOF\ncd $HOME\nls\nEOF
+no-main-checkout-writes	-	main	{MAIN}	Bash	git commit -m "$(cat <<'EOF'\nfix: x\n\ncd foo; bar\nEOF\n)"	the main session is bound too (decision 1700)
+-	-	main	{MAIN}	Bash	echo 'cd /x; ls'
+-	-	main	{MAIN}	Bash	ls # then cd /x; ls\necho done
+-	-	main	{MAIN}	Bash	sh -c 'cd /x; make'
+-	-	main	{MAIN}	Bash	bash -lc 'cd /x && make'
+-	-	main	{MAIN}	Bash	cd /x || { echo no; exit 1; }; make
+-	-	main	{MAIN}	Bash	set -e\ncd /x\nmake
+no-loose-cd	worktree-guard	main	{MAIN}	Bash	for d in a b; do cd $d; make; cd ..; done
+no-loose-cd	worktree-guard	main	{MAIN}	Bash	cd /missing && git fetch; git merge x
+-	-	main	{MAIN}	Bash	pushd /x; make; popd
+-	-	main	{MAIN}	Bash	cd /x 2>/dev/null || exit 1; ls
+no-loose-cd	worktree-guard	main	{MAIN}	Bash	if true; then cd /x; git merge y; fi
+-	-	main	{MAIN}	Bash	python3 -c 'import os; os.chdir("/x"); print(1)'
+-	-	main	{MAIN}	Bash	awk '/cd /{print}; END{print 1}' f
+-	-	main	{MAIN}	Bash	jq -r '.a | (.b; .c)' f; echo
+-	-	main	{MAIN}	Bash	case $x in a) cd /x && ls ;; esac
+-	-	main	{MAIN}	Bash	(( i++ )); cd /x && ls
+-	-	main	{MAIN}	Bash	D=$(cd /x && pwd); echo $D
+no-loose-cd	worktree-guard	main	{MAIN}	Bash	D=$(cd /x; pwd); echo $D
+-	-	main	{MAIN}	Bash	cd /x # go there
+-	-	main	{MAIN}	Bash	cd /x\n# done
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git -C "{MAIN}" commit -m x
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	env GIT_SSH=x git push origin y
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	GIT_TRACE=1 git merge x
+no-hook-bypass	worktree-guard	sub	{MAIN}	Bash	git -c core.x=1 merge x
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git -C {main} merge x
+-	-	sub	{MAIN}	Bash	git branch newb origin/main
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git update-ref refs/heads/main HEAD~1
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git branch --force main HEAD~1
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	( git -C {MAIN} checkout x )
+-	-	sub	{MAIN}	Bash	cd {WT} && git commit -m x && git status
+-	-	sub	{MAIN}	Bash	git log --oneline -5
+no-main-checkout-writes	-	sub	{WT}	Bash	cd $WT && git merge x	the line does not show the folder, so it may be the main checkout
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	sudo git reset --hard
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	echo a | xargs git checkout
+unreadable-command	-	main	{MAIN}	Bash	echo 'abc; cd /x; ls	what cannot be read is refused
+-	-	main	{MAIN}	Bash	echo ) ; cd /x && ls
+unreadable-command	-	sub	/x	Bash	git commit -m "unterminated	what cannot be read is refused
+no-loose-cd	worktree-guard	sub	{WT}	Bash	cd /missing; git status
+no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git commit -m x
+no-loose-push	worktree-guard	sub	{WT}	Bash	git commit -m x; git push origin b
+no-loose-push	worktree-guard	sub	{WT}	Bash	git commit -m x\ngit push origin b
+no-loose-push	worktree-guard	main	{WT}	Bash	git commit -m x && echo ok; git push
+-	-	sub	{WT}	Bash	git commit -m x && git push origin b
+-	-	sub	{WT}	Bash	git commit -m x || exit 1; git push origin b
+-	-	sub	{WT}	Bash	git commit -m x || { echo no; exit 1; }; git push
+-	-	sub	{WT}	Bash	git push origin b
+-	-	sub	{WT}	Bash	git push origin a; git commit -m x
+-	-	sub	{WT}	Bash	if git commit -m x; then git push; fi
+-	-	sub	{WT}	Bash	set -e\ngit commit -m x\ngit push
+no-loose-push	worktree-guard	sub	{WT}	Bash	git commit -m x; git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK=0 git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	env LEFTHOOK=0 git push origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK_EXCLUDE=commit-msg git push
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit --no-verify -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git push --no-verify origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -C {WT} commit -m x --no-verify
+-	-	sub	{WT}	Bash	LEFTHOOK=0\ngit commit -m x
+-	-	sub	{WT}	Bash	LEFTHOOK=1 git commit -m x
+no-hook-bypass	-	main	{WT}	Bash	LEFTHOOK=0 git commit -m x	the main session is bound too (decision 1700)
+no-hook-bypass	-	main	{WT}	Bash	git commit --no-verify -m x	the main session is bound too (decision 1700)
+-	-	sub	{WT}	Bash	git commit -m 'never use --no-verify'
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -n -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -nm 'x'
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -anm 'x'
+-	-	sub	{WT}	Bash	git commit -m'fix: nothing' -a
+-	-	sub	{WT}	Bash	git commit -m 'run now'
+-	-	sub	{WT}	Bash	git push -n origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export LEFTHOOK=0 && git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export LEFTHOOK_EXCLUDE=commit-msg\ngit push origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK=0; export LEFTHOOK; git commit -m x
+-	-	sub	{WT}	Bash	export LEFTHOOK=1; git commit -m x
+no-hook-bypass	-	main	{WT}	Bash	export LEFTHOOK=0; git commit -m x	the main session is bound too (decision 1700)
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/dev/null commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hookspath=/x push origin b
+-	-	sub	{WT}	Bash	git -C {WT} -c core.hooksPath=/dev/null status
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env=core.hooksPath=V commit -m x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config core.hooksPath /dev/null
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --local core.hooksPath /x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_PARAMETERS="'core.hookspath=/dev/null'" git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export GIT_CONFIG_PARAMETERS="'core.hooksPath=/dev/null'"; git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	env GIT_CONFIG_PARAMETERS="'core.hooksPath=/x'" git push origin b
+-	-	sub	{WT}	Bash	git config --get core.hooksPath
+-	-	sub	{WT}	Bash	git -c user.name=x status
+-	-	main	{WT}	Bash	git -c core.hooksPath=/x status
+-	-	sub	{WT}	Bash	git commit -m 'never set core.hooksPath'
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c include.path=/x/g commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_GLOBAL=/x/g git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	HOME=/x/h git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	XDG_CONFIG_HOME=/x git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_SYSTEM=/x git push origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_NOSYSTEM=1 git merge x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=hooks.x GIT_CONFIG_VALUE_0=y git rebase main
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_CONFIG_VALUE_0=y git cherry-pick abc1234
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_DIR=/x/.git git am p.patch
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	GIT_EXEC_PATH=/x git revert abc1234
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	export HOME=/x/h; git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	env HOME=/x/h git commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c user.name=x commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -C {WT} -c include.path=/x merge y
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --config-env include.path=V push origin b
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git --exec-path=/x commit -m x
+no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/dev/null commit
+-	-	sub	{WT}	Bash	git -C {WT} commit -m x
+-	-	sub	{WT}	Bash	git -C {WT} merge --no-ff -m 'chore(train): merge fix/x into train 14' fix/x
+-	-	sub	{WT}	Bash	git push origin fix/x
+-	-	sub	{WT}	Bash	git rebase origin/main && git am p.patch && git revert abc1234
+-	-	sub	{WT}	Bash	GIT_TRACE=1 git commit -m x
+-	-	sub	{WT}	Bash	HOMEBREW_NO_AUTO_UPDATE=1 git commit -m x
+-	-	sub	{WT}	Bash	git -c color.ui=false log -1
+-	-	sub	{WT}	Bash	HOME=/x git status
+no-hook-bypass	-	main	{WT}	Bash	git -c user.name=x commit -m x	the main session is bound too (decision 1700)
+-	-	sub	{WT}	Bash	git config get core.hooksPath
+-	-	sub	{WT}	Bash	git config --get-all core.hooksPath
+-	-	sub	{WT}	Bash	git config core.hooksPath
+-	-	sub	{WT}	Bash	git config --list
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --unset core.hooksPath
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config unset core.hooksPath
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config set core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --add core.hooksPath /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --edit
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --file /x/f core.hooksPath /x
+-	-	sub	{WT}	Bash	git config user.name x
+no-main-checkout-writes	worktree-guard	sub	{MAIN}/sub	Bash	git commit -m x
+-	-	sub	{ELSE}/repo	Bash	git commit -m x
+-	-	sub	{NOREPO}	Bash	git commit -m x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config paddock.worktreeRoot /srv/x/wt
+no-protected-config	worktree-guard	sub	{WT}	Bash	git -C {WT} config --local paddock.worktreeRoot /srv/x/wt
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --global paddock.x y
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --unset paddock.worktreeRoot
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config set paddock.worktreeRoot /srv/x/wt
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --replace-all Paddock.WorktreeRoot /srv/x/wt
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --remove-section paddock
+-	-	sub	{WT}	Bash	git config paddock.worktreeRoot
+-	-	sub	{WT}	Bash	git config --get paddock.worktreeRoot
+-	-	sub	{WT}	Bash	git config get paddock.worktreeRoot
+-	-	sub	{WT}	Bash	git config --get-regexp ^paddock
+-	-	sub	{WT}	Bash	git config user.email a@example.invalid
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --file .git/config paddock.worktreeRoot /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config -f .git/config paddock.worktreeRoot /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --file=.git/config paddock.worktreeRoot /x
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --type bool paddock.x true
+-	-	sub	{WT}	Bash	git config --blob HEAD:cfg paddock.x
+-	-	sub	{WT}	Bash	git config -f .git/config paddock.worktreeRoot
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --fixed-value paddock.worktreeRoot /x /old
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --replace-all --fixed-value paddock.worktreeRoot /x /old
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config -z paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --null paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --includes paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --no-includes paddock.worktreeRoot /z
+no-protected-config	worktree-guard	sub	{WT}	Bash	git config --show-scope paddock.worktreeRoot x
+-	-	sub	{WT}	Bash	git config --get-all paddock.worktreeRoot
+-	-	sub	{WT}	Bash	git config -l --show-origin
+-	-	sub	{WT}	Bash	git config list
+no-protected-config	-	main	{MAIN}	Bash	git config paddock.worktreeRoot /srv/x/wt	the main session is bound too (decision 1700)
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f "foo"; do sleep 5; done
+no-pgrep-wait	new	sub	/x	Bash	until ! pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -fl foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -af cargo; do sleep 2; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -x -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -n -o -f foo; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -lf 'x y'; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while /usr/bin/pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while ! pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	until pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while sleep 1 && pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo\ndo sleep 1\ndone
+no-pgrep-wait	new	sub	/x	Bash	while (pgrep -f foo); do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	cd /x && while pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo | grep -q .; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	timeout 60 bash -c 'while pgrep -f foo; do sleep 1; done'
+no-pgrep-wait	new	sub	/x	Bash	sh -c "while pgrep -f foo; do sleep 1; done"
+no-pgrep-wait	new	sub	/x	Bash	eval "while pgrep -f foo; do sleep 1; done"
+no-pgrep-wait	new	sub	/x	Bash	echo start; while pgrep -f foo; do sleep 1; done; echo done
+no-pgrep-wait	new	sub	/x	Bash	until pgrep -fq done; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -qf foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while [ -n "$(pgrep -f foo)" ]; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo >/dev/null 2>&1; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f "dev-server --port 3000"; do sleep 0.5; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo; do echo waiting; sleep 5; done; echo ok
+no-unbounded-wait	new	sub	/x	Bash	while pgrep foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -x foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -l foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	until pgrep -n foo; do sleep 1; done
+-	new	sub	/x	Bash	pgrep -f foo
+-	new	sub	/x	Bash	pgrep -fl foo | head
+-	new	sub	/x	Bash	./dev wait --pid 123 --max 5m
+no-unbounded-wait	new	sub	/x	Bash	while kill -0 $pid; do sleep 1; done
+-	new	sub	/x	Bash	while true; do pgrep -f x; done
+-	new	sub	/x	Bash	for i in 1 2 3; do pgrep -f foo; done
+-	new	sub	/x	Bash	echo hello
+-	new	sub	/x	Bash	ls -la
+-	new	sub	/x	Bash	git status
+-	new	sub	/x	Bash	while read l; do echo $l; done < file
+no-unbounded-wait	new	sub	/x	Bash	until [ -f /tmp/x ]; do sleep 1; done
+-	new	sub	/x	Bash	ps aux | grep foo
+-	new	sub	/x	Bash	timeout 10 pgrep foo
+-	new	sub	/x	Bash	pgrep -f foo || echo none
+-	new	sub	/x	Bash	while pgrep foo; do pgrep -f bar; done
+no-unbounded-wait	new	sub	/x	Bash	while ! pgrep -x foo; do sleep 1; done
+-	new	sub	/x	Bash	echo "pgrep -f foo"
+-	new	sub	/x	Bash	grep -f patterns file
+-	new	sub	/x	Bash	sleep 5 && pgrep -f foo
+no-unbounded-wait	new	sub	/x	Bash	until ssh host true; do sleep 1; done
+-	new	sub	/x	Bash	watch -n1 pgrep -f foo
+no-unbounded-wait	new	sub	/x	Bash	while true; do sleep 1; pgrep -f foo; done
+-	new	sub	/x	Bash	while IFS= read -r line; do echo "$line"; done < <(pgrep -f foo)
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -x foo && sleep 1; do :; done
+-	new	sub	/x	Bash	./dev wait --plock build --max 10m
+no-pgrep-wait	new	sub	/x	Bash	while [ $(pgrep -fc x) -gt 0 ]; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while\npgrep -f x\ndo :; done
+no-pgrep-wait	new	sub	/x	Bash	while { pgrep -f x; }; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f x &>/dev/null; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while timeout 5 pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do sleep 1; done; while pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while (( 1<<2 )) && pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	echo ${x:-"}"} && while pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while echo $(( 1<<2 )) && pgrep -fl x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	xargs -I{} sh -c 'while pgrep -f {}; do sleep 1; done' < list
+no-force-push	new	sub	/x	Bash	git push -f
+no-force-push	new	sub	/x	Bash	git push --force
+no-force-push	new	sub	/x	Bash	git push --force-with-lease
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=main
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=main:abc123 origin main
+no-force-push	new	sub	/x	Bash	git push --force-if-includes
+no-force-push	new	sub	/x	Bash	git push origin main -f
+no-force-push	new	sub	/x	Bash	git push origin main --force
+no-force-push	new	sub	/x	Bash	git push -f origin main
+no-force-push	new	sub	/x	Bash	git push origin +main:main
+no-force-push	new	sub	/x	Bash	git push origin +HEAD:refs/heads/x
+no-force-push	new	sub	/x	Bash	git push origin +refs/heads/a:refs/heads/b
+no-force-push	new	sub	/x	Bash	git -C /repo push -f
+no-force-push	new	sub	/x	Bash	git -C /repo push --force origin x
+no-force-push	new	sub	/x	Bash	git -c user.name=x push -f
+no-force-push	new	sub	/x	Bash	git --no-pager push -f
+no-force-push	new	sub	/x	Bash	git -C /a -c x=y push --force
+no-force-push	new	sub	/x	Bash	cd /x && git push -f
+no-force-push	new	sub	/x	Bash	cd /x; git push --force
+no-force-push	new	sub	/x	Bash	echo hi && git push origin main --force-with-lease
+no-force-push	new	sub	/x	Bash	sudo git push -f
+no-force-push	new	sub	/x	Bash	FOO=1 git push -f
+no-force-push	new	sub	/x	Bash	GIT_SSH=ssh git push --force
+no-force-push	new	sub	/x	Bash	bash -c 'git push -f && echo ok'
+no-force-push	new	sub	/x	Bash	sh -c "git push origin main --force && true"
+no-force-push	new	sub	/x	Bash	eval "git push -f && true"
+no-force-push	new	sub	/x	Bash	git push origin HEAD --force 2>&1 | tail
+no-force-push	new	sub	/x	Bash	git push -u origin feat -f
+no-force-push	new	sub	/x	Bash	git push origin main -f # comment
+no-force-push	new	sub	/x	Bash	git push --tags --force
+no-force-push	new	sub	/x	Bash	git push origin feat && git push -f
+no-force-push	new	sub	/x	Bash	( git push -f )
+no-force-push	new	sub	/x	Bash	git push origin main -f && echo done
+no-force-push	new	sub	/x	Bash	git push origin\tmain\t--force
+no-force-push	new	sub	/x	Bash	xargs git push -f
+no-force-push	new	sub	/x	Bash	watch git push --force
+no-force-push	new	sub	/x	Bash	echo $( git push -f )
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=x:y origin z
+-	new	sub	/x	Bash	git push
+-	new	sub	/x	Bash	git push origin main
+-	new	sub	/x	Bash	git push -u origin feat
+-	new	sub	/x	Bash	git push --tags
+-	new	sub	/x	Bash	git push --dry-run
+-	new	sub	/x	Bash	git push origin feat:feat
+no-remote-delete	new	sub	/x	Bash	git push origin :old
+no-remote-delete	new	sub	/x	Bash	git push --delete origin x
+-	new	sub	/x	Bash	git push origin main && git status
+-	new	sub	/x	Bash	git pull --force
+-	new	sub	/x	Bash	git fetch -f origin
+-	new	sub	/x	Bash	git checkout -f main
+-	new	sub	/x	Bash	git branch -f x HEAD
+-	new	sub	/x	Bash	git clean -f
+-	new	sub	/x	Bash	git reset --hard
+-	new	sub	/x	Bash	git log --oneline
+-	new	sub	/x	Bash	git push origin main; git branch -f x
+-	new	sub	/x	Bash	git push origin feature && git checkout -f main
+-	new	sub	/x	Bash	ls -f
+-	new	sub	/x	Bash	rm -f file
+-	new	sub	/x	Bash	echo force
+-	new	sub	/x	Bash	git push origin main 2>&1 | grep -f x
+-	new	sub	/x	Bash	git commit -m "fix thing" && git push
+-	new	sub	/x	Bash	git status --short | head
+-	new	sub	/x	Bash	npm push -f
+-	new	sub	/x	Bash	git push origin main || git push origin main
+-	new	sub	/x	Bash	git fetch origin && git rebase origin/main
+-	new	sub	/x	Bash	git push origin refs/heads/a:refs/heads/b
+-	new	sub	/x	Bash	echo git
+-	new	sub	/x	Bash	git stash list
+no-hook-bypass	new	sub	/x	Bash	git push origin main --no-verify
+-	new	sub	/x	Bash	git push --set-upstream origin x
+-	new	sub	/x	Bash	git remote -v
+no-force-push	new	sub	/x	Bash	env git push -f
+no-force-push	new	sub	/x	Bash	env -i PATH=/usr/bin git push -f
+no-force-push	new	sub	/x	Bash	command git push -f
+no-force-push	new	sub	/x	Bash	\\git push -f
+no-force-push	new	sub	/x	Bash	/usr/bin/git push -f
+no-force-push	new	sub	/x	Bash	echo x | xargs -I{} sh -c 'git push -f {}'
+no-force-push	new	sub	/x	Bash	find . -maxdepth 0 -exec git push -f \\;
+no-force-push	new	sub	/x	Bash	sh <<'EOF'\ngit push -f\nEOF
+no-force-push	new	sub	/x	Bash	(( y = 1<<2 ))\ngit push -f\n2
+no-force-push	new	sub	/x	Bash	(( y = 1<<2 ))\ngit push -f
+no-force-push	new	sub	/x	Bash	echo ${x:-"}"}; git push -f
+no-force-push	new	sub	/x	Bash	echo $(echo $'\\'') ; git push -f
+no-force-push	new	sub	/x	Bash	$(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:); git push -f
+no-force-push	new	sub	/x	Bash	git push origin -- -f
+no-force-push	new	sub	/x	Bash	git push \\\n -f origin x
+no-force-push	new	sub	/x	Bash	git push origin main --force-with-lease=main:abc
+no-force-push	new	sub	/x	Bash	echo $(( 1<<2 )); git push -f
+no-force-push	new	sub	/x	Bash	x=$(( 1 << 3 )) && git push --force
+no-force-push	new	sub	/x	Bash	echo ${y:-'}'}; git push -f
+no-force-push	new	sub	/x	Bash	git commit -m ok; (( z = 1<<1 )); git push --force-with-lease
+no-force-push	new	sub	/x	Bash	xargs -n1 bash -c 'git push --force origin main ' _
+no-force-push	new	sub	/x	Bash	echo "$(echo $'\\'')"; git push -f
+-	new	sub	/x	Bash	git commit -m 'revert: git push -f is refused' && ls
+-	new	sub	/x	Bash	cat <<'EOF'\ngit push --force origin main \nEOF
+-	new	sub	/x	Bash	echo 'while pgrep -f foo; do sleep 1; done'
+-	new	sub	/x	Bash	# while pgrep -f foo; do sleep 1; done\nls
+no-force-push	new	sub	/x	Bash	git push origin main -f;
+no-force-push	new	sub	/x	Bash	{ git push -f; }
+no-force-push	new	sub	/x	Bash	(git push --force-with-lease)
+no-force-push	new	sub	/x	Bash	bash -c 'git push -f'
+no-force-push	new	sub	/x	Bash	eval "git push --force"
+no-force-push	new	sub	/x	Bash	echo $(git push -f)
+-	new	sub	/x	Bash	git push\n-f
+no-force-push	new	sub	/x	Bash	git --work-tree=/w push -f
+no-force-push	new	sub	/x	Bash	git push origin main '-f'
+no-force-push	new	sub	/x	Bash	git push origin +main
+no-force-push	new	sub	/x	Bash	git push -fu origin feat
+no-force-push	new	sub	/x	Bash	git push -uf origin feat
+no-force-push	new	sub	/x	Bash	git push -vf origin main
+no-force-push	new	sub	/x	Bash	git push origin main -fx
+no-force-push	new	sub	/x	Bash	git push origin HEAD:refs/heads/x +y
+no-force-push	new	sub	/x	Bash	git -c a=b push origin +main
+no-force-push	new	sub	/x	Bash	git --git-dir=/x push -fu origin x
+no-force-push	new	sub	/x	Bash	git -C /r push -uf origin x
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -u me -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep --full foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep foo -f; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -u me -fl foo; do :; done
+no-force-push	new	sub	/x	Bash	f() { git push -f; }; f
+no-force-push	new	sub	/x	Bash	git pu\\\nsh -f
+no-force-push	new	sub	/x	Bash	'git' "push" '-f'
+no-force-push	new	sub	/x	Bash	g''it pu''sh -''f
+no-force-push	new	sub	/x	Bash	git -c remote.origin.push=+refs/heads/*:refs/heads/* push origin
+no-force-push	new	sub	/x	Bash	git -c remote.origin.mirror=true push origin
+no-force-push	new	sub	/x	Bash	xargs sh -c 'git push -f'
+no-force-push	new	sub	/x	Bash	nice -n 5 bash -c 'git push -f'
+no-force-push	new	sub	/x	Bash	timeout 5 sh -c 'git push -f'
+no-force-push	new	sub	/x	Bash	env -S 'git push -f'
+no-force-push	new	sub	/x	Bash	sudo -u me bash -lc 'git push -f'
+no-force-push	new	sub	/x	Bash	cat <<EOF\n$(git push -f)\nEOF
+no-force-push	new	sub	/x	Bash	cat <<< "$(git push -f)"
+no-force-push	new	sub	/x	Bash	bash <<<'git push -f'
+no-force-push	new	sub	/x	Bash	git push --force-w origin x
+no-force-push	new	sub	/x	Bash	git push --force-wi origin x
+no-force-push	new	sub	/x	Bash	git push --mirror origin
+no-force-push	new	sub	/x	Bash	git push --mir origin
+no-force-push	new	sub	/x	Bash	git send-pack --force origin main
+no-force-push	new	sub	/x	Bash	git send-pack --mirror origin
+no-pgrep-wait	new	sub	/x	Bash	while true; do pgrep -f x || break; sleep 5; done
+no-pgrep-wait	new	sub	/x	Bash	for i in $(seq 100); do pgrep -f x >/dev/null || break; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	until false; do if ! pgrep -f x; then break; fi; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do [ -z "$(pgrep -f x)" ] || break; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -$'f' x; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -\\f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pkill -0 -f x; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgr\\\nep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep --fu x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while (( 1<<2 )); pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while echo ${x:-"}"}; pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:); pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while sleep 1; pgrep -f foo; do :; done
+no-force-push	new	sub	/x	Bash	X=-f; git push $X
+no-force-push	new	sub	/x	Bash	X=-f && git push "$X"
+no-force-push	new	sub	/x	Bash	G=git; $G push -f
+no-force-push	new	sub	/x	Bash	git push ${X:--f}
+-	new	sub	/x	Bash	git -c alias.p='push -f' p	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git -c alias.p='!git push -f' p	not seen: what runs is made at run time
+no-force-push	new	sub	/x	Bash	git${IFS}push${IFS}-f
+-	new	sub	/x	Bash	IFS=,; c=git,push,-f; $c	not seen: what runs is made at run time
+-	new	sub	/x	Bash	gіt push -f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git push －f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	python3 -c 'import os; os.system("git push -f")'	not seen: what runs is made at run time
+no-force-push	new	sub	/x	Bash	alias gp='git push -f'; gp
+no-unbounded-wait	new	sub	/x	Bash	P='pgrep -f'; while $P x; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	w() { pgrep -f x; }; while w; do sleep 1; done
+no-foreign-kill	new	sub	/x	Bash	for p in $(pgrep x); do kill $p; done
+no-foreign-kill	new	sub	/x	Bash	P=$(pgrep x); kill $P
+no-foreign-kill	new	sub	/x	Bash	pgrep x | head -1 | xargs kill
+no-foreign-kill	new	sub	/x	Bash	ps aux | grep x | awk '{print $2}' | xargs kill
+no-foreign-kill	new	sub	/x	Bash	doas pkill x
+no-foreign-kill	new	sub	/x	Bash	busybox pkill x
+no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push | tail -20
+no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push 2>&1 | tail -20
+no-dev-pipe	new	sub	/x	Bash	./dev run -- cargo nextest run | head -50
+-	new	sub	/x	Bash	./dev plan origin/main --explain | less
+-	new	sub	/x	Bash	./dev plan | grep x | tail -5
+-	new	sub	/x	Bash	cd /x && ./dev gates check | tail
+no-dev-pipe	new	sub	/x	Bash	/work/checkout/dev check | tail -3
+no-dev-pipe	new	sub	/x	Bash	~/.paddock-dev/bin/abc123/paddock-dev-aarch64 check | tail
+-	new	sub	/x	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 plan |& head
+-	new	sub	/x	Bash	x=$(./dev plan | tail -1)
+no-dev-timeout	new	sub	/x	Bash	timeout 600 ./dev check --pre-push
+no-dev-timeout	new	sub	/x	Bash	gtimeout -k 5 600 ./dev run -- cargo build
+no-dev-timeout	new	sub	/x	Bash	timeout 60 ~/.paddock-dev/bin/h/paddock-dev-aarch64 plan
+-	new	sub	/x	Bash	./dev check --pre-push > /tmp/log 2>&1
+-	new	sub	/x	Bash	./dev check --pre-push 2>&1 | grep error
+-	new	sub	/x	Bash	./dev check --pre-push
+-	new	sub	/x	Bash	./dev wait --ci-run 5 --max 10m
+-	new	sub	/x	Bash	./dev plan; tail -20 /tmp/log
+-	new	sub	/x	Bash	./dev plan && tail -20 /tmp/log
+-	new	sub	/x	Bash	tail -20 run.log
+-	new	sub	/x	Bash	git log | head -5
+-	new	sub	/x	Bash	timeout 5 sleep 1
+-	new	sub	/x	Bash	ls /dev | head
+-	new	sub	/x	Bash	echo './dev x | tail'
+-	new	sub	/x	Bash	git commit -m 'fix ./dev | tail'
+no-browser-installs	new	sub	/x	Bash	playwright install chromium
+no-browser-installs	new	sub	/x	Bash	npx -y playwright install --with-deps
+no-browser-installs	new	sub	/x	Bash	./node_modules/.bin/playwright install-deps
+-	new	sub	/x	Bash	npx playwright test
+-	new	sub	/x	Bash	cargo install cargo-nextest
+-	new	sub	/x	Bash	playwright --version
+no-toolchain-installs	new	sub	/x	Bash	/usr/local/bin/rustup update
+no-worktree-prune	new	sub	{WT}	Bash	git worktree prune
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} worktree prune --expire now
+-	new	sub	{WT}	Bash	git worktree prune --dry-run
+no-worktree-prune	new	sub	{WT}	Bash	git worktree list | awk "{print $1}" | xargs -n1 git worktree remove --force
+no-worktree-prune	new	sub	{WT}	Bash	for w in a b; do git worktree remove --force $w; done
+-	new	sub	{WT}	Bash	git worktree remove {WT}
+-	new	main	{MAIN}	Bash	git fetch -q origin && git merge --ff-only origin/main
+-	new	main	{MAIN}	Bash	git pull --ff-only
+-	new	main	{MAIN}	Bash	git branch -d fix/done
+no-main-checkout-writes	new	sub	{MAIN}	Bash	git branch -d fix/done
+no-main-checkout-writes	new	main	{MAIN}	Bash	git reset --hard origin/main
+-	new	main	{ELSE}/repo	Bash	git commit -qm x
+-	new	sub	{WT}	Bash	git push -u origin feat/x
+-	new	sub	{WT}	Bash	git push origin v1.2.3
+no-remote-delete	new	sub	{WT}	Bash	git push origin :refs/tags/v1
+no-remote-delete	new	main	{MAIN}	Bash	git push --prune origin
+-	new	sub	{WT}	Bash	kill 4242
+-	new	sub	/x	Bash	cd {WT} && kill -TERM 4242
+no-foreign-kill	new	sub	{MAIN}	Bash	kill 4343	the main checkout is shared, so nothing there is one agent's own
+-	new	main	{MAIN}	Bash	kill 4343
+no-foreign-kill	new	sub	{WT}	Bash	kill 4242 4343
+-	new	main	{MAIN}	Bash	docker compose down
+no-foreign-containers	new	sub	{WT}	Bash	docker compose --project-directory {MAIN} down
+no-foreign-containers	new	sub	{WT}	Bash	cd {MAIN} && docker compose down
+-	new	sub	{WT}	Bash	docker compose -p own-db down
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter name=mine) $(docker ps -q)
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter name=$X)
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(cat ids)
+-	new	sub	{WT}	Bash	docker rm -f $NAME
+no-foreign-containers	new	sub	{WT}	Bash	podman rm --all
+no-foreign-containers	new	sub	{WT}	Bash	docker buildx prune
+no-engine-control	new	sub	{WT}	Bash	orb config set cpu 2
+-	new	sub	{WT}	Bash	open notes.html
+-	new	sub	{WT}	Bash	launchctl print gui/501/dev.orbstack
+-	new	main	/x	Bash	cp a.txt {SCRATCH}/mine
+no-loose-scratch-files	new	sub	/x	Bash	curl -sS -o {SCRATCH}/page.html https://x.example
+-	new	main	/x	Read	{SCRATCH}/notes.md
+-	new	sub	{ELSE}/repo	Bash	git config devkit.roadmap /x
+no-protected-config	new	sub	{ELSE}/repo	Bash	git config --global core.hooksPath /x
+no-protected-config	new	sub	{WT}	Bash	git -C "$X" config devkit.roadmap /x
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C "$(cat where)" commit -m x	the folder is not known
+-	new	sub	{WT}	Bash	git -C "$(cat where)" log
+no-dev-pipe	new	sub	{WT}	Bash	./dev throttle -- cargo build | grep x | tail -5
+no-dev-pipe	new	sub	{WT}	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 check --pre-push |& head
+no-dev-pipe	new	sub	{WT}	Bash	x=$(./dev run -- make | tail -1)
+-	new	sub	{WT}	Bash	./dev throttle --help | head

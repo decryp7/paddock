@@ -14,7 +14,7 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
+use super::{CiState, Due, Faults, Front, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -49,6 +49,8 @@ pub struct Real {
     pub repo: String,
     /// This tool's binary, for its own commands.
     pub tool: PathBuf,
+    /// The folder where this machine has `run` installed, if it has it; `None`: not known.
+    pub front: Option<PathBuf>,
     /// The landing worktree of the branch being landed.
     worktree: Option<PathBuf>,
     seq: u32,
@@ -282,6 +284,7 @@ impl Real {
             server,
             repo,
             tool,
+            front: None,
             worktree: None,
             slot: None,
             notes: Vec::new(),
@@ -1331,10 +1334,34 @@ impl Ports for Real {
         }
     }
 
-    fn front_changed(&mut self, old: &str, new: &str) -> Result<bool, String> {
+    fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
         let root = self.root.clone();
-        let args = ["diff", "--name-only", old, new, "--", "crates/paddock-run"];
-        Ok(!self.git_ok("front-changed", &root, &args)?.is_empty())
+        let paths = ["crates/paddock-run", paddock_run::rules::copy::SOURCE];
+        let args = [&["diff", "--name-only", old, new, "--"][..], &paths].concat();
+        if self.git_ok("front-changed", &root, &args)?.is_empty() {
+            return Ok(Front::Same);
+        }
+        let folder = self.front.clone().ok_or("the home folder is not known")?;
+        let dir = folder.display().to_string();
+        if !paddock_run::front::is_installed(&folder) {
+            return Ok(Front::NotThere(dir));
+        }
+        // The program that landed, from the tree that landed: it brings the rules that it understands.
+        let (tool, wt) = (self.tree_tool()?, self.wt()?.to_path_buf());
+        let tree = wt.display().to_string();
+        let ran = self.child(
+            "front-install",
+            &tool,
+            &["run", "front", "install", &dir, "--rules", &tree],
+            &wt,
+            GIT_MAX,
+        )?;
+        if ran.code != Some(0) {
+            return Err(ran.why("run front install"));
+        }
+        let text = ran.text();
+        let rules = text.lines().find(|l| l.contains("command rules in force"));
+        Ok(Front::Renewed(format!("{dir}; {}", rules.unwrap_or("the rules are as they were"))))
     }
 
     fn clean(&mut self, branch: &str) -> Result<String, String> {
@@ -2478,6 +2505,61 @@ a7\trefs/heads/main
             !log.lines().any(|l| l.trim() == "worktree ready"),
             "the merged tree's tool makes no eager prerequisite (it would rewrite the shared cargo config for an unlanded branch): {log}"
         );
+    }
+
+    /// The installed `run` is renewed by the merged tree's own tool, from the merged tree, into the folder it is in, and only when the landing
+    /// changed it or the rules. A stand-in records what it is asked.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_installed_of_run_is_renewed_by_the_tool_that_landed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let (dir, front) = (d.path(), logs.path().join("front"));
+        let calls = logs.path().join("calls.log");
+        let tool = logs.path().join("stand-in-tool");
+        let write_exec = |path: &Path, text: String| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let answers = |code: i32| {
+            write_exec(
+                &tool,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = self ] && {{ echo 'embedded abc123'; exit 0; }}\necho \"$@\" >> '{}'\necho '3 command rules in force'\nexit {code}\n",
+                    calls.display()
+                ),
+            )
+        };
+        answers(0);
+        write_exec(&dir.join("dev"), format!("#!/bin/sh\necho '{}'\n", tool.display()));
+        let old = git_in(dir, &["rev-parse", "HEAD"]);
+        let commit = |file: &str| {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), "x").unwrap();
+            git_in(dir, &["add", file]);
+            git_in(dir, &["commit", "-q", "-m", "x"]);
+            git_in(dir, &["rev-parse", "HEAD"])
+        };
+        let other = commit("docs/x.md");
+        let rules = commit(".agent-commands.toml");
+        let program = commit("crates/paddock-run/src/x.rs");
+        let mut r = ports_at(dir, logs.path());
+        assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
+        assert!(r.renew_front(&other, &rules).unwrap_err().contains("home folder"));
+        r.front = Some(front.clone());
+        assert!(matches!(r.renew_front(&other, &rules).unwrap(), Front::NotThere(_)));
+        assert!(!calls.exists());
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::write(front.join("devkit-front.json"), "{}").unwrap();
+        for (from, to) in [(&other, &rules), (&rules, &program)] {
+            let said = r.renew_front(from, to).unwrap();
+            assert!(matches!(&said, Front::Renewed(s) if s.contains("3 command rules")), "{said:?}");
+        }
+        let asked = format!("run front install {} --rules {}\n", front.display(), dir.display());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), asked.repeat(2));
+        answers(77);
+        assert!(r.renew_front(&rules, &program).unwrap_err().contains("run front install"));
     }
 
     /// The merge check reads git alone: the generators of the merged tree are judged by its own tool (the `goldens` row), never by

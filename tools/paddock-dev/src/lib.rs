@@ -5,8 +5,7 @@
 //!
 //! - `self hash`: the content address of the binary ([`input_hash`]);
 //! - `ci slot acquire|release|status`: job-isolation slots over kernel file locks ([`slots`], backed by `paddock-slots`);
-//! - `ci isolation`: the CI kit's job isolation (the port of `conformance/ci/job-isolation.sh`, `job-tmpdir.sh` and `ci-home.sh`,
-//!   [`ci_isolation`], ADR 0025);
+//! - `ci isolation`: the CI kit's job isolation ([`ci_isolation`], ADR 0025);
 //! - `wait`: one bounded wait for a command of `./dev run`, a process, a log line or a CI run ([`wait`]);
 //! - `check run`: the host of the repository checks in Rust, C39 and C53 first ([`check`], RT-5);
 //! - `check ipc-endpoints`: C102, the register of every listen site and the ratchet of connection endings
@@ -22,15 +21,14 @@
 //!   reruns only what failed in a finished run ([`plan_since`]).
 //! - `ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the setup-rust action's shell steps
 //!   ([`ci_setup_rust`]), over [`ci_tool`], the wrapper contract for third-party programs a CI step runs (docs/plans/ci-in-rust.md);
-//! - `ci build-jobs [<split>]`: logs the load at the start of a job and sets no job, thread or worker number (the port of `conformance/ci/build-jobs.sh`)
+//! - `ci build-jobs [<split>]`: logs the load at the start of a job and sets no job, thread or worker number (its shell twin is deleted)
 //!   ([`ci_build_jobs`]).
 //! - `audit nightly|compare`: advisory audits of every lockfile, main's nightly and a change's new findings only ([`audit`], ER-41).
 //! - `locks sync`: the command that regenerates every lockfile and the workspace hack ([`locks`]).
 //! - `locks guard [--write]`: a dependency added to a shared crate changes neither the workspace hack, the features of a watched crate
 //!   nor a lockfile without that change in the same commit ([`locks_guard`], report-only).
 //! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-build-folder|prune-folder|prune-agent-builds|
-//!   host-cleanup`: the host-runner steps of the kit, the ports of the actions of the same names and of `build-folder.sh`, the prune
-//!   scripts and `host-cleanup.sh` ([`ci_host`], docs/plans/ci-in-rust.md WP-4). Every deletion goes through its guarded remove.
+//!   host-cleanup`: the host-runner steps of the kit, which the actions of the same names run ([`ci_host`], docs/plans/ci-in-rust.md WP-4). Every deletion goes through its guarded remove.
 //! - `ci release-isolation setup|record|verify`: a tag build reads nothing kept ([`release_isolation`], ADR 0085).
 //! - `disk check|report|scan|clean|adopt|record`: free-space check, usage tracking (owner records and a SQLite index) and clean-up
 //!   of merged and stale-pushed folders ([`disk`]).

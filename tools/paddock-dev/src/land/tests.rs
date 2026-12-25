@@ -63,7 +63,7 @@ struct Fake {
     numbering: Option<Result<Numbering, String>>,
     /// What filing the fix items answers instead of success.
     fix_items_err: Option<String>,
-    front_changed: Result<bool, String>,
+    front: Result<Front, String>,
     /// The rule numbers taken on origin when asked.
     taken: Result<std::collections::BTreeSet<u32>, String>,
     /// What numbering answers for a given head, before `numbering`.
@@ -141,7 +141,7 @@ impl Default for Fake {
             push_check: Ok(()),
             numbering: None,
             fix_items_err: None,
-            front_changed: Ok(false),
+            front: Ok(Front::Same),
             taken: Ok(std::collections::BTreeSet::new()),
             numbering_by_head: Vec::new(),
             released: None,
@@ -388,8 +388,10 @@ impl Ports for Fake {
         }
         Ok(format!("run {run} is plain green: no fix items"))
     }
-    fn front_changed(&mut self, old: &str, new: &str) -> Result<bool, String> {
-        self.front_changed.clone().map(|yes| yes && old == MAIN && new == HEAD)
+    fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
+        // From main as it was to the head that landed.
+        assert!(self.front == Ok(Front::Same) || (old, new) == (MAIN, HEAD));
+        self.front.clone()
     }
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         self.log(format!("clean {branch}"));
@@ -501,26 +503,29 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
     );
 }
 
-/// The fronts of a machine are copies: a landing that changed their crate says so, once, and one that did not says nothing.
+/// What is installed of `run` is a copy: a landing that changed it, or the command rules, renews both and says so, and one that did not says
+/// nothing. A renewal that fails takes nothing back of the landing.
 #[test]
-fn a_landing_that_changed_run_says_how_the_installed_one_is_renewed() {
-    let said = |front_changed: Result<bool, String>| {
-        let e = land(&mut Fake {
-            front_changed,
-            ..Fake::default()
-        });
+fn a_landing_that_changed_run_renews_the_installed_one_and_says_so() {
+    let said = |front: Result<Front, String>| {
+        let e = land(&mut Fake { front, ..Fake::default() });
         let Ended::Landed { notes, .. } = e else { panic!("{e:?}") };
         let about = notes.into_iter().filter(|n| n.contains("`run`"));
         about.collect::<Vec<String>>()
     };
-    assert_eq!(said(Ok(false)), Vec::<String>::new());
-    let changed = said(Ok(true));
+    assert_eq!(said(Ok(Front::Same)), Vec::<String>::new());
+    let renewed = said(Ok(Front::Renewed("/h/front; 20 command rules in force".into())));
+    assert!(matches!(&renewed[..], [one] if one.contains("20 command rules")), "{renewed:?}");
+    let elsewhere = said(Ok(Front::NotThere("/h/front".into())));
     assert!(
-        matches!(&changed[..], [one] if one.contains("`./dev run front install <folder>`")),
-        "{changed:?}"
+        matches!(&elsewhere[..], [one] if one.contains("`./dev run front install <folder> --rules .`")),
+        "{elsewhere:?}"
     );
-    let unread = said(Err("no git".into()));
-    assert!(matches!(&unread[..], [one] if one.contains("not known: no git")), "{unread:?}");
+    let failed = said(Err("no room".into()));
+    assert!(
+        matches!(&failed[..], [one] if one.starts_with("::warning::") && one.contains("no room") && one.contains("old rules")),
+        "{failed:?}"
+    );
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The one fixed name the build folder is remapped to (`ci.toml`'s `--remap-path-prefix=<build folder>=REMAP_TARGET`). The readers that
 /// accept a `ci.toml` as "only the build folder" (`input_hash::only_names_build_folder`, the release probe) match this name, and the
-/// twins `conformance/ci/build-folder.sh` and the `dev` wrapper's `only_build_folder` spell it as a literal.
+/// `dev` wrapper's `only_build_folder` spells it as a literal.
 pub const REMAP_TARGET: &str = "/paddock-target";
 
 /// The cargo table that holds the remap (see the module comment for why not `[build]`).

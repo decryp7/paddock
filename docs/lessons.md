@@ -5195,7 +5195,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   four runs with optional features off), and each run writes the same `<build folder>/nextest/ci/junit.xml`; the `job-record` action found only the last one
   (129 tests). The reader was right to refuse a grade.
 - **Fix.** `./dev ci test-results keep --label <l>` renames the report of the run that ended to `junit-<l>.xml` before the next run; the crate job keeps each,
-  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
+  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
   (a job that writes results and runs the `ci` profile more than once keeps every report but the last). Replay shape `results-overwritten-flaky` (run 10803).
 - **Class (ER-21).** One fixed output path written by several runs of one tool in one job (the same as the Playwright reports before `playwright-<n>.json`).
 

@@ -210,7 +210,7 @@ fn env_lines(file: &str, lines: &[String]) -> R<()> {
 }
 
 /// The kind of job for slot affinity: workflow, job and OS (`<workflow>/<job>/<OS>`; the app leg is the job, one job per leg). `None`
-/// when the runner names no workflow or job (the first free slot, as before). The shell kit builds the same key (job-isolation.sh).
+/// when the runner names no workflow or job (the first free slot, as before).
 fn affinity_key(ctx: &Ctx) -> Option<String> {
     let part = |k: &str| ctx.get(k).map(str::trim).filter(|v| !v.is_empty());
     Some(format!(

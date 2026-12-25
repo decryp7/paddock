@@ -61,13 +61,15 @@ impl Rig {
     pub fn agent_with(&self, pid: u32, cfg: Config) -> Agent {
         let said = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&said);
-        let log = Arc::new(Logger::new(
+        let file = self.root().join(format!("log-{pid}.clef"));
+        let log = Logger::new(
             format!("run-{pid}"),
             pid,
             self.clock.clone(),
-            Some(self.root().join(format!("log-{pid}.clef"))),
+            Some(file),
             false,
-        ));
+        );
+        let log = Arc::new(log.waiting(paddock_testkit::HANG_GUARD));
         let h = Session::new(
             cfg,
             self.clock.clone(),

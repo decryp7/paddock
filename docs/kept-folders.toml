@@ -360,6 +360,17 @@ eviction = "a waiter removes its own per-target lock file and its own worktrees/
 sites = []
 
 [[entry]]
+id = "command-rules"
+path = "<git common dir>/devkit/agent-commands.toml (one file)"
+shared_by = "every worktree of the repository, by design: all of them obey the rules of the default branch, however old their files are"
+key = "one file per repository; its first line names the commit it is from"
+lock = "none needed: it is written beside its place and renamed, always from what origin's default branch says at that moment, so the last writer is right and a reader sees a whole file"
+owner = "`run front install <folder> --rules <checkout>` (crates/paddock-run/src/rules/copy.rs: Next::put), which `./dev land` runs after a landing that changed it"
+cap = "256 KiB, the largest rules file that is read"
+eviction = "each renewal replaces it; it dies with the clone"
+sites = []
+
+[[entry]]
 id = "land-lock"
 path = "<git common dir>/paddock-pre-push/land.lock and land.lock.info (the state folder, `git::state_dir`); PADDOCK_PREPUSH_STATE in a test"
 shared_by = "every `./dev land` and every dispatch of a trial, a member or a stress run on this machine, by design (the dispatch must see the landing)"
@@ -454,14 +465,6 @@ why = "the roots `./dev disk` tracks and cleans; it creates nothing"
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
-
-[[derivation]]
-file = "conformance/ci/kit.sh"
-why = "points a CI job's `./dev` at the job's own tools folder by exporting PADDOCK_DEV_HOME and PADDOCK_DEV_TARGET_DIR; the folders are made and removed by the job isolation (entries ci-runner-kept and dev-self-build)"
-
-[[derivation]]
-file = "conformance/ci/job-isolation.sh"
-why = "starts `./dev` with the job's own tools folder (PADDOCK_DEV_HOME, PADDOCK_DEV_TARGET_DIR) for the isolation steps; the folder is the job slot's, made and swept by `ci isolation` (entry ci-runner-kept)"
 
 [[derivation]]
 file = "tools/paddock-dev/src/secrets.rs"

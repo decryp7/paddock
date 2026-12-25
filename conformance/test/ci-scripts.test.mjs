@@ -5,7 +5,6 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFi
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildEnv } from '../ci/build-env.mjs';
 import { checkPin, defaultGrant, defaultSign, executableIn, grantCommand, install, parseArgs, parseRustPin, platformId, signCommand, SIGNING_TOOL, urlFor } from '../ci/install-test-browser.mjs';
 import { decide, tagFor } from '../ci/plan.mjs';
 import { isTagRun } from '../src/util/is-tag-run.mjs';
@@ -48,21 +47,7 @@ test('plan CLI: writes run=false to GITHUB_OUTPUT and a notice', () => {
   assert.match(node('plan.mjs', [], { EVENT: 'pull_request', SHA: 'abc' }).stdout, /run=true/);
 });
 
-// ---- build env --------------------------------------------------------------------------------------------------------
-test('build-env: the short commit from GITHUB_SHA, else git, else unknown; the UTC date', () => {
-  const now = () => new Date('2026-10-24T23:59:59Z');
-  assert.deepEqual(buildEnv({ env: { GITHUB_SHA: 'ABCDEF0123456789abcdef0123456789abcdef01' }, now }), { PADDOCK_BUILD_COMMIT: 'abcdef012345', PADDOCK_BUILD_DATE: '2026-10-24' });
-  assert.equal(buildEnv({ env: {}, head: () => '1234567890abcdef', now }).PADDOCK_BUILD_COMMIT, '1234567890ab');
-  assert.equal(buildEnv({ env: { GITHUB_SHA: 'not a sha' }, head: () => null, now }).PADDOCK_BUILD_COMMIT, 'unknown');
-  assert.equal(buildEnv({ env: {}, head: () => 'garbage!', now }).PADDOCK_BUILD_COMMIT, 'unknown');
-});
-
-test('build-env CLI appends to GITHUB_ENV', () => {
-  const dir = makeApp({ 'env.txt': 'A=1\n' });
-  const r = node('build-env.mjs', [], { GITHUB_SHA: 'abcdef0123456789', GITHUB_ENV: join(dir, 'env.txt') });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(readFileSync(join(dir, 'env.txt'), 'utf8'), /^A=1\nPADDOCK_BUILD_COMMIT=abcdef012345\nPADDOCK_BUILD_DATE=\d{4}-\d\d-\d\d\n$/);
-});
+// ---- build env: `dev ci build-env` is Rust only (670); its cases are tools/paddock-dev/src/ci_build_env.rs (unit) and tests/it/build_env.rs ----
 
 // ---- release notes ----------------------------------------------------------------------------------------------------
 test('release notes: the changelog, then the First launch block with the product name', () => {

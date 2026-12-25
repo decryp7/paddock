@@ -1,5 +1,5 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
-//! `inputs.txt` list, the slot commands with the real binary, the CI kit's job-isolation.sh over it and the `./dev` wrapper.
+//! `inputs.txt` list, the slot commands with the real binary, the CI kit's `ci isolation` over it and the `./dev` wrapper.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod append_merge;
 mod audit_npm;
@@ -63,10 +63,13 @@ mod ci_step;
 mod ci_step_switch;
 mod cli;
 mod cmd_registry;
+mod command_rules;
+mod conformance_js_cases;
 mod contracts;
 mod coverage_gate;
 mod deny_flags;
 mod dev_bin;
+mod dev_kit_steps;
 mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
@@ -81,6 +84,7 @@ mod gate_rows_in_ci;
 mod gates_planner;
 mod generators;
 mod golden;
+mod golden_machine_values;
 mod host_steps;
 mod host_steps_golden;
 mod hostile;
@@ -92,6 +96,7 @@ mod job_credentials;
 mod job_model;
 mod job_permissions;
 mod landing_base_single_reader;
+mod launched_commands;
 mod lean_checkout;
 mod lessons_merge;
 mod lists_merge;
@@ -140,6 +145,7 @@ mod test_features;
 mod test_markers;
 mod test_results_producers;
 mod tree;
+mod tree_ending_order;
 mod wait_worktree;
 mod workflow_steps;
 mod worktree;

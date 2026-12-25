@@ -4680,10 +4680,12 @@ dependencies = [
  "paddock-testkit-start",
  "paddock-workspace-hack",
  "proptest",
+ "regex",
  "serde_json",
  "signal-hook",
  "sysinfo",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "windows-sys 0.61.2",
 ]
 

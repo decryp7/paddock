@@ -83,8 +83,6 @@ permissions:
 # The conformance checks Paddock runs on itself are the `conformance` field of conformance/paddock.ci.json (ADR 0038 §1): one list,
 # run by the conformance job as `./dev ci run conformance paddock`, and read by `./dev check --pre-push`.
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
   # The dispatch token of this run (its title carries it too): `./dev` reads the run's role from it, with the ref and the event
@@ -92,7 +90,7 @@ env:
   PADDOCK_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
   # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml). Never in a release: there the launcher only
   # starts the command. A job that holds a secret which publishes or signs sets it to '' (tools/paddock-dev/tests/it/ci_step_switch.rs).
-  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && '1' || '' }}
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The run whose failures this one repeats, for the record of its steps (`Repeats`).
   DEVKIT_REPEATS: ${{ github.event.inputs.since_run && format('ci-{0}', github.event.inputs.since_run) || '' }}
   # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
@@ -843,7 +841,7 @@ jobs:
           echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
           bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb" \
             || { echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."; exit 1; }
-          dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio" \
+          ./dev ci step --name "draw.io for the SVG drift check" --kind setup -- dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio" \
             || { echo "::error::unpacking draw.io $v failed. Fix: run dpkg-deb -x on the same file in the paddock-ci image to see why."; exit 1; }
           echo "DRAWIO=$RUNNER_TEMP/drawio/opt/drawio/drawio" >> "$GITHUB_ENV"
 
@@ -963,11 +961,11 @@ jobs:
         shell: bash
         run: echo "::warning::crates-lcov record not uploaded (the artifact service failed or timed out); the coverage file is lost for this run."
       # The container runs as root and the orphan guardian is off for root: run its acting tests as an unprivileged user
-      # (ADR 0076 amendment 2026-11-09; ./dev ci guardian-as-user prints one ::error:: per failure; the shell stays behind conformance/ci/kit.sh for tag runs).
+      # (ADR 0076 amendment 2026-11-09; ./dev ci guardian-as-user prints one ::error:: per failure).
       - name: Orphan guardian as a user (Linux)
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' }}
         working-directory: crates
-        run: bash ../conformance/ci/kit.sh host guardian-as-user
+        run: bash ../dev ci guardian-as-user
       # Runs after a failed test step too (a FLAKY test of the coverage run): a test-only failure is graded, so the checks after it
       # must have run (run 9001 skipped deny; tests/it/tree.rs checks every TEST_STEPS job keeps this guard).
       - name: Dependency policy (cargo deny)
@@ -1070,7 +1068,7 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: .
         run: |
-          dir="$(bash conformance/ci/kit.sh isolation path browser paddock)"
+          dir="$(bash dev ci isolation path browser paddock)"
           if command -v cygpath >/dev/null; then dir="$(cygpath -w "$dir")"; fi
           echo "PADDOCK_TEST_BROWSER_DIR=$dir" >> "$GITHUB_ENV"
 
@@ -1391,7 +1389,7 @@ jobs:
         env:
           APP: ${{ matrix.app }}
         run: |
-          dir="$(bash conformance/ci/kit.sh isolation path browser "$APP")"
+          dir="$(bash dev ci isolation path browser "$APP")"
           if command -v cygpath >/dev/null; then dir="$(cygpath -w "$dir")"; fi
           echo "PADDOCK_TEST_BROWSER_DIR=$dir" >> "$GITHUB_ENV"
 
@@ -1527,7 +1525,7 @@ jobs:
   # binary in the host's shared tool folder or wait for it at the host build lock (one build, as between the two legs today). No job
   # `needs` it, it never fails the run (`continue-on-error`, and its script ends 0 with a warning), and a queued or slow one costs the
   # legs nothing: they build as before. Its first steps are the legs' own, in the same order, and its script runs the step the legs'
-  # `build-jobs` action runs (`kit.sh build-jobs`), so it computes the same hash in the same folder (tools/paddock-dev/tests/it/
+  # `build-jobs` action runs (`./dev ci build-jobs`), so it computes the same hash in the same folder (tools/paddock-dev/tests/it/
   # dev_prebuild_job.rs holds both). The `build-jobs` action itself is not used: its failure would fail the job, and a step with
   # `continue-on-error` makes every action it uses report-only in the gate register (C100). The job model reads the job-level
   # `continue-on-error` as "optional": it needs neither the plan nor its `rerun_jobs`, and no scope line expects it.
@@ -1576,7 +1574,7 @@ jobs:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: |
-          # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`kit.sh build-jobs`:
+          # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:
           # `./dev ci build-jobs`, so the launcher builds the tool in the CI home's shared tools folder under the host build lock), and
           # says in one line what happened. It never fails the job: any problem is one ::warning:: with the cause and the next step and
           # exit 0, because the legs build the tool themselves and then show the real compiler error. It never builds twice.
@@ -1592,7 +1590,7 @@ jobs:
             [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: failed for \`$1\`: $2" >>"$GITHUB_STEP_SUMMARY"
             exit 0
           }
-          bash conformance/ci/kit.sh build-jobs 1 2>"$blog"
+          bash dev ci build-jobs 1 2>"$blog"
           rc=$?
           cat "$blog" >&2
           [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."

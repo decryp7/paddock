@@ -33,6 +33,10 @@ const GONE: &[(&str, &str)] = &[
         r"(its own|a private) `?CARGO_TARGET_DIR",
         "`./dev worktree build-dir`, given as `--config build.target-dir=...`",
     ),
+    (
+        r"(^|[^\w-])((bounded|build-folder|build-jobs|guardian-as-user|host-cleanup|host-tools|job-isolation|kept-clone|kit|node-caches)\.sh|(prune-build-folders|prune-ci-build-folder|safe-rm|sccache-stats|stable-workspace)\.sh|build-env\.mjs|(kit|prune-and-cleanup|safe-rm)\.test\.mjs)\b",
+        "`./dev ci <step>`",
+    ),
 ];
 
 /// Texts that say what was, and data recorded from it.
@@ -48,6 +52,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     ("conformance/src/checks/C113-timing-jobs.mjs", "constants of its own"),
     ("conformance/test/c115-scoped-cleanup.test.mjs", "a file name as an example"),
+    ("conformance/test/ci-actions.test.mjs", "checks that no app has its own copy"),
     ("crates/README.md", "says where the crate comes from"),
     ("crates/paddock-proc/src/supervised.rs", "the measurement behind a test"),
     ("crates/paddock-run/README.md", "says that they have no effect"),
@@ -65,14 +70,25 @@ const NAMED: &[(&str, &str)] = &[
     ("docs/wiki/eval.md", "the same"),
     ("tools/paddock-dev/src/ci_runs/replay.rs", "names recorded in CI runs"),
     ("tools/paddock-dev/src/cmd/throttle.rs", "the old names and what they answer"),
+    ("tools/paddock-dev/src/repo_model/ci/tests.rs", "file names in made-up repositories"),
+    ("tools/paddock-dev/src/repo_model/tests.rs", "the same"),
     ("tools/paddock-dev/src/unresolved_new.rs", "a test over the real history"),
     ("tools/paddock-dev/src/wait.rs", "refuses `--plock` and names its successor"),
+    ("tools/paddock-dev/tests/it/node_caches_guard.rs", "a workflow line as an example"),
     (
         "tools/paddock-dev/tests/it/pre_push.rs",
         "a machine's variable that must not reach a row",
     ),
     ("tools/paddock-dev/tests/it/removed_names.rs", "this file"),
     ("tools/paddock-dev/tests/it/run.rs", "tests the old names"),
+    (
+        "tools/paddock-dev/tests/rule54-demos/.gitea/workflows/shell-demo-release.yml",
+        "a workflow kept as it was, for the tests of rule 54",
+    ),
+    (
+        "tools/paddock-dev/tests/rule54-demos/.gitea/workflows/workbench-demo-release.yml",
+        "the same",
+    ),
 ];
 
 fn found(path: &str, text: &str, gone: &[(Regex, &str)]) -> Vec<String> {
@@ -145,6 +161,10 @@ fn a_planted_name_is_found_and_one_in_use_is_not() {
         "writes row-timings.tsv",
         "run --no-gate x",
         "its own `CARGO_TARGET_DIR`",
+        "bash conformance/ci/kit.sh build",
+        "the port of `tools/host-cleanup.sh`",
+        "conformance/ci/build-env.mjs",
+        "conformance/test/safe-rm.test.mjs",
     ] {
         assert_eq!(found("x.md", bad, &gone).len(), 1, "{bad}");
     }
@@ -154,6 +174,10 @@ fn a_planted_name_is_found_and_one_in_use_is_not() {
         "`DEVKIT_RUN_ROW`",
         "its earlier name, `throttle`",
         "throttled",
+        "bash conformance/ci/tag-node-caches.sh",
+        "conformance/test/kept-clone.test.mjs",
+        "scripts/test-kit.test.mjs",
+        "uses: ./.gitea/actions/build-folder",
     ] {
         assert_eq!(found("x.md", good, &gone), Vec::<String>::new());
     }

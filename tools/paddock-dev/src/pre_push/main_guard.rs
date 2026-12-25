@@ -14,12 +14,12 @@ use std::path::Path;
 pub const MAIN_REF: &str = "refs/heads/main";
 
 /// Whether `sha` is git's all-zero id (a new remote ref, or a delete when it is the local side).
-fn is_zero(sha: &str) -> bool {
+pub(super) fn is_zero(sha: &str) -> bool {
     !sha.is_empty() && sha.bytes().all(|b| b == b'0')
 }
 
 /// Whether `ancestor` is an ancestor of `descendant`: `Err` when git cannot say (a commit missing here).
-fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+pub(super) fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
     let out = crate::git_env::git()
         .arg("-C")
         .arg(root)

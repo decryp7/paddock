@@ -10,9 +10,9 @@ use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// The names installed when none is given. Not git: a front costs each call of it over 5 ms (docs/benchmarks.md), and it is called often and by
+/// The names installed when none is given and the folder has none yet. Not git: a front costs each call of it over 5 ms (docs/benchmarks.md), and it is called often and by
 /// other programs. Who wants it names it.
-pub const DEFAULT_NAMES: &[&str] = &["cargo", "npm", "npx", "node"];
+pub const DEFAULT_NAMES: &[&str] = &["cargo", "npm", "npx", "node", "rustup"];
 
 /// The start of the file name of a copy.
 const COPY: &str = "front-";
@@ -111,6 +111,15 @@ fn point(copy: &Path, at: &Path) -> std::io::Result<()> {
     {
         paddock_env::program_file::place(copy, at).map(drop)
     }
+}
+
+/// The names in `dir` that this module wrote, without the program's own.
+pub fn names_in(dir: &Path, exe: &Path) -> Vec<String> {
+    let names = super::FRONTED.iter().filter(|name| {
+        let link = dir.join(file_name(name));
+        std::fs::symlink_metadata(&link).is_ok() && ours(dir, &link, exe)
+    });
+    names.map(ToString::to_string).collect()
 }
 
 /// Puts a copy of `exe` into `dir` that `starts` has started, unless one is there.
@@ -321,8 +330,10 @@ mod tests {
         let f = Folder::new();
         install(&f.dir, &f.program("one"), &["cargo", "git"], &starts).unwrap();
         std::fs::write(f.dir.join("npm"), "mine").unwrap();
+        assert_eq!(names_in(&f.dir, Path::new("")), ["cargo", "git"]);
         let gone = remove(&f.dir, &["cargo", "npm", "git"]).unwrap();
         assert_eq!(gone.len(), 3, "{gone:?}");
+        assert!(names_in(&f.dir, Path::new("")).is_empty());
         let left: Vec<String> = beginning(&f.dir, "")
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

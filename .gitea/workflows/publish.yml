@@ -24,9 +24,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
   gates:
@@ -37,10 +34,11 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:
+      # A tag's job: its steps are not recorded, so none goes through `ci step`.
       # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
-      # A release job (v* tag): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
+      # A release job (v* tag): ./dev ci steps never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
       # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
       # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
@@ -52,7 +50,7 @@ jobs:
           # The history for PADDOCK_BASE_REF and its merge base.
           fetch-depth: 0
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -118,7 +116,7 @@ jobs:
       # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
-      # A release job (v* tag): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
+      # A release job (v* tag): ./dev ci steps never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

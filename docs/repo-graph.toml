@@ -220,11 +220,11 @@ name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
 
-# The register of test time limits (user decision 392): ui/vitest-preset.mts and a conformance test read it.
+# The register of test time limits (user decision 392): ui/vitest-preset.mts reads it.
 [[input]]
 name = "test-time-limits"
 files = ["docs/test-time-limits.json"]
-reaches = ["project:conformance", "project:ui"]
+reaches = ["project:ui"]
 
 [[input]]
 name = "design-docs"
@@ -330,7 +330,7 @@ adds = true
 # Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
 # conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
 # list from the test sources (`repo_root()` or a test file's own `repo()` helper, joined with a literal) and plans each file (a committed traced
-# script, `conformance/ci/*.sh`, is declared here: files mode refuses it, build_jobs.rs reads build-jobs.sh as data); `adds`: the files keep their owner (conformance, crates).
+# script, `conformance/ci/*.sh`, is declared here: files mode refuses it, a paddock-dev test reads dev-tool-publish.sh as data); `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
 files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh", "apps/dyno/scripts/check-bundle.sh"]
 reaches = ["project:paddock-dev"]

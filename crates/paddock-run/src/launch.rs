@@ -44,6 +44,8 @@ use crate::programs::{
 pub use judge::{Finding, Limits};
 use judge::{Since, Wait};
 use local::Local;
+#[cfg(all(test, unix))]
+pub(crate) use local::faults;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
 use output::{Ends, Output, say_to};
@@ -58,7 +60,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tree::{Look, Rest, Said, Tree};
 
@@ -72,6 +74,8 @@ const NOTICED: Duration = Duration::from_secs(1);
 const LOOK_BELOW: Duration = Duration::from_millis(50);
 /// What the end of a step may wait for its record.
 const LAST_LINES: Duration = Duration::from_secs(5);
+/// How long a disk that was silent before is waited for again.
+const AGAIN: Duration = Duration::from_secs(2);
 /// What measuring the files that a step made may take, after the step's end is written.
 pub const MADE_TIME: Duration = Duration::from_secs(60);
 
@@ -174,6 +178,8 @@ pub struct Ended {
     pub quiet: Option<Duration>,
     /// The most memory it and its programs used at once, in bytes, as far as the looks saw; `None` without a record.
     pub peak: Option<u64>,
+    /// The end of its record was given up because its disk did not answer: whoever waits for the same disk has had its time.
+    pub silent: bool,
 }
 
 /// Who ended a step.
@@ -375,7 +381,9 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
     let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
-    let watched = eyes.as_ref().and_then(Watch::last_look);
+    let watched = eyes.as_ref().map(Watch::last_look);
+    let mut silent = matches!(watched, Some(Err(RecvTimeoutError::Timeout)));
+    let watched = watched.and_then(Result::ok);
     let peak = watched.as_ref().and_then(|w| w.peak);
     let mut left: Vec<ProcessId> = Vec::new();
     let mut names = None;
@@ -433,7 +441,9 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             totals: watched.and_then(|w| w.totals),
             facts,
         };
-        if let Err(why) = eyes.finish(end) {
+        let (whole, late) = eyes.finish(end, silent);
+        silent |= late;
+        if let Err(why) = whole {
             tell(&format!("the record of this step is not whole: {why}"));
         }
     } else if recorded {
@@ -450,6 +460,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         by,
         quiet,
         peak,
+        silent,
     })
 }
 
@@ -919,7 +930,8 @@ enum Ask {
     /// The command has ended and is not reaped yet: look once more.
     Last(Sender<Last>),
     /// Write the end.
-    Finish(Box<Finish>, Sender<Result<(), String>>),
+    /// Answered with nothing when the end is told and what the step made is measured, and then with the record's end.
+    Finish(Box<Finish>, Sender<Option<Result<(), String>>>),
 }
 
 /// The last look at a step.
@@ -967,26 +979,43 @@ impl Watch {
         }
     }
 
-    fn ask<T>(&self, most: Duration, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
+    fn ask<T>(
+        &self,
+        most: Duration,
+        question: impl FnOnce(Sender<T>) -> Ask,
+    ) -> Result<T, RecvTimeoutError> {
         let (say, answer) = channel();
-        self.ask.lock().ok()?.send(question(say)).ok()?;
+        // Without a watcher there is no answer either.
+        let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = ask.send(question(say));
         // Longer than the writer's own limit, so that its reason arrives.
-        answer.recv_timeout(most).ok()
+        answer.recv_timeout(most)
     }
 
-    fn last_look(&self) -> Option<Last> {
+    fn last_look(&self) -> Result<Last, RecvTimeoutError> {
         self.ask(LAST_LINES * 2, Ask::Last)
     }
 
+    /// Why the record is not whole, and whether that was given up because its disk does not answer; `silent`: it was known not to.
     /// [`Watch::last_look`] came before this, so a watcher that does not look yet has had that long for its first lines.
-    fn finish(self, end: Finish) -> Result<(), String> {
+    fn finish(self, end: Finish, silent: bool) -> (Result<(), String>, bool) {
         if !self.looks.load(Ordering::SeqCst) {
-            return Err("its first lines could not be written".into());
+            return (Err("its first lines could not be written".into()), false);
         }
-        self.ask(LAST_LINES * 2 + MADE_TIME, |say| {
-            Ask::Finish(Box::new(end), say)
-        })
-        .unwrap_or_else(|| Err("the part that writes it has stopped".into()))
+        let (say, answer) = channel();
+        let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = ask.send(Ask::Finish(Box::new(end), say));
+        let most = if silent { AGAIN } else { LAST_LINES * 2 };
+        let mut said = answer.recv_timeout(most);
+        // Nobody measures files on a disk that is silent for the end.
+        if let Ok(None) = said {
+            said = answer.recv_timeout(LAST_LINES + MADE_TIME);
+        }
+        match said {
+            Ok(whole) => (whole.unwrap_or(Ok(())), false),
+            Err(RecvTimeoutError::Timeout) => (Err("its disk does not answer".into()), true),
+            Err(_) => (Err("the part that writes it has stopped".into()), false),
+        }
     }
 }
 
@@ -1149,6 +1178,7 @@ impl Watcher {
         // The end first: what the step made can take long to measure, and a launcher that is ended meanwhile has said how the step ended.
         self.writer.line(&last);
         if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
+            let _ = say.send(None);
             let until = Instant::now() + MADE_TIME;
             for m in made(until) {
                 let line = Line {
@@ -1160,7 +1190,7 @@ impl Watcher {
             }
         }
         // As above.
-        let _ = say.send(self.writer.close(last, LAST_LINES));
+        let _ = say.send(Some(self.writer.close(last, LAST_LINES)));
     }
 
     /// One look; `ended`: the command runs no more.

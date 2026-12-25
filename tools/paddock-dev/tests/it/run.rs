@@ -35,22 +35,28 @@ fn the_view_says_which_typed_commands_are_not_on_record() {
     tool(&others, "npm");
     let (code, _, err) = dev(d.path(), &dt, &["run", "front", "install", fronts.to_str().unwrap(), "cargo"]);
     assert_eq!(code, 0, "{err}");
-    let said = |path: &[&Path]| {
+    let said = |path: &[&Path], front: &str| {
         let out = crate::dev_bin::command()
             .args(["runs", "watch", "--once", "--no-ci"])
             .current_dir(d.path())
             .env("PADDOCK_DEV_TARGETS", &dt)
             .env("DEVKIT_RECORD", "1")
+            .env("DEVKIT_FRONT", front)
             .env("PATH", std::env::join_paths(path).unwrap())
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    let both = said(&[&fronts, &others]);
+    let both = said(&[&fronts, &others], "on");
     assert!(both.contains("on record, unless they are called by a path: cargo\n"), "{both}");
     assert!(both.contains("not on record, also when a script starts them: npm"), "{both}");
-    let none = said(&[&others, &fronts]);
+    let none = said(&[&others, &fronts], "on");
     assert!(none.contains("Next: `./dev run front install <folder>`"), "{none}");
+    let off = said(&[&fronts, &others], "off");
+    assert!(off.contains("none is recorded: the front is switched off here"), "{off}");
+    std::fs::write(d.path().join(".devkit-front-off"), "").unwrap();
+    let off = said(&[&fronts, &others], "on");
+    assert!(off.contains("none is recorded: the front is switched off here"), "{off}");
 }
 
 /// The options stand before `--`, the command behind it is not read, not even an option this tool knows; its exit code is the tool's, and what

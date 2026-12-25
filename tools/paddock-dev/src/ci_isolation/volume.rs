@@ -1,4 +1,4 @@
-//! The macOS volume access check of `acquire` (user decision 419; the shell twin is `volume_check` in conformance/ci/job-isolation.sh).
+//! The macOS volume access check of `acquire` (user decision 419).
 //!
 //! On 2026-12-14 the Mac runner lost its access to the external work volume in the middle of a job (`Operation not permitted`, also in
 //! the runner's own teardown; rule 54 run 10353): macOS privacy control (Removable Volumes), not code. `acquire` is a job's first step,

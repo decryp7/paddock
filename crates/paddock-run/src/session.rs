@@ -79,6 +79,19 @@ impl Session {
         }
     }
 
+    /// A small write into the state folder that does not hold the run ([`crate::disk`]).
+    ///
+    /// # Errors
+    ///
+    /// The write's own, and a disk that does not answer.
+    pub(crate) fn on_disk(
+        &self,
+        write: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        let silent = || Err(std::io::Error::other("the disk does not answer"));
+        self.log.on_disk(write).unwrap_or_else(silent)
+    }
+
     /// Now, in epoch seconds.
     pub fn now(&self) -> u64 {
         self.clock.now_secs()

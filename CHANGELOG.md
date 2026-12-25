@@ -7,21 +7,35 @@ Conventional Commits; one semver tag for the whole repo.
 ### `paddock-run`: a fault in the recording never stops a typed command
 
 - On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
-- The tool also finds a closed input or output, an ignored closed pipe and the name it was typed by as the caller left them. A search by the words of a command (`pkill -f server.js`) finds the tool alone and no longer the helper beside it.
+- The tool also finds a closed input or output, an ignored closed pipe and the name it was typed by as the caller left them. A search by the words of a command (`pkill -f server.js`) finds the tool alone and no longer the helper beside it. A search by name (`pkill node`) still finds both.
 - The record is made beside the tool, by a small process of its own (a thread on Windows): a crash there, a full disk or one that does not answer costs the record and nothing else. A command that is not on record leaves a line in the troubleshooting log.
 - `front install` without names no longer puts `git` in the folder: its front costs each call about 7 ms, over the limit of 5. `front install <dir> git` still does.
 - A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
 - Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
-- A step whose record stalls or fails once the command runs is no longer held or ended by it.
-- The log of a run that was stopped says so; on Windows it could say that the disk had taken nothing for 10 s.
+- A step whose record stalls or fails once the command runs is no longer ended by it. After the command, all its disks together hold the end for about 20 s at most: the first silent one costs 10 s, each further one 2 s. A log on a slow disk that still takes something is waited for, as before. The troubleshooting log and the history had no limit until now, and the record 70 s.
+- When output of a stopped run is missing in its log, the screen and the troubleshooting log say that nobody could wait for the disk; on Windows they could say that the disk had taken nothing for 10 s.
+- A state folder whose disk does not answer is said on the screen, once at the end.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
 - The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
 
+### Command rules for coding agents, in one program (1554; nothing is switched on yet)
+
+- `.agent-commands.toml` holds the rules, 22 of them, for the main session and every subagent alike. What holds is a copy in the common git folder, taken from `origin`'s default branch: a branch cannot change it, and an old worktree has the new rules.
+- `run hook pre-tool-use` judges a shell line or a file that is written before it runs, in about 5 ms on a Mac, in the place of seven Python guards that take about 95 ms together. They stay until the user has changed the settings (`switch-command-rules.sh`).
+- The fronts of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` and `rustup` refuse an agent's command by the same rules with exit code 77, also when a script starts it. `rustup` has a front now.
+- git's own pre-push hook refuses an agent's push that is no fast-forward and the delete of a remote branch or tag, also from a script. If the old commit is not known here it says so and asks for `git fetch`.
+- `run rules status` says which rules hold, whether the fronts stand first on `PATH`, and what nobody sees.
+- `./dev land` renews the installed program and the rules together after a landing that changed one of them, or neither; `front install` without names renews the fronts that are there.
+
+### `./dev roadmap`: a push does not wait for a server that says nothing
+
+- A push that moves has no time limit any more, however slow the machine is (it was 30 s). A server that takes the connection and then sends nothing is given up after 60 s. One that does not even answer the TLS greeting holds it for 5 minutes: that is the limit of git's http library, and git has no setting for it.
+
 ### `./dev`: build folders that go with their worktree, and typed commands that nobody records
 
-- `./dev land` says when a landing changed `run`: the fronts that are installed are copies and keep working, and `./dev run front install <folder>` renews them.
-- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), and how many since yesterday should be and are not.
+- `./dev land` says when a landing changed `run`. What is installed in `~/.devkit/front` is a copy, and the landing renews it; for another folder it names the command.
+- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), how many since yesterday should be and are not, and how many are there without their exit code (every one on Linux before 6.15). Where the front is switched off it says that none is, and why.
 - `./dev worktree build-dir <workspace> --windows-lint` prints the folder of the Windows lint (`cargo xwin clippy`), the one the push check uses.
 - A build folder that `./dev run -- cargo ...` names by hand gets an owner record when it has none, so it goes with its worktree. Only a folder directly in the dev-targets folder that is new or that cargo made.
 

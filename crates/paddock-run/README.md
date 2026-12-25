@@ -38,7 +38,9 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ```sh
 run [--name NAME] [--low] [--max-wait TIME | --no-wait] [--threads N] [--no-copy] [--run-max TIME] [--stall TIME] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
-run front install <dir>      # links that run cargo, npm, ... through this program
+run front install <dir> [<tool>...] [--rules <checkout>]   # links that run cargo, npm, ... through this program
+run rules status             # which command rules hold for a coding agent here, and what nobody sees
+run hook pre-tool-use        # the hook of Claude Code: judges one call from standard input
 ```
 
 `TIME` is `90s`, `30m`, `2h` or `1h30m`; a plain number is seconds. The variable `DEVKIT_RUN_STALL` takes the same; the settings of
@@ -49,7 +51,7 @@ run log (else the command's program does); `--low` lowers the command's priority
 default and a variable the caller set reaches the command as it is. The options of the former queue (`--high`, `--queue-max`, ...) are
 accepted, named as without effect, and will go.
 
-**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 78 refused (a build folder inside the home folder), 80 ended at
+**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 77 refused by a command rule, 78 refused (a build folder inside the home folder), 80 ended at
 `--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
 the failure line on standard error and the end record tell them apart. A
 stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
@@ -105,10 +107,12 @@ program can know what it means, so give a script its secrets in variables.
 - **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
   its tool running there.
 - **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
-  record; `ps` shows it as the bare name of the tool. (On Windows it is a thread of the front, which gets up to 200 ms at the end.) When the
-  record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
+  record; `ps` shows it as the bare name of the tool. So a search by name (`pkill node`) finds it as well as the tool, and a search by the
+  words of the command (`pkill -f server.js`) finds the tool alone. (On Windows it is a thread of the front, which gets up to 200 ms at the
+  end.) When the record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
   `front::coverage` counts it for a view.
-- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
+- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end, and the view counts it
+  as one without its exit code, not as a missing one.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
 - Where nothing is recorded, the tool runs with nothing beside it.
 - `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
@@ -116,6 +120,23 @@ program can know what it means, so give a script its secrets in variables.
   `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
+
+## Command rules for a coding agent
+
+A repository can say in `.agent-commands.toml` which commands a coding agent must not run, for example a force push. The file is read from the
+default branch of `origin`, never from a working tree, and its copy in the common git folder (`devkit/agent-commands.toml`) is what holds, so no
+branch can change the rules and an old worktree has the new ones. `run front install <dir> --rules <checkout>` writes that copy.
+
+- **Two places ask the same rules.** The front of a tool asks them for the command it stands before, also when a script starts it; `git` has none
+  there. The hook asks them for the text of a shell line and the path of a file that is written, before anything runs.
+- **Only an agent is judged,** known by `CLAUDE_CODE_CHILD_SESSION`. A person's terminal is never refused.
+- **A refusal** names the rule, the reason and what to do instead. The front ends with 77 and starts nothing.
+- **Not known is refused by the hook:** no copy, a damaged one, or a line that cannot be read. The front lets such a command run, because it
+  stands before a person's tools too, and says so in the troubleshooting log.
+- A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
+  `wrapped-by`. The file gives each its `instead`.
+
+It guards against mistakes and is no wall: `run rules status` lists what nobody sees.
 
 ## The short wait
 
@@ -127,8 +148,8 @@ below it do not wait again.
 - **One after the other.** Whoever looks holds a lock in the state folder, and keeps it for 5 seconds after the start, so the next one sees
   what this one brought. Everyone with the same state folder waits in one line. A run with `DEVKIT_RUN_FIRST=1` goes first.
 - **The longest wait is 10 minutes,** the time behind others included. Then the step starts with one thread and a warning. It is never
-  refused. `cargo`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything else starts as it is, and the
-  warning says "threads unchanged".
+  refused. Cargo's own build commands, `cargo xwin`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything
+  else (`cargo fuzz build`, `cargo deny check`) starts as it is, and the warning says "threads unchanged".
 - While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
 
 Options: `--max-wait <time>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.

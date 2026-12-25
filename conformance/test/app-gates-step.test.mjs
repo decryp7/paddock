@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const actionPath = fileURLToPath(new URL('../../.gitea/actions/app-gates/action.yml', import.meta.url));
 
+/** The launcher of the step, which only runs the command here (`"$dev" ci step ... -- <command>`): a shell function, so `fake` is found. */
+const LAUNCHER = 'dev=launcher; launcher() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }';
+
 /** The `step() { ... }` helper of the Rust step, dedented. */
 function stepFunction() {
   const text = readFileSync(actionPath, 'utf8');
@@ -23,9 +26,10 @@ function runSteps(failLines) {
     'set -uo pipefail',
     'status=0',
     stepFunction(),
+    LAUNCHER,
     `fake() { i=0; while [ $i -lt ${failLines} ]; do printf '        FAIL [   0.012s] (1/3) crate::module::with_a_rather_long_name_to_fill_the_pipe_buffer_quickly_and_reliably::test_number_%s\\n' $i; i=$((i+1)); done; return 100; }`,
-    'step fake',
-    'step echo second-step-ran',
+    'step test Fake fake',
+    'step check Second echo second-step-ran',
     'exit $status',
   ].join('\n');
   return spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], { encoding: 'utf8' });
@@ -45,9 +49,10 @@ test('app-gates step(): a failing check does not stop later checks (bash -e -o p
     'set -uo pipefail',
     'status=0',
     stepFunction(),
+    LAUNCHER,
     "fake() { printf '        FAIL [   0.012s] (1/3) dyno-agent::agent a_test\\n'; return 100; }",
-    'step fake',
-    'step echo second-step-ran',
+    'step test Fake fake',
+    'step check Second echo second-step-ran',
     'exit $status',
   ].join('\n');
   const r = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], { encoding: 'utf8' });

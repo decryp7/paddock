@@ -97,11 +97,12 @@ All in one branch, one landing (928). Each part is one or more commits, moves ap
 | 4 | **npm in CI in the view:** the setup step tells what the npm and Angular caches answered, `npm ci` runs as a step (1054). **And what steps 4 to 9 leave open** (second row of section 1). New fields raise the record's version once; the reader keeps version 1 for 14 days | `.gitea/actions/node-caches`, `facts.rs`, `programs.rs`, `land/events.rs`, `paddock-log`, a sample repository with its own `runs.toml` | – | 13 to 15 |
 | 5 | **The short wait,** section 5 | `wait.rs`, `machine.rs` | `review/ok-to-build.sh`, the text of 584 and the limit of two builds in AGENTS.md and docs/dev-setup.md | 8 to 9 |
 | 6 | **Typed commands,** section 6, with the four cases of section 2. The front knows no project, so `front install` writes the folders of the program that installs it (`dir`, `runs`) into its settings file; until then its records go to the per-user folder and no view shows them. *Test:* a typed command is in `./dev runs` | `front/` | – | 8 to 9 |
+| 6b | **Command rules for agents** (1554): one engine in the crate, asked by the fronts, by the hook of Claude Code and by git's own pre-push hook; the landing renews program and rules. Built, and switched on by the user after the landing ([amendment to ADR 0083](../adr/amendments/0083-command-rules-2026-12-25.md)). *Test:* 851 commands with the answer each must get | `rules/`, `front/judge.rs` | 6 | 35 to 44 |
 | 7 | **The compile cache's server first,** section 7 | `local_sccache.rs`, `ci_setup_rust.rs`, `cmd/run.rs` | – | 1 to 2 |
 | 8 | **The judge,** section 7: counts looks, a spin in processor time; reports | `paddock-proc/hang.rs`, `launch/tree.rs` | every fixed limit of section 7; `classify` and `DEFAULT_SECS` in `quiet.rs` | 13 to 15 |
 | 9 | **The two old judges go,** in the commit that sets `mode = "end"` and not before: until then both have 30 minutes, and one log can hold "stuck? ... (the judge only reports)" and "hung ... ended the command"; with both able to end, chance would decide what the record says. A command without a record has no judge, and the old limit is all that watches it: this part says what takes its place. The view that shows what the judge found and where it could not look belongs here too | – | `stall.rs`, `history.rs`, their switch, `step-history.jsonl` | 2 to 3 |
 | 10 | **The test watcher,** section 8. **Its first hour is the try on Windows** | the seven `.config/nextest.toml` left after part 2 and their generator, C114, amendment to ADR 0121 | `terminate-after` in all seven files | 18 |
-| 11 | **The remaining CI steps,** and a check that a step which starts a program named in `[kinds]` goes through the launcher; section 7 (10 to 12). **The five shell twins go** with their parity tests (670), section 7a (22 to 28) | workflows, shared actions, a new check; the `dev` script, `ci_isolation/`, `ci_setup_rust.rs`, Debrief's two CI scripts | `build-jobs.sh`, `sccache-stats.sh`, `build-folder.sh`, `job-isolation.sh`, `kit.sh` (1,013 lines) and what only `kit.sh` chooses (about 1,000 more), `kit.test.mjs`, `job-isolation.test.mjs`, `parity-twins.test.mjs` | 32 to 40 |
+| 11 | **The remaining CI steps,** and a test that a step which starts a program named in `[kinds]` goes through the launcher; section 7 (10 to 12). **The five shell twins go** with their parity tests (670), section 7a (22 to 28) | workflows, shared actions; the `dev` script, `ci_isolation/`, `ci_setup_rust.rs`, Debrief's two CI scripts | `build-jobs.sh`, `sccache-stats.sh`, `build-folder.sh`, `job-isolation.sh`, `kit.sh` (1,013 lines) and what only `kit.sh` chooses (about 1,000 more), `kit.test.mjs`, `job-isolation.test.mjs`, `parity-twins.test.mjs` | 32 to 40 |
 | 12 | **C201 reads product code,** about 170 places, with 1090 | `check/c201.rs`, `conformance/c201.toml` | – | 8 to 9 |
 | 13 | **Trials, their fixes, three reviews, the landing** | – | – | 12 to 20 |
 | | **Sum** | | **about 13,000 lines and the tests of the twins** | **161 to 191** |
@@ -170,12 +171,12 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 - **What is recorded (639, 1677):** the masked command line, at most 1,000 characters, never the output; **for git only the subcommand**. It stays on this machine. *Test:* a planted secret in an argument, one that crosses character 1,000, and `git commit -m <secret>`.
 - **Windows needs a real `.exe` per name** (49), so `front install` copies there and links elsewhere. Five names of 37 MB are 185 MB there; hard links inside the folder avoid that where the disk has them. *Test on both.*
 - **Measured first:** the added time per call, with the installed program itself. `git` stays in only if it costs a few milliseconds (635); above 5 ms it is left out and the view says so. **Measured on 24 and 25 December** (docs/benchmarks.md, "What the front adds to a typed command"): 5.6 ms on a quiet Mac, 8 to 13 ms on a busy one, so **`git` is left out** unless a person names it. Loading two system libraries late would save 1.4 ms and doesn't change that.
-- **So the command rules (6b) do not see `git`,** neither a typed one nor one that a script starts. Whoever wants a rule for `git` needs another place for it: git's own hooks, or the agent's command hook, which sees only what the agent types. `./dev runs watch` says which names are on record here and which are not, and names calls by a path as not on record. git's own trace (`GIT_TRACE2_EVENT`) costs 0.3 to 1.1 ms and sees every `git`, but it writes whole command lines without a mask, nobody removes its files, it needs a line in the user's git settings, and it can't refuse. Not built; the lead decides whether the record of `git` is worth that.
+- **So the command rules (6b) do not see `git`,** neither a typed one nor one that a script starts. Whoever wants a rule for `git` needs another place for it: git's own hooks, or the agent's command hook, which sees only what the agent types. `./dev runs watch` says which names are on record here and which are not, and names calls by a path as not on record. git's own trace (`GIT_TRACE2_EVENT`) isn't used: it writes whole command lines unmasked, a risk for secrets, and gains little.
 - **The front becomes the tool on macOS and Linux** (`exec`, as rustup and other small front programs do), and a helper beside it keeps the record. A signal, a closed pipe or a kill then reaches the tool itself. On Windows, where that doesn't exist, the front waits, and a front that is killed leaves its tool running; the help says so.
 - **Known gaps, shown in the view:** full paths, tool managers, `npm` on Windows (a `.cmd` file).
 - **Hand-over:** the user adds one line to the shell's settings or allows it. Until then the front is installed and unused.
 
-**A killed `run` and root (asked on 25 December, for a decision).** On macOS and Linux a second process, the guardian, ends a step's programs when `run` itself is killed. It is off for root.
+**A killed `run` and root (decided by the lead on 25 December: the guardian stays off for root).** On macOS and Linux a second process, the guardian, ends a step's programs when `run` itself is killed. It is off for root.
 
 - *Why it is off:* the amendment to ADR 0076 of 9 November 2026 says so. The guardian can end process groups and remove folders. Whoever could start a root program with its switch could have that done as root. The program in mind was Dyno's helper, not a CI container; "a later amendment must review the root case first". Commit `e2fbfc03c7` notes that the Linux CI jobs run as root and so without it.
 - *What it could end there that isn't the step's own:* nothing by its rules. It ends only a group that its owner registered and that still holds its own keeper program, told by number and start time, and removes only a folder with the owner's mark. But a fault in those rules reaches only the user's own programs otherwise, and every program as root.
@@ -196,7 +197,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 **Three proofs that it looked:** (1) at least 90 % of the looks due, at most 5 % not measured, none missing for a step over 10 s. (2) T5 has a control that must end a program. (3) The 4,355 recorded silences, numbers only, go through the judge on a fake clock before part 8 starts: 0 ended at 30 and 15 minutes, 17 at 5.
 
-**The remaining CI steps (part 11):** one trial job per system first, because of quoting on Windows. A step before `./dev` exists says `# before the launcher: <why>`; exceptions stand beside the step; short steps are printed as a count. The check's number comes from `./dev check new-id --reserve`.
+**The remaining CI steps (part 11, built):** one trial job per system ran first, because of quoting on Windows (run 11948: twelve commands, each with and without a record, no difference). A command that runs before `./dev` exists, or that the test cannot read, has `# no launcher: <why>` right above it; that excuses this one command. No new check: the test `every_build_command_of_a_recorded_job_goes_through_the_launcher` (`tools/paddock-dev/tests/it/ci_step_switch.rs`) reads every workflow and shared action and names each program of `[kinds]` that no `ci step` stands before, whatever else does (`launched_commands.rs`; what it cannot read is `not measured` and red), and each recorded job without the step `job-record`. It lets through what is never recorded: a release, a step for a tag, a job that signs or publishes. The build of `./dev` itself records its files (`--made`, `dev-tool.yml`). A rehearsal records nothing, as a release.
 
 **Trials,** on throwaway refs `trial/run-<name>` (the head plus one commit, one ref per run), which go on the user's delete list:
 
@@ -209,7 +210,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 | **T6** silent, spinning, paused machine, a paused program (not on Windows, where we do not ask; it would be the wait reason "Suspended"), unreadable | the right ones ended, others alive | 0.3 |
 | **T7** run cancelled, launcher killed hard | nothing left behind; control: a planted leftover is found | 0.3 |
 | **T8** full scope after the one commit that sets `mode = "end"`, twice | green, 0 ended, proof 1 | 1.6 |
-| **T9** installer jobs with `PADDOCK_DEV_DOWNLOAD=0`, three systems, after part 11 | the release path runs without the shell twins; nothing is published | not measured |
+| **T9** `./dev ci run-test --rehearsal`, three systems, after part 11 | the release path runs without the shell twins; nothing is published | not measured |
 | Landing's own run | green | 0.3 |
 
 **Order:** T4, TW, T5, T6, T7 on the reporting state, for steps and tests alike. One healthy program judged stuck: fix, and T4 starts again. Then the one commit, T8, `./dev land`.
@@ -247,7 +248,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 **Parity tests.** Before a twin goes, its last comparison is kept as a recorded answer of the Rust side (`host_steps.rs`, `build_jobs.rs`, `parity_corpus.rs`); cases that only the two JavaScript files have (1,519 lines) move into `ci_isolation.rs` and the tests of the `dev` script. *Control:* one changed answer turns red. C56, C115, C117, C194 and the entries `ci-kit-shell` and `ci-setup-rust` in `docs/known-copies.toml` change with them.
 
-**Proof:** a trial ref whose one extra commit sets `PADDOCK_DEV_DOWNLOAD=0` for the installer jobs of `ci.yml` on all three systems. That is the path of a release, which a rule 54 run doesn't take. Then rule 54 for the apps the plan names. The tag rehearsal itself is guarded to run on main only, and that guard stays: it is run by hand right after the landing. It switches nothing on; if it is red, the twins' commits are taken back or fixed. A search finds no caller of a deleted file; control: a planted one.
+**Proof:** `./dev ci run-test --rehearsal` on the branch, once per system. It runs the shared steps with `PADDOCK_DEV_DOWNLOAD=0` and `PADDOCK_TAG_REHEARSAL=1`, and its last step fails when `./dev` was not built from source or a shared cache was read. That is the path of a release, which a rule 54 run doesn't take. (Planned was a throwaway commit that sets the variable in `ci.yml`; the tag rule of the conformance tests refuses it before the push, rightly.) Then rule 54 for the apps the plan names. The tag rehearsal itself is guarded to run on main only, and that guard stays: it is run by hand right after the landing. It switches nothing on; if it is red, the twins' commits are taken back or fixed. A search finds no caller of a deleted file; control: a planted one.
 
 **Way back:** the commits of the twins stand alone and can be taken back without the rest.
 
@@ -334,7 +335,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | Part | Answer |
 |---|---|
 | Steps 1 to 9 | steps 1 to 3 on main, 4 to 9 done in feat/ci-shim-2; what they leave open in part 4 |
-| 2: the launcher as the job's shell, shared actions by hand | the check covers what it was for: in part 11. The shell itself is not built: the short steps are all it would add (build brief, 4; 759) |
+| 2: the launcher as the job's shell, shared actions by hand | the test of part 11 covers what it was for. The shell itself is not built: the short steps are all it would add (build brief, 4; 759) |
 | 2: "held, then released", fail-open table | done; for push rows in part 3 |
 | 6: end on the process, a slow disk holds up nothing | done; for the target per step in part 3 |
 | 7: `SpanId` for `EventId` in the landing's events, both read for 14 days; run id in our apps' logs | in part 4 |
@@ -351,14 +352,14 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 |---|---|
 | P, A, B, C, D | done, except the sample repository of C: in part 4 |
 | Reviews M1, M2 | in part 13, for what is new here |
-| E: other CI steps, check for unwrapped steps | in part 11 |
+| E: other CI steps, check for unwrapped steps | built in part 11; the check is a test |
 | H: C201 | in part 12 |
 | R: helper register | dropped (24 December 2026), section 7 |
 | F: judge, check against `end`, `waiting` | in part 8; old judges in part 9 |
 | G: watcher; `./dev`'s program tried as the wrapper | in part 10, first hour; it is the first choice now |
 | M3 with another reviewer | in part 13 |
 | 3: one switch, empty for release and secret jobs, test with control | done; new workflows in part 11 |
-| 3: `# before the launcher: <why>` | in part 11 |
+| 3: `# no launcher: <why>` | built in part 11 |
 | 4: sample repository | in part 4 for `ci step` and `runs why`: `tools/paddock-dev/tests/fixtures/sample-repo`. The program of a few lines from the crate alone is `src/bin/run.rs`, tested by the crates job. Parts 5 and 6 add the wait and the front |
 | 4: other fixed limits | in part 8 |
 | 4: five named losses | stay, named: short steps show only the server's time; no week of real use; macOS spin only named; publish jobs and ready-made actions unrecorded. Typed commands are no loss any more |

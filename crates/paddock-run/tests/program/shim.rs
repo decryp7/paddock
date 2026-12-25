@@ -672,13 +672,17 @@ fn a_front_that_is_killed_leaves_no_tool_behind() {
 }
 
 /// Whatever pauses a tool does not end it. This one pauses itself, and a helper of its own lets it go on when the file is there, after 40 s at
-/// the latest.
+/// the latest. It says so until the tool goes on: macOS loses a CONT that comes at the moment of the stop, also with no front at all (362 of
+/// 19,992 plain shells under load, each freed by a second one), and this test stood still once in 600 runs.
 #[test]
 fn a_paused_tool_is_not_an_ended_one() {
     let r = rig();
     let tool = r#"#!/bin/sh
-(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done
+while [ ! -e "$GO.on" ] && [ $i -lt 500 ]; do kill -CONT $$; sleep 0.1; i=$((i+1)); done) &
 kill -STOP $$
+echo > "$GO.on"
+wait
 exit 3
 "#;
     let mut c = in_a_shell(&r, tool, r#"exec "$F/cargo" build"#);
@@ -734,6 +738,71 @@ fn a_record_that_stalls_holds_no_stream_of_the_caller() {
     assert!(ended(&r).is_empty());
     let_go_on(&r, &log);
     assert_eq!(ends(&r, 1), [0]);
+}
+
+/// Runs `run -- sh -c line` with `silent` as a file that is opened and never answers, made before or by the command itself, and gives its errors.
+/// The step has to end by itself: after 50 s the file answers, and the test fails.
+fn a_step_with_a_silent_file(r: &Rig, silent: &Path, line: &str, env: &[(&str, &str)]) -> String {
+    let (ended, wait) = std::sync::mpsc::channel();
+    let file = silent.to_path_buf();
+    let answers = std::thread::spawn(move || {
+        // clock: data — conformance: expiry-under-test — the step must end in this time (it was 70 s and more); else the disk answers, so the test ends
+        let by_itself = wait.recv_timeout(Duration::from_secs(50)).is_ok();
+        // Whoever waits for the file goes on, and whoever comes later finds a plain one.
+        let open = std::fs::File::options().read(true).write(true).open(&file);
+        std::fs::remove_file(&file).unwrap();
+        drop(open.unwrap());
+        by_itself
+    });
+    let mut c = TestCommand::new(BIN);
+    base_env(&mut c, &r.w);
+    c.env("SILENT", silent).envs(env.iter().copied());
+    c.args(["--name", "A", "--", "sh", "-c", line]);
+    let out = c.output().unwrap();
+    let _ = ended.send(());
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        answers.join().unwrap(),
+        "only the disk's answer ended it: {err}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    err
+}
+
+/// The troubleshooting log is on a disk that never answers: it stood still until somebody read that file.
+#[test]
+fn a_silent_troubleshooting_log_does_not_hold_a_step() {
+    let r = rig();
+    let log = r.w.path("silent");
+    let made = paddock_proc::command("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    let env = [("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
+    let err = a_step_with_a_silent_file(&r, &log, "exit 0", &env);
+    assert!(err.contains("does not answer"), "{err}");
+}
+
+/// The record ends without the facts of the tools, and the step after 10 s and not after 70.
+#[test]
+fn a_silent_file_of_facts_does_not_hold_a_step() {
+    let r = rig();
+    let line = format!(
+        r#"mv "${0}" "$SILENT.old"; mkfifo "$SILENT"; ln -s "$SILENT" "${0}""#,
+        paddock_run::programs::FACTS_FILE_VAR,
+    );
+    let env = [("DEVKIT_RECORD", "1")];
+    let err = a_step_with_a_silent_file(&r, &r.w.path("silent"), &line, &env);
+    assert!(err.contains("its disk does not answer"), "{err}");
+}
+
+/// What a step teaches the next one is not worth waiting for.
+#[test]
+fn a_silent_history_does_not_hold_a_step() {
+    let r = rig();
+    let history = r.w.root().join("history.tsv");
+    let line = r#"rm -f "$SILENT"; mkfifo "$SILENT""#;
+    let env = [("DEVKIT_RUN_ROW", "tests x")];
+    let err = a_step_with_a_silent_file(&r, &history, line, &env);
+    assert!(err.contains("does not answer"), "{err}");
 }
 
 /// ssh and git ask at the terminal, whatever their input is.
@@ -1072,4 +1141,101 @@ fn a_typed_command_removes_the_logs_that_are_too_old() {
     let (code, _, err) = Rig::ended(g);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(young.exists());
+}
+
+/// The copy of the command rules in force in the project of `r`.
+fn in_force(r: &Rig, copy: &str) {
+    std::fs::create_dir_all(r.proj.join(".git/devkit")).unwrap();
+    std::fs::write(r.proj.join(".git/devkit/agent-commands.toml"), copy).unwrap();
+}
+
+const NO_CARGO_TEST: &str = "# In force. Written from commit abc of x\n[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n";
+
+/// Rules that cannot be read: an agent's command runs, is on record all the same, and the log says that nobody judged it.
+#[test]
+fn a_command_that_no_rule_could_judge_keeps_its_record() {
+    let r = rig();
+    in_force(&r, "damaged");
+    let agent = [("DEVKIT_RECORD", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1")];
+    let (code, out, err) = r.run(&["test"], &agent);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("real-cargo test"), "{out}");
+    assert_eq!(ends(&r, 1), [0]);
+    wait_until("the log says that no rule judged it", || {
+        let logs = crate::capture::below(&r.w.root().join("logs"));
+        let said = "no command rule judged a typed command";
+        logs.iter().any(|(_, text)| text.contains(said))
+    });
+}
+
+/// What an agent's settings start: the rules in force judge the call, wherever its command runs; without them nothing is allowed, and the line
+/// that is named puts them back.
+#[test]
+fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
+    let r = rig();
+    let ask = |tool: &str, command: &str| {
+        let mut c = TestCommand::new(r.shims.join("run"));
+        base_env(&mut c, &r.w);
+        c.env("CLAUDE_PROJECT_DIR", &r.proj).current_dir(r.w.root());
+        c.args(["hook", "pre-tool-use"]);
+        let call =
+            serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command}});
+        let input = r.w.path("call.json");
+        std::fs::write(&input, call.to_string()).unwrap();
+        c.stdin(std::fs::File::open(&input).unwrap());
+        let out = c.output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let line = format!(
+        "{}' front install '{}' --rules '{}'",
+        paddock_env::winpath::real(&r.shims.join("run"))
+            .unwrap()
+            .display(),
+        paddock_env::winpath::real(&r.shims).unwrap().display(),
+        r.proj.display()
+    );
+    for (tool, copy) in [("Bash", None), ("Write", None), ("Bash", Some("damaged"))] {
+        if let Some(copy) = copy {
+            in_force(&r, copy);
+        }
+        let said = ask(tool, "ls");
+        assert!(
+            said.contains("\"deny\"") && said.contains(&line),
+            "{tool} {copy:?}: {said}"
+        );
+    }
+    in_force(&r, NO_CARGO_TEST);
+    assert_eq!(ask("Bash", "ls"), "");
+    assert!(ask("Bash", "cargo test").contains("no-plain-cargo-test"));
+}
+
+/// What a script starts is judged like a typed command, also inside `run`.
+#[test]
+fn an_agents_script_is_refused_too() {
+    let r = rig();
+    in_force(&r, NO_CARGO_TEST);
+    exe(&r.proj.join("t.sh"), "#!/bin/sh\ncargo test\n");
+    let started = |program: &Path, args: &[&str], agent: &str| {
+        let mut c = TestCommand::new(program);
+        base_env(&mut c, &r.w);
+        c.current_dir(&r.proj)
+            .env("PATH", r.path_var())
+            .env("CLAUDE_CODE_CHILD_SESSION", agent)
+            .args(args);
+        let out = c.output().unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code().unwrap(), said.contains("real-cargo test"))
+    };
+    let script = r.proj.join("t.sh");
+    assert_eq!(started(&script, &[], "1"), (77, false));
+    assert_eq!(
+        started(Path::new(BIN), &["--", "sh", "t.sh"], "1"),
+        (77, false)
+    );
+    assert_eq!(started(&script, &[], ""), (0, true));
 }

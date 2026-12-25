@@ -335,10 +335,8 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
   checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
   later step only the local disk. **A release or tag run never reads the shared store** (any branch could have written to
-  it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a tag ref, a tag rehearsal and `PADDOCK_CI_RELEASE=true` (setup-rust sets it from
-  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release
-  workflows set on a tag (a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383); the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
-  `::notice::` that names the trigger, and the action's shell path takes `s3` as `local`; tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
+  it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a release run (`release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`, the one definition: a tag ref, a tag rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag; a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383; a job without a read token is no release run) with a
+  `::notice::` that names the trigger, and a release run keeps its compile cache in the job's own folder, takes no lane and links no cargo downloads to the shared mount (ADR 0085); tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
   `the_release_paths_shell_steps_never_use_s3`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
   is cut by the **timeout guard** (`paddock_net::stall_guard`, a localhost proxy `setup-rust` starts in front of the store: a request with no
@@ -593,7 +591,7 @@ developer's Mac and the tests never sign, even with the identity in place.
 On 2026-12-14 the runner lost its access to `/Volumes/vault-dev` in the middle of a job: `Operation not permitted`, even in the
 runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (Removable Volumes), not code. The first step of every
 macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
-home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
+home (`ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
 for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
 it (Removable Volumes, and Full Disk Access for the runner), rerun the job.
 

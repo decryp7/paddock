@@ -234,7 +234,7 @@ pub fn read_local(text: &str) -> LocalFacts {
 
 /// A disk that a test makes: files below a folder of one of these names.
 #[cfg(test)]
-pub(super) mod faults {
+pub(crate) mod faults {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 

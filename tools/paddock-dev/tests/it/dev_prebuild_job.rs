@@ -8,9 +8,9 @@ use paddock_ci_config::yaml::{Node, parse};
 use std::path::{Path, PathBuf};
 
 const JOB: &str = "dev-tool-prebuild";
-/// The step that builds the tool (it runs the legs' `build-jobs` step through the kit): everything before it must be the legs' own first
+/// The step that builds the tool (it runs the legs' `build-jobs` step: `./dev ci build-jobs`): everything before it must be the legs' own first
 /// steps.
-const KIT_RUN: &str = "conformance/ci/kit.sh build-jobs 1";
+const KIT_RUN: &str = "bash dev ci build-jobs 1";
 
 fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -32,7 +32,7 @@ fn prebuild_step_text() -> String {
         .iter()
         .filter_map(|s| s.get_text("run"))
         .find(|r| r.contains(KIT_RUN))
-        .expect("the step that runs the kit's build-jobs")
+        .expect("the step that runs build-jobs")
         .to_string()
 }
 
@@ -207,7 +207,7 @@ fn findings(ci: &str) -> Vec<String> {
             // fail on purpose (`continue-on-error`) makes every action it uses report-only in the gate register (C100).
             if steps.iter().any(|s| s.get_text("uses") == Some("./.gitea/actions/build-jobs")) {
                 out.push(
-                    "the job must not use the build-jobs action (its failure would fail the job); the script runs `kit.sh build-jobs`"
+                    "the job must not use the build-jobs action (its failure would fail the job); the script runs `dev ci build-jobs`"
                         .to_string(),
                 );
             }
@@ -237,13 +237,13 @@ fn the_script_runs_the_step_the_legs_build_jobs_action_runs() {
         .filter_map(|s| s.get_text("run"))
         .collect();
     assert!(
-        runs.iter().any(|r| r.contains("kit.sh\" build-jobs") && r.contains("\"$SPLIT\"")),
-        "the build-jobs action no longer runs `kit.sh build-jobs \"$SPLIT\"` (the script follows it): {runs:?}"
+        runs.iter().any(|r| r.contains("/dev\" ci build-jobs") && r.contains("\"$SPLIT\"")),
+        "the build-jobs action no longer runs `dev ci build-jobs \"$SPLIT\"` (the script follows it): {runs:?}"
     );
     let step = prebuild_step_text();
     assert!(
         step.contains(KIT_RUN),
-        "the prebuild step runs the kit's build-jobs with the action's default split"
+        "the prebuild step runs `dev ci build-jobs` with the action's default split"
     );
 }
 
@@ -372,7 +372,7 @@ fn the_job_model_knows_the_job_and_the_scope_never_expects_it() {
 
 #[cfg(unix)]
 mod script {
-    //! The prebuild step's own text from ci.yml, run with stand-ins for `./dev` and the kit: ends 0 whatever happens, says why, and
+    //! The prebuild step's own text from ci.yml, run with a stand-in for `./dev`: ends 0 whatever happens, says why, and
     //! prints one outcome line.
     use paddock_testkit::TestCommand;
     use std::os::unix::fs::PermissionsExt;
@@ -384,8 +384,9 @@ mod script {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A stand-in for `./dev` in `dir`: records every call; `--wrapper-hash` prints `hash`, or fails like a broken checkout.
-    fn stand_in(dir: &Path, hash: &str, fails: bool) -> PathBuf {
+    /// A stand-in for `./dev` in `dir`: records every call; `ci build-jobs 1` writes the launcher's messages (`says`) to standard error
+    /// and ends with `rc`; `--wrapper-hash` prints `hash`, or fails like a broken checkout.
+    fn stand_in(dir: &Path, hash: &str, fails: bool, says: &str, rc: i32) -> PathBuf {
         let p = dir.join("dev");
         let log = dir.join("calls.log");
         let answer = if fails {
@@ -394,24 +395,10 @@ mod script {
             format!("printf '%s\\nclean\\n' '{hash}'")
         };
         let body = format!(
-            "#!/bin/sh\necho \"$*\" >>'{log}'\ncase \"$*\" in\n  --wrapper-hash) {answer} ;;\nesac\n",
+            "#!/bin/sh\necho \"$*\" >>'{log}'\ncase \"$*\" in\n  --wrapper-hash) {answer} ;;\n  'ci build-jobs 1') cat >&2 <<'EOF'\n{says}\nEOF\n    exit {rc} ;;\nesac\n",
             log = log.display()
         );
         executable(&p, &body);
-        p
-    }
-
-    /// A stand-in for the kit (`conformance/ci/kit.sh` in `dir`): records that it was asked for `build-jobs 1`, writes the launcher's
-    /// messages to standard error and ends with `rc`.
-    fn kit(dir: &Path, says: &str, rc: i32) -> PathBuf {
-        let p = dir.join("conformance/ci/kit.sh");
-        executable(
-            &p,
-            &format!(
-                "echo \"kit $*\" >>'{}'\ncat >&2 <<'EOF'\n{says}\nEOF\nexit {rc}\n",
-                dir.join("calls.log").display()
-            ),
-        );
         p
     }
 
@@ -423,7 +410,7 @@ mod script {
     }
 
     /// Runs the step as the runner does (`bash -e -o pipefail`, a file) in `dir`, where the stand-ins are.
-    fn run(_dev: &Path, _kit: &Path, dir: &Path) -> Out {
+    fn run(dir: &Path) -> Out {
         let summary = dir.join("summary.md");
         let step = dir.join("step.sh");
         std::fs::write(&step, super::prebuild_step_text()).unwrap();
@@ -451,7 +438,6 @@ mod script {
     #[test]
     fn a_tool_that_is_there_ends_zero_with_one_outcome_line_naming_the_hash_and_where_it_came_from() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), HASH, false);
         for (says, from, asks_wrapper) in [
             ("", "host folder", true),
             (
@@ -465,7 +451,8 @@ mod script {
                 false,
             ),
         ] {
-            let o = run(&dev, &kit(d.path(), says, 0), d.path());
+            stand_in(d.path(), HASH, false, says, 0);
+            let o = run(d.path());
             assert!(o.status.success(), "{}\n{}", o.stdout, o.stderr);
             assert_eq!(
                 last_line(&o).split(" (").next().unwrap(),
@@ -474,7 +461,7 @@ mod script {
                 o.stdout
             );
             assert!(!o.stdout.contains("::warning::"), "{}", o.stdout);
-            assert!(o.calls.contains("kit build-jobs 1"), "the legs' step ran: {}", o.calls);
+            assert!(o.calls.contains("ci build-jobs 1"), "the legs' step ran: {}", o.calls);
             // The launcher's own line names the hash, so the tool is not started again (a ./dev call costs minutes on a busy host).
             assert_eq!(o.calls.contains("--wrapper-hash"), asks_wrapper, "{from}: {}", o.calls);
             assert!(
@@ -491,8 +478,8 @@ mod script {
     #[test]
     fn a_checkout_the_wrapper_cannot_hash_is_a_warning_with_the_cause_and_the_next_step_never_a_red_job() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), HASH, true);
-        let o = run(&dev, &kit(d.path(), "", 0), d.path());
+        stand_in(d.path(), HASH, true, "", 0);
+        let o = run(d.path());
         assert!(o.status.success(), "the step never fails the job: {}\n{}", o.stdout, o.stderr);
         assert!(
             o.stdout.contains("::warning::dev-tool-prebuild:") && o.stdout.contains("exit 101") && o.stdout.contains("Next step:"),
@@ -505,8 +492,8 @@ mod script {
     #[test]
     fn a_build_that_fails_is_a_warning_naming_the_error_and_is_not_tried_again() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), HASH, false);
-        let o = run(&dev, &kit(d.path(), "error[E0432]: unresolved import", 1), d.path());
+        stand_in(d.path(), HASH, false, "error[E0432]: unresolved import", 1);
+        let o = run(d.path());
         assert!(o.status.success(), "never fails the job");
         assert!(
             o.stdout.contains("::warning::dev-tool-prebuild:") && o.stdout.contains("E0432"),
@@ -515,7 +502,7 @@ mod script {
         );
         assert!(last_line(&o).starts_with("dev-tool-prebuild: failed:"), "{}", last_line(&o));
         assert_eq!(
-            o.calls.matches("kit build-jobs").count(),
+            o.calls.matches("ci build-jobs").count(),
             1,
             "a second build would hold the Windows slot the legs need: {}",
             o.calls

@@ -33,12 +33,17 @@ function unitTestTargets(): Target[] {
 
 describe('the register of test time limits', () => {
   it('gives every class its value and the measurement it rests on', () => {
-    const classes = Object.entries(limitRegister());
-    expect(classes.map(([name]) => name).sort()).toEqual(['e2e-expect', 'script-phase', 'stand-in-tool', 'unit-spec']);
+    const classes = Object.entries(limitRegister()) as [string, { ms: number; measured: string; basis: string; reads?: string; constant?: string }][];
+    // The names are not listed a second time here: each class found is checked, and each must still have a user in the code (its `reads` file
+    // or the file of its `constant` exists), so a class whose users are gone, like `script-phase` with the shell scripts, is cut from the register.
+    expect(classes.length, 'the register has classes').toBeGreaterThan(0);
     for (const [name, c] of classes) {
       expect(c.ms, name).toBeGreaterThan(5000);
       expect(c.measured, name).not.toBe('');
       expect(c.basis, name).toMatch(/^docs\/benchmarks\.md, /);
+      const user = (c.reads ?? c.constant ?? '').split(/\s+/)[0];
+      expect(user, `${name} names the file that uses it`).not.toBe('');
+      expect(existsSync(join(repo, user)), `${name}: ${user} exists`).toBe(true);
     }
   });
 });

@@ -312,9 +312,4 @@ test('verdict: cancelled, failed and not-run are named on their own lines', () =
   assert.match(skipped.stdout, /not run: tag-checks \(skipped\)/);
 });
 
-test('kit.sh: a tag rehearsal takes the shell kit as a tag does', () => {
-  const choice = (env) => { const r = spawnSync('sh', [join(CI, 'kit.sh'), 'which'], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }); return `${r.stdout} ${r.stderr}`.trim(); };
-  assert.match(choice({ PADDOCK_TAG_REHEARSAL: '1', GITHUB_REF: 'refs/heads/main' }), /kit: shell \(a tag rehearsal\)/);
-  assert.doesNotMatch(choice({ GITHUB_REF: 'refs/heads/main' }), /tag rehearsal/);
-  assert.match(choice({ GITHUB_REF: 'refs/tags/x-v1.0.0' }), /kit: shell \(a tag run\)/);
-});
+// A tag rehearsal counts as a release run: `release_run` in crates/paddock-ci-config/src/settings/sccache.rs (a_release_run_is_a_tag_a_rehearsal_...).

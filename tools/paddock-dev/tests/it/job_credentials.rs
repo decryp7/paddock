@@ -206,7 +206,7 @@ fn commands(contract: &serde_json::Value) -> String {
 
 /// The words of each command in a shell text, without quotes around them. A command about a program starts none and is left out:
 /// `command -v npm`, `echo "npm ci ..."`.
-pub fn words_of(code: &str) -> Vec<Vec<String>> {
+fn words_of(code: &str) -> Vec<Vec<String>> {
     // A message may hold a `;` or a bracket of its own; one with a substitution in it is kept, since that runs.
     let message = Regex::new(r#"\b(echo|printf)(\s+)"((?:[^"\\`]|\\.)*)""#).unwrap();
     let without = |m: &regex::Captures| if m[3].contains("$(") { m[0].to_string() } else { m[1].to_string() };
@@ -895,15 +895,8 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         let found = problems(&parse(&text.replacen(&from, &to, 1)), &shared).problems;
         assert!(found.iter().any(|p| p.contains(want)), "{file}: want {want:?}, found {found:?}");
     }
-    for (action, from, to, want) in [
-        ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step"),
-        (
-            "setup-rust",
-            "env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server",
-            "sccache --start-server",
-            "setup-rust: the compile cache server",
-        ),
-    ] {
+    {
+        let (action, from, to, want) = ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step");
         let text = std::fs::read_to_string(root().join(format!(".gitea/actions/{action}/action.yml"))).unwrap();
         assert!(text.contains(from), "{action} no longer has {from:?}");
         let mut changed = Shared::of_the_tree();

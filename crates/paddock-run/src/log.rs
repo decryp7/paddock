@@ -5,6 +5,7 @@
 //! A logging framework is too large for a program that starts in milliseconds, so only the line format is shared with the apps.
 
 use crate::clock::Clock;
+use crate::disk::Disk;
 use crate::safe::Safe;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -73,6 +74,7 @@ pub struct Logger {
     file: Option<PathBuf>,
     verbose: bool,
     mem: Mutex<Vec<String>>,
+    disk: Disk,
 }
 
 impl Logger {
@@ -91,6 +93,17 @@ impl Logger {
             file,
             verbose,
             mem: Mutex::new(Vec::new()),
+            disk: Disk::default(),
+        }
+    }
+
+    /// The same log, whose small writes are waited for `most` long. For a test, which reads a file right after the write: the short wait of a
+    /// run is over first on a machine that is held up.
+    #[must_use]
+    pub fn waiting(self, most: std::time::Duration) -> Logger {
+        Logger {
+            disk: Disk::waiting(most),
+            ..self
         }
     }
 
@@ -104,7 +117,20 @@ impl Logger {
         self.file.as_ref()
     }
 
-    /// Records one event. Never fails and never panics: a log that cannot be written is skipped.
+    /// Does another small write into the state folder without holding the run ([`crate::disk`]).
+    pub fn on_disk<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        self.disk.run(work)
+    }
+
+    /// Whether the disk of the state folder does not answer.
+    pub fn is_silent(&self) -> bool {
+        self.disk.is_silent()
+    }
+
+    /// Records one event. Never fails and never panics: a log that cannot be written is skipped, and one that does not answer is not waited for.
     pub fn event(
         &self,
         level: Level,
@@ -142,11 +168,14 @@ impl Logger {
         }
         let line = Value::Object(m).to_string();
         if let Some(path) = &self.file {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // The threads and the programs of a run share the file.
-            let _ = paddock_env::append_line(path, &line);
+            let (path, line) = (path.clone(), line.clone());
+            self.on_disk(move || {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                // The threads and the programs of a run share the file.
+                let _ = paddock_env::append_line(&path, &line);
+            });
         }
         if self.verbose {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
@@ -196,7 +225,8 @@ mod tests {
             std::sync::Arc::new(crate::clock::SystemClock),
             Some(file.clone()),
             false,
-        );
+        )
+        .waiting(paddock_testkit::HANG_GUARD);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {

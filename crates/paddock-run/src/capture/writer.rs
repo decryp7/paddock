@@ -131,17 +131,13 @@ impl Shared {
                 q.waits += 1;
             }
             q.since.get_or_insert_with(Instant::now);
-            let (mut written, mut moved) = (q.written, Instant::now());
+            let mut patience = Patience::new(q.written, Instant::now(), stuck);
             while q.is_full_for(bytes.len()) {
-                if q.written != written {
-                    (written, moved) = (q.written, Instant::now());
-                }
-                let left = stuck.saturating_sub(moved.elapsed());
-                if left.is_zero() {
-                    q.gave_up = Some(written);
+                let Ok(left) = patience.left(q.written, Instant::now(), None) else {
+                    q.gave_up = Some(q.written);
                     self.moved.notify_all();
                     break;
-                }
+                };
                 let (next, _) = self
                     .moved
                     .wait_timeout(q, left)
@@ -245,19 +241,15 @@ impl Shared {
     fn finished(&self, stuck: Duration) -> Lost {
         let begun = Instant::now();
         let mut q = self.lock();
-        let (mut written, mut moved) = (q.written, begun);
+        let mut patience = Patience::new(q.written, begun, stuck);
         while !q.done {
             #[cfg(test)]
             {
                 q.ends += 1;
             }
-            let now = Instant::now();
-            if q.written != written {
-                (written, moved) = (q.written, now);
-            }
             // The stop may come while this waits.
             let stopped = q.let_go.map(|stop| stop.max(begun));
-            match still_waits(now, moved, stopped, stuck) {
+            match patience.left(q.written, Instant::now(), stopped) {
                 Ok(left) => {
                     let (next, _) = self
                         .moved
@@ -277,27 +269,49 @@ impl Shared {
     }
 }
 
-/// How long the end of a log still waits for a disk that last `moved` then, or why it waits no more. Only the clock decides: a wait can
-/// come back a little before its time (Windows), which says nothing about which of the two limits is over.
-fn still_waits(
-    now: Instant,
+/// How long somebody still waits for a disk. Only the clock decides: a wait can come back a little before its time (Windows), which says nothing
+/// about which of the two limits is over.
+struct Patience {
+    /// What the disk had taken at the last look, and when that was new.
+    written: u64,
     moved: Instant,
-    stopped: Option<Instant>,
     stuck: Duration,
-) -> Result<Duration, String> {
-    let left = |from: Instant, limit: Duration| {
-        limit
-            .checked_sub(now.saturating_duration_since(from))
-            .filter(|left| !left.is_zero())
-    };
-    let after_stop = match stopped {
-        Some(stop) => left(stop, AFTER_STOP)
-            .ok_or_else(|| "the run was stopped before the disk had taken it".to_string())?,
-        None => Duration::MAX,
-    };
-    left(moved, stuck)
-        .map(|l| l.min(after_stop))
-        .ok_or_else(|| format!("the disk took nothing for {} s", stuck.as_secs()))
+}
+
+impl Patience {
+    /// For a disk that has taken `written` pieces `now` and is given up when it takes nothing for `stuck`.
+    fn new(written: u64, now: Instant, stuck: Duration) -> Patience {
+        Patience {
+            written,
+            moved: now,
+            stuck,
+        }
+    }
+
+    /// How long to wait until the next look, or why not: `written` is what the disk has taken by `now`, and since `stopped` it has a moment only.
+    fn left(
+        &mut self,
+        written: u64,
+        now: Instant,
+        stopped: Option<Instant>,
+    ) -> Result<Duration, String> {
+        if written != self.written {
+            (self.written, self.moved) = (written, now);
+        }
+        let left = |from: Instant, limit: Duration| {
+            limit
+                .checked_sub(now.saturating_duration_since(from))
+                .filter(|left| !left.is_zero())
+        };
+        let after_stop = match stopped {
+            Some(stop) => left(stop, AFTER_STOP)
+                .ok_or_else(|| "nobody could wait until the disk had taken it".to_string())?,
+            None => Duration::MAX,
+        };
+        left(self.moved, self.stuck)
+            .map(|l| l.min(after_stop))
+            .ok_or_else(|| format!("the disk took nothing for {} s", self.stuck.as_secs()))
+    }
 }
 
 /// An open run log. Shared by the output pumps, which wait here while the disk is behind ([`RunLog::write`]).
@@ -375,7 +389,8 @@ impl RunLog {
         self.shared.lock().held()
     }
 
-    /// The run is being stopped: no output waits for the disk from now on, and [`RunLog::finish`] waits only for a moment.
+    /// The run is being stopped, or its disk has kept it waiting already: no output waits for the disk from now on, and [`RunLog::finish`] waits only for
+    /// a moment.
     pub fn let_go(&self) {
         self.shared.lock().let_go.get_or_insert_with(Instant::now);
         self.shared.moved.notify_all();
@@ -403,6 +418,9 @@ impl RunLog {
 impl Drop for RunLog {
     /// One that was not finished keeps what came, without an end record.
     fn drop(&mut self) {
+        if self.shared.lock().ended {
+            return;
+        }
         self.shared.add(Piece::End(String::new()));
         self.shared.finished(STUCK);
     }
@@ -667,7 +685,7 @@ mod tests {
     /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
     #[test]
     fn a_stop_lets_go_of_the_output_and_of_the_end() {
-        let never = Duration::from_secs(3600);
+        let never = Duration::from_secs(50);
         // clock: absence — a stream waits out a stuck disk although the run is stopped
         let (_, lost, ..) = much_output(false, never, |shared, go| {
             until_held(shared);
@@ -676,13 +694,12 @@ mod tests {
             paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
             // clock: absence — the end waits out a stuck disk although the run is stopped
             let end = shared.finished(never);
-            assert!(end.why.is_some_and(|w| w.contains("was stopped")));
+            assert!(end.why.is_some_and(|w| w.contains("nobody could wait")));
             drop(go);
         });
         assert!(lost.bytes > 0);
     }
 
-    /// The stop comes while the end already waits for a disk that is only slow.
     #[test]
     fn the_end_waits_until_one_of_its_limits_is_over_and_names_that_one() {
         let begun = Instant::now();
@@ -693,31 +710,45 @@ mod tests {
         let stuck = Duration::from_micros(5 * stop);
         // clock: data — a moment of the table, nothing waits
         let micros = |n: u64| Ok(Duration::from_micros(n));
-        let stopped = || Err("the run was stopped before the disk had taken it".to_string());
+        let stopped = || Err("nobody could wait until the disk had taken it".to_string());
         let took_nothing = || Err("the disk took nothing for 10 s".to_string());
-        for (now, moved, stop_at, expected) in [
-            (0, 0, None, micros(5 * stop)),
-            (5 * stop - 1, 0, None, micros(1)),
-            (5 * stop, 0, None, took_nothing()),
-            // The disk goes on, so it is not stuck.
-            (9 * stop, 8 * stop, None, micros(4 * stop)),
+        // The looks at a disk (when, and how much it had taken), when the run was stopped, and the answer to the last look.
+        type Row<'a> = (&'a [(u64, u64)], Option<u64>, Result<Duration, String>);
+        let rows: &[Row] = &[
+            (&[(0, 0)], None, micros(5 * stop)),
+            (&[(5 * stop - 1, 0)], None, micros(1)),
+            (&[(5 * stop, 0)], None, took_nothing()),
+            // The disk goes on now and then, for longer than a stuck one is waited for: it is not stuck.
+            (
+                &[(4 * stop, 1), (8 * stop, 2), (9 * stop, 2)],
+                None,
+                micros(4 * stop),
+            ),
+            (&[(4 * stop, 1), (9 * stop, 1)], None, took_nothing()),
             // A wait that came back just before the stop's time says neither that the disk is stuck nor that the time is over.
-            (stop - 1, 0, Some(0), micros(1)),
-            (stop, 0, Some(0), stopped()),
-            (stop, stop, Some(0), stopped()),
+            (&[(stop - 1, 0)], Some(0), micros(1)),
+            (&[(stop, 0)], Some(0), stopped()),
+            (&[(stop, 1)], Some(0), stopped()),
             // A stop doesn't lengthen the wait for a disk that is stuck already.
-            (5 * stop - 1, 0, Some(5 * stop - 1), micros(1)),
-            (5 * stop, 0, Some(5 * stop - 1), took_nothing()),
-        ] {
+            (&[(5 * stop - 1, 0)], Some(5 * stop - 1), micros(1)),
+            (&[(5 * stop, 0)], Some(5 * stop - 1), took_nothing()),
+        ];
+        for (looks, stop_at, expected) in rows {
             // clock: data — a moment of the table, nothing waits
+            let mut patience = Patience::new(0, begun, stuck);
+            let mut last = None;
+            for (now, written) in *looks {
+                last = Some(patience.left(*written, at(*now), stop_at.map(at)));
+            }
             assert_eq!(
-                still_waits(at(now), at(moved), stop_at.map(at), stuck),
-                expected,
-                "now {now}, moved {moved}, stopped {stop_at:?}"
+                last.as_ref(),
+                Some(expected),
+                "{looks:?}, stopped {stop_at:?}"
             );
         }
     }
 
+    /// The stop comes while the end already waits for a disk that is only slow.
     #[test]
     fn a_stop_that_comes_while_the_end_waits_ends_that_wait() {
         let shared = Arc::new(Shared::default());
@@ -725,18 +756,42 @@ mod tests {
         let stop = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("the end waits", || beside.lock().ends > 0);
             beside.lock().let_go = Some(Instant::now());
-            // The disk goes on, and never comes to the end.
+            // The disk goes on, and does not come to the end before the test's own.
+            // clock: data — the test's own end
+            let until = Instant::now() + Duration::from_secs(50);
             while beside.lock().let_go.is_some() {
-                beside.lock().written += 1;
+                let mut q = beside.lock();
+                q.written += 1;
+                q.done = Instant::now() > until;
                 beside.moved.notify_all();
             }
         });
         // clock: absence — the end waits for the slow disk although the run is stopped
-        let end = shared.finished(Duration::from_secs(3600));
+        let end = shared.finished(Duration::from_secs(60));
         shared.lock().let_go = None;
         stop.join().unwrap();
         let why = end.why.unwrap();
-        assert!(why.contains("was stopped"), "{why}");
+        assert!(why.contains("nobody could wait"), "{why}");
+    }
+
+    /// The end of a stuck log is waited for once: what is let go of the log afterwards waits no second time.
+    #[test]
+    fn a_log_that_was_given_up_is_not_waited_for_again() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let disk = Disk {
+            to: Arc::default(),
+            go: wait,
+            fails: false,
+        };
+        let log = RunLog::over("x".into(), true, disk, Secrets::default()).unwrap();
+        log.let_go();
+        let lost = log.finish(&Safe::default(), &end());
+        assert!(lost.why.is_some(), "the control: it was given up");
+        let shared = Arc::clone(&log.shared);
+        let waits = shared.lock().ends;
+        drop(log);
+        assert_eq!(shared.lock().ends, waits);
+        drop(go);
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.

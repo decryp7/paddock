@@ -39,8 +39,8 @@ out() { echo "$1=$2" >> "${GITHUB_OUTPUT:-/dev/null}"; echo "dev-tool-cache: $1=
 # token, build from source" on its own, the wrapper looked in bin-source/ instead of bin/ where the restore had put the tool, and built
 # it again: 172 to 225 s in the ui and tools jobs of runs 10412, 10431, 10443 and 10452 (the third instance of "a step finds ./dev by
 # another path than the one restored", after runs 9054 and 10233). A job that had the credential is trusted for its whole length; a job
-# that never had it records nothing and builds from source in every step, as before. kit.sh and setup-rust ask this command and none
-# decides itself (conformance/test/kit.test.mjs, "a Linux job whose tool was restored", counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
+# that never had it records nothing and builds from source in every step, as before. `dev` and setup-rust ask this command and none
+# decides itself (tools/paddock-dev/tests/it/wrapper.rs counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
 # always wins.
 cmd_no_download() {
   # `local` (a landing's bundle job, ADR 0022 amendment "local"): the shared cache is read and nothing is downloaded, so this is not the

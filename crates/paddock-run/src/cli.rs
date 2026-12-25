@@ -16,18 +16,25 @@ pub enum Cli {
         /// Wait this long for a yes.
         max_wait: Option<Duration>,
     },
-    /// `front install <dir> [names]`: put the front (`cargo`, `git`, ... as this program) into `<dir>` ([`crate::front::install`]).
+    /// `front install <dir> [names] [--rules <checkout>]`: put the front (`cargo`, `git`, ... as this program) into `<dir>`
+    /// ([`crate::front::install`]).
     FrontInstall {
         /// The folder of the front.
         dir: String,
-        /// The tools to put there; none: the usual ones.
+        /// The tools to put there; none: those that are there already, else the usual ones.
         names: Vec<String>,
+        /// The repository, by one of its checkouts, whose command rules are put in force as well ([`crate::rules::copy`]).
+        rules: Option<String>,
     },
     /// `front remove <dir>`: take the front out of `<dir>` again.
     FrontRemove {
         /// The folder of the front.
         dir: String,
     },
+    /// `hook pre-tool-use`: what a coding agent's hook starts before each tool call ([`crate::rules::hook`]).
+    Hook,
+    /// `rules status`: which command rules hold here and what sees to them ([`crate::rules::status`]).
+    RulesStatus,
     /// `--help`.
     Help,
     /// `--version`.
@@ -70,9 +77,13 @@ pub fn usage(called: &str) -> String {
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
-         {called} front install <dir> [names]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running)
+         {called} front install <dir> [names] [--rules <checkout>]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running. --rules puts the command rules of that repository in force for coding agents, as they stand on the default branch of its `origin`)
        \
          {called} front remove <dir>
+\
+         {called} rules status   (which command rules hold for coding agents here, and what sees to them: 0 all is in place, 1 something is not)
+\
+         {called} hook pre-tool-use   (for the settings of a coding agent: reads one tool call from standard input and refuses it or says nothing)
 \
          {called} --look [--max-wait TIME]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
        \
@@ -131,11 +142,17 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             return Ok(Cli::Look { max_wait });
         }
         ["--look", ..] => return Err("usage: --look [--max-wait TIME]".into()),
+        ["hook", "pre-tool-use"] => return Ok(Cli::Hook),
+        ["rules", "status"] => return Ok(Cli::RulesStatus),
         ["--help" | "-h"] => return Ok(Cli::Help),
         ["--version" | "-V"] => return Ok(Cli::Version),
         ["front", "install", dir, ref names @ ..]
             if !dir.starts_with('-') && !words.contains(&"--") =>
         {
+            let (names, rules) = match names {
+                [names @ .., "--rules", checkout] => (names, Some(checkout.to_string())),
+                _ => (names, None),
+            };
             if let Some(unknown) = names.iter().find(|n| !crate::front::FRONTED.contains(n)) {
                 return Err(format!(
                     "front install: no front for `{unknown}`; there is one for {}",
@@ -146,13 +163,17 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             return Ok(Cli::FrontInstall {
                 dir: dir.into(),
                 names,
+                rules,
             });
         }
         ["front", "remove", dir] if !dir.starts_with('-') => {
             return Ok(Cli::FrontRemove { dir: dir.into() });
         }
         ["front", ..] if !words.contains(&"--") => {
-            return Err("usage: front install <dir> [names] | front remove <dir>".into());
+            return Err(
+                "usage: front install <dir> [names] [--rules <checkout>] | front remove <dir>"
+                    .into(),
+            );
         }
         _ => {}
     }
@@ -234,8 +255,15 @@ mod tests {
         let install = |names: &[&str]| Cli::FrontInstall {
             dir: "/x/shims".into(),
             names: names.iter().map(ToString::to_string).collect(),
+            rules: None,
         };
         assert_eq!(p("front install /x/shims"), Ok(install(&[])));
+        let with_rules = Cli::FrontInstall {
+            dir: "/x".into(),
+            names: vec!["ng".into()],
+            rules: Some("/repo".into()),
+        };
+        assert_eq!(p("front install /x ng --rules /repo"), Ok(with_rules));
         assert_eq!(
             p("front install /x/shims git ng"),
             Ok(install(&["git", "ng"]))
@@ -250,6 +278,7 @@ mod tests {
             "front install",
             "front install a b",
             "front install a run",
+            "front install a --rules",
             "front remove",
             "front",
             "front install --x",

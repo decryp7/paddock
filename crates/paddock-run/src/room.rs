@@ -496,41 +496,97 @@ pub fn passed(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(PASSED_VAR).is_some()
 }
 
-/// The subcommands of cargo that build, with the options that set their threads.
+/// The subcommands of cargo that build and take `--jobs`; `cargo xwin` hands the same ones on.
+const BUILDS: &[&str] = &[
+    "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench",
+];
+
+/// Where the subcommand stands that comes after `args[from - 1]`: the first word that is no option, and no value of one of `valued`. `None`:
+/// there is none, or an option before it is not known here, which may take the next word as its value.
+fn subcommand(args: &[String], from: usize, flags: &[&str], valued: &[&str]) -> Option<usize> {
+    let mut at = from;
+    while let Some(word) = args.get(at) {
+        let attached = || {
+            let name = word.split('=').next().unwrap_or(word);
+            let short = |v: &str| v.len() == 2 && word.starts_with(v);
+            (word.contains('=') && valued.contains(&name)) || valued.iter().any(|v| short(v))
+        };
+        at += match word.as_str() {
+            "--" => return None,
+            w if !w.starts_with('-') => return Some(at),
+            w if valued.contains(&w) => 2,
+            w if flags.contains(&w) || attached() => 1,
+            _ => return None,
+        };
+    }
+    None
+}
+
+/// Cargo's subcommand in `args` and the options that set its threads, for the subcommands that are known to take them. Another tool's
+/// (`cargo fuzz build`, `cargo deny check`) gets none: it may refuse them.
 fn cargo(args: &[String]) -> Option<(usize, &'static [&'static str])> {
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let word =
-        |from: usize, known: &[&str]| (from..end).find(|i| known.contains(&args[*i].as_str()));
-    const BUILDS: &[&str] = &[
-        "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench", "nextest", "xwin",
+    const FLAGS: &[&str] = &[
+        "-v",
+        "-vv",
+        "--verbose",
+        "-q",
+        "--quiet",
+        "--locked",
+        "--offline",
+        "--frozen",
     ];
-    let mut at = word(1, BUILDS)?;
-    if args[at] == "xwin" {
-        at = word(at + 1, BUILDS)?;
+    const VALUED: &[&str] = &["--color", "--config", "-Z", "-C"];
+    const NEXTEST: &[&str] = &[
+        "--color",
+        "--manifest-path",
+        "--config-file",
+        "--tool-config-file",
+        "--user-config-file",
+    ];
+    let toolchain = args.get(1).is_some_and(|a| a.starts_with('+'));
+    let at = subcommand(args, 1 + usize::from(toolchain), FLAGS, VALUED)?;
+    match args[at].as_str() {
+        "xwin" => {
+            let at = subcommand(args, at + 1, &[], &[])?;
+            BUILDS
+                .contains(&args[at].as_str())
+                .then_some((at, &["--jobs"]))
+        }
+        "nextest" => {
+            let at = subcommand(args, at + 1, FLAGS, NEXTEST)?;
+            let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            let reads_an_archive = || {
+                args[at + 1..end]
+                    .iter()
+                    .any(|a| a.split('=').next() == Some("--archive-file"))
+            };
+            let options: &[&str] = match args[at].as_str() {
+                // From an archive nothing is built, and nextest refuses the option.
+                "run" if reads_an_archive() => &["--test-threads"],
+                "run" => &["--build-jobs", "--test-threads"],
+                "archive" | "list" => &["--build-jobs"],
+                _ => return None,
+            };
+            Some((at, options))
+        }
+        word => BUILDS.contains(&word).then_some((at, &["--jobs"])),
     }
-    if args[at] != "nextest" {
-        return Some((at, &["--jobs"]));
-    }
-    let at = word(at + 1, &["run", "archive", "list"])?;
-    let reads_an_archive = args[at + 1..end]
-        .iter()
-        .any(|a| a.split('=').next() == Some("--archive-file"));
-    Some((
-        at,
-        match args[at].as_str() {
-            // From an archive nothing is built, and nextest refuses the option.
-            "run" if reads_an_archive => &["--test-threads"],
-            "run" => &["--build-jobs", "--test-threads"],
-            _ => &["--build-jobs"],
-        },
-    ))
+}
+
+/// Whether a cargo command names a build at any word: another tool's subcommand builds too (`cargo fuzz build`).
+fn names_a_build(args: &[String]) -> bool {
+    let mut words = args.iter().skip(1).take_while(|a| *a != "--");
+    program(args) == Some("cargo") && words.any(|a| BUILDS.contains(&a.as_str()))
+}
+
+/// The program of a command, by its file name without an ending.
+fn program(args: &[String]) -> Option<&str> {
+    args.first()?.rsplit(['/', '\\']).next()?.split('.').next()
 }
 
 /// Where the thread options of the command `args` go, and which they are. `None`: a command that takes none, or an unknown one.
 fn threads(args: &[String]) -> Option<(usize, &'static [&'static str])> {
-    let program = args.first()?.rsplit(['/', '\\']).next()?;
-    let program = program.split('.').next()?;
-    match program {
+    match program(args)? {
         "cargo" => cargo(args),
         "playwright" => Some((args.iter().position(|a| a == "test")?, &["--workers"])),
         "vitest" => Some((0, &["--maxWorkers"])),
@@ -542,6 +598,7 @@ fn threads(args: &[String]) -> Option<(usize, &'static [&'static str])> {
 pub fn is_heavy(args: &[String]) -> bool {
     let script = |a: &String| ["build", "test"].contains(&a.split(':').next().unwrap_or(a));
     threads(args).is_some()
+        || names_a_build(args)
         || (crate::quiet::classify(args) == crate::quiet::Class::Npm && args.iter().any(script))
 }
 

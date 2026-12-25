@@ -466,6 +466,7 @@ mod tests {
                 by,
                 quiet: None,
                 peak: None,
+                silent: false,
             })
         };
         let well = Some(std::process::ExitStatus::default());

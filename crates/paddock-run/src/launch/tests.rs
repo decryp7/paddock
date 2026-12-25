@@ -1805,6 +1805,8 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
             panic!("{disk}: it did not run")
         };
         assert_eq!(ended.by, by, "{disk}");
+        // Who waits for the same disk next is told that it had its time.
+        assert_eq!(ended.silent, disk == local::faults::STALLS);
         if code.is_some() {
             assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
         }
@@ -2130,7 +2132,7 @@ fn the_watcher_waits_for_the_end_without_a_look() {
             };
             let (say, answer) = channel();
             ask.send(Ask::Finish(Box::new(end), say)).unwrap();
-            assert_eq!(answer.recv().unwrap(), Ok(()));
+            assert_eq!(answer.recv().unwrap(), Some(Ok(())));
             let [step] = &steps(dir.path(), "miss")[..] else {
                 panic!("one step")
             };

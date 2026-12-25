@@ -22,10 +22,107 @@ unset PADDOCK_DEV_RESTARTED
 # folder the hook runs in, or name another repository. The repository is the one this folder is in, for the wrapper and the tool.
 unset GIT_DIR GIT_WORK_TREE
 
+# The command rules judge what an agent types, not what this tool starts for it (crates/paddock-run/src/front/judge.rs). `run` starts the
+# caller's own command: that one is judged.
+case ${1:-} in run | throttle | heavy) ;; *) export DEVKIT_RULES_JUDGED=1 ;; esac
+
 # A CI job pins its tool once (PADDOCK_DEV, job-isolation). The launcher of a step (`ci step`, `ci run`) is that one: finding it anew for each
 # command took 2.5 to 6 s on Windows (CI run 11805). Only the launcher: any other command still gets the tool of the sources as they are now.
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ]; then
   case "${1:-} ${2:-}" in 'ci step' | 'ci run') exec "$PADDOCK_DEV" "$@" ;; esac
+fi
+
+# The CI kit's own setup (670, part 11). The shared actions call `./dev ci <step>`; what each of those
+# calls needs is done here, once, in a CI job only (GITHUB_ACTIONS=true): the tool's folders in the CI home, no download without a read
+# token, no compiler wrapper in the tool's own build, and a failed setup step marks the job. A step before ./dev exists stays shell (the
+# toolchain step of setup-rust, which runs `./dev --install-toolchain` before anything else, job-tmpdir, dev-tool-cache.sh, this script,
+# ci-home.sh).
+kit_step=
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  if [ "${1:-}" = ci ]; then
+    case "${2:-}" in
+      build-jobs | isolation | build-env | stable-workspace | node-caches | host-tools | sccache-stats | build-folder | prune-folder | prune-build-folder | host-cleanup | kept-clone | guardian-as-user) kit_step=$2 ;;
+    esac
+  elif [ "${1:-}" = health ] && [ "${2:-}" = check ]; then
+    # The build-folder action's health step (the shim ran it with the job's pinned tool, no hashing, no compiler wrapper). It runs on a tag too.
+    kit_step=health
+  fi
+fi
+
+# A setup step (the build-jobs step, an isolation acquire) that fails must not let the job go on: later steps that run after a failure
+# (`if: !cancelled()`, so one run reports every failed check) would test without the job's slot, temp folders or core share (run 8027: the
+# crate job on Windows ran its tests after ./dev could not be built). It runs again as a child; its failure, a failed build of the tool
+# included, is written to GITHUB_ENV as PADDOCK_JOB_ABORTED=1, which those steps test, and said once as an annotation.
+if [ -z "${PADDOCK_DEV_SETUP_CHILD:-}" ] && { [ "$kit_step" = build-jobs ] || { [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ]; }; }; then
+  _rc=0
+  PADDOCK_DEV_SETUP_CHILD=1 sh "$0" "$@" || _rc=$?
+  [ "$_rc" -ne 0 ] || exit 0
+  echo "::error::A job setup step failed (exit $_rc: ./dev $*). The job's later steps are skipped, because they would run without the slot and temp folders that step sets up. Read the error above it, fix that, and rerun the job." >&2
+  if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true; fi
+  exit "$_rc"
+fi
+unset PADDOCK_DEV_SETUP_CHILD
+
+# The tool the job pinned runs every kit step with no hashing and no look for a toolchain (each look took seconds on Windows). Not for
+# `isolation acquire`, which pins it. The job's compiler wrapper never reaches the tool or its build: at release the job's sccache server is
+# stopped and its temp folder removed before the tool runs again (runs 7773 to 7775).
+if [ -n "$kit_step" ]; then
+  unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
+  if [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ] && ! { [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ]; }; then exec "$PADDOCK_DEV" "$@"; fi
+fi
+
+# A host runner (macOS, Windows) keeps the tool in the CI home's shared `tools` folder, never in the runner's own home (a Windows job folder
+# must stay deletable while the slot's holder runs). The folder is found without the tool (conformance/ci/ci-home.sh) and handed to the
+# job's later steps through GITHUB_ENV (run 9054: a job built the same hash twice, 153 s and 137 s). Windows gets C:/ paths, which bash and
+# Rust both read. A person's machine, a Linux container and an explicit PADDOCK_DEV_HOME are left alone.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${RUNNER_OS:-}" != Linux ] && [ -z "${PADDOCK_DEV_HOME:-}" ]; then
+  _ch=$(cd "$(dirname "$0")" && pwd)/conformance/ci/ci-home.sh
+  # No ci-home.sh (another repository that uses the actions, a sparse checkout): the tool stays where ./dev puts it.
+  if [ -f "$_ch" ]; then
+    if _ci=$(bash "$_ch"); then
+      PADDOCK_DEV_HOME=$_ci/tools/paddock-dev
+      PADDOCK_DEV_TARGET_DIR=$_ci/tools/paddock-dev-target
+      export PADDOCK_DEV_HOME PADDOCK_DEV_TARGET_DIR
+      if [ -n "${GITHUB_ENV:-}" ]; then
+        _h=$PADDOCK_DEV_HOME _t=$PADDOCK_DEV_TARGET_DIR
+        if command -v cygpath >/dev/null 2>&1; then _h=$(cygpath -m "$_h") _t=$(cygpath -m "$_t"); fi
+        printf 'PADDOCK_DEV_HOME=%s\nPADDOCK_DEV_TARGET_DIR=%s\n' "$_h" "$_t" >> "$GITHUB_ENV" || true
+      fi
+    else
+      echo "::error::./dev: the CI home could not be found (conformance/ci/ci-home.sh failed, its message is above), so the tool has no folder of the job's slot. Next step: mount the disk PADDOCK_CI_HOME names, then rerun the job." >&2
+      exit 2
+    fi
+  fi
+fi
+
+# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether this
+# job has it is the JOB's answer, made once by conformance/ci/dev-tool-cache.sh no-download (the one lookup, which also hands a `yes` to the
+# later steps), so a step without the token does not decide again. It is a decision of this script only (`no_token`): the tool it starts
+# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and a release run is told by that and nothing else.
+no_token=
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" != yes ]; then
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    '' | 1)
+      _dtc=$(cd "$(dirname "$0")" && pwd)/conformance/ci/dev-tool-cache.sh
+      # 1 is "may download"; 0 and anything else (the script missing or broken) build from source: fail closed.
+      if [ -f "$_dtc" ]; then
+        _rc=0
+        bash "$_dtc" no-download || _rc=$?
+        if [ "$_rc" -eq 1 ]; then PADDOCK_DEV_JOB_DOWNLOAD=yes; export PADDOCK_DEV_JOB_DOWNLOAD; else no_token=1; fi
+      fi
+      ;;
+  esac
+fi
+
+# A job's pinned tool is made here by `isolation acquire`: the tool is found or built once (the folder above), pinned as PADDOCK_DEV for the
+# step and, through the tool, for the later steps and for release, which must not build it after the job's temp folder is gone.
+if [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ] && [ "${RUNNER_OS:-}" != Linux ]; then
+  _bin=$(sh "$0" --print-binary) || _bin=
+  if [ -n "$_bin" ] && [ -x "$_bin" ]; then
+    PADDOCK_DEV=$_bin
+    export PADDOCK_DEV
+    exec "$_bin" "$@"
+  fi
 fi
 
 # run_bounded <seconds> <command...>: runs it in the background and ends it at the limit (ER-32: no wait without a maximum). The
@@ -285,9 +382,10 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
 # A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
 # download path never writes: what it runs was built from source by a run that also did not download.
-# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as conformance/ci/kit.sh
-# release_reason); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
+# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as `release_run` in
+# crates/paddock-ci-config/src/settings/sccache.rs); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
 strict_run() {
+  [ -z "${no_token:-}" ] || return 0 # a job with no read token builds from source, as a release run does
   case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
   [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
   case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
@@ -404,6 +502,8 @@ ensure_toolchain() {
   toolchain_lock release "$pin"
   if [ "$_rc" -ne 0 ]; then
     echo "::error::./dev: 'rustup toolchain install' for $tf failed ($toolchain_why, $(($(date +%s) - _i0)) s; exit 124 means the time limit). ./dev never uninstalls a toolchain, since other jobs may be using it. Next step: $(toolchain_repair_step "$pin" "$comps"), by hand in tools/paddock-dev to see why (network, disk, a proxy), then run ./dev again." >&2
+    # Remembered for the rest of the job: its later steps do not try again (900 s each) and stop at once with their own message.
+    if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_TOOLCHAIN_FAILED=1" >> "$GITHUB_ENV" || true; fi
     return 1
   fi
   echo "dev: installed the pinned toolchain in $(($(date +%s) - _i0)) s." >&2
@@ -411,7 +511,7 @@ ensure_toolchain() {
 }
 
 if [ "${1:-}" = "--ensure-toolchain" ]; then
-  # For conformance/ci/kit.sh and setup steps: succeeds when the compiler runs (installed if need be).
+  # For the setup steps of a job: succeeds when the compiler runs (installed if need be).
   rustc_cmd=${RUSTC:-${CARGO_BUILD_RUSTC:-}}
   (cd "$tool" && "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
   ensure_toolchain && (cd "$tool" && "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
@@ -569,8 +669,8 @@ run_cargo_build() {
 # that volume (docs/benchmarks.md, 2026-11-27, "the tool's own build"): the dependencies come from it and only the tool's own crate
 # compiles. Sets `sb_dir` and `sb_lock` when the cache is to be used, empty otherwise. Not used when: this is not a CI job; RUSTC_WRAPPER
 # is set (an explicit wrapper wins: setup-rust's, a developer's shim); sccache is missing; the kept volume (PADDOCK_SCCACHE_MOUNT, default
-# /sccache) is not a writable folder; the run is a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085: the test of
-# conformance/ci/kit.sh release_reason, where PADDOCK_DEV_DOWNLOAD=0 also stands for a job with no read token); or
+# /sccache) is not a writable folder; the run is a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085: `strict_run` below,
+# the shell form of `release_run()` in crates/paddock-ci-config/src/settings/sccache.rs); or
 # PADDOCK_DEV_SELFBUILD_CACHE=off. None of these variables is in the hash (input_hash.rs), so the tool's key is the same either way.
 selfbuild_cache() {
   sb_dir=
