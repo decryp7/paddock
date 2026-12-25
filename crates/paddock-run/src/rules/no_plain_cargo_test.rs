@@ -89,8 +89,8 @@ mod tests {
         for line in [
             "cargo test",
             "cargo test --test it worktree::list_clean",
-            "cd tools/paddock-dev && cargo test --test it",
-            "cargo t -p paddock-proc",
+            "cd tools/x && cargo test --test it",
+            "cargo t -p x-proc",
             "cargo +1.92.0 test",
             "cargo -C crates test --workspace",
             "cargo --config build.target-dir='/x' test",
@@ -98,7 +98,7 @@ mod tests {
             "CARGO_BUILD_JOBS=2 cargo test -p x",
             "timeout 600 cargo test",
             "env RUST_LOG=debug cargo test",
-            "xvfb-run -a cargo test -p paddock-dialogs",
+            "xvfb-run -a cargo test -p x-dialogs",
             "/Users/x/.cargo/bin/cargo test",
             "bash -c 'cargo test'",
             "x=$(cargo test 2>&1)",
@@ -106,7 +106,7 @@ mod tests {
             "cargo test -- --nocapture",
             // after `--` the words go to the test binary: a filter named --doc is not cargo's flag
             "cargo test -- --doc",
-            "cargo test --release -p debrief-store-duck --test bench -- --nocapture",
+            "cargo test --release -p x-store --test bench -- --nocapture",
         ] {
             assert!(denies(line), "{line}");
         }

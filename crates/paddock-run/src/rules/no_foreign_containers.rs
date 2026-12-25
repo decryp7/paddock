@@ -214,10 +214,10 @@ mod tests {
     #[test]
     fn scoped_container_commands_are_allowed() {
         for line in [
-            "docker rm -f paddock-test-1",
-            "docker stop paddock-a paddock-b",
-            "docker rm -f $(docker ps -q --filter label=paddock-own)",
-            "docker ps -q --filter name=paddock | xargs docker rm -f",
+            "docker rm -f mine-test-1",
+            "docker stop mine-a mine-b",
+            "docker rm -f $(docker ps -q --filter label=mine-own)",
+            "docker ps -q --filter name=mine | xargs docker rm -f",
             "docker run --rm --cpus 4 --memory 12g img",
             "docker ps -a",
             "docker image ls",
