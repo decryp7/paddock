@@ -145,7 +145,14 @@ impl Show<'_> {
     fn head(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Safe>, not_known: usize) -> Html {
         let made = [(Attribute::Id, "made"), (Attribute::DateTime, &moment(self.now))];
         let errors = match sorted {
-            Ok(red) => words(format!("{} still open", count(red.open.len(), "error", "errors"))),
+            Ok(red) => {
+                let all = format!("{} still open", count(red.open.len(), "error", "errors"));
+                words(match red.groups().1.len() {
+                    0 => all,
+                    1 => format!("{all}, 1 of them a run of single tests"),
+                    n => format!("{all}, {} of them runs of single tests", number(n)),
+                })
+            }
             Err(_) => Html::fixed("Errors still open: not known"),
         };
         let for_you = match &facts.roadmap {
@@ -330,13 +337,22 @@ impl Show<'_> {
             Ok(red) => red,
         };
         let all = facts.runs.as_ref().map_or(0, Vec::len);
-        let open = red.open.iter().enumerate().map(|(i, o)| self.open_run(i, o, facts));
+        let mut open: Vec<Html> = red.open.iter().enumerate().map(|(i, o)| self.open_run(i, o, facts)).collect();
+        let single = open.split_off(red.groups().0.len());
+        let empty = match single.len() {
+            // says-none: every run of these days was read.
+            0 => "No red run is open.",
+            _ => "Only runs of single tests are open.",
+        };
         let mut out: Html = [
             soft(words(format!("Of {} in the last {DAYS} days", count(all, "CI run", "CI runs")))),
-            // says-none: every run of these days was read.
-            list(open, red.open.len(), "No red run is open."),
+            list(open.into_iter(), usize::MAX, empty),
         ]
         .into();
+        if !single.is_empty() {
+            let title = format!("Runs of single tests: {}", number(single.len()));
+            out.push(fold(words(title), rows(single.into_iter(), usize::MAX)));
+        }
         out.push(self.folded(&red.folded));
         if !red.cancelled.is_empty() {
             // says-none: the jobs of these runs were read.
@@ -361,6 +377,12 @@ impl Show<'_> {
             let green = open.green.iter();
             let green = green.map(|(job, by)| [said(job), Html::fixed(" in "), self.run_link(*by)].into());
             out.push(soft([Html::fixed("Green since then: "), listed(green)]));
+        }
+        if !open.not_again.is_empty() {
+            let these = if open.not_again.len() == 1 { "this job" } else { "these jobs" };
+            // says-none: only of a job that stands in no later run, and the jobs of each of them were read.
+            let never = words(format!("No later run had {these}: "));
+            out.push(soft([never, listed(open.not_again.iter().map(|job| said(job)))]));
         }
         out.push(self.doubts(open));
         if place >= MOST_READ {

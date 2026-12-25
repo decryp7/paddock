@@ -147,6 +147,7 @@ fn full(t: &Texts) -> Facts {
     let mut roof = run(t, 919, "fix/roof", 21 * MINUTE, RunState::Green);
     roof.complete = Ok(true);
     roof.jobs = Ok(vec![ended(t, "rooms", 1, 0)]);
+    let single = some_tests(897, 7 * DAY, "feat/key");
     let mut whole = later(&landed, 898, 7 * DAY, RunState::Red, vec![ended(t, "one", 0, 1)]);
     whole.place = roof.place.clone();
     let mut cancelled = run(t, 900, "", 7 * DAY, RunState::Cancelled);
@@ -168,6 +169,7 @@ fn full(t: &Texts) -> Facts {
         tried,
         cancelled,
         whole,
+        single,
         run(t, 899, "feat/key", 7 * DAY, RunState::Skipped),
     ];
     let mut stopped = landing(t, "batch/one", DAY, 3);
@@ -469,7 +471,7 @@ fn the_head_counts_every_value_that_is_not_known() {
         (empty(), "All 10 sources were read, and no value is missing.", 0),
         (no_night, "10 of 10 sources read, 1 value not known\n", 1),
         (no_runs, "9 of 10 sources read, 2 values not known Not read: the CI runs.", 2),
-        (plain(), "10 of 10 sources read, 31 values not known\n", 31),
+        (plain(), "10 of 10 sources read, 33 values not known\n", 33),
         (gaps(), "10 of 10 sources read, ", 0),
         (unknown(), "Nothing could be read 13 values not known.", 13),
     ];
@@ -514,7 +516,7 @@ fn the_head_says_what_is_open_and_links_to_it() {
         read_as(html.split_once("</header>").unwrap().0)
     };
     assert!(
-        head(&plain()).contains("5 errors still open 1 thing waits for you"),
+        head(&plain()).contains("6 errors still open, 1 of them a run of single tests 1 thing waits for you"),
         "{}",
         head(&plain())
     );
@@ -714,7 +716,7 @@ fn every_red_run_is_on_the_page_once() {
     let facts = plain();
     let html = page(&facts).html;
     let part = part(&html, "Errors still open");
-    assert!(part.starts_with("<h2>Errors still open (5)"), "{part}");
+    assert!(part.starts_with("<h2>Errors still open (6)"), "{part}");
     let first = |text: &str| -> Vec<u64> {
         // The run a line begins with.
         let ids = text
@@ -723,7 +725,7 @@ fn every_red_run_is_on_the_page_once() {
             .filter_map(|l| l.split_once("actions/runs/")?.1.split_once('"'));
         ids.map(|(id, _)| id.parse().unwrap()).collect()
     };
-    assert_eq!(first(&part), [918, 913, 916, 912, 904, 911, 910, 905, 903, 901, 898, 900]);
+    assert_eq!(first(&part), [918, 913, 916, 912, 904, 897, 911, 910, 905, 903, 901, 898, 900]);
     let text = read_as(&part);
     for why in [
         "Green since then: rooms in 914",
@@ -735,6 +737,8 @@ fn every_red_run_is_on_the_page_once() {
         "Whether it is settled by 902: not known: its inputs are not in its title",
         "Which of its jobs are red: not known: the list of its jobs is gone",
         "Cancelled, with no red job: 1",
+        "Runs of single tests: 1\n",
+        "No later run had this job: stairs\n",
     ] {
         assert!(text.contains(why), "{why}: {text}");
     }
@@ -783,6 +787,25 @@ fn every_list_keeps_its_limit() {
     let for_you = between("<h3>For you (7)", "<h3>");
     let (seen, folded) = for_you.split_once("<summary>2 more</summary>").unwrap();
     assert_eq!((rows(seen), rows(folded)), (5, 2));
+}
+
+/// Forty of them must not hide the others; none disappears.
+#[test]
+fn runs_of_single_tests_are_folded_below_the_others() {
+    let mut facts = plain();
+    for r in facts.runs.as_mut().unwrap().iter_mut().filter(|r| [903, 898].contains(&r.id)) {
+        r.place = Place::Branch(if r.id == 903 { "feat/bell" } else { "feat/gate" }.into());
+    }
+    let html = page(&facts).html;
+    let part = part(&html, "Errors still open (8)");
+    let (others, single) = part.split_once("<summary>Runs of single tests: 3</summary>").unwrap();
+    let single = single.split_once("</details>").unwrap().0;
+    assert!(
+        ["903", "898", "897"]
+            .iter()
+            .all(|id| single.contains(&format!("runs/{id}")) && !others.contains(&format!("runs/{id}")))
+    );
+    assert!(read_as(&html).contains("8 errors still open, 3 of them runs of single tests"));
 }
 
 #[test]

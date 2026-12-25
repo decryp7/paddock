@@ -16,7 +16,7 @@ const COMPLETE: &str = "ci.yml";
 /// The workflow that runs some named tests. Its job names say nothing of the tests.
 const SOME_TESTS: &str = "run-test.yml";
 
-/// The red runs and the cancelled ones, each list with the newest first.
+/// The red runs and the cancelled ones, each list with the newest first; the open ones of single tests stand behind the other open ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedRuns<'a> {
     /// Those that somebody still has to look at.
@@ -28,6 +28,11 @@ pub struct RedRuns<'a> {
 }
 
 impl<'a> RedRuns<'a> {
+    /// The open runs, and behind them the open ones of single tests.
+    pub fn groups(&self) -> (&[OpenRun<'a>], &[OpenRun<'a>]) {
+        self.open.split_at(self.open.partition_point(|o| !of_single_tests(o.run)))
+    }
+
     /// The open runs whose errors are read.
     pub fn to_read(&self) -> impl Iterator<Item = &'a Run> {
         self.open.iter().take(MOST_READ).map(|o| o.run)
@@ -41,6 +46,8 @@ pub struct OpenRun<'a> {
     pub run: &'a Run,
     /// Its red jobs that no later run settled. Empty when its jobs are not known or the server lists no red one.
     pub left: Vec<&'a Safe>,
+    /// Those of them that no later run had, as far as the server says: neither green nor red.
+    pub not_again: Vec<&'a Safe>,
     /// Its red jobs that were green later, each with the run.
     pub green: Vec<(&'a Safe, u64)>,
     /// What is not known and might settle it.
@@ -96,14 +103,20 @@ pub fn open_errors<'a>(runs: &'a [Run], landings: &'a Known<Landings>) -> RedRun
             },
         }
     }
+    // Nothing tells what they tested, so hardly one of them is ever settled: they must not hide the others or take their place in what is read.
+    out.open.sort_by_key(|o| of_single_tests(o.run));
     out
+}
+
+fn of_single_tests(r: &Run) -> bool {
+    r.workflow.as_str() == SOME_TESTS
 }
 
 /// The runs of which it decides something whether they were complete: `open_errors` asks it of no other.
 pub fn needs_complete(runs: &[Run], landings: &Known<Landings>) -> BTreeSet<u64> {
     let all = ended(runs);
     let open = open_errors(runs, landings).open;
-    let some = open.iter().map(|o| o.run).filter(|r| r.workflow.as_str() == SOME_TESTS);
+    let some = open.iter().map(|o| o.run).filter(|r| of_single_tests(r));
     some.filter_map(|r| newest_full_green(r, all.iter().copied().take_while(|l| l.id != r.id)))
         .map(|l| l.id)
         .collect()
@@ -149,6 +162,7 @@ fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open:
     let mut out = OpenRun {
         run: r,
         left: Vec::new(),
+        not_again: Vec::new(),
         green: Vec::new(),
         doubts: Vec::new(),
     };
@@ -159,7 +173,7 @@ fn judge<'a>(r: &'a Run, later: &[&'a Run], landings: &'a Known<Landings>, open:
             why,
         }),
     }
-    if r.workflow.as_str() == SOME_TESTS {
+    if of_single_tests(r) {
         by_branch(later, landings, &mut out)?;
     }
     let again = |o: &&OpenRun<'_>| settles(o.run, r) == Settles::Yes && out.left.iter().all(|name| o.left.contains(name));
@@ -194,6 +208,11 @@ fn by_job<'a>(jobs: &'a [Job], later: &[&'a Run], out: &mut OpenRun<'a>) -> Resu
     if left.is_empty() && !out.green.is_empty() {
         return Err(Folded::Green(out.green.iter().map(|(_, id)| *id).collect()));
     }
+    let had = |l: &Run, red: &Job| l.jobs.as_ref().map_or(true, |jobs| jobs.iter().any(|j| j.name == red.name));
+    let never = left
+        .iter()
+        .filter(|red| !later.iter().any(|(l, same)| *same != Settles::No && had(l, red)));
+    out.not_again = never.map(|red| &red.name).collect();
     for (l, same) in later {
         let might = l.jobs.as_ref().map(|jobs| left.iter().any(|red| was_green(l, jobs, red)));
         let why = match (same, might) {

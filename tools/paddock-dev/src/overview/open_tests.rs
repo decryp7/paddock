@@ -287,7 +287,7 @@ fn some_tests_settle_nothing_for_another_run() {
     assert_eq!(sorted(&systems).0, open(&[(1, "test (windows)")]));
     // The full run was never repeated: it stays open, whatever the runs of some tests say.
     let never = [run(1, "crates red"), some(2, "test red"), some(3, "test green")];
-    assert_eq!(sorted(&never).0, open(&[(2, "test"), (1, "crates")]));
+    assert_eq!(sorted(&never).0, open(&[(1, "crates"), (2, "test")]));
     let part = |id, of| with(id, of, |r| (r.part, r.plain) = (Part::Some, Err("a part".into())));
     let repaired = [
         run(1, "crates red, docs red"),
@@ -465,6 +465,48 @@ fn what_is_not_known_leaves_it_open_with_the_reason() {
     // A word that nobody knows is no green, and a red run without a red job is open.
     let word = with(1, "", |r| r.state = RunState::Unknown("exploded".into()));
     assert_eq!(sorted(&[word]).0, open(&[(1, "")]));
+}
+
+/// The job stands in no later run that may be for the same thing. A run whose jobs are not known may have had it.
+#[test]
+fn a_red_job_says_that_no_later_run_had_it() {
+    let never = |runs: &[Run]| -> Vec<String> {
+        let none = landed(&[]);
+        let all = open_errors(runs, &none);
+        let first = all.open.iter().find(|o| o.run.id == 1).unwrap();
+        first.not_again.iter().map(|n| n.to_string()).collect()
+    };
+    let red = || run(1, "crates red, docs red");
+    assert_eq!(never(&[red()]), ["crates", "docs"]);
+    assert_eq!(never(&[red(), run(2, "plan green")]), ["crates", "docs"]);
+    let unknown = |r: &mut Run| r.plain = Err("not in its title".into());
+    assert_eq!(never(&[red(), with(2, "crates green", unknown)]), ["docs"]);
+    let gone = |r: &mut Run| r.jobs = Err("no list".into());
+    assert!(never(&[red(), with(2, "", gone)]).is_empty());
+    let other = |r: &mut Run| r.place = Place::Branch("feat/b".into());
+    assert_eq!(never(&[red(), with(2, "crates green", other)]), ["crates", "docs"]);
+}
+
+/// They can hardly be settled, so there are many of them: they stand behind the others, and their errors are read last.
+#[test]
+fn runs_of_single_tests_stand_behind_the_others() {
+    let runs: Vec<Run> = (1..=30)
+        .map(|id| {
+            with(id, "one red", |r| {
+                if id > 12 {
+                    some_tests(r);
+                }
+                r.place = Place::Branch(safe(&format!("feat/{id}")));
+            })
+        })
+        .collect();
+    let landings = landed(&[]);
+    let all = open_errors(&runs, &landings);
+    let ids: Vec<u64> = all.open.iter().map(|o| o.run.id).collect();
+    assert!(ids.iter().copied().eq((1..=12).rev().chain((13..=30).rev())), "{ids:?}");
+    assert!(all.to_read().map(|r| r.id).eq((1..=12).rev().chain((23..=30).rev())));
+    let (others, single) = all.groups();
+    assert_eq!((others.len(), single.len()), (12, 18));
 }
 
 #[test]
