@@ -238,7 +238,7 @@ fn age_of_program(front: Option<&Path>, dir: &Path) -> Age {
 
 /// The first of the settings `files` that calls the hook before a shell command and lets nothing through when it fails.
 fn hook_of(files: &[PathBuf]) -> Result<PathBuf, String> {
-    let mut said = Vec::new();
+    let (mut said, mut there) = (Vec::new(), Vec::new());
     for file in files {
         let name = file.display();
         let text = match std::fs::read(file) {
@@ -254,6 +254,11 @@ fn hook_of(files: &[PathBuf]) -> Result<PathBuf, String> {
         if all["disableAllHooks"] == true {
             return Err(format!("{name} switches all hooks off"));
         }
+        there.push((file, all));
+    }
+    // Only now: that switch counts in each of the files, wherever the entry stands.
+    for (file, all) in there {
+        let name = file.display();
         let entries = all["hooks"]["PreToolUse"].as_array().into_iter().flatten();
         let shell = entries.filter(|e| {
             let matcher = e["matcher"].as_str().unwrap_or("*");
@@ -448,6 +453,21 @@ mod tests {
             std::fs::write(&two, &text).unwrap();
             let why = hook_of(&files).unwrap_err();
             assert!(why.contains(part), "{text}: {why}");
+        }
+        // The switch for all hooks counts in whichever file it stands, also behind the one with the entry.
+        std::fs::write(&one, entry("Bash", block)).unwrap();
+        for (text, part) in [
+            (
+                r#"{"disableAllHooks":true}"#,
+                "two.json switches all hooks off",
+            ),
+            ("{", "so it is not known"),
+        ] {
+            std::fs::write(&two, text).unwrap();
+            assert!(
+                hook_of(&files).is_err_and(|why| why.contains(part)),
+                "{text}"
+            );
         }
     }
 
