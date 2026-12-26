@@ -73,13 +73,14 @@ pub fn candidate_dirs(vars: &dyn Vars, os: Os) -> Vec<PathBuf> {
     // Constants that satisfy the id rules (a test covers it).
     let app = AppId::new("pitwall", "Pitwall").expect("the constant app id is valid");
     // The override variable was handled above; the portable flag and `<ID>_HOME` of the *calling* app do not apply to Pitwall.
-    match AppDirs::resolve(&app, os, vars, None, false) {
-        Ok(dirs) => {
+    let dirs = AppDirs::resolve(&app, os, vars, None, false);
+    match paddock_env::known("Where Pitwall keeps its files is not known", dirs) {
+        Some(dirs) => {
             let mut v = vec![dirs.data().to_path_buf()];
             v.extend(dirs.legacy_roaming_data().map(Path::to_path_buf));
             v
         }
-        Err(_) => vec![],
+        None => vec![],
     }
 }
 
