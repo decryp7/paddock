@@ -1,14 +1,52 @@
-//! "Is this test code?", asked of the attributes of an item: the one answer for every check that reads only the production code or only the
-//! tests (C178, C181, C187, C189, C191, C202).
+//! "Is this test code?", asked of the attributes of an item. There are two questions, and code under `cfg(any(windows, test))` answers both
+//! with yes: Windows ships it, and a test build holds it.
+//!
+//! - A check that looks for faults in **production code** leaves out what [`only_tests`] see: C178, C187, C191 and C202.
+//! - A check that looks for faults in **tests** reads what [`tests_hold`]: C181 and C189.
+//!
+//! `ipc-endpoints` (C102) asks neither: its register also names the listeners behind the feature `test-support`, each with a reason, because a
+//! crate can be shipped with that feature on. So it has a question of its own.
 
 use quote::ToTokens;
 use syn::punctuated::Punctuated;
 
 /// Whether an attribute list marks code that only tests see: `#[test]`, or a `cfg` that can't hold without them. `any(windows, test)` can.
 pub fn only_tests(attrs: &[syn::Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|a| a.path().is_ident("test") || a.path().is_ident("cfg") && a.parse_args::<syn::Meta>().is_ok_and(|cfg| !can_be(true, &cfg)))
+    marked(attrs, |cfg| !can_be(true, cfg))
+}
+
+/// Whether an attribute list marks code that is there for tests, whoever else has it: `#[test]`, or a `cfg` that holds because of `test`
+/// (`any(windows, test)`, but not `not(test)`).
+pub fn tests_hold(attrs: &[syn::Attribute]) -> bool {
+    marked(attrs, |cfg| names_test(cfg, true))
+}
+
+/// Whether an attribute is `#[test]` (also one of a library, `#[tokio::test]`) or a `cfg` with such a condition.
+fn marked(attrs: &[syn::Attribute], such: impl Fn(&syn::Meta) -> bool) -> bool {
+    attrs.iter().any(|a| {
+        a.path().segments.last().is_some_and(|s| s.ident == "test")
+            || a.path().is_ident("cfg") && a.parse_args::<syn::Meta>().is_ok_and(|cfg| such(&cfg))
+    })
+}
+
+/// The name that a condition has for a build for tests: `test`, or the feature `test-support`.
+fn is_test_name(cfg: &syn::Meta) -> bool {
+    match cfg {
+        syn::Meta::Path(name) => name.is_ident("test"),
+        syn::Meta::NameValue(v) => v.path.is_ident("feature") && v.value.to_token_stream().to_string() == "\"test-support\"",
+        syn::Meta::List(_) => false,
+    }
+}
+
+/// Whether a condition asks for a build for tests, at any depth; `asked`: below an even number of `not`.
+fn names_test(cfg: &syn::Meta, asked: bool) -> bool {
+    let syn::Meta::List(l) = cfg else {
+        return asked && is_test_name(cfg);
+    };
+    // What does not parse stops the compiler.
+    let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated);
+    let asked = asked != l.path.is_ident("not");
+    parts.is_ok_and(|parts| parts.iter().any(|p| names_test(p, asked)))
 }
 
 /// Whether a condition of a `cfg` can be `value` where nothing is built for a test. Of every other name both is taken to be possible.
@@ -25,8 +63,7 @@ pub fn can_be(value: bool, cfg: &syn::Meta) -> bool {
         }
     };
     match cfg {
-        syn::Meta::Path(name) if name.is_ident("test") => !value,
-        syn::Meta::NameValue(v) if v.path.is_ident("feature") && v.value.to_token_stream().to_string() == "\"test-support\"" => !value,
+        name if is_test_name(name) => !value,
         syn::Meta::List(l) if l.path.is_ident("all") => all_of_them(l, value, value),
         syn::Meta::List(l) if l.path.is_ident("any") => all_of_them(l, value, !value),
         syn::Meta::List(l) if l.path.is_ident("not") => all_of_them(l, !value, true),

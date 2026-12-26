@@ -31,7 +31,7 @@
 
 use super::finding::Finding;
 use super::record::Precondition;
-use super::util::test_code::only_tests;
+use super::util::test_code::tests_hold;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use syn::punctuated::Punctuated;
@@ -293,7 +293,7 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item(&mut self, i: &'ast syn::Item) {
-        let test = only_tests(item_attrs(i));
+        let test = tests_hold(item_attrs(i));
         self.with_test(test, |w| syn::visit::visit_item(w, i));
     }
 
@@ -325,7 +325,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let test = only_tests(&f.attrs);
+        let test = tests_hold(&f.attrs);
         self.functions.push(f.sig.ident.to_string());
         self.guards.push(guard_names(&f.block));
         self.with_test(test, |w| syn::visit::visit_impl_item_fn(w, f));
