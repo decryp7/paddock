@@ -12,8 +12,9 @@
 
 use super::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
-    Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
-    as_started, as_written, identified, no_answer, with_failure,
+    NotUpdated, Registration, Start, StartFacts, Switch, Target, UnitFile, UnitFileState,
+    UnitOrigin, UnregisterError, Updated, answered, as_off, as_started, as_written, identified,
+    no_answer, with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -338,6 +339,46 @@ impl LaunchdFile {
     fn launchd_target(&self) -> String {
         launchd_target(&self.spec, self.uid)
     }
+
+    fn write_plist(&mut self) -> Result<(), RegisterError> {
+        let text = self.definition();
+        if let Err(e) = self.sys.write(&self.plist, &text) {
+            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
+                RegisterError::NeedsElevation
+            } else {
+                RegisterError::Refused(format!(
+                    "{} could not be written: {e}",
+                    self.plist.display()
+                ))
+            });
+        }
+        Ok(())
+    }
+
+    /// Hands the plist to launchd, which starts the job, and reads back.
+    fn bootstrap(&mut self) -> Result<Inspection, RegisterError> {
+        let domain = launchd_domain(self.spec.kind(), self.uid);
+        let plist = self.plist.to_string_lossy().into_owned();
+        let late = match self.sys.run(LAUNCHCTL, &["bootstrap", &domain, &plist]) {
+            Ok(o) if o.success() => None,
+            Ok(o) if denied(&o.stderr) => return Err(RegisterError::NeedsElevation),
+            Ok(o) => {
+                return Err(RegisterError::Refused(format!(
+                    "launchctl bootstrap: {}",
+                    o.reason()
+                )));
+            }
+            // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
+            Err(e) if e.was_started() => {
+                log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
+                Some(no_answer("launchctl bootstrap", &e))
+            }
+            Err(e) => return Err(no_answer("launchctl bootstrap", &e)),
+        };
+        let after = self.inspect();
+        log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
+        as_started(after, true, late)
+    }
 }
 
 fn denied(text: &str) -> bool {
@@ -431,38 +472,47 @@ impl Backend for LaunchdFile {
     }
 
     fn register(&mut self) -> Result<Inspection, RegisterError> {
-        let text = self.definition();
-        if let Err(e) = self.sys.write(&self.plist, &text) {
-            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                RegisterError::NeedsElevation
-            } else {
-                RegisterError::Refused(format!(
-                    "{} could not be written: {e}",
-                    self.plist.display()
-                ))
-            });
+        self.write_plist()?;
+        self.bootstrap()
+    }
+
+    /// launchd keeps the switch apart from the plist, so a deleted plist doesn't change it.
+    fn register_as(&mut self, start: Start) -> Result<Inspection, RegisterError> {
+        self.write_plist()?;
+        match start {
+            Start::On | Start::Manual => self.bootstrap(),
+            Start::Off => as_off(self.inspect()),
         }
-        let domain = launchd_domain(self.spec.kind(), self.uid);
-        let plist = self.plist.to_string_lossy().into_owned();
-        let late = match self.sys.run(LAUNCHCTL, &["bootstrap", &domain, &plist]) {
-            Ok(o) if o.success() => None,
-            Ok(o) if denied(&o.stderr) => return Err(RegisterError::NeedsElevation),
-            Ok(o) => {
-                return Err(RegisterError::Refused(format!(
-                    "launchctl bootstrap: {}",
-                    o.reason()
-                )));
+    }
+
+    fn switch_on(&mut self) -> Result<(), RegisterError> {
+        let target = self.launchd_target();
+        match answered(self.sys.as_mut(), LAUNCHCTL, &["enable", &target]) {
+            Ok(o) if o.success() => Ok(()),
+            Ok(o) if denied(&o.stderr) => Err(RegisterError::NeedsElevation),
+            Ok(o) => Err(RegisterError::Refused(format!(
+                "launchctl enable: {}",
+                o.reason()
+            ))),
+            Err(e) => Err(no_answer("launchctl enable", &e)),
+        }
+    }
+
+    fn update(&mut self, switch: Switch) -> Result<Updated, NotUpdated> {
+        let mut set_up = || {
+            self.write_plist()?;
+            let domain = launchd_domain(self.spec.kind(), self.uid);
+            // launchd refuses to bootstrap a job that is switched off, so an unreadable mark switches nothing on.
+            if switch == Switch::Leave
+                && disabled_mark(self.sys.as_mut(), &domain, self.spec.label())
+                    == DisabledMark::Disabled
+            {
+                log::info!(label = self.spec.label(); "launchd: the job stays switched off, so it isn't bootstrapped");
+                return as_written(self.inspect(), true);
             }
-            // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
-            Err(e) if e.was_started() => {
-                log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
-                Some(no_answer("launchctl bootstrap", &e))
-            }
-            Err(e) => return Err(no_answer("launchctl bootstrap", &e)),
+            self.bootstrap()
         };
-        let after = self.inspect();
-        log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
-        as_started(after, true, late)
+        set_up().map(Updated::InPlace).map_err(NotUpdated::Refused)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

@@ -12,7 +12,12 @@ Conventional Commits; one semver tag for the whole repo.
   (`InstallError { cause, end }`, before an enum): "The service was removed. Its old program still runs: restart the computer.", or that the old
   service was deleted when Windows wants administrator rights for the new one. A new service that is read to start another program goes also when
   a step before gave no answer.
-- Breaking: `Backend::update` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.
+- A service that the person switched off stays off after an update, also when Windows makes it anew. `Installer::install` takes a `Switch`: with
+  `Leave` the switch stays as it is and nothing is installed where nothing is registered; `TurnOn` switches it on. `Report::stays_off` says that
+  it is off. A switch that can't be read stops the update before anything is touched; `sc qc` without a start type counts as that everywhere.
+- `Installer::with_preparation` takes the place of `Installer::preflight`: what the caller writes for the service is written after everything that
+  can refuse the install. `start_kind` says how a service starts and needs no administrator rights.
+- Breaking: `Backend::update(switch)` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.
 
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 

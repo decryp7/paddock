@@ -4,7 +4,7 @@
 
 use super::files::Violation;
 use super::trust::{Reason, Untrusted};
-use crate::backend::{Inspection, Job, Registration, UnitFileState, UnitOrigin};
+use crate::backend::{Inspection, Job, Registration, Start, Switch};
 use crate::port::RegisterError;
 use paddock_env::Os;
 
@@ -54,8 +54,8 @@ pub(super) enum Found {
 /// What an install learns.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Event {
-    /// The first look.
-    Saw(Found),
+    /// The first look, and what the caller wants of the switch.
+    Saw(Found, Switch),
     /// The first look gave no answer until its time was up.
     NotSaid,
     /// The service is kept from being started (or this system has nothing to keep).
@@ -85,6 +85,8 @@ pub(super) enum Event {
     NoAnswer(String),
     /// The read-back: it runs.
     Runs,
+    /// The read-back of an update that leaves the switch alone: it is what was written, and the person has switched it off.
+    StaysOff,
     /// The read-back says until its time is up neither that it runs nor what is wrong.
     NotKnown,
     /// The removal went through.
@@ -113,6 +115,8 @@ pub(super) enum Act {
 pub enum End {
     /// Nothing was changed.
     Unchanged,
+    /// Nothing is registered, so there was nothing to update ([`Switch::Leave`]). Nothing was changed.
+    NotInstalled,
     /// No service is registered.
     NothingThere,
     /// The old service was deleted, and there is no new one.
@@ -142,7 +146,11 @@ pub enum End {
 pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
     // No `_` for a state or an event: a new one has to be judged by whoever adds it.
     match event {
-        Event::Saw(found) => match stand {
+        Event::Saw(Found::Nothing, Switch::Leave) => match stand {
+            Stand::NotLooked => (Stand::Nothing, Act::End(End::NotInstalled)),
+            other => odd(other),
+        },
+        Event::Saw(found, _) => match stand {
             Stand::NotLooked => (
                 match found {
                     Found::Nothing => Stand::Nothing,
@@ -245,7 +253,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             Some(was) => (Stand::Unclear(was, why), Act::GoOn),
             None => odd(stand),
         },
-        Event::Runs => match stand {
+        Event::Runs | Event::StaysOff => match stand {
             Stand::Written(..) | Stand::Unclear(..) => (stand, Act::Done),
             other => odd(other),
         },
@@ -328,14 +336,20 @@ pub(super) enum ReadBack {
 }
 
 /// Judges a look after the registration: a wrong program counts first, then that it runs. `unclear`: a step gave no answer, so what isn't there
-/// yet may still come. `late`: the time is up.
-pub(super) fn read_back(look: &Inspection, unclear: bool, late: bool) -> ReadBack {
+/// yet may still come. `late`: the time is up. With [`Switch::Leave`] a service that is switched off is as it should be, once it is read that it
+/// starts the right program.
+pub(super) fn read_back(look: &Inspection, switch: Switch, unclear: bool, late: bool) -> ReadBack {
     let bad = ProvenBad::seen(look);
     if bad.as_ref().is_some_and(|bad| bad.0 == Shown::WrongProgram) {
         return ReadBack::Says(Event::Failed(bad));
     }
     let over = match (&look.registration, look.job) {
         (Registration::Registered, Job::Running) => return ReadBack::Says(Event::Runs),
+        (Registration::SwitchedOff, _)
+            if switch == Switch::Leave && look.points_here == Some(true) =>
+        {
+            return ReadBack::Says(Event::StaysOff);
+        }
         (Registration::NeedsApproval | Registration::SwitchedOff | Registration::Absent, _)
         | (Registration::Registered, Job::Refused) => !unclear,
         (Registration::Unavailable(_), _)
@@ -368,36 +382,44 @@ pub(super) enum AtBoot {
 
 impl AtBoot {
     pub(super) fn of(look: &Inspection) -> Self {
-        let by_hand = look.unit.as_ref().is_some_and(|unit| {
-            unit.origin == UnitOrigin::ServiceManager && unit.enabled == UnitFileState::Manual
-        });
-        match &look.registration {
-            Registration::Absent => Self::NotThere,
-            Registration::SwitchedOff | Registration::NeedsApproval => Self::Off,
-            Registration::Registered if by_hand => Self::ByHand,
-            Registration::Registered => Self::Starts,
-            Registration::Unavailable(_) => Self::NotKnown,
+        match Start::of(look) {
+            Some(Start::On) => Self::Starts,
+            Some(Start::Manual) => Self::ByHand,
+            Some(Start::Off) => Self::Off,
+            None if look.registration == Registration::Absent => Self::NotThere,
+            None => Self::NotKnown,
         }
     }
 }
 
 impl End {
     /// What is there now and what to do next. No other place says it.
-    pub(super) fn words(&self, at_boot: AtBoot, job: Job, os: Os) -> String {
+    pub(super) fn words(&self, at_boot: AtBoot, switch: Switch, job: Job, os: Os) -> String {
         // A service that is gone and whose program goes on.
         let again = match job {
             Job::Running => {
-                " Its old program still runs: restart the computer, then install it again."
+                " Its old program still runs: restart the computer, then turn it on to install it again."
             }
             Job::Unknown => {
-                " It isn't known whether its old program still runs: restart the computer, then install it again."
+                " It isn't known whether its old program still runs: restart the computer, then turn it on to install it again."
             }
-            Job::Absent | Job::NotRunning | Job::Refused | Job::Failed(_) => " Install it again.",
+            Job::Absent | Job::NotRunning | Job::Refused | Job::Failed(_) => {
+                " Turn it on to install it again."
+            }
         };
         let settings = " Switch it on in System Settings > General > Login Items.";
         let anew = " Install it again; if it says the same then, remove the service first.";
         match self {
             Self::Unchanged => "Nothing was changed. Try again; if it says the same then, remove the service and install it again.".into(),
+            Self::NotInstalled => {
+                let next = match job {
+                    Job::Running | Job::Unknown => again,
+                    Job::Absent | Job::NotRunning | Job::Refused | Job::Failed(_) => {
+                        " Turn it on to install it."
+                    }
+                };
+                format!("The service isn't installed, so there is nothing to update.{next}")
+            }
             Self::NothingThere => format!("No service is installed.{again}"),
             Self::OldDeleted => format!("The old service was deleted.{again}"),
             Self::MaybeDeleted => "It isn't known whether the old service was deleted. Install it again; if it says the same then, restart the computer first.".into(),
@@ -407,10 +429,12 @@ impl End {
             ),
             Self::Kept { for_administrators } => match at_boot {
                 AtBoot::NotThere => format!("The service is no longer registered.{again}"),
-                AtBoot::Off if os == Os::MacOs => {
+                AtBoot::Off if os == Os::MacOs && switch == Switch::TurnOn => {
                     format!("The service stays registered, but it is switched off.{settings}")
                 }
-                AtBoot::Off => format!("The service stays registered, but it is switched off.{anew}"),
+                AtBoot::Off => {
+                    format!("The service stays registered, and it is switched off.{anew}")
+                }
                 AtBoot::Starts | AtBoot::ByHand | AtBoot::NotKnown => {
                     let boot = if at_boot == AtBoot::Starts {
                         " It starts with the computer."
@@ -427,7 +451,7 @@ impl End {
             },
             Self::Removed => format!("The service was removed.{again}"),
             Self::NotRemoved(why) => format!(
-                "The service could not be removed ({why}). Remove it, then install it again."
+                "The service could not be removed ({why}). Remove it, then turn it on to install it again."
             ),
             Self::NotKnown(_) if at_boot == AtBoot::NotThere => {
                 format!("The service is not registered.{again}")

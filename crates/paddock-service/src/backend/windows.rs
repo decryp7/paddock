@@ -14,8 +14,8 @@
 use super::scm_setup::{self, Differs, SetUp};
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism, NotUpdated,
-    Registration, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, Updated,
-    as_started, as_written, ask_again, identified, no_answer, with_failure,
+    Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
+    Updated, as_off, as_started, as_written, ask_again, identified, no_answer, with_failure,
 };
 use crate::hardening::SDDL_DURING_UPDATE;
 use crate::parse::{
@@ -394,9 +394,9 @@ impl WindowsService {
     }
 
     /// Gives a service that is there the state of a new one, reads it back, and judges it.
-    fn set_up_again(&mut self, config: &ScmConfig) -> SetUp {
+    fn set_up_again(&mut self, config: &ScmConfig, switch: Switch) -> SetUp {
         let mut failed = Vec::new();
-        for call in scm_setup::set_up_again(config) {
+        for call in scm_setup::set_up_again(config, switch) {
             let args: Vec<&str> = call.iter().map(String::as_str).collect();
             match self.asked(SC, &args) {
                 Ok(out) if out.success() => {}
@@ -414,7 +414,7 @@ impl WindowsService {
             (Ok(registry), Ok(rights)) => Ok((registry.as_str(), rights.as_str())),
             (Err(why), _) | (_, Err(why)) => Err(why.clone()),
         };
-        scm_setup::judged(&failed, read, config)
+        scm_setup::judged(&failed, read, config, switch)
     }
 
     /// [`answered`](Self::answered), with why there was no answer in words.
@@ -459,13 +459,22 @@ impl WindowsService {
         log::warn!(service = name, why = proof.why(); "windows: the service is deleted and made again, because it reads back different from a new one");
         let said = |o: &Output| format!("sc delete: {}", o.reason());
         match self.asked(SC, &["delete", name]) {
-            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => Ok(Updated::Deleted),
+            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+                Ok(Updated::Deleted(proof.start()))
+            }
             Ok(o) if o.code == Some(sc_exit::MARKED_FOR_DELETE) => {
                 Err(NotUpdated::MaybeDeleted(said(&o)))
             }
             Ok(o) => Err(NotUpdated::HeldBack(said(&o))),
             Err(why) => Err(NotUpdated::MaybeDeleted(why)),
         }
+    }
+
+    /// Looks at a service that was set up and stays switched off: nothing starts it.
+    fn left_off(&mut self) -> Inspection {
+        let after = self.inspect();
+        log::info!(service = self.spec.name(), registration:? = after.registration, job:? = after.job; "windows: the service stays switched off, so it isn't started; read back");
+        after
     }
 
     /// Starts the service and looks at it.
@@ -608,6 +617,9 @@ impl Backend for WindowsService {
             Ok(o) => return not_known(no_setup(&format!("sc qc: {}", o.reason()))),
             Err(e) => return not_known(no_setup(&format!("sc.exe {e}"))),
         };
+        let Some(start) = start else {
+            return not_known(no_setup("sc qc names no start type"));
+        };
         let program_exists = if self.look_at_program {
             program
                 .as_ref()
@@ -619,7 +631,7 @@ impl Backend for WindowsService {
             .as_ref()
             .map(|p| p.eq_ignore_ascii_case(&self.target.exe_text()));
         Inspection {
-            registration: if start == Some(SC_DISABLED) {
+            registration: if start == SC_DISABLED {
                 Registration::SwitchedOff
             } else {
                 Registration::Registered
@@ -633,10 +645,9 @@ impl Backend for WindowsService {
                 path: PathBuf::from(p),
                 origin: UnitOrigin::ServiceManager,
                 enabled: match start {
-                    Some(SC_DISABLED) => UnitFileState::Disabled,
-                    Some(SC_DEMAND_START) => UnitFileState::Manual,
-                    Some(_) => UnitFileState::Enabled,
-                    None => UnitFileState::Other,
+                    SC_DISABLED => UnitFileState::Disabled,
+                    SC_DEMAND_START => UnitFileState::Manual,
+                    _ => UnitFileState::Enabled,
                 },
             }),
             program,
@@ -650,7 +661,14 @@ impl Backend for WindowsService {
     }
 
     fn register(&mut self) -> Result<Inspection, RegisterError> {
-        let config = scm_config(&self.spec, &self.target.exe_text());
+        self.register_as(Start::On)
+    }
+
+    fn register_as(&mut self, start: Start) -> Result<Inspection, RegisterError> {
+        let config = ScmConfig {
+            switch: start,
+            ..scm_config(&self.spec, &self.target.exe_text())
+        };
         self.register_event_source();
         if let Err(e) = self.make(&config) {
             let RegisterError::NoAnswer(why) = e else {
@@ -664,7 +682,10 @@ impl Backend for WindowsService {
                 ),
             ));
         }
-        self.start(&config.name)
+        match start {
+            Start::On | Start::Manual => self.start(&config.name),
+            Start::Off => as_off(self.left_off()),
+        }
     }
 
     /// Reads the access list first: rights that are not ours show that somebody changed the service, and a handle that was opened with them
@@ -707,19 +728,22 @@ impl Backend for WindowsService {
     /// The service was there before, and stays there: it is set up again in place, so that whenever this is cut off Windows still has a
     /// service that it starts with the computer. Only one that can't be made like a new one ([`Differs`]) is deleted, and the caller makes a new one. While that
     /// isn't known, nothing is deleted and nothing is started.
-    fn update(&mut self) -> Result<Updated, NotUpdated> {
+    fn update(&mut self, switch: Switch) -> Result<Updated, NotUpdated> {
         let config = scm_config(&self.spec, &self.target.exe_text());
         self.register_event_source();
-        match self.set_up_again(&config) {
-            SetUp::AsNew => {}
+        let start = match self.set_up_again(&config, switch) {
+            SetUp::AsNew(start) => start,
             SetUp::Differs(proof) => return self.delete_old(&config.name, &proof),
             SetUp::NotKnown(why) => return Err(NotUpdated::HeldBack(why)),
-        }
+        };
         self.give_back(&config)?;
         log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
-        self.start(&config.name)
-            .map(Updated::InPlace)
-            .map_err(NotUpdated::Refused)
+        match start {
+            Start::On | Start::Manual => self.start(&config.name),
+            Start::Off => as_written(self.left_off(), true),
+        }
+        .map(Updated::InPlace)
+        .map_err(NotUpdated::Refused)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

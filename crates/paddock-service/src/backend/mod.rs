@@ -29,7 +29,7 @@ pub use windows::{ElevatedWindowsService, WindowsRun, WindowsService};
 
 use crate::error::ServiceError;
 use crate::paths::{is_appimage_path, launchd_plist_path, systemd_unit_path};
-use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError, System};
 use crate::spec::{Kind, ServiceSpec};
 use paddock_env::{Os, Vars};
 use paddock_proc::RunState;
@@ -204,6 +204,42 @@ impl UnitOrigin {
             UnitOrigin::Admin
         }
     }
+}
+
+/// How the system starts a service with the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// By itself.
+    On,
+    /// It doesn't; somebody starts it (Windows' "manual").
+    Manual,
+    /// It doesn't, and nobody can start it: the person switched it off.
+    Off,
+}
+
+impl Start {
+    /// What a look says; `None`: nothing is registered, or it isn't known.
+    pub fn of(look: &Inspection) -> Option<Start> {
+        let by_hand = look.unit.as_ref().is_some_and(|unit| {
+            unit.origin == UnitOrigin::ServiceManager && unit.enabled == UnitFileState::Manual
+        });
+        match &look.registration {
+            Registration::Absent | Registration::Unavailable(_) => None,
+            Registration::SwitchedOff | Registration::NeedsApproval => Some(Start::Off),
+            Registration::Registered if by_hand => Some(Start::Manual),
+            Registration::Registered => Some(Start::On),
+        }
+    }
+}
+
+/// What an install does with the switch that says whether the service starts with the computer. The caller has to say it: only the person's
+/// "turn on" may switch on what the person switched off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// An update or a repair: the switch stays as it is. Where nothing is registered, nothing is installed.
+    Leave,
+    /// The person asked for it: switched on and started.
+    TurnOn,
 }
 
 /// What `launchctl print-disabled` said about the item. "Could not read" is not "not listed": a slow or failed look at a
@@ -421,6 +457,25 @@ pub trait Backend: Send {
     /// # Errors
     /// [`RegisterError`]; a write whose read-back disagrees is [`RegisterError::NotAsWritten`], never `Ok`.
     fn register(&mut self) -> Result<Inspection, RegisterError>;
+    /// [`register`](Self::register) for a service that was there before and had to be deleted: it gets the start kind that it had. One that is
+    /// off is not started, and it is read back all the same.
+    ///
+    /// # Errors
+    /// As [`register`](Self::register); a mechanism that can't do it says so and changes nothing.
+    fn register_as(&mut self, start: Start) -> Result<Inspection, RegisterError> {
+        match start {
+            Start::On => self.register(),
+            Start::Manual | Start::Off => Err(cannot_leave_the_switch()),
+        }
+    }
+    /// Turns on the switch of a system that keeps it apart from the registration, before a "turn on". Elsewhere there is nothing to do:
+    /// registering turns it on.
+    ///
+    /// # Errors
+    /// [`RegisterError`]: it was refused, or gave no answer.
+    fn switch_on(&mut self) -> Result<(), RegisterError> {
+        Ok(())
+    }
     /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
     /// nobody starts the old program while it is replaced.
     ///
@@ -431,14 +486,18 @@ pub trait Backend: Send {
     }
     /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
     /// stays, so a cut at any moment leaves one that the OS starts. One that can't be made like a new one is deleted, and the caller registers
-    /// the new one. The default is `register`, for mechanisms whose `register` writes over it.
+    /// the new one. With [`Switch::Leave`] no command writes the switch, and one that is off isn't started. The default is `register`, for
+    /// mechanisms whose `register` writes over it.
     ///
     /// # Errors
     /// [`NotUpdated`]: why, and what became of the old one.
-    fn update(&mut self) -> Result<Updated, NotUpdated> {
-        self.register()
-            .map(Updated::InPlace)
-            .map_err(NotUpdated::Refused)
+    fn update(&mut self, switch: Switch) -> Result<Updated, NotUpdated> {
+        match switch {
+            Switch::TurnOn => self.register(),
+            Switch::Leave => Err(cannot_leave_the_switch()),
+        }
+        .map(Updated::InPlace)
+        .map_err(NotUpdated::Refused)
     }
     /// Removes the registration and returns what the OS holds afterwards (the post-inspection).
     ///
@@ -519,10 +578,11 @@ pub enum Held {
 /// What [`Backend::update`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Updated {
-    /// Set up in place and started: what the OS holds afterwards.
+    /// Set up in place, and started unless it is switched off: what the OS holds afterwards.
     InPlace(Inspection),
-    /// The old one could not be made like a new one, so it is deleted. Nothing is registered now.
-    Deleted,
+    /// The old one could not be made like a new one, so it is deleted. Nothing is registered now. With the start kind that was read right
+    /// before, if it could be read.
+    Deleted(Option<Start>),
 }
 
 /// Why [`Backend::update`] could not finish. Except where it says so, the old registration is still there.
@@ -557,6 +617,23 @@ pub(crate) fn ask_again(
     true
 }
 
+/// Runs a step that may be run twice until it answers.
+pub(crate) fn answered(
+    sys: &mut dyn System,
+    program: &str,
+    args: &[&str],
+) -> Result<Output, RunError> {
+    let mut tries = 1;
+    loop {
+        let got = sys.run(program, args);
+        if !ask_again(program, args, &got, tries) {
+            return got;
+        }
+        tries += 1;
+        sys.pause(ANSWER_PAUSE);
+    }
+}
+
 /// The process that the OS names as the job's, by identity. The backend asks for it itself and hands the answer on: Pitwall's audit of the
 /// elevated registration reads in its text what it asks the system.
 fn identified(
@@ -566,6 +643,21 @@ fn identified(
     process.ok_or_else(|| {
         format!("the service's process {pid} could not be looked at, or has just ended")
     })
+}
+
+fn cannot_leave_the_switch() -> RegisterError {
+    RegisterError::Unavailable(
+        "this kind of service can't be registered without switching it on; nothing was changed"
+            .into(),
+    )
+}
+
+/// Judges the look after a registration that is to stay switched off: one that starts with the computer all the same is not what was written.
+fn as_off(after: Inspection) -> Result<Inspection, RegisterError> {
+    if after.registration == Registration::Registered {
+        return Err(RegisterError::NotAsWritten(after));
+    }
+    as_written(after, true)
 }
 
 pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {

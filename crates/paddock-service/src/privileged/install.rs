@@ -11,9 +11,9 @@ use super::stand::{Act, AtBoot, End, Event, Found, ProvenBad, ReadBack, Stand, n
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
-    ANSWER_PAUSE, Backend, Held, Inspection, Job, NotUpdated, Registration, Updated, ask_again,
+    Backend, Held, Inspection, Job, NotUpdated, Registration, Start, Switch, Updated, answered,
 };
-use crate::port::{Output, RegisterError, RunError, System};
+use crate::port::{Output, RegisterError, System};
 use paddock_env::Os;
 use paddock_health::{Clock, SystemClock};
 use std::path::Path;
@@ -165,6 +165,8 @@ pub struct Report {
     pub signature: Option<String>,
     /// An older registration was replaced.
     pub replaced_existing: bool,
+    /// The update is done, and the service is still switched off, as the person left it.
+    pub stays_off: bool,
 }
 
 /// Why an install or removal stopped, and what is there now.
@@ -324,6 +326,9 @@ fn untrusted(what: &str, e: &Untrusted) -> Stop {
     }
 }
 
+/// See [`Installer::with_preparation`]. An error is the reason, for people.
+pub type Prepare<'a> = &'a mut dyn FnMut() -> Result<(), String>;
+
 /// Runs the plans.
 pub struct Installer<'a> {
     layout: &'a Layout,
@@ -332,6 +337,7 @@ pub struct Installer<'a> {
     sys: &'a mut dyn System,
     trust: Option<&'a mut dyn TrustPort>,
     signature: Option<SignatureCheck<'a>>,
+    prepare: Option<Prepare<'a>>,
     held: Option<HeldSource>,
     waits: Waits,
     clock: Arc<dyn Clock>,
@@ -339,6 +345,10 @@ pub struct Installer<'a> {
     running_here: bool,
     /// What it knows about the service. Only [`on`](Self::on) changes it.
     stand: Stand,
+    /// What the caller wants of the person's switch.
+    switch: Switch,
+    /// What the person chose, as it was read last. A service that is deleted and made anew gets it back.
+    start: Start,
     /// When this began.
     began: Duration,
 }
@@ -359,12 +369,15 @@ impl<'a> Installer<'a> {
             sys,
             trust: None,
             signature: None,
+            prepare: None,
             held: None,
             waits: Waits::default(),
             clock: Arc::new(SystemClock),
             report: Report::default(),
             running_here: false,
             stand: Stand::NotLooked,
+            switch: Switch::Leave,
+            start: Start::On,
         }
     }
 
@@ -383,6 +396,14 @@ impl<'a> Installer<'a> {
         self
     }
 
+    /// What the caller writes for the service, such as its settings. It runs after everything that can refuse the install and before anything of
+    /// the service is touched, so a refused install leaves no trace.
+    #[must_use]
+    pub fn with_preparation(mut self, prepare: Prepare<'a>) -> Self {
+        self.prepare = Some(prepare);
+        self
+    }
+
     /// Other waits (tests).
     #[must_use]
     pub fn with_waits(mut self, waits: Waits) -> Self {
@@ -397,17 +418,16 @@ impl<'a> Installer<'a> {
         self
     }
 
-    /// Installs or updates: copies `source` (the running program) into the protected place and registers it.
-    ///
-    /// A known limit: an update of a service that the person switched off switches it on again on Windows and Linux. The caller doesn't say
-    /// whether the person asked for "turn on" or for an update, and on Linux a removed service looks like one that is switched off. On macOS
-    /// launchd keeps the switch.
+    /// Installs or updates: copies `source` (the running program) into the protected place and registers it. With [`Switch::Leave`] a service that
+    /// the person switched off stays off ([`Report::stays_off`]), and where nothing is registered nothing is installed: after a cut between the
+    /// delete and the new registration nobody knows whether it was on, so only "turn on" brings it back.
     ///
     /// # Errors
     /// An [`InstallError`]; its [`end`](InstallError::end) says what became of the service. A new registration that is shown to be bad is removed
     /// again. One nobody can say anything about stays, and so does one that was there before, unless it starts a wrong program or one that others
     /// can change.
-    pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
+    pub fn install(mut self, source: &Path, switch: Switch) -> Result<Report, InstallError> {
+        self.switch = switch;
         self.began = self.clock.monotonic();
         let found = match self.look_first() {
             Ok(found) => found,
@@ -416,13 +436,28 @@ impl<'a> Installer<'a> {
                 return Err(self.ended(Step::StopExisting, Stop { cause: why, event }));
             }
         };
-        self.go_on(Step::StopExisting, Event::Saw(found))
+        if found == Found::Nothing && switch == Switch::Leave {
+            return Err(self.ended(
+                Step::StopExisting,
+                Stop {
+                    cause: failed(Step::StopExisting, "nothing is registered"),
+                    event: Event::Saw(found, switch),
+                },
+            ));
+        }
+        self.go_on(Step::StopExisting, Event::Saw(found, switch))
             .map_err(|stop| stop.cause)?;
         let existing = self.stand != Stand::Nothing;
         self.report.replaced_existing = existing;
         self.check_source(source)?;
+        if let Some(prepare) = &mut self.prepare {
+            prepare().map_err(|why| {
+                log::error!(error = why.as_str(); "install: the preparation failed, so nothing of the service was touched");
+                Cause::Refused(why)
+            })?;
+        }
         let plan = plan_install(self.layout, existing);
-        log::info!(os:? = self.layout.os, found:? = found, steps = plan.len(); "install starts");
+        log::info!(os:? = self.layout.os, found:? = found, switch:? = switch, start:? = self.start, steps = plan.len(); "install starts");
         for step in plan {
             if let Err(stop) = self.run_step(step, Some(source)) {
                 log::error!(step:? = step, error:% = stop.cause; "install failed");
@@ -502,13 +537,14 @@ impl<'a> Installer<'a> {
             End::NothingThere
             | End::OldDeleted
             | End::Removed
+            | End::NotInstalled
             | End::Kept { .. }
             | End::NotKnown(_) => {
                 let look = after.unwrap_or_else(|| self.backend.inspect());
                 (AtBoot::of(&look), look.job)
             }
         };
-        let now = end.words(at_boot, job, self.layout.os);
+        let now = end.words(at_boot, self.switch, job, self.layout.os);
         log::warn!(step:? = step, end:? = end, at_boot:? = at_boot, job:? = job; "install: what is there now");
         InstallError {
             cause,
@@ -526,8 +562,13 @@ impl<'a> Installer<'a> {
         };
         loop {
             let look = self.backend.inspect();
+            if let Some(start) = Start::of(&look) {
+                self.start = start;
+            }
             let why = match (&look.registration, look.points_here) {
-                (Registration::Absent, _) if !look.present() => return Ok(Found::Nothing),
+                (Registration::Absent, _) if !look.present() || self.switch == Switch::Leave => {
+                    return Ok(Found::Nothing);
+                }
                 (Registration::Absent, _) => return others(&look, "a job without a registration"),
                 (Registration::Unavailable(why), _) => why.clone(),
                 (
@@ -572,16 +613,6 @@ impl<'a> Installer<'a> {
                 (Event::NotRemoved(why.to_string()), None)
             }
         }
-    }
-
-    /// Checks the program that would be installed (its place, its signature) and nothing else: no folder is made, nothing is
-    /// written or registered. The caller runs it before it prepares anything of its own, so a refused source leaves no trace.
-    ///
-    /// # Errors
-    /// An [`InstallError`] when the source would be refused by [`install`](Self::install).
-    pub fn preflight(mut self, source: &Path) -> Result<Report, InstallError> {
-        self.check_source(source)?;
-        Ok(self.report)
     }
 
     /// Stops and removes the service and its protected copy.
@@ -862,6 +893,13 @@ impl<'a> Installer<'a> {
             // Otherwise it stays: an update that is cut off, or that gets no answer, would leave the user without a service.
             if matches!(self.stand, Stand::Others | Stand::NotLooked) {
                 let updates = self.stand == Stand::Others;
+                // The switch goes with the registration. Without an answer the first look holds.
+                if updates
+                    && self.switch == Switch::Leave
+                    && let Some(start) = Start::of(&self.backend.inspect())
+                {
+                    self.start = start;
+                }
                 let after = self.backend.unregister().map_err(|e| Stop {
                     cause: if updates {
                         failed(Step::StopExisting, "the old service has to go first")
@@ -1000,15 +1038,7 @@ impl<'a> Installer<'a> {
 
     /// Runs `icacls` until it answers: both of its steps may be run twice.
     fn icacls(&mut self, args: &[&str]) -> Result<Output, Cause> {
-        let mut tries = 1;
-        loop {
-            let got: Result<Output, RunError> = self.sys.run(ICACLS, args);
-            if !ask_again(ICACLS, args, &got, tries) {
-                return got.map_err(|e| failed(Step::ApplyAcl, format!("icacls {e}")));
-            }
-            tries += 1;
-            self.sys.pause(ANSWER_PAUSE);
-        }
+        answered(self.sys, ICACLS, args).map_err(|e| failed(Step::ApplyAcl, format!("icacls {e}")))
     }
 
     fn copy_program(&mut self, source: Option<&Path>) -> Result<String, Cause> {
@@ -1135,11 +1165,19 @@ impl<'a> Installer<'a> {
                 ),
             )
         };
+        if self.switch == Switch::TurnOn
+            && let Err(e) = self.backend.switch_on()
+        {
+            return self.not_written(e);
+        }
         if matches!(self.stand, Stand::Held { .. }) {
             self.old_one_is_stopped()?;
-            match self.backend.update() {
+            match self.backend.update(self.switch) {
                 Ok(Updated::InPlace(after)) => return self.written(after),
-                Ok(Updated::Deleted) => self.go_on(Step::Register, Event::Deleted)?,
+                Ok(Updated::Deleted(start)) => {
+                    self.start = start.unwrap_or(self.start);
+                    self.go_on(Step::Register, Event::Deleted)?;
+                }
                 Err(NotUpdated::Refused(e)) => return self.not_written(e),
                 Err(NotUpdated::HeldBack(why)) => return Err(not_set_up(why).into()),
                 Err(NotUpdated::RightsNotKnown(why)) => {
@@ -1156,7 +1194,11 @@ impl<'a> Installer<'a> {
                 }
             }
         }
-        match self.backend.register() {
+        let start = match self.switch {
+            Switch::TurnOn => Start::On,
+            Switch::Leave => self.start,
+        };
+        match self.backend.register_as(start) {
             Ok(after) => self.written(after),
             Err(e) => self.not_written(e),
         }
@@ -1214,7 +1256,7 @@ impl<'a> Installer<'a> {
         loop {
             let look = first.take().unwrap_or_else(|| self.backend.inspect());
             let late = self.passed(&wait) >= self.waits.start;
-            let event = match read_back(&look, unanswered.is_some(), late) {
+            let event = match read_back(&look, self.switch, unanswered.is_some(), late) {
                 ReadBack::Wait => {
                     self.pause(&mut wait);
                     continue;
@@ -1222,6 +1264,11 @@ impl<'a> Installer<'a> {
                 ReadBack::Says(Event::Runs) => {
                     self.go_on(Step::Confirm, Event::Runs)?;
                     return Ok("running".into());
+                }
+                ReadBack::Says(Event::StaysOff) => {
+                    self.go_on(Step::Confirm, Event::StaysOff)?;
+                    self.report.stays_off = true;
+                    return Ok("right, and still switched off".into());
                 }
                 ReadBack::Says(event) => event,
             };

@@ -52,7 +52,12 @@ impl HeldService {
                 "type=" => self.number("Type", if value == "own" { 0x10 } else { 0x20 }),
                 "error=" => self.number("ErrorControl", u32::from(value == "normal")),
                 "start=" => {
-                    self.number("Start", if value == "demand" { 3 } else { 2 });
+                    let kind = match value {
+                        "demand" => 3,
+                        "disabled" => 4,
+                        _ => 2,
+                    };
+                    self.number("Start", kind);
                     self.number("DelayedAutostart", u32::from(value == "delayed-auto"));
                 }
                 "depend=" if value == "/" => {
@@ -228,6 +233,8 @@ impl FakeScm {
             "sidtype" => s.number("ServiceSidType", u32::from(rest[0] != "none")),
             "sdset" => s.rights = rest[0].clone(),
             "start" if s.runs => return Output::code(1056),
+            // Nobody can start one that is disabled (`ERROR_SERVICE_DISABLED`).
+            "start" if s.data("Start") == "0x4" => return Output::code(1058),
             "start" => s.runs = true,
             "stop" if !s.runs => return Output::code(sc_exit::NOT_ACTIVE),
             "stop" => s.runs = false,

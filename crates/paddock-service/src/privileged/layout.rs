@@ -1,8 +1,12 @@
 //! Where a privileged service lives on each OS (ADR 0027 §1), as pure functions of the target OS, the spec and the
 //! folders the OS names, so every layout is tested on every OS.
 
-use crate::backend::{Backend, LaunchdFile, Systemd, Target, WindowsService};
+use crate::backend::windows::reg_query;
+use crate::backend::{
+    Backend, LaunchdFile, Registration, Start, Systemd, Target, WindowsService, scm_setup,
+};
 use crate::error::ServiceError;
+use crate::parse::reg_value;
 use crate::paths::launchd_plist_path;
 use crate::port::System;
 use crate::spec::{Kind, ServiceSpec};
@@ -37,6 +41,37 @@ impl Roots {
         })?;
         log::info!(program_files = program_files.display().to_string().as_str(); "install roots from the OS");
         Ok(Self { program_files })
+    }
+}
+
+/// How the service of `layout` starts, read with the rights of any user; `None`: nothing is registered.
+///
+/// # Errors
+/// Why the system doesn't say it.
+pub fn start_kind(
+    layout: &Layout,
+    spec: &ServiceSpec,
+    mut sys: Box<dyn System>,
+) -> Result<Option<Start>, String> {
+    if layout.os == Os::Windows {
+        // `sc qc` answers only administrators here (the service's access list). The state and the key in the registry are for everybody.
+        if crate::start::query(sys.as_mut(), spec.name())?.is_none() {
+            return Ok(None);
+        }
+        let key = scm_setup::key(spec.name());
+        let value = reg_query(sys.as_mut(), &key, "Start")?
+            .and_then(|text| reg_value(&text, "Start"))
+            .and_then(|(_, data)| scm_setup::start_kind(scm_setup::number(&data)));
+        return value
+            .map(Some)
+            .ok_or_else(|| "the registry doesn't say how it starts".into());
+    }
+    let look = backend_for(layout, spec, sys)
+        .map_err(|e| e.to_string())?
+        .inspect();
+    match look.registration {
+        Registration::Unavailable(why) => Err(why),
+        _ => Ok(Start::of(&look)),
     }
 }
 

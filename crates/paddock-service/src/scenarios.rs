@@ -1628,21 +1628,24 @@ fn from_the_app_the_service_changes_only_through_one_prompt_on_request() {
     sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     sys.answer(
         "sc qc",
-        Output::ok("BINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n"),
+        Output::ok("START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n"),
     );
     sys.put_program("C:\\Other\\pitwall-server.exe");
     let elevator = FakeElevator::new(&sys);
     // The elevated install re-registers the service for this copy: the SCM reads it back as this program afterwards.
     let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reset = installed.clone();
-    let here = format!("BINARY_PATH_NAME : \"{}\" --service\r\n", exe.display());
+    let here = format!(
+        "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{}\" --service\r\n",
+        exe.display()
+    );
     let flag = installed.clone();
     sys.on("sc qc", move |_, _| {
         Ok(Output::ok(
             &if flag.load(std::sync::atomic::Ordering::SeqCst) {
                 here.clone()
             } else {
-                "BINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n".to_string()
+                "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n".to_string()
             },
         ))
     });
@@ -1694,7 +1697,7 @@ fn from_the_app_the_service_changes_only_through_one_prompt_on_request() {
     sys.answer(
         "sc qc",
         Output::ok(&format!(
-            "BINARY_PATH_NAME : \"{}\" --service\r\n",
+            "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{}\" --service\r\n",
             exe.display()
         )),
     );

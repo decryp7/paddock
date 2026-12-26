@@ -56,6 +56,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::Done => "done",
         Act::End(end) => match end {
             End::Unchanged => "unchanged",
+            End::NotInstalled => "not-there",
             End::NothingThere => "none",
             End::OldDeleted => "deleted",
             End::MaybeDeleted => "maybe",
@@ -80,9 +81,14 @@ type Make = fn() -> Event;
 
 fn events() -> Vec<(&'static str, Make)> {
     let all: Vec<(&'static str, Make)> = vec![
-        ("saw-nothing", || Event::Saw(Found::Nothing)),
-        ("saw-others", || Event::Saw(Found::Others)),
-        ("saw-ours", || Event::Saw(Found::Ours)),
+        ("nothing-to-turn-on", || {
+            Event::Saw(Found::Nothing, Switch::TurnOn)
+        }),
+        ("nothing-to-leave", || {
+            Event::Saw(Found::Nothing, Switch::Leave)
+        }),
+        ("saw-others", || Event::Saw(Found::Others, Switch::Leave)),
+        ("saw-ours", || Event::Saw(Found::Ours, Switch::Leave)),
         ("not-said", || Event::NotSaid),
         ("held-back!", || Event::HeldBack {
             for_administrators: true,
@@ -108,6 +114,7 @@ fn events() -> Vec<(&'static str, Make)> {
         }),
         ("no-answer", || Event::NoAnswer("why".into())),
         ("runs", || Event::Runs),
+        ("stays-off", || Event::StaysOff),
         ("not-known", || Event::NotKnown),
         ("removed", || Event::Removed),
         ("not-removed", || Event::NotRemoved("why".into())),
@@ -115,10 +122,14 @@ fn events() -> Vec<(&'static str, Make)> {
     // Whoever adds an event adds it above too.
     for (_, make) in &all {
         match make() {
-            Event::Saw(_) | Event::NotSaid | Event::HeldBack { .. } | Event::MustGo => {}
+            Event::Saw(..) | Event::NotSaid | Event::HeldBack { .. } | Event::MustGo => {}
             Event::Deleted | Event::MaybeDeleted | Event::Failed(_) | Event::NotWritten(_) => {}
             Event::Protection(_) | Event::MadeByAnother | Event::TakenBack => {}
-            Event::Written(_) | Event::NoAnswer(_) | Event::Runs | Event::NotKnown => {}
+            Event::Written(_)
+            | Event::NoAnswer(_)
+            | Event::Runs
+            | Event::NotKnown
+            | Event::StaysOff => {}
             Event::Removed | Event::NotRemoved(_) => {}
         }
     }
@@ -129,32 +140,34 @@ fn events() -> Vec<(&'static str, Make)> {
 /// only act that takes a service away. `-` can't happen: the install ends, says that it doesn't know, and nothing is removed.
 #[rustfmt::skip]
 const TABLE: &str = "\
-|                 | ?          | nothing  | others    | ours      | held!        | held         | gone      | w-new        | w-ours      | w-gone         | u-new  | u-ours  | u-gone  |
-| saw-nothing     | nothing:go | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| saw-others      | others:go  | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| saw-ours        | ours:go    | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| not-said        | unchanged  | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| held-back!      | -          | -        | -         | held!:go  | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| held-back       | -          | -        | -         | held:go   | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| must-go         | -          | -        | -         | others:go | -            | -            | -         | -            | -           | -              | -      | -       | -       |
-| deleted         | -          | -        | gone:go   | -         | gone:go      | gone:go      | -         | -            | -           | -              | -      | -       | -       |
-| maybe-deleted   | -          | -        | -         | -         | u-gone:maybe | u-gone:maybe | -         | -            | -           | -              | -      | -       | -       |
-| failed          | unchanged  | none     | unchanged | look      | look         | look         | deleted   | nk-new       | look        | nk-gone        | nk-new | look    | nk-gone |
-| failed-idle     | unchanged  | none     | unchanged | look      | look         | look         | deleted   | REMOVE       | look        | REMOVE         | nk-new | look    | nk-gone |
-| failed-wrong    | unchanged  | none     | unchanged | REMOVE    | REMOVE       | REMOVE       | deleted   | REMOVE       | REMOVE      | REMOVE         | REMOVE | REMOVE  | REMOVE  |
-| unwritten       | -          | nk-new   | -         | -         | held:look    | look         | nk-gone   | -            | -           | -              | -      | -       | -       |
-| unwritten-idle  | -          | REMOVE   | -         | -         | held:look    | look         | REMOVE    | -            | -           | -              | -      | -       | -       |
-| unwritten-wrong | -          | REMOVE   | -         | -         | held:REMOVE  | REMOVE       | REMOVE    | -            | -           | -              | -      | -       | -       |
-| protected       | -          | -        | -         | unchanged | kept!        | kept         | -         | -            | kept        | -              | -      | nk-ours | -       |
-| open            | -          | -        | -         | REMOVE    | REMOVE       | REMOVE       | -         | -            | REMOVE      | -              | -      | REMOVE  | -       |
-| by-another      | -          | faster   | -         | -         | -            | -            | faster!   | -            | -           | -              | -      | -       | -       |
-| taken-back      | -          | none     | -         | -         | -            | -            | deleted   | -            | -           | -              | -      | -       | -       |
-| written         | -          | w-new:go | -         | -         | w-ours:go    | w-ours:go    | w-gone:go | -            | -           | -              | -      | -       | -       |
-| no-answer       | -          | u-new:go | -         | -         | u-ours:go    | u-ours:go    | u-gone:go | -            | -           | -              | -      | -       | -       |
-| runs            | -          | -        | -         | -         | -            | -            | -         | done         | done        | done           | done   | done    | done    |
-| not-known       | -          | -        | -         | -         | -            | -            | -         | u-new:nk-new | u-ours:look | u-gone:nk-gone | nk-new | look    | nk-gone |
-| removed         | -          | none     | -         | removed   | removed      | removed      | deleted   | none         | removed     | deleted        | none   | removed | deleted |
-| not-removed     | stuck      | stuck    | stuck     | stuck     | stuck        | stuck        | stuck     | stuck        | stuck       | stuck          | stuck  | stuck   | stuck   |";
+|                    | ?                 | nothing  | others    | ours      | held!        | held         | gone      | w-new        | w-ours      | w-gone         | u-new  | u-ours  | u-gone  |
+| nothing-to-turn-on | nothing:go        | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| nothing-to-leave   | nothing:not-there | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| saw-others         | others:go         | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| saw-ours           | ours:go           | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| not-said           | unchanged         | -        | -         | -         | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| held-back!         | -                 | -        | -         | held!:go  | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| held-back          | -                 | -        | -         | held:go   | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| must-go            | -                 | -        | -         | others:go | -            | -            | -         | -            | -           | -              | -      | -       | -       |
+| deleted            | -                 | -        | gone:go   | -         | gone:go      | gone:go      | -         | -            | -           | -              | -      | -       | -       |
+| maybe-deleted      | -                 | -        | -         | -         | u-gone:maybe | u-gone:maybe | -         | -            | -           | -              | -      | -       | -       |
+| failed             | unchanged         | none     | unchanged | look      | look         | look         | deleted   | nk-new       | look        | nk-gone        | nk-new | look    | nk-gone |
+| failed-idle        | unchanged         | none     | unchanged | look      | look         | look         | deleted   | REMOVE       | look        | REMOVE         | nk-new | look    | nk-gone |
+| failed-wrong       | unchanged         | none     | unchanged | REMOVE    | REMOVE       | REMOVE       | deleted   | REMOVE       | REMOVE      | REMOVE         | REMOVE | REMOVE  | REMOVE  |
+| unwritten          | -                 | nk-new   | -         | -         | held:look    | look         | nk-gone   | -            | -           | -              | -      | -       | -       |
+| unwritten-idle     | -                 | REMOVE   | -         | -         | held:look    | look         | REMOVE    | -            | -           | -              | -      | -       | -       |
+| unwritten-wrong    | -                 | REMOVE   | -         | -         | held:REMOVE  | REMOVE       | REMOVE    | -            | -           | -              | -      | -       | -       |
+| protected          | -                 | -        | -         | unchanged | kept!        | kept         | -         | -            | kept        | -              | -      | nk-ours | -       |
+| open               | -                 | -        | -         | REMOVE    | REMOVE       | REMOVE       | -         | -            | REMOVE      | -              | -      | REMOVE  | -       |
+| by-another         | -                 | faster   | -         | -         | -            | -            | faster!   | -            | -           | -              | -      | -       | -       |
+| taken-back         | -                 | none     | -         | -         | -            | -            | deleted   | -            | -           | -              | -      | -       | -       |
+| written            | -                 | w-new:go | -         | -         | w-ours:go    | w-ours:go    | w-gone:go | -            | -           | -              | -      | -       | -       |
+| no-answer          | -                 | u-new:go | -         | -         | u-ours:go    | u-ours:go    | u-gone:go | -            | -           | -              | -      | -       | -       |
+| runs               | -                 | -        | -         | -         | -            | -            | -         | done         | done        | done           | done   | done    | done    |
+| stays-off          | -                 | -        | -         | -         | -            | -            | -         | done         | done        | done           | done   | done    | done    |
+| not-known          | -                 | -        | -         | -         | -            | -            | -         | u-new:nk-new | u-ours:look | u-gone:nk-gone | nk-new | look    | nk-gone |
+| removed            | -                 | none     | -         | removed   | removed      | removed      | deleted   | none         | removed     | deleted        | none   | removed | deleted |
+| not-removed        | stuck             | stuck    | stuck     | stuck     | stuck        | stuck        | stuck     | stuck        | stuck       | stuck          | stuck  | stuck   | stuck   |";
 
 #[test]
 fn every_state_with_every_event() {
@@ -225,15 +238,47 @@ fn a_look_after_the_registration() {
         (unread(), Job::Running, [wait, not_known, wait, not_known]),
         (unread(), Job::Unknown, [wait, not_known, wait, not_known]),
     ];
-    let says = |look: &Inspection, unclear, late| match read_back(look, unclear, late) {
-        ReadBack::Wait => "wait",
-        ReadBack::Says(Event::Runs) => "runs",
-        ReadBack::Says(Event::NotKnown) => "not known",
-        ReadBack::Says(Event::Failed(Some(NOT_IN_USE))) => "idle",
-        ReadBack::Says(Event::Failed(Some(WRONG))) => "wrong",
-        ReadBack::Says(other) => panic!("{other:?}"),
-    };
+    let answer =
+        |look: &Inspection, switch, unclear, late| match read_back(look, switch, unclear, late) {
+            ReadBack::Wait => "wait",
+            ReadBack::Says(Event::Runs) => "runs",
+            ReadBack::Says(Event::StaysOff) => "stays off",
+            ReadBack::Says(Event::NotKnown) => "not known",
+            ReadBack::Says(Event::Failed(Some(NOT_IN_USE))) => "idle",
+            ReadBack::Says(Event::Failed(Some(WRONG))) => "wrong",
+            ReadBack::Says(other) => panic!("{other:?}"),
+        };
     let ways = [(false, false), (false, true), (true, false), (true, true)];
+    // An update that leaves the switch alone: off is right only when it was read that the right program is registered.
+    let off = |points_here, definition_current| Inspection {
+        points_here,
+        definition_current,
+        ..look(SwitchedOff, Job::Absent)
+    };
+    for (look, planned) in [
+        (off(Some(true), Some(true)), ["stays off"; 4]),
+        (off(Some(true), None), ["stays off"; 4]),
+        (off(Some(true), Some(false)), ["wrong"; 4]),
+        (off(Some(false), None), ["wrong"; 4]),
+        (off(None, None), [idle, idle, wait, not_known]),
+        (
+            look(NeedsApproval, Job::Absent),
+            [idle, idle, wait, not_known],
+        ),
+        (
+            look(unread(), Job::Absent),
+            [wait, not_known, wait, not_known],
+        ),
+        (
+            look(Registered, Job::NotRunning),
+            [wait, idle, wait, not_known],
+        ),
+        (look(Registered, Job::Running), ["runs"; 4]),
+    ] {
+        let got = ways.map(|(u, l)| answer(&look, Switch::Leave, u, l));
+        assert_eq!(got, planned, "{look:?}");
+    }
+    let says = |look: &Inspection, unclear, late| answer(look, Switch::TurnOn, unclear, late);
     for (registration, job, planned) in cases {
         let right = look(registration, job);
         assert_eq!(ways.map(|(u, l)| says(&right, u, l)), planned, "{right:?}");
@@ -256,6 +301,7 @@ fn a_look_after_the_registration() {
 fn what_a_person_reads() {
     let ends = [
         End::Unchanged,
+        End::NotInstalled,
         End::NothingThere,
         End::OldDeleted,
         End::MaybeDeleted,
@@ -282,7 +328,7 @@ fn what_a_person_reads() {
     ];
     let steps = [
         "gain",
-        "Install it",
+        "nstall it",
         "Remove it",
         "Switch it on",
         "Look whether",
@@ -291,34 +337,46 @@ fn what_a_person_reads() {
         for at_boot in boots {
             for job in [Job::Absent, Job::Running, Job::Unknown] {
                 for os in [Os::Windows, Os::MacOs, Os::Linux] {
-                    let says = end.words(at_boot, job, os);
-                    let case = format!("{end:?} {at_boot:?} {job:?} {os:?}: {says}");
-                    assert!(steps.iter().any(|s| says.contains(s)), "{case}");
-                    assert!(!says.contains("  ") && says.ends_with('.'), "{case}");
-                    if at_boot != AtBoot::Starts {
-                        assert!(!says.contains("starts with the computer"), "{case}");
+                    for switch in [Switch::Leave, Switch::TurnOn] {
+                        let says = end.words(at_boot, switch, job, os);
+                        let case = format!("{end:?} {at_boot:?} {switch:?} {job:?} {os:?}: {says}");
+                        assert!(
+                            switch == Switch::TurnOn || !says.contains("Switch it on"),
+                            "{case}"
+                        );
+                        assert!(steps.iter().any(|s| says.contains(s)), "{case}");
+                        assert!(!says.contains("  ") && says.ends_with('.'), "{case}");
+                        if at_boot != AtBoot::Starts {
+                            assert!(!says.contains("starts with the computer"), "{case}");
+                        }
+                        let gone = at_boot == AtBoot::NotThere
+                            && matches!(end, End::Kept { .. } | End::NotKnown(_));
+                        let gone = gone
+                            || matches!(
+                                end,
+                                End::Removed
+                                    | End::NothingThere
+                                    | End::OldDeleted
+                                    | End::NotInstalled
+                            );
+                        assert!(!gone || !says.contains("stays"), "{case}");
+                        assert_eq!(
+                            gone && job != Job::Absent,
+                            says.contains("old program still runs"),
+                            "{case}"
+                        );
                     }
-                    let gone = at_boot == AtBoot::NotThere
-                        && matches!(end, End::Kept { .. } | End::NotKnown(_));
-                    let gone =
-                        gone || matches!(end, End::Removed | End::NothingThere | End::OldDeleted);
-                    assert!(!gone || !says.contains("stays"), "{case}");
-                    assert_eq!(
-                        gone && job != Job::Absent,
-                        says.contains("old program still runs"),
-                        "{case}"
-                    );
                 }
             }
         }
     }
     // It was removed, and its program goes on.
     assert_eq!(
-        End::Removed.words(AtBoot::NotThere, Job::Running, Os::MacOs),
-        "The service was removed. Its old program still runs: restart the computer, then install it again."
+        End::Removed.words(AtBoot::NotThere, Switch::Leave, Job::Running, Os::MacOs),
+        "The service was removed. Its old program still runs: restart the computer, then turn it on to install it again."
     );
     assert_eq!(
-        End::NotKnown(Was::Gone).words(AtBoot::Starts, Job::Unknown, Os::Windows),
+        End::NotKnown(Was::Gone).words(AtBoot::Starts, Switch::TurnOn, Job::Unknown, Os::Windows),
         "The old service was deleted and a new one was made. It isn't known whether it runs. If it doesn't work, install it again."
     );
 }
