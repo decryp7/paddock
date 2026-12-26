@@ -485,7 +485,7 @@ impl Capture {
         at.intr = intr;
         at.capture = None;
         at.trace.push(line);
-        let (rec, damaged) = self.rec.peek();
+        let (rec, damaged) = (self.rec.load(), self.rec.peek().is_err());
         self.snaps.push((intr, at, rec, damaged));
     }
 }
@@ -1184,7 +1184,7 @@ fn run(
         }
     };
     let s = lk(&sim);
-    let (recorded, damaged) = rec.peek();
+    let (recorded, damaged) = (rec.load(), rec.peek().is_err());
     let edge = conclude(
         &entry,
         ev,

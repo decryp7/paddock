@@ -246,7 +246,10 @@ fn r03_an_update_replaces_the_stale_registration_exactly_once_and_recovers() {
         "it waited until launchd dropped the job before registering"
     );
     assert!(sim.lock().unwrap().healthy());
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.0.4"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.0.4")
+    );
     // Exactly once: the next start (and the one after) leaves it alone.
     sys.clear_calls();
     assert_eq!(m.on_start(&no_cancel()), Started::Left(Hold::Healthy));
@@ -372,7 +375,7 @@ fn a_bootout_that_hangs_is_bounded_and_ends_with_next_steps() {
         "an unattended repair registers at most what is left of the attempts"
     );
     assert_eq!(
-        m.recorded().registered_version,
+        m.recorded().unwrap().registered_version,
         None,
         "a failed repair is tried again at the next start"
     );
@@ -487,9 +490,12 @@ fn nothing_is_installed_unasked_and_install_registers_and_remembers() {
         ]
     );
     assert!(sim.lock().unwrap().healthy());
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.0.0")
+    );
     m.uninstall().unwrap();
-    assert_eq!(m.recorded().registered_version, None);
+    assert_eq!(m.recorded().unwrap().registered_version, None);
     assert!(!sim.lock().unwrap().registered);
 }
 
@@ -726,7 +732,10 @@ fn a_systemd_user_unit_is_written_reloaded_and_enabled() {
     );
     assert_eq!(m2.on_start(&no_cancel()), Started::Marked);
     assert!(changes(&sys).is_empty());
-    assert_eq!(m2.recorded().registered_version.as_deref(), Some("1.0.1"));
+    assert_eq!(
+        m2.recorded().unwrap().registered_version.as_deref(),
+        Some("1.0.1")
+    );
 }
 
 #[test]
@@ -924,7 +933,7 @@ fn a_unit_whose_program_was_moved_or_belongs_to_an_older_copy_is_re_pointed_and_
             .contains("/opt/pitwall-1.0/pitwall-server")
     );
     assert_eq!(
-        older.recorded().registered_version.as_deref(),
+        older.recorded().unwrap().registered_version.as_deref(),
         Some("1.0.0")
     );
     // 1.2 starts: it takes it over from the older copy.
@@ -1724,7 +1733,7 @@ fn repair_refuses_what_it_cannot_or_need_not_do() {
         .with_timings(Timings::default())
         .with_tracker(Arc::new(crate::tracker::RepairTracker::new()));
     m.uninstall().unwrap();
-    assert_eq!(m.recorded(), crate::record::Recorded::default());
+    assert_eq!(m.recorded().unwrap(), crate::record::Recorded::default());
 }
 
 #[test]
@@ -1739,7 +1748,7 @@ fn a_cancelled_start_changes_nothing() {
         Started::Repaired(Reason::Refused, RepairOutcome::Cancelled)
     );
     assert!(changes(&sys).is_empty());
-    assert_eq!(m.recorded().registered_version, None);
+    assert_eq!(m.recorded().unwrap().registered_version, None);
 }
 
 #[test]
@@ -2039,7 +2048,7 @@ fn a_cancelled_replace_puts_the_record_back_even_when_it_held_another_versions_a
         Started::Repaired(Reason::Refused, RepairOutcome::Cancelled)
     );
     assert_eq!(
-        m.recorded().state,
+        m.recorded().unwrap().state,
         before,
         "a cancel before anything was changed leaves the record as it was"
     );

@@ -962,7 +962,10 @@ mod tests {
         let cancel = AtomicBool::new(false);
         apply_launch_at_login(true, Some(&mut m), &mut a, &cancel).unwrap();
         assert!(sys.commands().iter().any(|c| c.starts_with("reg add")));
-        assert_eq!(m.recorded().registered_version.as_deref(), Some("1.0.0"));
+        assert_eq!(
+            m.recorded().unwrap().registered_version.as_deref(),
+            Some("1.0.0")
+        );
         apply_launch_at_login(false, Some(&mut m), &mut a, &cancel).unwrap();
         assert!(sys.commands().iter().any(|c| c.starts_with("reg delete")));
         assert_eq!(a.0, [true, false]);

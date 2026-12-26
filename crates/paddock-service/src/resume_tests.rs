@@ -295,7 +295,10 @@ fn a_version_change_goes_to_the_full_repair_and_never_the_light_path() {
         ["unregister", "bootout", "register"],
         "the first change is the removal, not a light register"
     );
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.0.0")
+    );
 }
 
 #[test]
@@ -525,7 +528,7 @@ fn a_registration_launchd_keeps_refusing_fails_with_what_launchd_said_not_a_gues
     );
     assert!(why.contains("Login Items"), "the next step is named: {why}");
     assert_eq!(
-        m.recorded().registered_version.as_deref(),
+        m.recorded().unwrap().registered_version.as_deref(),
         Some("0.9.0"),
         "a failed repair keeps the old version"
     );
@@ -639,7 +642,7 @@ fn a_registration_that_never_answers_is_not_remembered_so_the_next_start_looks_a
         "{first:?}"
     );
     assert_eq!(
-        m.recorded().registered_version.as_deref(),
+        m.recorded().unwrap().registered_version.as_deref(),
         Some("1.0.0"),
         "a dead agent is not remembered as done"
     );
@@ -657,7 +660,10 @@ fn a_registration_that_never_answers_is_not_remembered_so_the_next_start_looks_a
         Started::Marked,
         "up now: settled without a removal"
     );
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.1.0")
+    );
     assert_eq!(m.on_start(&never()), Started::Left(Hold::Healthy));
 }
 
@@ -897,7 +903,10 @@ fn the_settings_switch_then_the_next_start_registers_once() {
     assert_eq!(next.on_start(&never()), Started::Marked);
     assert_eq!(count(&sim, "register"), 1, "{:?}", calls(&sim));
     assert_eq!(count(&sim, "unregister"), 0);
-    assert_eq!(next.recorded().registered_version.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        next.recorded().unwrap().registered_version.as_deref(),
+        Some("1.1.0")
+    );
 }
 
 #[test]
@@ -1052,7 +1061,7 @@ fn a_first_run_removes_nothing_that_is_registered_and_registers_what_is_not_once
     ));
     assert!(calls(&sim).is_empty(), "{:?}", calls(&sim));
     assert_eq!(
-        m.recorded().registered_version.as_deref(),
+        m.recorded().unwrap().registered_version.as_deref(),
         Some("1.0.0"),
         "another version's service is not claimed"
     );
@@ -1386,7 +1395,7 @@ fn a_first_run_over_a_job_without_a_registration_does_not_record_the_version_as_
     assert_eq!(
         RecordFile::new(dir.path(), LABEL)
             .peek()
-            .0
+            .unwrap()
             .registered_version
             .as_deref(),
         Some("1.1.0"),
@@ -1693,7 +1702,10 @@ fn a_running_job_named_by_two_looks_of_the_wait_settles_it_without_waiting_out_t
         sys.now() < Duration::from_secs(60),
         "it waited out the time instead of settling on the second look"
     );
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.1.0")
+    );
 }
 
 // ---- rule R2: a job is the service's only when two looks name the same process
@@ -1809,7 +1821,7 @@ fn a_job_seen_running_once_and_then_gone_neither_resets_the_attempts_nor_counts_
         "the attempts were given back on one look"
     );
     assert_eq!(
-        m.recorded().registered_version,
+        m.recorded().unwrap().registered_version,
         None,
         "the version was remembered on one look"
     );
@@ -1848,7 +1860,10 @@ fn a_first_run_leaves_a_lingering_job_alone_and_remembers_what_this_version_was_
         m.install_unattended(&never()),
         Ok(RepairOutcome::Recovered)
     ));
-    assert_eq!(m.recorded().registered_version.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        m.recorded().unwrap().registered_version.as_deref(),
+        Some("1.1.0")
+    );
 }
 
 #[test]
@@ -2028,4 +2043,79 @@ fn a_job_launchd_cannot_be_asked_about_is_never_nothing_to_stop() {
         e.0.contains("did not finish in time") && e.0.contains(&format!("bootout {TARGET}")),
         "why, and what to do: {e}"
     );
+}
+
+/// The ways a state file is there and can't be used: damaged, and one that nobody can read (a folder in its place).
+fn break_record(dir: &Path, damaged: bool) {
+    let path = dir.join(format!("service-{LABEL}.json"));
+    if damaged {
+        std::fs::write(&path, "{ not json").unwrap();
+    } else {
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+    }
+}
+
+/// When the register call was made is then not known, so the job may be the old build's that outlived the removal.
+#[test]
+fn a_record_that_cannot_be_used_proves_no_service() {
+    use crate::backend::{Inspection, Job};
+    let running = Inspection {
+        job: Job::Running,
+        ..Inspection::absent()
+    };
+    let broken = [None, Some(true), Some(false)];
+    for (broken, answers) in broken.into_iter().flat_map(|b| [(b, false), (b, true)]) {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = world(
+            AppServiceStatus::Enabled,
+            DisabledMark::NotListed,
+            Held::Running,
+        );
+        sim.lock().unwrap().pid = Some(SERVICE_PID);
+        let sys = FakeSystem::new();
+        put_job_processes(&sys);
+        let mut m =
+            awaiting_unanswered(dir.path(), &sim, &sys, move || answers).with_timings(Timings {
+                start_wait: Duration::from_secs(6),
+                ..Timings::default()
+            });
+        if let Some(damaged) = broken {
+            break_record(dir.path(), damaged);
+        }
+        let at = format!("damaged: {broken:?}, answers: {answers}");
+        assert_eq!(m.await_start(&never()), broken.is_none(), "the wait, {at}");
+        // Two looks, so only the record can say no.
+        m.proves_ours(&running, answers);
+        assert_eq!(
+            m.proves_ours(&running, answers),
+            broken.is_none(),
+            "the proof, {at}"
+        );
+    }
+}
+
+/// It answers, and whether this version registered it is not known: a first run says "registered", not "it came up".
+#[test]
+fn a_first_run_over_a_record_that_cannot_be_used_does_not_say_that_its_service_came_up() {
+    use crate::repair::RepairOutcome;
+    for (broken, want) in [
+        (None, RepairOutcome::Recovered),
+        (Some(true), RepairOutcome::Registered),
+        (Some(false), RepairOutcome::Registered),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = world(
+            AppServiceStatus::Enabled,
+            DisabledMark::NotListed,
+            Held::Running,
+        );
+        let sys = FakeSystem::new();
+        let mut m = awaiting_unanswered(dir.path(), &sim, &sys, || true);
+        if let Some(damaged) = broken {
+            break_record(dir.path(), damaged);
+        }
+        assert_eq!(m.install_unattended(&never()).unwrap(), want, "{broken:?}");
+        assert!(calls(&sim).is_empty(), "nothing is registered or removed");
+    }
 }

@@ -263,46 +263,39 @@ impl RecordFile {
     }
 
     /// Reads the record without writing anything (queries must not quarantine, restore or migrate a file: only a writer under
-    /// the lock does). The flag says the file is there but cannot be used (damaged, unreadable, or written by a newer app), so
-    /// the caller adopts a service that answers instead of replacing it.
-    pub fn peek(&self) -> (Recorded, bool) {
-        match &self.store {
-            Store::Memory(m) => (self.load(), m.damaged.load(Ordering::SeqCst)),
-            Store::File { file, .. } => {
-                let bytes = match std::fs::read(file.path()) {
-                    Ok(b) => b,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return (Recorded::default(), false);
-                    }
-                    // conformance: dropped-error — the flag says that it can't be used; why is told by the writer's `load`, here and below
-                    Err(_) => return (Recorded::default(), true),
-                };
-                let mut value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    Ok(v) => v,
-                    // conformance: dropped-error — as above
-                    Err(_) => return (Recorded::default(), true),
-                };
-                let version = value
-                    .get("version")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(1);
-                if version > u64::from(FORMAT) {
-                    return (Recorded::default(), true);
-                }
-                if version == 1 {
-                    match migrate_1(value) {
-                        Ok(v) => value = v,
-                        // conformance: dropped-error — as above
-                        Err(_) => return (Recorded::default(), true),
-                    }
-                }
-                match serde_json::from_value::<Recorded>(value) {
-                    Ok(r) => (r, false),
-                    // conformance: dropped-error — as above
-                    Err(_) => (Recorded::default(), true),
-                }
+    /// the lock does). A file that is missing is an empty record.
+    ///
+    /// # Errors
+    /// The file is there but cannot be used (damaged, unreadable, or written by a newer app); the text says why. What it holds is
+    /// then not known, so it proves nothing, and the plan adopts a service that answers instead of replacing it.
+    pub fn peek(&self) -> Result<Recorded, String> {
+        let file = match &self.store {
+            Store::Memory(m) if m.damaged.load(Ordering::SeqCst) => {
+                return Err("it is damaged".into());
             }
+            Store::Memory(_) => return Ok(self.load()),
+            Store::File { file, .. } => file,
+        };
+        let bytes = match there(std::fs::read(file.path())) {
+            There::Yes(bytes) => bytes,
+            There::No => return Ok(Recorded::default()),
+            There::NotKnown(why) => return Err(format!("it cannot be read ({why})")),
+        };
+        let damaged = |why: serde_json::Error| format!("it is damaged ({why})");
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(damaged)?;
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        if version > u64::from(FORMAT) {
+            return Err(format!(
+                "a newer version of the app wrote it (format {version})"
+            ));
         }
+        if version == 1 {
+            value = migrate_1(value)?;
+        }
+        serde_json::from_value(value).map_err(damaged)
     }
 
     /// Whether a write cannot succeed (a memory store that refuses writes, a file that a newer app wrote or that cannot be
@@ -625,20 +618,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("service-net.a.b.json");
         let r = RecordFile::new(d.path(), "net.a.b");
-        assert_eq!(r.peek(), (Recorded::default(), false));
+        assert_eq!(r.peek(), Ok(Recorded::default()));
         assert!(!path.try_exists().unwrap());
         std::fs::write(&path, "{ not json").unwrap();
-        assert_eq!(r.peek(), (Recorded::default(), true));
+        assert!(r.peek().unwrap_err().contains("damaged"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "{ not json",
             "nothing quarantined or restored"
         );
         std::fs::write(&path, r#"{"version": 99}"#).unwrap();
-        assert!(r.peek().1, "a newer app's file");
+        assert!(r.peek().unwrap_err().contains("newer version"));
         std::fs::write(&path, r#"{"version": 1, "registeredVersion": "1.0.0", "attemptedVersion": "1.1.0", "attempts": 2}"#).unwrap();
-        let (rec, damaged) = r.peek();
-        assert!(!damaged);
+        let rec = r.peek().unwrap();
         assert_eq!(rec.attempts_of("1.1.0"), 2);
         assert!(
             std::fs::read_to_string(&path)
@@ -654,20 +646,20 @@ mod tests {
         let path = d.path().join("service-net.a.b.json");
         let r = RecordFile::new(d.path(), "net.a.b");
         std::fs::create_dir(&path).unwrap();
-        assert!(r.peek().1, "unreadable");
+        assert!(r.peek().unwrap_err().contains("cannot be read"));
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, r#"{"version": 2, "state": 5}"#).unwrap();
-        assert!(r.peek().1, "the wrong shape");
+        assert!(r.peek().is_err(), "the wrong shape");
         std::fs::write(&path, "[1]").unwrap();
-        assert!(r.peek().1, "format 1 that is not an object");
+        assert!(r.peek().is_err(), "format 1 that is not an object");
         std::fs::write(&path, r#"{"version": 1}"#).unwrap();
-        assert!(!r.peek().1);
+        assert!(r.peek().is_ok());
         assert!(r.memory_handle().is_none());
         let m = RecordFile::memory();
         m.memory_handle().unwrap().set_damaged(true);
-        assert!(m.peek().1);
+        assert!(m.peek().is_err());
         m.save("1.0.0", None).unwrap();
-        assert!(!m.peek().1, "a write replaces the damaged record");
+        assert!(m.peek().is_ok(), "a write replaces the damaged record");
     }
 
     #[test]
