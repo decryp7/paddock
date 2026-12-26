@@ -68,3 +68,23 @@ pub fn check(root: &Path, stdin: &str, mains_tool: &dyn Fn() -> Result<(), Strin
         ),
     ))
 }
+
+/// Whether a tool built from `own` (`None`: it does not know) is the one of `main`.
+pub fn is_mains(own: Option<&str>, main: &str) -> Result<(), String> {
+    match own {
+        Some(own) if own == main => Ok(()),
+        own => Err(format!("this one ({}) is not main's ({main})", own.unwrap_or("of unknown origin"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_mains;
+
+    #[test]
+    fn only_the_tool_built_from_mains_inputs_is_mains() {
+        assert_eq!(is_mains(Some("a"), "a"), Ok(()));
+        assert!(is_mains(Some("b"), "a").unwrap_err().contains("(b) is not main's (a)"));
+        assert!(is_mains(None, "a").is_err());
+    }
+}

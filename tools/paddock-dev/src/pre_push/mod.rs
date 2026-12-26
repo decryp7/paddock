@@ -437,11 +437,7 @@ impl known::Lookups for RealLookups {
         landing_held::landing_of(crate::ci_runs::SERVER, crate::ci_server::REPO, known::CI_WORKFLOW, sha, &self.root)
     }
     fn mains_tool(&self) -> Result<(), String> {
-        let main = crate::tool_cache::main_hash(&self.root)?;
-        match crate::input_hash::EMBEDDED {
-            Some(own) if own == main => Ok(()),
-            own => Err(format!("this one ({}) is not main's ({main})", own.unwrap_or("of unknown origin"))),
-        }
+        proof_guard::is_mains(crate::input_hash::EMBEDDED, &crate::tool_cache::main_hash(&self.root)?)
     }
 }
 
