@@ -2,7 +2,7 @@
 //!
 //! - Links (and Windows junctions) are never followed: sizing counts them as nothing, removal removes the link itself and leaves
 //!   its target alone.
-//! - Sizing stops at an entry budget, a depth limit and a deadline shared by the whole scan, and stays on the volume it started on
+//! - Sizing stops at an entry budget, a depth limit and a deadline shared by one category, and stays on the volume it started on
 //!   (Unix); the result says so (`capped`), and the UI shows the sizes as lower bounds.
 //! - Removal reports what it could not delete (in use, read-only) instead of failing, and stops at Cancel.
 
@@ -14,9 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// Entries one usage scan inspects at most (all categories together).
+/// Entries the measurement of one category inspects at most.
 pub const MAX_ENTRIES: u64 = 500_000;
-/// How long one usage scan may take.
+/// How long the measurement of one category may take.
 pub const MAX_SCAN_TIME: Duration = Duration::from_secs(10);
 /// Folder nesting below which nothing is sized or removed.
 pub const MAX_DEPTH: usize = 64;
