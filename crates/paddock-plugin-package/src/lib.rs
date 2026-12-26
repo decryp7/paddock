@@ -12,7 +12,7 @@
 //!   [`archive::verify_installed`]);
 //! - [`keys`]: Ed25519 publisher keys ([`SecretKey`], [`PublicKey`]);
 //! - [`trust`]: which packages may be installed ([`TrustPolicy`], [`TrustStore`], [`Trust`]).
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 pub mod archive;

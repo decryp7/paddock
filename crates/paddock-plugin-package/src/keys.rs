@@ -9,6 +9,7 @@
 //! - key id: the first 16 hex digits of the SHA-256 of the public key.
 
 use crate::PackageError;
+use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -117,7 +118,17 @@ impl SecretKey {
 
     /// Generates a key and saves it to `path` (refusing to replace an existing file: a lost key cannot be recovered).
     pub fn generate_to(path: &Path) -> Result<SecretKey, PackageError> {
-        if path.exists() {
+        let taken = match there(path.metadata()) {
+            There::Yes(_) => true,
+            There::No => false,
+            There::NotKnown(why) => {
+                return Err(PackageError::Io(format!(
+                    "cannot look at {}: {why}",
+                    path.display()
+                )));
+            }
+        };
+        if taken {
             return Err(PackageError::InvalidKey(format!(
                 "{} already exists; remove it first if you really want a new key (packages signed with the old key stay valid)",
                 path.display()

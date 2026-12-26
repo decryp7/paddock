@@ -41,6 +41,17 @@ fn to_error(e: IpcError) -> ToolError {
     }
 }
 
+impl PeerHost {
+    /// Tells the host something that needs no answer.
+    fn tell(&self, call: &HostCall) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a plugin has nobody but its host to tell; one that is gone or hangs is seen at the next question and ends the connection"
+        )]
+        let _: Result<(), _> = self.0.request(call, REPORT_TIMEOUT);
+    }
+}
+
 impl Host for PeerHost {
     fn read_file(&self, id: u64, offset: u64, len: u32) -> Result<Vec<u8>, ToolError> {
         self.0
@@ -54,7 +65,7 @@ impl Host for PeerHost {
             progress,
             note: note.into(),
         };
-        let _: Result<(), _> = self.0.request(&call, REPORT_TIMEOUT);
+        self.tell(&call);
     }
 
     fn task_started(&self, tool: &str, task: &ToolTask) {
@@ -62,14 +73,11 @@ impl Host for PeerHost {
             tool: tool.into(),
             task: task.clone(),
         };
-        let _: Result<(), _> = self.0.request(&call, REPORT_TIMEOUT);
+        self.tell(&call);
     }
 
     fn task_finished(&self, task: &str) {
-        let _: Result<(), _> = self.0.request(
-            &HostCall::TaskFinished { task: task.into() },
-            REPORT_TIMEOUT,
-        );
+        self.tell(&HostCall::TaskFinished { task: task.into() });
     }
 
     fn output(
@@ -92,9 +100,7 @@ impl Host for PeerHost {
             .take(MAX_LOG_BATCH)
             .map(|l| cut_line(l, MAX_LOG_LINE).to_string())
             .collect();
-        let _: Result<(), _> = self
-            .0
-            .request(&HostCall::Log { lines, dropped: 0 }, REPORT_TIMEOUT);
+        self.tell(&HostCall::Log { lines, dropped: 0 });
     }
 
     fn elevated(
