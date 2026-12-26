@@ -12,7 +12,8 @@ Conventional Commits; one semver tag for the whole repo.
 - An error in `crates/` can't be thrown away without a word any more: conformance C202 and the lint `let_underscore_must_use` refuse it outside
   tests. A place where the error doesn't matter says why beside it (`// conformance: dropped-error — <why>`). An exception to the lint needs a
   `reason`, and no crate root takes it back. `crates/clippy.toml` bans `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included:
-  they say "no" for a folder that can't be read. The apps and `tools/paddock-dev` are not covered yet.
+  they say "no" for a folder that can't be read. An exception to a ban needs a `reason`, in tests and examples too. The apps, `tools/paddock-dev`
+  and the five `crates/*/fuzz` workspaces are not covered by the bans.
 - `paddock-env`: `there` tells "it is there", "it isn't" and "not known" apart. New: `nobody_waits` for a message whose reader may be gone, and
   `var`, which warns about a value that is no Unicode. `AppDirs::for_app` and `VersionedFile::save` answer an error where the system doesn't say
   what is there; a file that can't be read isn't replaced.
@@ -27,7 +28,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-siblings`: `FileProbe::is_file` returns `io::Result<bool>`; an import says when nobody can look at a file. `paddock-metrics`: new
   `EntryKind::Unreadable` (counted as skipped), and `existing_ancestor` is `None` when a folder can't be looked at, because one above it may be on
   another disk. `paddock-plugin-host`: a plugins folder that can't be read is one failed entry of `list`, and a damaged record no longer hides without
-  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`, and one that can't be read stays for the next start; before, the clean end or the user's answer deleted it unread. `paddock-mcp`: a key
+  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`, and one that can't be read is kept as `crash-<process>.unread.json` once the user has answered or the run has ended cleanly; before, it was deleted unread. `paddock-mcp`: a key
   list or its folder that can't be looked at is a problem on the AI access page.
 - `paddock-env::known` is `warned` for a value: `None` and the reason in the log. The window crates (`paddock-window`, `paddock-dialogs`,
   `paddock-panels`, `paddock-shell`) log what the window system refuses. `paddock-dialogs`: when the answer of a dialog can't be handed on, the
@@ -46,6 +47,8 @@ Conventional Commits; one semver tag for the whole repo.
   is bad. Before, one command without an answer deleted the Windows service. Now a step before the first start is asked for up to 5 times. When
   Windows still doesn't answer, the new service is deleted on purpose, because it would start with the computer unchecked. After the start it
   stays, and the message says so.
+- `paddock-service` (breaking): `RunError::NoReply` for a tool that a signal ended or that lost the service manager while it worked (`sc` 1726,
+  `systemctl` "Connection timed out"). Before, that counted as a refusal, and the installer removed a service that was running.
 - `paddock-service`: `HostEvent::NotEnded` and `HostEvent::level`. A program that can't be ended is tried again with a growing pause, 1 hour at
   most, and said once.
 - `paddock-proc`: the guardian, a scope and the reader of a program's output log after they let go of their lock. Before, a logger that starts
