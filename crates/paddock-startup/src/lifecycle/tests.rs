@@ -773,7 +773,6 @@ fn a_crash_marker_that_could_not_be_read_at_the_start_is_left_for_the_next_one()
                     "this user may read every file",
                     "run it as another user than root"
                 );
-                return;
             }
             let run = begin(t.path(), &procs, 200);
             assert_ne!(run.previous_run(), PreviousRun::Clean, "{n} {m}");
