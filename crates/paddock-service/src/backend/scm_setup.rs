@@ -12,7 +12,7 @@ const NEW: [(&str, u64); 3] = [("Type", 0x10), ("Start", 2), ("ErrorControl", 1)
 
 /// The values that this copy judges, as `sc` writes them. Windows doesn't mind capitals in their names, and services have both
 /// `DelayedAutostart` and `DelayedAutoStart`.
-const KNOWN: [&str; 15] = [
+pub(crate) const KNOWN: [&str; 16] = [
     "Type",
     "Start",
     "ErrorControl",
@@ -27,6 +27,7 @@ const KNOWN: [&str; 15] = [
     // These a new service doesn't have.
     "ServiceSidType",
     "DependOnService",
+    "DependOnGroup",
     "FailureCommand",
     "RebootMessage",
 ];
@@ -38,12 +39,7 @@ pub(super) fn rights_are_ours(rights: &str, planned: &str) -> bool {
         .any(|ours| same_rights(rights, ours))
 }
 
-/// Whether the rights of an update are still there: it isn't done, and nothing is wrong with the service.
-pub(super) fn rights_of_an_update(rights: &str) -> bool {
-    same_rights(rights, SDDL_DURING_UPDATE)
-}
-
-fn same_rights(rights: &str, ours: &str) -> bool {
+pub(super) fn same_rights(rights: &str, ours: &str) -> bool {
     aces(ours).is_some() && aces(rights) == aces(ours)
 }
 
@@ -54,10 +50,12 @@ pub(super) fn key(name: &str) -> String {
 
 /// The `sc` calls that give a service that is there the state of a new one. `sc config` changes only what it is given, so every property that
 /// `sc create` sets by itself is given here. What these calls can't set back, [`difference`] finds. Two things neither of them sees, and only an
-/// administrator could have changed: the owner of the service, and the rights on its key in the registry.
+/// administrator could have changed: the owner of the service, and the rights on its key in the registry. The access list stays the one of an
+/// update until the read-back is good: nobody starts a service that may have to be deleted.
 pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
     let own = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let mut calls = vec![
+        own(&["sdset", &c.name, SDDL_DURING_UPDATE]),
         own(&[
             "config",
             &c.name,
@@ -79,7 +77,14 @@ pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
         ]),
         own(&["sidtype", &c.name, "none"]),
     ];
+    if c.description.is_empty() {
+        // An empty text removes one that is there.
+        calls.push(own(&["description", &c.name, ""]));
+    }
     for mut call in sc_commands(c).into_iter().skip(1) {
+        if call[0] == "sdset" {
+            continue;
+        }
         if call[0] == "failure" {
             // Without these two it keeps a program that Windows runs, and a message that it shows, after a failure.
             call.extend(own(&["reboot=", "", "command=", ""]));
@@ -89,9 +94,69 @@ pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
     calls
 }
 
-/// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list. `registry` is what `reg query` prints for [`key`], `rights` what
-/// `sc sdshow` prints. A value that a new service doesn't have is a difference too, whatever it means.
-pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
+/// What became of a service that was set up again.
+#[derive(Debug)]
+pub(super) enum SetUp {
+    /// It reads back like a new one.
+    AsNew,
+    /// It can't be made like a new one.
+    Differs(Differs),
+    /// Anything else, and why: a step failed and its property is still the old one, or the service could not be read in full.
+    NotKnown(String),
+}
+
+/// The proof that a service that was there before may be deleted: every step of the set-up succeeded, the service was read back in full, and it
+/// is not like a new one. Only [`judged`] makes one, and the one place that deletes in an update takes it.
+#[derive(Debug)]
+pub(super) struct Differs(String);
+
+impl Differs {
+    /// The first difference.
+    pub(super) fn why(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Judges the set-up. `failed` are the steps that failed, `read` is what `reg query` and `sc sdshow` print, or why they don't.
+pub(super) fn judged(
+    failed: &[String],
+    read: Result<(&str, &str), String>,
+    c: &ScmConfig,
+) -> SetUp {
+    let (registry, rights) = match read {
+        Ok(read) => read,
+        Err(why) => return SetUp::NotKnown(why),
+    };
+    if !read_in_full(registry, &c.name) || aces(rights).is_none() {
+        return SetUp::NotKnown("what Windows says about it could not be read in full".into());
+    }
+    match difference(registry, rights, c) {
+        None => SetUp::AsNew,
+        Some(why) if failed.is_empty() => SetUp::Differs(Differs(why)),
+        Some(why) => SetUp::NotKnown(format!("{}; {why}", failed.join("; "))),
+    }
+}
+
+/// Whether this is the whole text about the service `name`: its key, and no line that isn't understood.
+fn read_in_full(registry: &str, name: &str) -> bool {
+    let mut lines = registry.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.next().is_some_and(|l| {
+        let last = l.trim_end().rsplit('\\').next().unwrap_or_default();
+        l.starts_with("HKEY_") && last.eq_ignore_ascii_case(name)
+    });
+    let mut values = 0;
+    let known = lines.all(|l| {
+        let value = l.starts_with("    ") && l.contains("    REG_");
+        values += usize::from(value);
+        value || l.starts_with("HKEY_")
+    });
+    first && known && values > 0
+}
+
+/// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list, which is still the
+/// one of an update. `registry` is what `reg query` prints for [`key`], `rights` what `sc sdshow` prints. A value that a new service doesn't
+/// have is a difference too, whatever it means.
+fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
     let (values, keys) = entries(registry);
     let number = |name: &str| values.get(name).map_or(Some(0), |v| number(v));
     let text = |name: &str| values.get(name).copied().unwrap_or_default();
@@ -116,7 +181,9 @@ pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<
         "ObjectName" => text(name).eq_ignore_ascii_case("LocalSystem"),
         "DisplayName" => text(name) == c.display_name,
         "Description" => text(name) == c.description,
-        "DependOnService" | "FailureCommand" | "RebootMessage" => text(name).is_empty(),
+        "DependOnService" | "DependOnGroup" | "FailureCommand" | "RebootMessage" => {
+            text(name).is_empty()
+        }
         "RequiredPrivileges" => list(name) == privileges,
         "FailureActions" => failure_actions(text(name)).as_ref() == Some(&planned_actions(c)),
         // A new service doesn't have it.
@@ -136,7 +203,7 @@ pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<
         return Some(format!("it has the key {name}"));
     }
     match &c.sddl {
-        Some(sddl) if same_rights(rights, sddl) => None,
+        Some(_) if same_rights(rights, SDDL_DURING_UPDATE) => None,
         Some(_) => Some(format!("its rights are `{}`", rights.trim())),
         // What Windows gives a new service isn't written down here, so nobody can say whether they were changed.
         None => Some("its rights can't be set back".into()),
@@ -260,7 +327,8 @@ mod tests {
 
     /// As `reg query` prints the key of a service that was made with `sc create` and the calls after it.
     const REGISTRY: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n    DelayedAutostart    REG_DWORD    0x1\r\n    Description    REG_SZ    Serves models.\r\n    DisplayName    REG_SZ    Pitwall server\r\n    ErrorControl    REG_DWORD    0x1\r\n    FailureActions    REG_BINARY    805101000000000000000000030000001400000001000000102700000100000060EA000001000000E0930400\r\n    FailureActionsOnNonCrashFailures    REG_DWORD    0x1\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Pitwall\\pitwall-server.exe\" --service\r\n    ObjectName    REG_SZ    LocalSystem\r\n    RequiredPrivileges    REG_MULTI_SZ    SeChangeNotifyPrivilege\\0SeImpersonatePrivilege\r\n    Start    REG_DWORD    0x2\r\n    Type    REG_DWORD    0x10\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\\Security\r\n";
-    const RIGHTS: &str = "\r\nD:(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)S:(AU;FA;CC;;;WD)\r\n";
+    /// The rights of an update, in Windows' order.
+    const RIGHTS: &str = "\r\nD:(A;;LORCLC;;;IU)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)S:(AU;FA;CC;;;WD)\r\n";
 
     #[test]
     fn a_service_that_was_just_made_has_no_difference() {
@@ -298,6 +366,44 @@ mod tests {
         }
     }
 
+    /// Only every step done, everything read, and a difference: together they make the proof that deletes.
+    #[test]
+    fn a_service_is_deleted_only_for_a_difference_that_was_read_after_every_step_was_done() {
+        let other = REGISTRY.replace("Serves models.", "Something else.");
+        let failed = ["sc description: 1722".to_string()];
+        let judge = |failed: &[String], registry: &str, rights: &str| match judged(
+            failed,
+            Ok((registry, rights)),
+            &config(),
+        ) {
+            SetUp::AsNew => "as new",
+            SetUp::Differs(_) => "differs",
+            SetUp::NotKnown(_) => "not known",
+        };
+        assert_eq!(judge(&[], REGISTRY, RIGHTS), "as new");
+        assert_eq!(judge(&failed, REGISTRY, RIGHTS), "as new");
+        assert_eq!(judge(&[], &other, RIGHTS), "differs");
+        assert_eq!(judge(&failed, &other, RIGHTS), "not known");
+        assert_eq!(judge(&[], REGISTRY, "D:(A;;GA;;;WD)"), "differs");
+        assert_eq!(judge(&[], REGISTRY, "Access is denied."), "not known");
+        let half = &REGISTRY[..REGISTRY.find("    REG_DWORD    0x2").unwrap()];
+        let no_value = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n";
+        let of_another = other.replace("Services\\Pitwall", "Services\\Pitwall2");
+        let words = other.replace("    Start", "Start");
+        for odd in [
+            "",
+            "ERROR: Access is denied.",
+            half,
+            no_value,
+            &of_another,
+            &words,
+        ] {
+            assert_eq!(judge(&[], odd, RIGHTS), "not known", "{odd}");
+        }
+        let unread = judged(&[], Err("sc sdshow: 5".into()), &config());
+        assert!(matches!(unread, SetUp::NotKnown(why) if why.contains("sdshow")));
+    }
+
     #[test]
     fn the_rights_of_an_update_that_was_cut_off_are_ours() {
         use crate::hardening::SDDL_USERS_MAY_START;
@@ -318,12 +424,14 @@ mod tests {
 
     #[test]
     fn rights_that_are_other_or_not_understood_are_a_difference() {
+        let cut = &SDDL_DURING_UPDATE[..SDDL_DURING_UPDATE.len() - 1];
         for odd in [
-            "D:(A;;LCRP;;;IU)",
-            "D:(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)(A;;GA;;;WD)",
-            "D:(A;;LCRPWD;;;IU)(A;;SWLCCC;;;SY)",
-            "D:PAI(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)",
-            "D:(A;;LCRP;;;IU",
+            "D:(A;;LCLORC;;;IU)",
+            &format!("{SDDL_DURING_UPDATE}(A;;GA;;;WD)"),
+            &SDDL_DURING_UPDATE.replace("LCLORC", "LCLORCWD"),
+            &SDDL_DURING_UPDATE.replace("D:", "D:PAI"),
+            crate::hardening::SDDL_USERS_MAY_START,
+            cut,
             "D:(A)",
             "",
         ] {

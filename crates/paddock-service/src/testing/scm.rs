@@ -56,6 +56,7 @@ impl HeldService {
                     self.number("DelayedAutostart", u32::from(value == "delayed-auto"));
                 }
                 "depend=" if value == "/" => {
+                    self.values.remove("DependOnGroup");
                     self.values.remove("DependOnService");
                 }
                 "depend=" => self.set("DependOnService", "REG_MULTI_SZ", value),
@@ -203,6 +204,9 @@ impl FakeScm {
                 "FailureActionsOnNonCrashFailures",
                 rest[0].parse().unwrap_or(0),
             ),
+            "description" if rest[0].is_empty() => {
+                s.values.remove("Description");
+            }
             "description" => s.set("Description", "REG_SZ", &rest[0]),
             "privs" => s.set(
                 "RequiredPrivileges",

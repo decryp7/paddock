@@ -9,7 +9,9 @@ use super::files::{FileKind, HeldSource, ProtectedFiles, Violation, hash_bytes, 
 use super::layout::{CopyTarget, Layout};
 use super::trust::{self, Reason, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
-use crate::backend::{ANSWER_PAUSE, Backend, Inspection, Job, Registration, ask_again};
+use crate::backend::{
+    ANSWER_PAUSE, Backend, Held, Inspection, Job, ONLY_ADMINISTRATORS, Registration, ask_again,
+};
 use crate::port::{Output, RegisterError, RunError, System};
 use paddock_env::Os;
 use paddock_health::{Clock, SystemClock};
@@ -183,6 +185,20 @@ pub enum InstallError {
     },
 }
 
+impl InstallError {
+    /// The same error with one more sentence for the user.
+    fn and(self, sentence: &str) -> Self {
+        match self {
+            Self::Refused(why) => Self::Refused(format!("{why}. {sentence}")),
+            Self::Failed { phase, why } => Self::Failed {
+                phase,
+                why: format!("{why}. {sentence}"),
+            },
+            Self::NeedsElevation | Self::Declined => self,
+        }
+    }
+}
+
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -346,6 +362,8 @@ pub struct Installer<'a> {
     report: Report,
     running_here: bool,
     before: Before,
+    /// The users can't start the service, and the update that would let them again isn't done.
+    kept_back: bool,
     /// When this began.
     began: Duration,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
@@ -376,6 +394,7 @@ impl<'a> Installer<'a> {
             report: Report::default(),
             running_here: false,
             before: Before::Nothing,
+            kept_back: false,
             registered: None,
             unanswered: None,
         }
@@ -428,13 +447,20 @@ impl<'a> Installer<'a> {
                 let registered =
                     self.before == Before::Own || matches!(step, Step::Register | Step::Confirm);
                 match bad.filter(|_| registered) {
-                    Some(bad) => self.remove_registration(step, bad),
+                    Some(bad) => {
+                        self.kept_back = false;
+                        self.remove_registration(step, bad);
+                    }
                     None if registered => {
                         log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
                     }
                     None => {}
                 }
-                return Err(error);
+                return Err(if self.kept_back {
+                    error.and(ONLY_ADMINISTRATORS)
+                } else {
+                    error
+                });
             }
         }
         Ok(self.report)
@@ -752,7 +778,7 @@ impl<'a> Installer<'a> {
             }
         } else {
             if stays {
-                stays = self.backend.hold().map_err(|why| {
+                let held = self.backend.hold().map_err(|why| {
                     failed(
                         Step::StopExisting,
                         format!(
@@ -760,7 +786,9 @@ impl<'a> Installer<'a> {
                         ),
                     )
                 })?;
-                if !stays {
+                self.kept_back = held == Held::ForAdministrators;
+                if held == Held::MustGo {
+                    stays = false;
                     self.before = Before::Others;
                 }
             }
@@ -995,6 +1023,8 @@ impl<'a> Installer<'a> {
     fn register(&mut self) -> Result<String, Stop> {
         let done = if self.before == Before::Own {
             self.old_one_is_stopped()?;
+            // From here on the backend knows whether the users can start it.
+            self.kept_back = false;
             self.backend.update()
         } else {
             self.backend.register()

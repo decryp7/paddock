@@ -19,7 +19,7 @@
 )]
 
 mod launchd;
-mod scm_setup;
+pub(crate) mod scm_setup;
 mod systemd;
 pub(crate) mod windows;
 
@@ -422,12 +422,12 @@ pub trait Backend: Send {
     /// [`RegisterError`]; a write whose read-back disagrees is [`RegisterError::NotAsWritten`], never `Ok`.
     fn register(&mut self) -> Result<Inspection, RegisterError>;
     /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
-    /// nobody starts the old program while it is replaced. `false`: this registration must not stay (the log says why); nothing was changed.
+    /// nobody starts the old program while it is replaced.
     ///
     /// # Errors
     /// The OS didn't say, or didn't do it. The service runs on.
-    fn hold(&mut self) -> Result<bool, String> {
-        Ok(true)
+    fn hold(&mut self) -> Result<Held, String> {
+        Ok(Held::AsBefore)
     }
     /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
     /// stays, so a cut at any moment leaves one that the OS starts. The default is `register`, for mechanisms whose `register` writes over it.
@@ -501,6 +501,20 @@ pub trait Backend: Send {
         Ok(None)
     }
 }
+
+/// What [`Backend::hold`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Nothing: only an administrator can start this kind of service anyway.
+    AsBefore,
+    /// The users can't start it any more.
+    ForAdministrators,
+    /// Nothing: this registration must not stay; the log says why.
+    MustGo,
+}
+
+/// What a user hears when an update ends between [`Held::ForAdministrators`] and the end of [`Backend::update`].
+pub(crate) const ONLY_ADMINISTRATORS: &str = "Until it is installed again, it starts with the computer, and otherwise only an administrator can start it.";
 
 /// How often a step is asked for when it gives no answer, and the pause between two tries.
 pub(crate) const ANSWER_TRIES: u32 = 5;

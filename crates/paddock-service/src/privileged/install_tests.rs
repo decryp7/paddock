@@ -1690,7 +1690,15 @@ fn a_step_that_fails_deletes_no_service() {
     // Windows is asked how the service is set up now, and says no: nobody knows whether it is right, so it isn't started.
     let asked = "reg query HKLM";
     let unreadable = Machine::with_the_old_version(Os::Windows);
-    unreadable.sys.answer(asked, Output::code(1));
+    // It fails and prints something all the same: that is no answer.
+    let text = "HKEY_LOCAL_MACHINE\\X\\DynoHelper\r\n    Group    REG_SZ    Base\r\n";
+    unreadable.sys.answer(
+        asked,
+        Output {
+            stdout: text.into(),
+            ..Output::code(1)
+        },
+    );
     // The access list is read twice: before the stop, and here.
     let rights = Machine::with_the_old_version(Os::Windows);
     let (scm, asked) = (rights.scm.clone(), std::sync::atomic::AtomicU32::new(0));
@@ -1707,6 +1715,130 @@ fn a_step_that_fails_deletes_no_service() {
         let why = machine.install().unwrap_err().to_string();
         assert!(why.contains("It stays"), "{why}");
         assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
+    }
+}
+
+/// The new version changes a property, and a step of its set-up fails, so the old value is still there: that is no reason to delete the
+/// service. Every property that this copy judges is changed in turn, whatever the list of them holds.
+#[test]
+fn a_step_that_fails_to_change_a_property_deletes_no_service() {
+    let ends: Vec<Result<Output, RunError>> = [1, 5, 1055, 1115, 1722, 1727]
+        .map(|code| Ok(Output::code(code)))
+        .into_iter()
+        .chain([Err(no_answers()[0].clone())])
+        .collect();
+    let good = Machine::with_the_old_version(Os::Windows);
+    good.install().unwrap();
+    let new = good.held().0.unwrap();
+    let steps = good.sys.commands();
+    let set_up = |step: &&String| step.starts_with("sc ") || step.starts_with("reg query HKLM");
+    let mut kept_old = std::collections::BTreeSet::new();
+    for name in crate::backend::scm_setup::KNOWN {
+        let old = match new.values.get(name).and_then(|v| v.split_once("    ")) {
+            Some(("REG_DWORD", n)) => {
+                let n = u32::from_str_radix(n.trim_start_matches("0x"), 16).unwrap();
+                format!("REG_DWORD    0x{:x}", n + 1)
+            }
+            Some(("REG_BINARY", hex)) => format!("REG_BINARY    FF{}", &hex[2..]),
+            Some((kind, text)) => format!("{kind}    {text} old"),
+            None => "REG_SZ    old".into(),
+        };
+        let machine = || {
+            let machine = Machine::with_the_old_version(Os::Windows);
+            machine.scm.change("DynoHelper", |s| {
+                s.values.insert(name.into(), old.clone());
+            });
+            machine
+        };
+        let whole = machine();
+        whole.install().unwrap();
+        assert_eq!(whole.held(), good.held(), "{name}");
+        assert!(!whole.ran("sc delete"), "{name} is set back in place");
+        for step in steps.iter().filter(set_up) {
+            for end in &ends {
+                let machine = machine();
+                let says = end.clone();
+                machine.sys.on(step, move |_, _| says.clone());
+                let done = machine.install();
+                let case = format!("{name}, `{step}` ends with {end:?}: {done:?}");
+                assert!(!machine.ran("sc delete"), "{case}");
+                let held = machine.scm.service("DynoHelper").expect(&case);
+                match done {
+                    Ok(_) => assert_eq!(machine.held(), good.held(), "{case}"),
+                    Err(why) if held.values.get(name) == Some(&old) && machine.ran("sc config") => {
+                        kept_old.insert(name);
+                        assert!(!machine.ran("sc start"), "{case}");
+                        let why = why.to_string();
+                        assert!(why.contains("It stays. Install it again"), "{case}");
+                        assert!(why.contains("only an administrator can start it"), "{case}");
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    // Each of them had a step whose failure left the old value.
+    assert_eq!(kept_old.len(), crate::backend::scm_setup::KNOWN.len());
+    // A value that no step sets back: with a failed step nobody knows whether it is the only difference.
+    let whole = || {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", |s| {
+            s.values.insert("Group".into(), "REG_SZ    Base".into());
+        });
+        machine
+    };
+    let machine = whole();
+    machine.install().unwrap();
+    let steps = machine.sys.commands();
+    let delete = steps
+        .iter()
+        .position(|s| s.starts_with("sc delete"))
+        .unwrap();
+    for step in steps[..delete].iter().filter(set_up) {
+        let machine = whole();
+        machine.sys.answer(step, Output::code(1722));
+        let done = machine.install();
+        assert!(!machine.ran("sc delete"), "`{step}`: {done:?}");
+    }
+}
+
+/// Windows says that it set the rights, and they are not there: the update isn't done.
+#[test]
+fn an_update_looks_whether_the_users_may_start_the_service_again() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let planned = crate::hardening::SDDL_USERS_MAY_START;
+    let step = format!("sc sdset DynoHelper {planned}");
+    machine.sys.answer(&step, Output::code(0));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("its rights are"), "{why}");
+    assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
+}
+
+/// The backend's update holds the service itself: called alone, it doesn't take the planned rights for a difference.
+#[test]
+fn an_update_of_the_backend_alone_deletes_nothing() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let sys = Box::new(machine.sys.clone());
+    let mut backend = crate::privileged::backend_for(&machine.layout, &helper_spec(), sys).unwrap();
+    backend.update().unwrap();
+    assert!(machine.ran("sc config") && !machine.ran("sc delete"));
+}
+
+/// An update that ends early says that the users can't start the service until the next one.
+#[test]
+fn an_update_that_ends_early_says_who_can_start_the_service() {
+    for (os, step, says) in [
+        (Os::Windows, "icacls", true),
+        (Os::MacOs, "/bin/launchctl bootout", false),
+    ] {
+        let machine = Machine::with_the_old_version(os);
+        machine.sys.answer(step, Output::code(5));
+        let why = machine.install().unwrap_err().to_string();
+        assert_eq!(
+            why.contains("only an administrator can start it"),
+            says,
+            "{why}"
+        );
     }
 }
 

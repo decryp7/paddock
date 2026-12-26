@@ -11,11 +11,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-service`: an update of a privileged service keeps the service's registration. Whenever it is cut off, or a command gives no answer, the system
   still starts the old or the new program with the computer, and running the update again ends as one full run. On Windows the service is set up again in
   place and read back. Only one that reads back different, or whose rights somebody changed, is deleted and made again, with a short time without a
-  service, as before; the log says why. A step that fails deletes nothing. During the update only an administrator can start the service, so an
-  update that ends well has left the new program running.
+  service, as before; the log says why. A step that fails deletes nothing, also when the new version changes the property that it sets: the
+  service stays, isn't started, and the error says what to do. During the update only an administrator can start the service, and an update that
+  ends early says so.
 - `paddock-service`: an install that can't find out what is there changes nothing and says so. One whose old service doesn't stop within 20 s
   replaces nothing. An uninstall asks again after a lost answer, and says "gone" only when the system says so.
-- `paddock-service`: `Backend::hold` and `Backend::update` are new (by default: nothing, and the same as `register`), and `Inspection::withdrawn` is no longer true for a job whose state isn't
+- `paddock-service`: `Backend::hold` (its answer is `Held`) and `Backend::update` are new (by default: nothing, and the same as `register`), and `Inspection::withdrawn` is no longer true for a job whose state isn't
   known. Test support: `FakeScm`, a service manager that remembers, and `Cut`, which ends the work before a step.
 
 ### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
