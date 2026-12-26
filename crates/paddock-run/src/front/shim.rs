@@ -119,25 +119,15 @@ fn hidden(text: &str) -> String {
     Secrets::of(paddock_env::vars()).own(text).to_string()
 }
 
-/// This front, which must not be taken for the real tool: when it can't be told from it, nothing is started, since the front could start
-/// itself again and again.
-fn own(exe: std::io::Result<PathBuf>, argv0: &OsStr) -> Result<Own, String> {
-    let exe = exe.map_err(|why| {
-        format!(
-            "this front does not know its own file, so it could start itself instead of the real tool: {why}. Next: run the tool by its full path, and install the front again"
-        )
-    })?;
-    let passed = std::env::var_os(PASSED_VAR);
-    Ok(Own::new(&exe, explicit_dir(argv0), passed.as_deref()))
-}
-
 /// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with.
 pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     if args == [OsStr::new(CHECK_ARG)] {
         println!("{CHECK_SAID}");
         return 0;
     }
-    let own = match own(std::env::current_exe(), argv0) {
+    let passed = std::env::var_os(PASSED_VAR);
+    let me = std::env::current_exe();
+    let own = match Own::new(me, explicit_dir(argv0), passed.as_deref()) {
         Ok(own) => own,
         Err(why) => {
             to_errors(&hidden(&format!("front: `{tool}` was not started: {why}")));
@@ -431,15 +421,6 @@ mod tests {
         assert_eq!(called_as(Some(OsStr::new("run"))), None);
         assert_eq!(called_as(Some(OsStr::new("cargo-nextest"))), None);
         assert_eq!(called_as(None), None);
-    }
-
-    #[test]
-    fn a_front_that_does_not_know_its_own_file_starts_nothing() {
-        let gone = std::io::Error::other("it was deleted");
-        let why = own(Err(gone), OsStr::new("cargo")).err().unwrap();
-        assert!(why.contains("it was deleted"), "{why}");
-        let exe = std::env::current_exe();
-        assert!(own(exe, OsStr::new("cargo")).is_ok(), "the control");
     }
 
     #[test]

@@ -12,21 +12,34 @@ pub const PASSED_VAR: &str = "DEVKIT_FRONT_PASSED";
 #[derive(Debug, Clone)]
 pub struct Own {
     /// The program files of the fronts of this call: the running one ([`std::env::current_exe`]) first.
-    pub exes: Vec<PathBuf>,
+    exes: Vec<PathBuf>,
     /// The folder the shim was started from when its path was explicit (`<dir>/cargo` and not a bare `cargo`).
-    pub invoked_dir: Option<PathBuf>,
+    invoked_dir: Option<PathBuf>,
 }
 
 impl Own {
     /// The running front `exe`, behind the ones that `passed` ([`PASSED_VAR`]) names.
-    pub fn new(exe: &Path, invoked_dir: Option<PathBuf>, passed: Option<&OsStr>) -> Own {
-        let mut exes = vec![paddock_env::winpath::real_or_given(exe)];
+    ///
+    /// # Errors
+    ///
+    /// When the front doesn't know its own file: then it can't be told from the real tool and could start itself again and again.
+    pub fn new(
+        exe: std::io::Result<PathBuf>,
+        invoked_dir: Option<PathBuf>,
+        passed: Option<&OsStr>,
+    ) -> Result<Own, String> {
+        let exe = exe.map_err(|why| {
+            format!(
+                "this front does not know its own file, so it could start itself instead of the real tool: {why}. Next: run the tool by its full path, and install the front again"
+            )
+        })?;
+        let mut exes = vec![paddock_env::winpath::real_or_given(&exe)];
         for p in passed.map(std::env::split_paths).into_iter().flatten() {
             if !p.as_os_str().is_empty() && !exes.contains(&p) {
                 exes.push(p);
             }
         }
-        Own { exes, invoked_dir }
+        Ok(Own { exes, invoked_dir })
     }
 
     /// What the next front of this call is told in [`PASSED_VAR`].
@@ -170,6 +183,13 @@ mod tests {
     }
 
     #[test]
+    fn a_front_that_does_not_know_its_own_file_is_no_front() {
+        let gone = std::io::Error::other("it was deleted");
+        let why = Own::new(Err(gone), None, None).unwrap_err();
+        assert!(why.contains("it was deleted"), "{why}");
+    }
+
+    #[test]
     fn the_real_tool_is_found_past_the_shims_folder() {
         let t = tempfile::tempdir().unwrap();
         let (shims, real) = (t.path().join("shims"), t.path().join("real"));
@@ -178,7 +198,7 @@ mod tests {
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
-        let own = Own::new(&me, Some(shims.clone()), None);
+        let own = Own::new(Ok(me.clone()), Some(shims.clone()), None).unwrap();
         assert_eq!(
             find_real("cargo", &joined(&[&shims, &real]), &own),
             Ok(want)
@@ -194,7 +214,7 @@ mod tests {
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
-        let own = Own::new(&me, None, None);
+        let own = Own::new(Ok(me.clone()), None, None).unwrap();
         assert_eq!(
             find_real("cargo", &joined(&[&shims, &real]), &own),
             Ok(want)
@@ -208,7 +228,7 @@ mod tests {
         std::fs::create_dir_all(&shims).unwrap();
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
-        let own = Own::new(&me, None, None);
+        let own = Own::new(Ok(me.clone()), None, None).unwrap();
         assert_eq!(
             find_real("cargo", &joined(&[&shims]), &own),
             Err(Vec::new())
@@ -230,7 +250,7 @@ mod tests {
         let round = t.path().join("round");
         symlink(&round, &round).unwrap();
         let cargo = exe_in(t.path(), "cargo");
-        let own = Own::new(&round, None, None);
+        let own = Own::new(Ok(round.clone()), None, None).unwrap();
         let unsure = find_real("cargo", &joined(&[t.path()]), &own).unwrap_err();
         assert_eq!(unsure.len(), 1, "{unsure:?}");
         assert!(
@@ -248,13 +268,13 @@ mod tests {
         let behind = t.path().join("behind");
         std::fs::create_dir(&behind).unwrap();
         let npm = exe_in(&behind, "npm");
-        let own = Own::new(&t.path().join("gone"), None, None);
+        let own = Own::new(Ok(t.path().join("gone")), None, None).unwrap();
         assert_eq!(
             find_real("npm", &joined(&[&cargo, t.path(), &behind]), &own),
             Ok(npm)
         );
         // One that is gone is no other's.
-        let own = Own::new(&t.path().join("gone"), None, None);
+        let own = Own::new(Ok(t.path().join("gone")), None, None).unwrap();
         assert_eq!(find_real("cargo", &joined(&[t.path()]), &own), Ok(cargo));
     }
 }
