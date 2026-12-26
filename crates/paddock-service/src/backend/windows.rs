@@ -765,12 +765,7 @@ impl Backend for WindowsService {
         }
         self.give_back(&config)?;
         log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
-        // It is as it should be. That Windows doesn't start it now says nothing against it: the caller looks whether it runs.
-        self.start(&config.name).map_err(|e| match e {
-            RegisterError::Refused(why) => RegisterError::NoAnswer(why),
-            RegisterError::NeedsElevation => RegisterError::NoAnswer(format!("sc start: {e}")),
-            e => e,
-        })
+        self.start(&config.name)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

@@ -188,11 +188,12 @@ pub enum InstallError {
 impl InstallError {
     /// The same error with one more sentence for the user.
     fn and(self, sentence: &str) -> Self {
+        let after = |why: String| format!("{}. {sentence}", why.trim_end_matches('.'));
         match self {
-            Self::Refused(why) => Self::Refused(format!("{why}. {sentence}")),
+            Self::Refused(why) => Self::Refused(after(why)),
             Self::Failed { phase, why } => Self::Failed {
                 phase,
-                why: format!("{why}. {sentence}"),
+                why: after(why),
             },
             Self::NeedsElevation | Self::Declined => self,
         }
@@ -231,25 +232,49 @@ enum Before {
 }
 
 /// Proof that a registration is of no use. The installer removes one only with it, and only what the OS answered makes one:
-/// a question it did not answer removes nothing. One removal stands before it, in the Windows backend: a service that was never started and
+/// a question it did not answer removes nothing. A service that was there before an update goes only for what was read about it
+/// ([`ProvenBad::removes`]). One removal stands before it, in the Windows backend: a service that was never started and
 /// that is not what was written, or that nobody could check, is deleted there (`WindowsService::take_back`).
 mod proof {
-    use super::{Reason, Untrusted, Violation};
+    use super::{Before, Reason, Untrusted, Violation};
     use crate::backend::{Inspection, Job, Registration};
     use crate::port::RegisterError;
 
     #[derive(Debug)]
-    pub(super) struct ProvenBad(());
+    pub(super) struct ProvenBad(Shown);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Shown {
+        /// It starts another program, or one that others could change or that is not what was written.
+        WrongProgram,
+        /// The OS didn't take it, doesn't start it, wants an approval or has it switched off. The program is right.
+        NotInUse,
+    }
+
+    const WRONG: ProvenBad = ProvenBad(Shown::WrongProgram);
 
     impl ProvenBad {
+        /// Whether a registration goes for this. A new one that isn't in use is taken back. One that was ours before stays: a step that failed
+        /// and a switch that the person set are no fault of the service.
+        pub(super) fn removes(&self, before: Before) -> bool {
+            match self.0 {
+                Shown::WrongProgram => true,
+                Shown::NotInUse => before != Before::Own,
+            }
+        }
+
         /// From a look at a registration that did not pass: `None` when the look doesn't show what is registered or whether it runs.
         pub(super) fn seen(look: &Inspection) -> Option<Self> {
             // No `_` for a state, here and below: a new one has to be judged by whoever adds it.
             match (&look.registration, look.job) {
                 (Registration::Unavailable(_), _) => None,
-                (Registration::Registered, Job::Unknown) => {
-                    (look.points_here == Some(false)).then_some(Self(()))
-                }
+                (
+                    Registration::Registered
+                    | Registration::NeedsApproval
+                    | Registration::SwitchedOff,
+                    _,
+                ) if look.points_here == Some(false) => Some(WRONG),
+                (Registration::Registered, Job::Unknown) => None,
                 (
                     Registration::Registered,
                     Job::Absent | Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_),
@@ -257,13 +282,13 @@ mod proof {
                 | (
                     Registration::Absent | Registration::NeedsApproval | Registration::SwitchedOff,
                     _,
-                ) => Some(Self(())),
+                ) => Some(Self(Shown::NotInUse)),
             }
         }
 
         /// The folder or the program could be changed by others, or isn't there.
         pub(super) fn unprotected(_: &Violation) -> Self {
-            Self(())
+            WRONG
         }
 
         /// The same by the trust rule of Windows: `None` when it could not look.
@@ -279,13 +304,13 @@ mod proof {
                 | Reason::Writable(_)
                 | Reason::AclWrite
                 | Reason::OutsideRoot
-                | Reason::Redirected(_) => Some(Self(())),
+                | Reason::Redirected(_) => Some(WRONG),
             }
         }
 
         /// The program was read back, and it is not what was written.
         pub(super) fn other_bytes() -> Self {
-            Self(())
+            WRONG
         }
 
         /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof.
@@ -294,7 +319,7 @@ mod proof {
                 RegisterError::Refused(_)
                 | RegisterError::NeedsApproval
                 | RegisterError::NeedsElevation
-                | RegisterError::Declined => Some(Self(())),
+                | RegisterError::Declined => Some(Self(Shown::NotInUse)),
                 RegisterError::NotAsWritten(look) => Self::seen(look),
                 // Already taken back.
                 RegisterError::UncheckedBeforeStart(_)
@@ -319,6 +344,9 @@ impl From<InstallError> for Stop {
         Self { error, bad: None }
     }
 }
+
+/// What the user hears when an update failed and the service that was there before stays.
+const KEPT: &str = "The service stays registered, but it may not run now. Install it again.";
 
 /// What the user hears when nobody could say whether a new registration is good.
 const STAYS: &str = "The registration stays. If the service doesn't work, install it again.";
@@ -431,8 +459,13 @@ impl<'a> Installer<'a> {
 
     /// Installs or updates: copies `source` (the running program) into the protected place and registers it.
     ///
+    /// A known limit: an update of a service that the person switched off switches it on again on Windows and Linux. The caller doesn't say
+    /// whether the person asked for "turn on" or for an update, and on Linux a removed service looks like one that is switched off. On macOS
+    /// launchd keeps the switch.
+    ///
     /// # Errors
-    /// An [`InstallError`]; a registration that is shown to be bad is removed again, and one nobody can say anything about stays.
+    /// An [`InstallError`]; a new registration that is shown to be bad is removed again. One nobody can say anything about stays, and so does
+    /// one that was there before, unless it starts a wrong program.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
         self.began = self.clock.monotonic();
         self.before = self.look_first()?;
@@ -446,10 +479,15 @@ impl<'a> Installer<'a> {
                 log::error!(step:? = step, error:% = error; "install failed");
                 let registered =
                     self.before == Before::Own || matches!(step, Step::Register | Step::Confirm);
+                let mut error = error;
                 match bad.filter(|_| registered) {
-                    Some(bad) => {
+                    Some(bad) if bad.removes(self.before) => {
                         self.kept_back = false;
                         self.remove_registration(step, bad);
+                    }
+                    Some(_) => {
+                        log::warn!(step:? = step; "install: the service was there before and stays, because it starts the right program");
+                        error = error.and(KEPT);
                     }
                     None if registered => {
                         log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");

@@ -184,7 +184,7 @@ pub enum RegisterError {
     /// It cannot be registered from here (the app outside /Applications, no systemd user manager). Retrying cannot help.
     Unavailable(String),
     /// The tool or the OS ANSWERED that it did not do it; the text is its words. Worth another try. A command that gave no answer is
-    /// [`RegisterError::NoAnswer`], never this: an installer removes what was refused.
+    /// [`RegisterError::NoAnswer`], never this: an installer takes back a new service that was refused.
     Refused(String),
     /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
     /// nothing is removed because of it.

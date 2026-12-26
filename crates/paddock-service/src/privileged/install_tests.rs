@@ -1664,22 +1664,58 @@ fn an_update_over_a_changed_service_ends_like_a_new_install() {
 /// that alone never deletes it.
 #[test]
 fn a_step_that_fails_deletes_no_service() {
-    let good = Machine::with_the_old_version(Os::Windows);
-    good.install().unwrap();
-    let steps = good.sys.commands();
-    assert!(steps.iter().any(|s| s.starts_with("reg query HKLM")));
-    for step in &steps {
-        for code in [1, 5, 1055, 1115, 1722, 1727] {
-            let machine = Machine::with_the_old_version(Os::Windows);
-            machine.sys.answer(step, Output::code(code));
-            let done = machine.install();
-            let case = format!("`{step}` ends with {code}: {done:?}");
-            assert!(!machine.ran("sc delete"), "{case}");
-            assert!(machine.at_boot().is_some(), "{case}");
-            if done.is_ok() {
-                assert_eq!(machine.held(), good.held(), "{case}");
+    let says = |words: &str| Output {
+        stderr: words.into(),
+        ..Output::code(1)
+    };
+    let mut ends = [1, 5, 1055, 1115, 1722, 1727].map(Output::code).to_vec();
+    ends.push(says("Boot-out failed: 1: Operation not permitted"));
+    ends.push(says("Failed to enable unit: Access denied"));
+    for os in SYSTEMS {
+        let good = Machine::with_the_old_version(os);
+        good.install().unwrap();
+        let steps = good.sys.commands();
+        assert!(steps.len() >= 6, "{steps:?}");
+        for step in &steps {
+            for end in &ends {
+                let machine = Machine::with_the_old_version(os);
+                machine.sys.answer(step, end.clone());
+                let done = machine.install();
+                let case = format!("{os:?}, `{step}` ends with {end:?}: {done:?}");
+                assert!(!machine.ran("sc delete"), "{case}");
+                assert!(!machine.ran("systemctl disable"), "{case}");
+                let starts = machine.at_boot();
+                assert!(
+                    starts.as_deref() == Some(OLD) || starts.as_deref() == Some(NEW),
+                    "{case}"
+                );
+                match done {
+                    Ok(_) if os == Os::Windows => {
+                        assert_eq!(machine.held(), good.held(), "{case}");
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        let why = why.to_string();
+                        let next = ["again", "administrator rights", "stays"];
+                        assert!(next.iter().any(|n| why.contains(n)), "{case}");
+                    }
+                }
             }
         }
+    }
+    // The plist can't be written: the old one is still there, whole, and names the program that was copied. Linux' unit is the package's.
+    use std::io::ErrorKind::{PermissionDenied, StorageFull};
+    for kind in [PermissionDenied, StorageFull] {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        let plist = machine.plist();
+        machine.sys.fail_writes(Some(kind));
+        let done = machine.install();
+        assert!(done.is_err(), "{kind:?}");
+        assert_eq!(machine.plist(), plist, "{kind:?}: {done:?}");
+        assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{kind:?}");
+        machine.sys.fail_writes(None);
+        machine.install().unwrap();
+        assert!(is(&machine.runs), "{kind:?}");
     }
     // Nobody could be kept from starting the old program: it isn't stopped.
     let machine = Machine::with_the_old_version(Os::Windows);
@@ -1716,6 +1752,108 @@ fn a_step_that_fails_deletes_no_service() {
         assert!(why.contains("It stays"), "{why}");
         assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
     }
+}
+
+/// The person switched the service off, or macOS waits for their approval: that is their choice and no fault of the service, so an update
+/// leaves it registered.
+#[test]
+fn an_update_of_a_service_that_is_switched_off_keeps_it() {
+    // launchd takes it or refuses it; its switch is off either way, and stays off.
+    for refuses in [false, true] {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        let listed =
+            "\tdisabled services = {\n\t\t\"net.decryptology.dyno.helper\" => disabled\n\t}\n";
+        machine
+            .sys
+            .answer("/bin/launchctl print-disabled", Output::ok(listed));
+        if refuses {
+            let says = "Bootstrap failed: 119: Service is disabled";
+            machine.sys.answer(
+                "/bin/launchctl bootstrap",
+                Output {
+                    stderr: says.into(),
+                    ..Output::code(119)
+                },
+            );
+        }
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("stays registered"), "{why}");
+        assert!(
+            why.contains("disabled") || why.contains("switched off"),
+            "{why}"
+        );
+        assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{why}");
+        assert!(!machine.ran("/bin/launchctl enable"));
+    }
+    // Windows and Linux: an install switches it on, whoever asked for it (`Installer::install`).
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.values.insert("Start".into(), "REG_DWORD    0x4".into());
+    });
+    machine.install().unwrap();
+    assert!(!machine.ran("sc delete"));
+    let machine = Machine::with_the_old_version(Os::Linux);
+    machine
+        .on
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    machine.install().unwrap();
+    assert!(!machine.ran("systemctl disable"));
+}
+
+/// What the system answers about a service that was ours removes it only when it starts another program.
+#[test]
+fn an_answer_removes_a_new_service_and_not_one_that_was_there() {
+    type Case = (&'static str, fn(&mut State));
+    let cases: [Case; 7] = [
+        ("refused", |s| {
+            s.register_error = Some(RegisterError::Refused("busy".into()));
+        }),
+        ("no rights", |s| {
+            s.register_error = Some(RegisterError::NeedsElevation);
+        }),
+        ("the register step wants approval", |s| {
+            s.register_error = Some(RegisterError::NeedsApproval);
+        }),
+        ("approval", |s| {
+            s.registration_override = Some(Registration::NeedsApproval);
+        }),
+        ("switched off", |s| {
+            s.registration_override = Some(Registration::SwitchedOff);
+        }),
+        ("not started", |s| s.job_override = Some(Job::Refused)),
+        ("never starts", |_| {}),
+    ];
+    for (what, set) in cases {
+        for ours in [false, true] {
+            let backend = Scripted::with(|s| {
+                s.registered = ours;
+                set(s);
+            });
+            let layout = layout_for(Os::MacOs);
+            let done = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE);
+            let why = done.unwrap_err();
+            let log = backend.log();
+            let case = format!("{what}, ours {ours}: {why:?} {log:?}");
+            assert_eq!(log.iter().any(|l| l == "unregister"), !ours, "{case}");
+            if ours && why != InstallError::NeedsElevation {
+                assert!(why.to_string().contains("stays registered"), "{case}");
+            }
+        }
+    }
+    // Somebody registers another program during the update: that was read, so it goes.
+    let machine = Machine::with_the_old_version(Os::MacOs);
+    let (sys, plist) = (
+        machine.sys.clone(),
+        machine.layout.registration.clone().unwrap(),
+    );
+    let other = machine.plist().unwrap().replace(MAC_PROGRAM, "/tmp/other");
+    machine.sys.before_each(move |line| {
+        if line.starts_with("/bin/launchctl bootstrap") {
+            sys.put_file(&plist, &other);
+        }
+    });
+    let done = machine.install();
+    assert!(done.is_err() && machine.plist().is_none(), "{done:?}");
 }
 
 /// The new version changes a property, and a step of its set-up fails, so the old value is still there: that is no reason to delete the
