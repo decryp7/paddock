@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(overview.problem.as_ref(), settings.problem());
         // The next save writes a good file; the damaged one stays aside.
         settings.set("sd.general", &json!({ "count": 1 })).unwrap();
-        assert!(t.path().join("settings.json.corrupt").exists());
+        assert!(t.path().join("settings.json.corrupt").try_exists().unwrap());
         assert!(Settings::open(&path).problem().is_none());
     }
 
@@ -813,9 +813,9 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("failed unexpectedly"), "{e}");
         assert_eq!(settings.values("sd.general").unwrap().int("count"), Some(3));
-        assert!(!path.exists(), "nothing was saved");
+        assert!(!path.try_exists().unwrap(), "nothing was saved");
         settings.set("sd.general", &json!({ "count": 1 })).unwrap();
-        assert!(path.exists());
+        assert!(path.try_exists().unwrap());
     }
 
     #[test]

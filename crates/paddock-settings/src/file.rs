@@ -294,7 +294,7 @@ mod tests {
                 "{}",
                 p.message
             );
-            assert!(!path.exists() && t.path().join(&kept).exists());
+            assert!(!path.try_exists().unwrap() && t.path().join(&kept).try_exists().unwrap());
         }
         // Every slot is taken: the last one is reused.
         std::fs::write(&path, "x").unwrap();
@@ -336,7 +336,7 @@ mod tests {
             (LoadProblemKind::Newer, Some("settings.json.v7"))
         );
         assert!(p.message.contains("format 7"));
-        assert!(t.path().join("settings.json.v7").exists());
+        assert!(t.path().join("settings.json.v7").try_exists().unwrap());
     }
 
     #[test]
@@ -346,7 +346,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let p = load(&path).problem.unwrap();
         assert_eq!((p.kind, p.kept_as), (LoadProblemKind::Unreadable, None));
-        assert!(path.is_dir());
+        assert!(paddock_testkit::path::is_dir(&path));
         assert!(
             save(&path, &SettingsFile::default()).is_err(),
             "a folder is not replaced"
@@ -378,7 +378,10 @@ mod tests {
             readable || kind == Some(LoadProblemKind::Unreadable),
             "{kind:?}"
         );
-        assert!(path.exists(), "an unreadable file is left where it is");
+        assert!(
+            path.try_exists().unwrap(),
+            "an unreadable file is left where it is"
+        );
         // A folder that cannot be searched: the metadata itself fails.
         let locked = t.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
