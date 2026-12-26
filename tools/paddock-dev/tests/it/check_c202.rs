@@ -67,6 +67,118 @@ fn each_form_is_a_site_and_names_whose_result_it_was() {
         ("if ready && let Ok(e) = read_dir(d) {}", Form::IfLet, Some("read_dir")),
         ("while let Ok(n) = pipe.read(b) {}", Form::IfLet, Some("read")),
         ("if let (Ok(n), Ok(m)) = (n.parse(), look()) {}", Form::IfLet, Some("look")),
+        ("match look() { Ok(a) => a, Err(_) => 0 }", Form::ErrUnread, Some("look")),
+        ("match look() { Ok(a) => a, Err(..) => 0 }", Form::ErrUnread, Some("look")),
+        ("match look() { Ok(a) => a, Err(_why) => 0 }", Form::ErrUnread, Some("look")),
+        ("match look() { Ok(0) | Err(_) => 0, Ok(n) => n }", Form::ErrUnread, Some("look")),
+        (
+            "match look() { Err(_) if late => 0, Err(why) => say(why), Ok(n) => n }",
+            Form::ErrUnread,
+            Some("look"),
+        ),
+        ("match said { Said::Done(Err(_)) => 0, _ => 1 }", Form::ErrUnread, None),
+        (
+            "match (n.parse(), look()) { (Err(_), _) => 0, (_, Err(_)) => 1, _ => 2 }",
+            Form::ErrUnread,
+            Some("look"),
+        ),
+        ("if let Err(_) = look() {}", Form::ErrUnread, Some("look")),
+        ("let Err(_) = look() else { return };", Form::ErrUnread, Some("look")),
+        ("while let Err(_) = look() {}", Form::ErrUnread, Some("look")),
+        ("matches!(look(), Ok(false) | Err(_))", Form::ErrUnread, Some("look")),
+        ("matches!(look().ok(), Some(1) if a)", Form::Ok, Some("look")),
+        ("matches!(a, Some(1) if look().ok() == b)", Form::Ok, Some("look")),
+        ("assert!(matches!(look(), Err(_)), \"{}\", 1);", Form::ErrUnread, Some("look")),
+        ("select! { a = next() => match a { Err(_) => 1 } }", Form::ErrUnread, None),
+        ("match look() { Ok(n) => n, _ => 0 }", Form::Rest, Some("look")),
+        ("match look() { Ok(n) if n > 1 => n, Ok(0) => 1, _ => 0 }", Form::Rest, Some("look")),
+        ("match look() { Ok(n) => n, _failed => 0 }", Form::Rest, Some("look")),
+        ("match next() { Some(Ok(n)) => n, _ => 0 }", Form::Rest, Some("next")),
+        (
+            "match (n.parse(), look()) { (Ok(1), Ok(n)) => n, _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        ("matches!(look(), Result::Ok(1))", Form::MatchesOk, Some("look")),
+        ("matches!(look(), Ok(1))", Form::MatchesOk, Some("look")),
+        ("assert!(!matches!(look(), Ok(n) if n > 1));", Form::MatchesOk, Some("look")),
+        ("matches!(next(), Some(Ok(_)))", Form::MatchesOk, Some("next")),
+        // One place of the value has an `Ok` and no `Err`, whatever stands at the others.
+        (
+            "match next() { Some(Ok(n)) => n, Some(_) => 0, None => 1 }",
+            Form::Rest,
+            Some("next"),
+        ),
+        (
+            "match rx.recv() { Ok(Ok(n)) => n, Ok(Err(why)) => say(why), _ => 0 }",
+            Form::Rest,
+            Some("recv"),
+        ),
+        (
+            "match rx.recv() { Ok(Ok(n)) => n, Ok(_) => 0, Err(why) => say(why) }",
+            Form::Rest,
+            Some("recv"),
+        ),
+        ("matches!(rx.recv(), Ok(Err(Fault::Late)))", Form::MatchesOk, Some("recv")),
+        ("match (n.parse(), b()) { (Ok(a), Ok(b)) => a, (_, _) => 0 }", Form::Rest, Some("b")),
+        (
+            "match (a(), b()) { (Ok(a), Ok(b)) => a, (Err(e), _) => say(e), _ => 0 }",
+            Form::Rest,
+            Some("b"),
+        ),
+        (
+            "match (a(), b()) { (Ok(a), Ok(b)) => a, (Err(e), ..) => say(e), (Ok(_), ..) => 0 }",
+            Form::Rest,
+            Some("b"),
+        ),
+        ("match (a(), b()) { (Ok(1), n) => n, (_, n) => n }", Form::Rest, Some("a")),
+        ("match look() { [Ok(a)] => a, [..] => 0 }", Form::Rest, Some("look")),
+        (
+            "match look() { Said { of: Ok(a) } => a, Said { .. } => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        ("match look() { &(Ok(a)) => a, _ => 0 }", Form::Rest, Some("look")),
+        // A guard lets the rest, and what it names, go on to the next arm.
+        (
+            "match look() { Ok(n) => n, other if late => say(other), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        (
+            "match all.next() { Some(Ok(n)) => n, Some(other) if late => say(other), _ => 0 }",
+            Form::Rest,
+            Some("next"),
+        ),
+        // The fields of another variant are other places.
+        (
+            "match look() { Msg::A { r: Ok(n) } => n, Msg::B { r } => say(r), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        (
+            "match look() { Msg::A { r: Ok(n) } => n, Msg::B { r: Err(e) } => say(e), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        ("match look() { Ok(n) => n, _failed @ Err(_) => 0 }", Form::ErrUnread, Some("look")),
+        // An arm that only a test build has reads nothing in what is shipped.
+        (
+            "match look() { Ok(n) => n, #[cfg(test)] Err(why) => say(why), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        // A result may have a second name.
+        ("match look() { Answer::Ok(n) => n, _ => 0 }", Form::Rest, Some("look")),
+        // What a call gives is borrowed from nobody who keeps it.
+        ("look().as_ref().ok()", Form::Ok, Some("look")),
+        ("look().map(|m| m.len()).as_ref().ok()", Form::Ok, Some("look")),
+        ("self.look().as_deref().ok()", Form::Ok, Some("look")),
+        ("line!(\"{}\", look().as_ref().ok());", Form::Ok, Some("look")),
+        ("line!(\"{}\", a.look().map(f).as_ref().ok());", Form::Ok, Some("look")),
+        ("if let Ok(n) = &look() {}", Form::IfLet, Some("look")),
+        ("match &look() { Ok(a) => a, Err(_) => 0 }", Form::ErrUnread, Some("look")),
+        ("match (&(look())) { Ok(a) => a, Err(_) => 0 }", Form::ErrUnread, Some("look")),
         // A cause that was only logged, or changed, is still not in the answer.
         ("look().inspect_err(|e| log(e)).ok()", Form::Ok, Some("inspect_err")),
         ("look().map_err(|_| ()).ok()", Form::Ok, Some("map_err")),
@@ -85,11 +197,51 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "line!(\"{}\", text.parse().ok());",
         "self.gaps.as_ref().ok()",
         "json!({ \"a\": gaps.as_ref().ok() })",
+        "json!({ \"a\": self.gaps[2].as_ref().ok() })",
+        "json!({ \"a\": self.gaps.as_ref().map(f).as_ref().ok() })",
+        "self.all[i].as_ref().ok()",
+        "(*held).as_mut().ok()",
+        "text.parse::<u32>().as_ref().ok()",
         "if let Ok(n) = &held {}",
+        "if let Ok(n) = &mut self.held {}",
         "if let Err(why) = look() {}",
         "let Err(why) = look() else { return };",
         "match look() { Ok(a) => a, Err(why) => say(why) }",
         "answer.ok(3)",
+        "match text.parse::<u32>() { Ok(n) => n, Err(_) => 0 }",
+        "matches!(text.parse::<u32>(), Err(_))",
+        "assert!(matches!(u32::try_from(n), Err(_)));",
+        "match &held { Ok(_) => 1, Err(_) => 0 }",
+        "match look() { Ok(_) => 1, Err(Fault::Busy(_)) => 0, Err(why) => say(why) }",
+        "matches!(look(), Err(Fault::Gone))",
+        "match look() { Ok(n) => n, why => say(why) }",
+        "match look() { Ok(n) => n, Err(Fault::Gone) => 0, _ => 1 }",
+        "match look() { Ok(n) => n, Err(e) if gone(&e) => 0, _ => 1 }",
+        "match text.parse() { Ok(n) => n, _ => 0 }",
+        "match &held { Ok(n) => n, _ => 0 }",
+        "match look() { Err(why) => say(why), _ => 0 }",
+        "matches!(held.as_ref(), Ok(1))",
+        "matches!(look(), ItemResult::Ok(_))",
+        "match look() { ItemResult::Ok(n) => n, _ => 0 }",
+        "match look() { ItemResult::Ok(n) => n, ItemResult::Err(_) => 0 }",
+        "matches!(look(), Ok(1) | Err(Fault::Gone))",
+        "match next() { Some(Ok(n)) => n, Some(Err(why)) => say(why), None => 1 }",
+        "match rx.recv() { Ok(Ok(n)) => n, Ok(Err(why)) => say(why), Err(why) => say(why) }",
+        "match rx.recv() { Ok(Ok(n)) => n, other => say(other) }",
+        "match (a(), b()) { (Ok(a), Ok(b)) => a, (a, b) => say(a, b) }",
+        "match (a(), b()) { (Ok(a), Ok(b)) => a, (Err(e), _) | (_, Err(e)) => say(e) }",
+        "match look() { whole @ Ok(1) => say(whole), rest @ _ => say(rest) }",
+        "match look() { Ok(n) => n, #[cfg(test)] Err(_) => 0, Err(why) => say(why) }",
+        "match look() { Ok(n) => n, failed @ Err(_) => return failed }",
+        "if let failed @ Err(_) = look() { say(failed) }",
+        "match look() { Ok(n) => n, Err(e) if late => say(e), Err(e) => tell(e) }",
+        "match (a(), b()) { (Ok(a), Ok(b)) => a, both @ (Err(_), _) => say(both), both @ (_, Err(_)) => say(both) }",
+        "match m { Msg::A { r: Ok(n) } => n, Msg::A { r } => say(r), Msg::B { .. } => 0 }",
+        "match next() { Some(Ok(n)) => n, Some(other) => say(other), _ => 0 }",
+        "match never() { Ok(n) => n }",
+        "let a = Err(why);",
+        "say!(Err(why));",
+        "match x { Some(_) | None => 1 }",
     ] {
         assert_eq!(sites(body), [], "{body}");
     }
@@ -116,6 +268,18 @@ fn a_reason_beside_the_place_excuses_that_place_and_no_other() {
     assert_eq!(next.iter().map(|f| f.1).collect::<Vec<_>>(), [5], "{next:?}");
     let left = of("fn f() {\n    // conformance: dropped-error — nobody waits any more\n    tell();\n}\n");
     assert!(left.len() == 1 && left[0].1 == 3 && left[0].2.contains("excuses no"), "{left:?}");
+    // Whether this is a result only the compiler knows; beside a conversion the comment is idle either way.
+    for (call, idle) in [
+        ("look().unwrap_or(1)", 0),
+        ("a.map_or(1, f)", 0),
+        ("text.parse().unwrap_or(1)", 1),
+        ("look().unwrap_or_else(f)", 1),
+    ] {
+        let got = of(&format!(
+            "fn f() {{\n    // conformance: dropped-error — nobody waits any more\n    {call};\n}}\n"
+        ));
+        assert_eq!(got.len(), idle, "{call}: {got:?}");
+    }
 }
 
 /// The findings, each of which fails the run.

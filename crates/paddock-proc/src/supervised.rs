@@ -481,6 +481,7 @@ impl Supervised {
     pub fn lower_priority(&mut self) -> bool {
         self.child
             .as_mut()
+            // conformance: dropped-error — a child that may have ended is not touched, and `false` says so
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)) && crate::sys::lower_child(c))
     }
 
@@ -522,11 +523,18 @@ impl Supervised {
         self.child.as_mut()?.stderr.take()
     }
 
-    /// Whether the process still runs.
+    /// Whether the process still runs. One that the OS says nothing of counts as running, unless its identity is known to be gone.
     pub fn is_running(&mut self) -> bool {
-        self.child
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        self.child.as_mut().is_some_and(|c| {
+            let said = c.try_wait();
+            #[cfg(test)]
+            let said = if tests::NO_WORD.get() {
+                Err(std::io::Error::other("no word"))
+            } else {
+                said
+            };
+            may_run(said, self.process, |id| id.presence())
+        })
     }
 
     /// The most memory the watcher has seen (0 without a cap).
@@ -725,6 +733,7 @@ impl Supervised {
             let members = None;
             // Not reaped yet (`try_wait` reaps one that has ended): its pid and group are still its own. On Windows the
             // `Child`'s handle pins the pid until it is dropped, reaped or not.
+            // conformance: dropped-error — a child that may be reaped is ended by its identity only
             let unreaped = matches!(c.try_wait(), Ok(None)) || cfg!(windows);
             let ending = self.process.map(|id| {
                 if unreaped {
@@ -822,6 +831,21 @@ impl Drop for Supervised {
     }
 }
 
+/// Whether a child may still run, after what the OS `said` about it.
+fn may_run(
+    said: std::io::Result<Option<ExitStatus>>,
+    process: Option<ProcessId>,
+    look: impl Fn(ProcessId) -> crate::Presence,
+) -> bool {
+    match said {
+        Ok(status) => status.is_none(),
+        Err(why) => {
+            log::warn!("Whether a child has ended can't be read ({why}); its identity is asked");
+            process.is_none_or(|id| look(id) != crate::Presence::Gone)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -829,6 +853,53 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::Mutex;
+
+    thread_local! {
+        /// The OS does not say on this thread whether a child has ended.
+        pub(super) static NO_WORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_running_child_that_the_os_says_nothing_of_is_running() {
+        let mut s = Supervised::spawn(child(Mode::Sleep)).unwrap();
+        NO_WORD.set(true);
+        let runs = s.is_running();
+        NO_WORD.set(false);
+        assert!(runs);
+    }
+
+    #[test]
+    fn a_child_that_the_os_says_nothing_of_may_run_until_its_identity_is_gone() {
+        use crate::Presence;
+        let me = ProcessId::of(std::process::id());
+        let nothing = || Err(std::io::Error::other("no word"));
+        for (look, runs) in [
+            (Presence::Running, true),
+            (Presence::Unknown, true),
+            (Presence::Gone, false),
+        ] {
+            assert_eq!(may_run(nothing(), me, |_| look), runs, "{look:?}");
+        }
+        assert!(may_run(nothing(), None, |_| Presence::Gone));
+        assert!(may_run(Ok(None), me, |_| Presence::Gone));
+        assert!(!may_run(Ok(Some(ExitStatus::default())), me, |_| {
+            Presence::Running
+        }));
+    }
+
+    /// Somebody else has reaped it: the OS knows no such child any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_somebody_else_reaped_does_not_run() {
+        let mut s = Supervised::spawn(child(Mode::Sleep)).unwrap();
+        assert!(s.is_running());
+        let pid = i32::try_from(s.pid).unwrap();
+        s.child.as_mut().unwrap().kill().unwrap();
+        // SAFETY: a child of this test that nobody has reaped, so the number is its own.
+        let reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert_eq!(reaped, pid);
+        assert!(!s.is_running());
+    }
 
     fn piped(mode: Mode) -> Command {
         let mut c = child(mode);

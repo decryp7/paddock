@@ -148,7 +148,7 @@ fn temp_name(to: &Path) -> PathBuf {
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
-    // Reading from memory can't fail.
+    // conformance: dropped-error — reading from memory can't fail
     hash_stream(bytes, None).unwrap_or_default()
 }
 
@@ -267,6 +267,7 @@ impl ProtectedFiles for RealFiles {
                         facts: facts_of(&m),
                         bytes: Vec::new(),
                     })),
+                    // conformance: dropped-error — the error of the open is the one that is told
                     _ => Err(e),
                 };
             }

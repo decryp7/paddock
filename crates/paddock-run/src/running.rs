@@ -62,6 +62,7 @@ impl RunMark {
                 // Gone between the listing and the look.
                 Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
                 _ => {
+                    // conformance: dropped-error — the step is shown as `?`; that it runs is what counts
                     let said = std::fs::read_to_string(e.path()).unwrap_or_default();
                     names.push(if said.is_empty() { "?".into() } else { said });
                 }

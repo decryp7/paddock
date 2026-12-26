@@ -132,6 +132,28 @@ fn not_a_package(e: impl std::fmt::Display) -> PackageError {
     PackageError::NotAPackage(e.to_string())
 }
 
+/// An entry, or the archive, that could not be read: a system that could not read the file says nothing about what it holds.
+fn unread(what: &str, e: std::io::Error) -> PackageError {
+    let said = if what.is_empty() {
+        e.to_string()
+    } else {
+        format!("{what}: {e}")
+    };
+    // Damaged content has no number of the system: the readers of the archive make that error themselves.
+    if e.raw_os_error().is_some() {
+        PackageError::Io(said)
+    } else {
+        not_a_package(said)
+    }
+}
+
+fn bad_zip(e: zip::result::ZipError) -> PackageError {
+    match e {
+        zip::result::ZipError::Io(e) => unread("", e),
+        e => not_a_package(e),
+    }
+}
+
 fn tampered(m: &str) -> PackageError {
     PackageError::Tampered(m.to_string())
 }
@@ -147,9 +169,7 @@ fn hash_bounded(
     let mut total = 0u64;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = r
-            .read(&mut buf)
-            .map_err(|e| not_a_package(format!("{what}: {e}")))?;
+        let n = r.read(&mut buf).map_err(|e| unread(what, e))?;
         if n == 0 {
             break;
         }
@@ -237,7 +257,7 @@ impl Package {
 
     /// [`Package::read`] with other limits.
     pub fn read_with(r: impl Read + Seek, limits: &Limits) -> Result<Package, PackageError> {
-        let mut zip = zip::ZipArchive::new(r).map_err(not_a_package)?;
+        let mut zip = zip::ZipArchive::new(r).map_err(bad_zip)?;
         if zip.len() > limits.entries {
             return Err(PackageError::TooLarge {
                 what: format!("the package's list of {} entries", zip.len()),
@@ -248,7 +268,7 @@ impl Package {
         let manifest_bytes = {
             let mut e = zip.by_name(MANIFEST).map_err(|e| match e {
                 zip::result::ZipError::FileNotFound => PackageError::MissingFile(MANIFEST.into()),
-                other => not_a_package(other),
+                other => bad_zip(other),
             })?;
             let mut bytes = Vec::new();
             hash_bounded(&mut e, MAX_MANIFEST_BYTES, MANIFEST, |b| {
@@ -270,7 +290,7 @@ impl Package {
         let (mut sums_bytes, mut signature_bytes) = (None, None);
         let mut total = 0u64;
         for i in 0..zip.len() {
-            let mut e = zip.by_index(i).map_err(not_a_package)?;
+            let mut e = zip.by_index(i).map_err(bad_zip)?;
             let name = e.name().map_err(not_a_package)?.into_owned();
             if e.is_dir() {
                 if allowed_dir(&name, &manifest) {
@@ -378,10 +398,11 @@ impl Package {
         };
         let file = std::fs::File::open(path)
             .map_err(|e| PackageError::Io(format!("cannot open {}: {e}", path.display())))?;
-        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(not_a_package)?;
-        let entry = zip
-            .by_name(&expected.path)
-            .map_err(|_| PackageError::MissingFile(expected.path.clone()))?;
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(bad_zip)?;
+        let entry = zip.by_name(&expected.path).map_err(|e| match e {
+            zip::result::ZipError::FileNotFound => PackageError::MissingFile(expected.path.clone()),
+            e => bad_zip(e),
+        })?;
         let mut out = std::fs::File::create(dest)
             .map_err(|e| PackageError::Io(format!("cannot write {}: {e}", dest.display())))?;
         let result = hash_bounded(entry, expected.size.max(1), &expected.path, |b| {
@@ -1245,6 +1266,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// A package on a disk that stops answering after `good` reads.
+    struct Failing<R> {
+        inner: R,
+        good: usize,
+    }
+
+    impl<R: Read> Read for Failing<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(good) = self.good.checked_sub(1) else {
+                // EIO; on Windows the number stands for another error of the system.
+                return Err(std::io::Error::from_raw_os_error(5));
+            };
+            self.good = good;
+            self.inner.read(buf)
+        }
+    }
+
+    impl<R: Seek> Seek for Failing<R> {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_disk_that_fails_does_not_say_that_the_file_is_no_package() {
+        let t = tempfile::tempdir().unwrap();
+        let path = sample(t.path(), None);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut failed = 0;
+        loop {
+            let inner = std::io::Cursor::new(&bytes);
+            let read = Package::read(Failing {
+                inner,
+                good: failed,
+            });
+            let Err(e) = read else { break };
+            assert_eq!(e.code(), "io", "after {failed} reads: {e}");
+            failed += 1;
+        }
+        assert!(failed > 10, "{failed}");
+        // A folder opens on Unix, and every read of it fails.
+        let package = Package::open(&path).unwrap();
+        let e = package.extract(t.path(), WIN, &t.path().join("out.exe"));
+        assert_eq!(e.unwrap_err().code(), "io");
+    }
+
     #[test]
     fn extract_notices_a_package_that_changed_since_it_was_opened() {
         let t = tempfile::tempdir().unwrap();
@@ -1273,6 +1340,17 @@ pub(crate) mod tests {
         assert_eq!(
             pkg.extract(&p, WIN, &dest).unwrap_err().code(),
             "missingFile"
+        );
+        // It is listed, and its own header is damaged: that is not "missing".
+        let (p, pkg) = changed(b"x");
+        let mut bytes = std::fs::read(&p).unwrap();
+        let name = bytes.windows(exe.len()).position(|w| w == exe.as_bytes());
+        // The name stands 30 bytes after the start of the header.
+        bytes[name.unwrap() - 30] = 0;
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(
+            pkg.extract(&p, WIN, &dest).unwrap_err().code(),
+            "notAPackage"
         );
         assert_eq!(
             pkg.extract(&t.path().join("none"), WIN, &dest)

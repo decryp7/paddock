@@ -847,7 +847,7 @@ pub fn read_children(proc_root: &Path, pid: u32) -> Option<Vec<u32>> {
                     kids.push(kid.parse().ok()?);
                 }
             }
-            // A thread that ended meanwhile has no list. The error does not say that by its kind (it can be ESRCH), so the thread is looked at.
+            // conformance: dropped-error — a thread that ended meanwhile has no list. The error does not say that by its kind (it can be ESRCH), so the thread is looked at
             Err(_) => match there(task.metadata()) {
                 There::No => {}
                 There::Yes(_) | There::NotKnown(_) => return None,

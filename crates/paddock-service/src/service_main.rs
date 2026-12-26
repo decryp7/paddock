@@ -213,7 +213,7 @@ pub fn run_body<E: ServiceExit>(
             os_log.write(Level::Error, &text);
             Outcome { code }
         }
-        // The panic hook has already written the location and message; this line says what the run did about it.
+        // conformance: dropped-error — the panic hook has written the place and the message; this line says what the run did about it
         Err(_) => {
             log::error!(ms = ms; "service: panicked");
             os_log.write(

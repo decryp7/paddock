@@ -10,7 +10,9 @@ use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{Backend, Inspection, Job, Registration};
 use crate::port::{RegisterError, System};
 use paddock_env::Os;
+use paddock_health::{Clock, SystemClock};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The largest program the installer copies (it is read whole through one handle, so what is checked is what is written).
@@ -112,6 +114,15 @@ pub struct Waits {
     pub start: Duration,
     /// How often the OS is asked while waiting.
     pub poll: Duration,
+    /// When an update, counted from its start, has to have the answers that it begins with. Whoever started it may end it (Dyno's
+    /// installer after 120 s), and between "delete" and "create" there would be no service.
+    pub begin: Duration,
+}
+
+/// A wait: the pauses, or the time that passed when the questions between them took longer.
+struct Waited {
+    began: Duration,
+    paused: Duration,
 }
 
 impl Default for Waits {
@@ -120,6 +131,9 @@ impl Default for Waits {
             gone: Duration::from_secs(20),
             start: Duration::from_secs(30),
             poll: Duration::from_secs(1),
+            // An update whose commands take 10 s each still starts the new service before about 105 s. Nothing holds for a command that
+            // hangs later.
+            begin: Duration::from_secs(15),
         }
     }
 }
@@ -273,8 +287,11 @@ pub struct Installer<'a> {
     signature: Option<SignatureCheck<'a>>,
     held: Option<HeldSource>,
     waits: Waits,
+    clock: Arc<dyn Clock>,
     report: Report,
     running_here: bool,
+    /// When this began.
+    began: Duration,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
     registered: Option<Inspection>,
     /// Why a step of the registration gave no answer. Then nothing is removed any more.
@@ -290,6 +307,7 @@ impl<'a> Installer<'a> {
         sys: &'a mut dyn System,
     ) -> Self {
         Self {
+            began: Duration::ZERO,
             layout,
             files,
             backend,
@@ -298,6 +316,7 @@ impl<'a> Installer<'a> {
             signature: None,
             held: None,
             waits: Waits::default(),
+            clock: Arc::new(SystemClock),
             report: Report::default(),
             running_here: false,
             registered: None,
@@ -327,11 +346,19 @@ impl<'a> Installer<'a> {
         self
     }
 
+    /// Another clock (tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Installs or updates: copies `source` (the running program) into the protected place and registers it.
     ///
     /// # Errors
     /// An [`InstallError`]; a registration that is shown to be bad is removed again, and one nobody can say anything about stays.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
+        self.began = self.clock.monotonic();
         let existing = self.backend.inspect().present();
         self.report.replaced_existing = existing;
         self.check_source(source)?;
@@ -543,10 +570,71 @@ impl<'a> Installer<'a> {
             .ok_or_else(|| InstallError::Refused("this OS has no protected copy to make".into()))
     }
 
+    fn wait(&self) -> Waited {
+        Waited {
+            began: self.clock.monotonic(),
+            paused: Duration::ZERO,
+        }
+    }
+
+    fn passed(&self, wait: &Waited) -> Duration {
+        (wait.paused).max(self.clock.monotonic().saturating_sub(wait.began))
+    }
+
+    fn pause(&mut self, wait: &mut Waited) {
+        self.backend.pause(self.waits.poll);
+        wait.paused += self.waits.poll;
+    }
+
+    /// Whether an update has too little time left to begin.
+    fn too_late(&self) -> Result<(), InstallError> {
+        let took = self.clock.monotonic().saturating_sub(self.began);
+        if !self.report.replaced_existing || took < self.waits.begin {
+            return Ok(());
+        }
+        Err(failed(
+            Step::StopExisting,
+            format!(
+                "the service manager took {} s for its first answers, and the update may not have the time to finish; the service was not stopped or removed; try again when the computer is less busy, or restart it first",
+                took.as_secs()
+            ),
+        ))
+    }
+
+    /// The process that a stop has to wait for; `None`: the job runs none.
+    fn process_to_end(&mut self) -> Result<Option<paddock_proc::ProcessId>, InstallError> {
+        let mut wait = self.wait();
+        loop {
+            let said = self.backend.job_process();
+            let passed = self.passed(&wait);
+            match said {
+                Ok(process) => return self.too_late().map(|()| process),
+                Err(why) if passed >= self.waits.gone => {
+                    return Err(failed(
+                        Step::StopExisting,
+                        format!(
+                            "which process the service runs could not be found out for {} s ({why}); the service was not stopped or removed; restart the computer and try again; if it says the same then, the service manager itself needs repair: the command named here has to answer before the service can be removed safely",
+                            passed.as_secs()
+                        ),
+                    ));
+                }
+                // It may have ended in this moment, and the OS starts it again.
+                Err(why) => {
+                    log::debug!(why = why.as_str(); "stop: the service's process is not known yet")
+                }
+            }
+            self.pause(&mut wait);
+        }
+    }
+
     fn stop_existing(&mut self) -> Result<String, InstallError> {
         let mut notes = Vec::new();
-        // Read before the stop: afterwards the OS may not name the process any more.
-        let running = self.backend.job_process();
+        // Read before the stop: afterwards the OS may not name the process any more. The process that runs these steps is not waited for.
+        let running = if self.running_here {
+            None
+        } else {
+            self.process_to_end()?
+        };
         if self.running_here {
             // The stop ends the process that is running these steps: take the registration away first.
             let after = self
@@ -567,43 +655,42 @@ impl<'a> Installer<'a> {
                 .map_err(|e| failed(Step::StopExisting, e))?;
             log::info!(registration:? = after.registration, job:? = after.job; "stop: unregistered, read back");
         }
-        let mut waited = Duration::ZERO;
+        let mut wait = self.wait();
         while !self.backend.job_gone() {
-            if waited >= self.waits.gone {
+            if self.passed(&wait) >= self.waits.gone {
                 notes.push("the OS still holds the job".into());
                 break;
             }
-            self.backend.pause(self.waits.poll);
-            waited += self.waits.poll;
+            self.pause(&mut wait);
         }
         // The entry being gone is not the process being gone: wait for that process itself, by identity, before anything
         // is removed (Windows cannot delete a program a process still runs; an ended process whose handle someone keeps does not lock it:
         // paddock-proc identity test `the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted`).
-        if let Some(process) = running.filter(|_| !self.running_here) {
-            let mut waited = Duration::ZERO;
+        if let Some(process) = running {
+            let mut wait = self.wait();
             loop {
                 let look = self.backend.process_presence(process);
+                let passed = self.passed(&wait);
                 if look == paddock_proc::Presence::Gone {
                     break;
                 }
-                if waited >= self.waits.gone {
+                if passed >= self.waits.gone {
                     let why = if look == paddock_proc::Presence::Unknown {
                         format!(
                             "the old process (pid {}) could not be checked for {} s because the OS process table cannot be read; nothing was removed; close it, or restart the computer, and try again",
                             process.pid(),
-                            self.waits.gone.as_secs()
+                            passed.as_secs()
                         )
                     } else {
                         format!(
                             "the old process (pid {}) is still running {} s after it was asked to stop; close it, or restart the computer, and try again",
                             process.pid(),
-                            self.waits.gone.as_secs()
+                            passed.as_secs()
                         )
                     };
                     return Err(failed(Step::StopExisting, why));
                 }
-                self.backend.pause(self.waits.poll);
-                waited += self.waits.poll;
+                self.pause(&mut wait);
             }
         }
         Ok(if notes.is_empty() {
@@ -753,15 +840,14 @@ impl<'a> Installer<'a> {
     }
 
     fn confirm(&mut self) -> Result<String, Stop> {
-        let mut waited = Duration::ZERO;
+        let mut wait = self.wait();
         // The read-back `register` returned is the first look; the OS is asked again only to wait for the start.
         let mut first = self.registered.take();
         loop {
             let look = first.take().unwrap_or_else(|| self.backend.inspect());
-            let late = waited >= self.waits.start;
+            let late = self.passed(&wait) >= self.waits.start;
             if self.unanswered.is_some() && !late && look.job != Job::Running {
-                self.backend.pause(self.waits.poll);
-                waited += self.waits.poll;
+                self.pause(&mut wait);
                 continue;
             }
             let why: String = match (&look.registration, look.job) {
@@ -795,8 +881,7 @@ impl<'a> Installer<'a> {
                     "it was registered but did not start in time".into()
                 }
                 (Registration::Unavailable(_) | Registration::Registered, _) => {
-                    self.backend.pause(self.waits.poll);
-                    waited += self.waits.poll;
+                    self.pause(&mut wait);
                     continue;
                 }
             };

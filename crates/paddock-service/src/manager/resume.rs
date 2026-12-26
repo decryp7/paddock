@@ -45,7 +45,12 @@ impl Manager {
             return false;
         }
         // Attempts used up and nothing answers: held. The wait that remains ends in a hold, so nothing will start it.
-        if self.record.peek().0.attempts_of(&self.version) >= crate::plan::MAX_ATTEMPTS
+        // A record that cannot be used does not say that they are: then the plan below answers.
+        if self
+            .record
+            .peek()
+            // conformance: dropped-error — as said above: the plan answers
+            .is_ok_and(|rec| rec.attempts_of(&self.version) >= crate::plan::MAX_ATTEMPTS)
             && !((self.answers)() || inspection.job == Job::Running)
         {
             return false;
@@ -277,7 +282,8 @@ impl Manager {
     ) -> Result<RepairOutcome, ServiceError> {
         let inspection = self.backend.inspect();
         let reason = request(&inspection).map_err(refusal)?;
-        let recorded = self.record.peek().0;
+        // conformance: dropped-error — not known counts as nothing begun; `proves_ours` and the replace below ask the record themselves
+        let recorded = self.record.peek().unwrap_or_default();
         if matches!(recorded.state, crate::record::State::Removing)
             && let Err(e) = self.record.set_state(crate::record::State::Idle)
         {

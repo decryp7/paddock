@@ -214,6 +214,30 @@ fn two_builds_of_the_front_find_the_real_tool_past_each_other() {
     }
 }
 
+/// Links on PATH lead to folders whose names hold the character that separates the folders of a list: no front could tell the next one of
+/// itself, and the two started each other for ever.
+#[test]
+fn a_front_that_the_next_one_cannot_be_told_of_starts_nothing() {
+    let r = rig();
+    let mut path = String::new();
+    for (link, odd) in [("one", "a:b"), ("two", "c:d")] {
+        let (link, odd) = (r.w.path(link), r.w.path(odd));
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::copy(BIN, odd.join("cargo")).unwrap();
+        std::os::unix::fs::symlink(&odd, &link).unwrap();
+        path += &format!("{}:", link.display());
+    }
+    path += &r.w.path("real").display().to_string();
+    for front in ["on", "off"] {
+        let env = [("PATH", path.as_str()), ("DEVKIT_FRONT", front)];
+        let (code, out, err) = r.run_in_a_few(&["build"], &env);
+        assert_eq!(code, 126, "{front}: {out}{err}");
+        assert_eq!(out, "", "{front}");
+        assert!(err.contains("`cargo` was not started"), "{front}: {err}");
+        assert!(err.contains("a:b/cargo") && err.contains("Next: "), "{err}");
+    }
+}
+
 #[test]
 fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
     let r = rig();

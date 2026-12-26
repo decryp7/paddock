@@ -951,9 +951,9 @@ fn launchd_names_the_process_of_the_job_by_identity() {
         "/bin/launchctl print gui",
         launchd_print("running", 1, &format!("\tpid = {}\n", me.pid())),
     );
-    assert_eq!(b.job_process(), Some(me));
+    assert_eq!(b.job_process(), Ok(Some(me)));
     sys.answer("/bin/launchctl print gui", launchd_print("waiting", 1, ""));
-    assert_eq!(b.job_process(), None, "no pid line: no process");
+    assert_eq!(b.job_process(), Ok(None), "no pid line: no process");
 }
 
 #[test]
@@ -966,9 +966,44 @@ fn systemd_names_the_main_process_of_the_unit_by_identity() {
         "systemctl show",
         Output::ok(&format!("MainPID={}\n", me.pid())),
     );
-    assert_eq!(b.job_process(), Some(me));
+    assert_eq!(b.job_process(), Ok(Some(me)));
     sys.answer("systemctl show", Output::ok("MainPID=0\n"));
-    assert_eq!(b.job_process(), None);
+    assert_eq!(b.job_process(), Ok(None));
+}
+
+#[test]
+fn a_process_that_the_system_does_not_tell_is_not_called_none() {
+    let sys = FakeSystem::new();
+    sys.answer("/bin/launchctl print", Output::code(1))
+        .answer("systemctl show", Output::code(1))
+        .answer("sc queryex", Output::code(5));
+    let backends: [&mut dyn Backend; 3] = [
+        &mut launchd_file(&sys),
+        &mut system_unit(&sys),
+        &mut scm(&sys),
+    ];
+    for b in backends {
+        let seen = b.job_process();
+        assert!(seen.is_err(), "{:?}: {seen:?}", b.mechanism());
+    }
+    // Text without a number, and a process that nobody can look at.
+    let mut unit = system_unit(&sys);
+    for text in ["", "MainPID=x\n", "MainPID=4242\n"] {
+        sys.answer("systemctl show", Output::ok(text));
+        assert!(unit.job_process().is_err(), "{text:?}");
+    }
+    // The same at the other two.
+    sys.answer(
+        "/bin/launchctl print",
+        launchd_print("running", 1, "\tpid = 4242\n"),
+    )
+    .answer("sc queryex", Output::ok("STATE : 4  RUNNING\nPID : 4242\n"));
+    for why in [launchd_file(&sys).job_process(), scm(&sys).job_process()] {
+        assert!(why.as_ref().is_err_and(|w| w.contains("4242")), "{why:?}");
+    }
+    // A service that Windows does not know runs nothing.
+    sys.answer("sc queryex", Output::code(1060));
+    assert_eq!(scm(&sys).job_process(), Ok(None));
 }
 
 #[test]
@@ -987,7 +1022,7 @@ fn the_bundled_agent_names_the_process_of_the_job_by_identity() {
         "/bin/launchctl print gui",
         launchd_print("running", 1, &format!("\tpid = {}\n", me.pid())),
     );
-    assert_eq!(b.job_process(), Some(me));
+    assert_eq!(b.job_process(), Ok(Some(me)));
 }
 
 #[test]

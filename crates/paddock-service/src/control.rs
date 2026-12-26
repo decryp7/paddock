@@ -306,7 +306,8 @@ impl ServiceControl {
     pub fn open_login_items(&self) -> Result<bool, ServiceCommandError> {
         match self.manager.try_lock() {
             Ok(mut m) => Ok(m.open_login_items()),
-            Err(_) => Err(ServiceCommandError::busy()),
+            Err(std::sync::TryLockError::Poisoned(p)) => Ok(p.into_inner().open_login_items()),
+            Err(std::sync::TryLockError::WouldBlock) => Err(ServiceCommandError::busy()),
         }
     }
 
@@ -318,7 +319,7 @@ impl ServiceControl {
         };
         let condition = look.condition;
         if matches!(condition, Condition::SwitchedOff | Condition::NeedsApproval) {
-            // Busy with a repair: not opened, and then the words name the switch in Settings.
+            // conformance: dropped-error — busy with a repair: not opened, and then the words name the switch in Settings
             let opened = self.open_login_items().unwrap_or(false);
             self.status();
             return Err(Cause::new(if opened {
@@ -618,6 +619,7 @@ mod tests {
         })
         .join();
         assert!(c.status().is_some());
+        assert_eq!(c.open_login_items(), Ok(false), "none on this system");
         assert!(c.run(Request::Repair).is_ok());
     }
 

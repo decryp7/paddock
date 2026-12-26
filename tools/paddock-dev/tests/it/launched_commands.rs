@@ -227,6 +227,17 @@ impl Script {
             let text = c.words.join(" ");
             return vec![finding(&format!("not measured: `{text}` starts a program that cannot be read"))];
         };
+        let handed = c.words.iter().position(|w| w == "--").map_or(&[][..], |n| &c.words[n + 1..]);
+        if self
+            .dev_call(&c.words)
+            .is_some_and(|n| c.words[n + 1..].starts_with(&["ci".into(), "step".into()]))
+            && self.dev_call(handed) == Some(0)
+        {
+            let text = c.words.join(" ");
+            return vec![format!(
+                "`{text}` fails on Windows, which starts no shell script{WAY_OUT}call the tool by itself, without `ci step`"
+            )];
+        }
         let words = all.into_iter().map(|m| [m, rest.to_vec()].concat());
         let judged = words.flat_map(|words| self.outside(&words).map(|w| self.judge_words(w)));
         judged.into_iter().find(|found| !found.is_empty()).unwrap_or_default()
@@ -424,6 +435,22 @@ fn what_cannot_be_read_is_not_measured_and_a_finding() {
         assert!(found.iter().any(|f| f.contains("not measured")), "{unread}: {found:?}");
         assert!(found.iter().all(|f| f.contains(WAY_OUT)), "{found:?}");
     }
+}
+
+/// `./dev` is a shell script; the launcher starts programs (run 12423, the crate job on Windows).
+#[test]
+fn the_tool_is_not_given_to_its_own_launcher() {
+    for line in [
+        "../dev ci step --name x -- ../dev check y",
+        "dev=./dev\n\"$dev\" ci step --name x -- \"$dev\" check y",
+    ] {
+        let found = unseen_in(line);
+        assert!(
+            found.len() == 1 && found[0].contains("on Windows") && found[0].contains(WAY_OUT),
+            "{line}: {found:?}"
+        );
+    }
+    assert!(unseen_in("../dev ci step --name x -- bash ../dev check y").is_empty());
 }
 
 #[test]

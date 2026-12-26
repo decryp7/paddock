@@ -51,6 +51,7 @@ modules = [
     "tool_cache",
     "trailers",
     "wait_lock",
+    "waiting_lock",
 ]
 
 [[layer]]

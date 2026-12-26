@@ -1121,6 +1121,12 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      # C202 for the forms that need the types (tools/paddock-dev/src/check/c202/types.rs): on each system, because Clippy reads what that system builds.
+      - name: Dropped errors, by type
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        run: ../dev check dropped-errors
+
       # The build chromium.toml pins, on the host runners (the Linux image has it): checked against its SHA-256 and kept in a
       # folder that outlives the job, so it is downloaded once per pin. Sets CHROMIUM_TEST_PATH.
       - name: Chrome for Testing (macOS, Windows)

@@ -38,6 +38,7 @@
 use super::finding::Finding;
 use super::lex::rust::comments;
 use super::record::Precondition;
+use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use syn::spanned::Spanned;
@@ -398,7 +399,7 @@ impl RustWalk {
     }
 
     fn function(&mut self, attrs: &[syn::Attribute], body: impl FnOnce(&mut Self)) {
-        if super::c181::is_test_attr(attrs) {
+        if only_tests(attrs) {
             return;
         }
         self.frames.push(Frame::default());
@@ -418,13 +419,13 @@ impl RustWalk {
 
 impl<'ast> Visit<'ast> for RustWalk {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !super::c181::is_test_attr(&m.attrs) {
+        if !only_tests(&m.attrs) {
             syn::visit::visit_item_mod(self, m);
         }
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        if !super::c181::is_test_attr(&i.attrs) {
+        if !only_tests(&i.attrs) {
             syn::visit::visit_item_impl(self, i);
         }
     }
@@ -435,6 +436,10 @@ impl<'ast> Visit<'ast> for RustWalk {
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.function(&f.attrs, |s| syn::visit::visit_impl_item_fn(s, f));
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.function(&f.attrs, |s| syn::visit::visit_trait_item_fn(s, f));
     }
 
     fn visit_stmt(&mut self, s: &'ast syn::Stmt) {

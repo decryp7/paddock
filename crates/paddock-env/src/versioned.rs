@@ -341,6 +341,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             // Windows refuses to open a folder as a file ("access denied"); say what is wrong instead.
             Err(e) => {
                 return Err(Read::Io(
+                    // conformance: dropped-error — it only chooses the words: the first error is told where this look fails
                     if path.metadata().is_ok_and(|found| found.is_dir()) {
                         "it is not a file".into()
                     } else {
@@ -508,7 +509,9 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         match self.corrupt_copies() {
             Ok(copies) => {
                 let excess = copies.len().saturating_sub(self.keep_corrupt);
-                for (_, path) in copies.into_iter().take(excess) {
+                // The one kept just now is the newest, whatever its stamp says: a clock that was set back made it look old.
+                let others = copies.into_iter().filter(|(_, path)| *path != target);
+                for (_, path) in others.take(excess) {
                     remove_left(&path);
                 }
             }

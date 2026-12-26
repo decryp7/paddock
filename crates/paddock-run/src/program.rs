@@ -180,7 +180,7 @@ fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .map_err(|e| format!("this program cannot find its own file: {e}"));
     let dir = exe.as_deref().ok().and_then(Path::parent);
-    // A folder that cannot be looked at is not known to be one of fronts.
+    // conformance: dropped-error — not known to be one of fronts: an install refuses a folder that it cannot look through, and the texts name the usual one
     let front = dir.filter(|d| crate::front::install::holds_a_copy(d).unwrap_or(false));
     let front = front.map(Path::to_path_buf);
     (exe, front)
@@ -336,7 +336,7 @@ fn may_be_the_same(a: &Path, b: &Path) -> bool {
         (there, rest)
     };
     let ((there_a, rest_a), (there_b, rest_b)) = (split(a), split(b));
-    // Where nobody can tell, they may be.
+    // conformance: dropped-error — where nobody can tell, they may be one
     let one = || crate::front::resolve::same_file(&there_a, &there_b).unwrap_or(true);
     a == b || (rest_a == rest_b && one())
 }
@@ -421,6 +421,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
             use crate::rules::{copy::Checkout, status::A_CHECKOUT};
             let from = from.unwrap_or_default();
             // The folder itself is wrong: named again, the step would lead back here.
+            // conformance: dropped-error — it only chooses which next step is named; `why` is refused either way
             if matches!(Checkout::of(&from), Ok(None)) {
                 let line = ways_of(around, &dir, Path::new(A_CHECKOUT)).repair;
                 return refused(format!("{why}. Next: name one: `{line}`"));
@@ -607,6 +608,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         Cli::FrontRemove { dir } => return front_remove(dir),
         Cli::Hook => return hook(around),
         Cli::RulesStatus => {
+            // conformance: dropped-error — where nobody can tell, it is looked at, and `here` says what is wrong with it
             let usual = usual_front().filter(|d| crate::front::is_installed(d).unwrap_or(true));
             let front = own_place().1.or(usual);
             let (lines, whole) =

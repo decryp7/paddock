@@ -28,7 +28,7 @@ pub fn real_blocked() -> bool {
 }
 
 fn env_is_one(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| v == "1")
+    std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
 fn blocked(in_own_tests: bool, forbidden: bool, real: bool) -> bool {

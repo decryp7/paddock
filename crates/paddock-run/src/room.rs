@@ -239,6 +239,7 @@ impl Line for Files {
         }
     }
     fn first_waits(&self) -> bool {
+        // conformance: dropped-error — it decides only who starts first, and whoever goes first says in [`Self::announce`] why it cannot hold this file
         Files::open(&self.first).is_ok_and(|f| is_held(f, Mode::Exclusive).unwrap_or(false))
     }
     fn announce(&self) -> Announced {

@@ -200,6 +200,16 @@ fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
             "disabled\n"
         }))
     });
+    sys.put_process_that_ends(4242);
+    // As systemd says it: a unit that runs no process has the number 0.
+    let flag = running.clone();
+    sys.on("systemctl show -p MainPID", move |_, _| {
+        Ok(Output::ok(if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            "MainPID=4242\n"
+        } else {
+            "MainPID=0\n"
+        }))
+    });
     let flag = running.clone();
     sys.on("systemctl enable --now", move |_, _| {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);

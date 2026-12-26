@@ -68,8 +68,63 @@ impl Drop for Lost {
     }
 }
 
-/// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. Commands
-/// without a responder succeed with no output.
+/// What the service managers and the registry answer on a machine that holds nothing: a change succeeds and says nothing, a question
+/// gets the words of the real program. `None`: a question that nobody has looked up yet.
+fn nothing_there(words: &[String]) -> Option<Output> {
+    let program = words[0].rsplit('/').next().unwrap_or_default();
+    let mut verbs = words[1..].iter().filter(|w| *w != "--user");
+    let verb = verbs.next().map(String::as_str).unwrap_or_default();
+    match (program, verb) {
+        ("launchctl", "print") => Some(Output::code(crate::launchctl::NOT_FOUND)),
+        ("launchctl", "print-disabled") => Some(Output::ok("\tdisabled services = {\n\t}\n")),
+        ("launchctl", "bootstrap" | "bootout" | "enable" | "disable" | "kickstart" | "kill") => {
+            Some(Output::code(0))
+        }
+        ("systemctl", "is-active") => Some(said(4, "inactive\n")),
+        ("systemctl", "is-enabled") => Some(said(4, "not-found\n")),
+        ("systemctl", "show") => verbs
+            .find(|w| *w != "-p" && !w.ends_with(".service"))?
+            .split(',')
+            .map(|property| {
+                let value = match property {
+                    "MainPID" | "NRestarts" | "ExecMainStatus" | "ExecMainCode" => "0",
+                    "Result" => "success",
+                    "FragmentPath" | "UnitFileState" => "",
+                    _ => return None,
+                };
+                Some(format!("{property}={value}\n"))
+            })
+            .collect::<Option<String>>()
+            .map(|text| Output::ok(&text)),
+        (
+            "systemctl",
+            "daemon-reload" | "enable" | "disable" | "start" | "stop" | "restart" | "reset-failed",
+        ) => Some(Output::code(0)),
+        ("sc", "query" | "queryex" | "qc") => {
+            Some(Output::code(crate::parse::sc_exit::DOES_NOT_EXIST))
+        }
+        (
+            "sc",
+            "create" | "config" | "delete" | "start" | "stop" | "failure" | "failureflag" | "privs"
+            | "sdset" | "description" | "sidtype",
+        ) => Some(Output::code(0)),
+        ("reg", "query") => Some(Output::code(1)),
+        ("reg", "add" | "delete") => Some(Output::code(0)),
+        ("launchctl" | "systemctl" | "sc" | "reg", _) => None,
+        // Another program, such as an agent that is told to stop.
+        _ => Some(Output::code(0)),
+    }
+}
+
+fn said(code: i32, stdout: &str) -> Output {
+    Output {
+        stdout: stdout.into(),
+        ..Output::code(code)
+    }
+}
+
+/// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. A command without a
+/// responder gets the answer of a machine that holds no service; a question whose answer nobody has looked up fails the test.
 #[derive(Clone, Default)]
 pub struct FakeSystem {
     inner: Arc<Mutex<Inner>>,
@@ -187,7 +242,7 @@ impl FakeSystem {
     }
 
     /// Makes the service manager remember what `sc create` registered: `sc qc` reads back the `binPath=` written (as the real
-    /// `BINARY_PATH_NAME`), a second `sc create` exits 1073 (it exists), and `sc delete` forgets it (`sc qc` then exits 1060, no such service). A later `answer("sc qc", ..)`
+    /// `BINARY_PATH_NAME`), a second `sc create` exits 1073 (it exists), and `sc delete` forgets it (`sc qc` then exits 1060, no such service); `sc query` calls it never started. A later `answer("sc qc", ..)`
     /// still wins, so a test can show a registration that reads back as something else.
     pub fn emulate_scm(&self) -> &Self {
         let held: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
@@ -216,6 +271,15 @@ impl FakeSystem {
             }
             Ok(Output::code(0))
         });
+        let store = held.clone();
+        self.on("sc query", move |args, _| {
+            let held = store.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(if args.get(2).is_some_and(|name| held.contains_key(name)) {
+                Output::ok("STATE : 1  STOPPED\nWIN32_EXIT_CODE : 1077  (0x435)\nPID : 0\n")
+            } else {
+                Output::code(crate::parse::sc_exit::DOES_NOT_EXIST)
+            })
+        });
         self.on("sc qc", move |args, _| {
             let path = args.get(2).and_then(|name| {
                 held.lock()
@@ -242,6 +306,15 @@ impl FakeSystem {
     /// The file's text, if any.
     pub fn file(&self, path: &Path) -> Option<String> {
         self.lock().files.get(path).cloned()
+    }
+
+    /// The machine knows the process `pid`, and it ends before anybody waits for it.
+    pub fn put_process_that_ends(&self, pid: u32) -> &Self {
+        // No real process started at this time.
+        self.put_process(paddock_proc::ProcessId::new(
+            pid,
+            paddock_proc::StartTime::from_micros(1),
+        ))
     }
 
     /// Makes `path` an existing, non-empty program.
@@ -368,7 +441,15 @@ impl System for FakeSystem {
             .find(|(p, _)| line.starts_with(p.as_str()));
         let answer = match rule {
             Some((_, respond)) => respond(&words, now),
-            None => Ok(Output::code(0)),
+            None => match nothing_there(&words) {
+                Some(out) => Ok(out),
+                None => {
+                    drop(inner);
+                    panic!(
+                        "nobody told this machine what `{line}` answers: give it a responder (`on`, `answer`); no answer of the real program is empty"
+                    );
+                }
+            },
         };
         let rewrites: Vec<(PathBuf, String)> = inner
             .effects
@@ -896,6 +977,30 @@ impl crate::os_log::OsLog for RecordingOsLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_without_services_answers_as_the_real_programs_do() {
+        let mut f = FakeSystem::new();
+        let show = f.run(
+            "systemctl",
+            &["--user", "show", "-p", "Result,MainPID", "x.service"],
+        );
+        assert_eq!(show.unwrap().stdout, "Result=success\nMainPID=0\n");
+        for (program, args, code) in [
+            ("/bin/launchctl", ["print", "gui/501/x"], 113),
+            ("sc", ["queryex", "x"], 1060),
+            ("reg", ["query", "HKCU"], 1),
+            ("reg", ["add", "HKCU"], 0),
+        ] {
+            assert_eq!(f.run(program, &args).unwrap().code, Some(code), "{program}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "nobody told this machine what `sc qdescription x` answers")]
+    fn a_question_that_nobody_has_looked_up_fails_the_test() {
+        FakeSystem::new().run("sc", &["qdescription", "x"]).ok();
+    }
 
     #[test]
     fn the_fake_records_answers_and_keeps_files_in_memory() {

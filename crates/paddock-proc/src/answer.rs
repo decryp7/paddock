@@ -99,7 +99,7 @@ impl StartProbe for ChildAnswer<'_> {
                     stderr_tail: None,
                 })
             }
-            // The wait status cannot be read: the end is not seen; the judge's own bounds decide.
+            // conformance: dropped-error — the wait status cannot be read, so the end is not seen: the judge's own bounds decide
             Err(_) => Liveness::Running,
         }
     }

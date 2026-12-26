@@ -290,7 +290,7 @@ fn copy_into(
 ) -> Result<PathBuf, String> {
     let said = |what: &str, e: std::io::Error| format!("cannot {what} {}: {e}", dir.display());
     let copy = dir.join(copy_name(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?);
-    // One that cannot be read is written again.
+    // conformance: dropped-error — a copy that cannot be read is written again
     if matches!(same_content(&copy, exe), Ok(true)) && works(&copy).is_ok() {
         return Ok(copy);
     }
@@ -364,6 +364,7 @@ pub fn install<T>(
     });
     let last = steps.and_then(|()| last()).map_err(|why| {
         let left = put_back(dir, &before);
+        // conformance: dropped-error — a copy that may be in use stays
         if matches!(used(dir, &copy, &runs), Ok(false)) {
             cleanup::remove_file_warn(&copy);
         }

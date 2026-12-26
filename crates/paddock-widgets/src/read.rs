@@ -158,6 +158,7 @@ pub fn read<C: Catalogue>(value: &Value) -> Read<C> {
                 converted = Some(next);
             }
             Ok(_) => {}
+            // conformance: dropped-error — the note says that the layout could not be read, and the value is kept as it is
             Err(_) => return cannot_read::<C>(NoteCode::Damaged, value),
         }
     }
@@ -220,6 +221,7 @@ fn read_placements<C: Catalogue>(
     for entry in entries.iter().take(scan) {
         match Placement::<C::Widget, C::Place>::deserialize(entry) {
             Ok(p) => parsed.push(p),
+            // conformance: dropped-error — it is counted, and the note names the number
             Err(_) => *dropped = dropped.saturating_add(1),
         }
     }

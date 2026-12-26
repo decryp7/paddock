@@ -131,6 +131,7 @@ fn helper(me: ProcessId, say: PipeWriter, work: impl FnOnce(Tool)) -> ! {
         work(tool);
         Ok::<(), Error>(())
     });
+    // conformance: dropped-error — it has no stream to say it on; until the look, the program that waits for it sees its end
     let failed = !matches!(std::panic::catch_unwind(all), Ok(Ok(())));
     // SAFETY: it ends this process and runs nothing that is registered for the end of the program it is a copy of.
     unsafe { libc::_exit(i32::from(failed)) }

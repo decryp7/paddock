@@ -579,6 +579,7 @@ fn contained(configurable: &dyn Configurable, values: &ValidValues) -> Result<()
     match catch_unwind(AssertUnwindSafe(|| configurable.apply(values))) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e.to_string()),
+        // conformance: dropped-error — a panic: the hook logged it, and the text says that the section failed
         Err(_) => Err("the section's code failed unexpectedly".into()),
     }
 }

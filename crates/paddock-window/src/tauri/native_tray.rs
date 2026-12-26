@@ -96,6 +96,7 @@ pub(super) fn host_available() -> bool {
         use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
         use windows::core::{PCWSTR, w};
         // SAFETY: a plain lookup with a constant, NUL-terminated class name; nothing is retained.
+        // conformance: dropped-error — no such window is the answer, and it comes as an error
         unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.is_ok_and(|h| !h.is_invalid())
     }
     #[cfg(not(windows))]

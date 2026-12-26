@@ -174,6 +174,7 @@ fn accept_until_idle(shared: &Arc<Shared>, mut accept: impl FnMut() -> std::io::
 pub fn stop(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+        // conformance: dropped-error — a missing guard is no error, and one that did not hear it ends by itself at [`Limits::idle_exit`]
         .is_ok_and(|mut c| c.write_all(STOP_MAGIC).is_ok())
 }
 
@@ -223,6 +224,14 @@ fn handle(client: TcpStream, shared: &Shared) -> std::io::Result<()> {
     Ok(())
 }
 
+fn hear(from: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<usize> {
+    #[cfg(test)]
+    if tests::SIGNAL.take() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    from.read(buf)
+}
+
 /// Copies `from` to `to` until either ends or the watch says to cut; then closes both sockets.
 fn pump(
     mut from: TcpStream,
@@ -235,7 +244,7 @@ fn pump(
     let limits = shared.limits;
     let mut buf = [0u8; 16 * 1024];
     while !done.load(Ordering::SeqCst) {
-        match from.read(&mut buf) {
+        match hear(&mut from, &mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 {
@@ -254,12 +263,7 @@ fn pump(
                     break;
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
+            Err(e) if nothing_yet(&e) => {
                 let now = shared.clock.instant();
                 let verdict = lock(watch).verdict(now, limits.stall);
                 match verdict {
@@ -289,7 +293,7 @@ fn pump(
                     }
                 }
             }
-            // The connection broke; closing the other side is how that end hears of it.
+            // conformance: dropped-error — the connection broke; closing the other side is how that end hears of it
             Err(_) => break,
         }
     }
@@ -301,6 +305,12 @@ fn pump(
         )]
         let _ = socket.shutdown(Shutdown::Both);
     }
+}
+
+/// Whether a read ended without a word about the connection: its [`TICK`] is over, or a signal came.
+fn nothing_yet(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
 }
 
 /// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to; else why the last one
@@ -320,6 +330,55 @@ fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
 mod tests {
     use super::*;
     use paddock_env::clock::ManualClock;
+
+    thread_local! {
+        /// A signal breaks off the next read of this thread.
+        pub(super) static SIGNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn quiet() -> Shared {
+        Shared {
+            upstream: String::new(),
+            limits: Limits::default(),
+            breaker: Mutex::new(Breaker::default()),
+            stop: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            log: Arc::new(|_| {}),
+            clock: Arc::new(ManualClock::at_unix(0)),
+        }
+    }
+
+    #[test]
+    fn a_pump_goes_on_after_a_signal() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pair = || {
+            let near = TcpStream::connect(port.local_addr().unwrap()).unwrap();
+            (near, port.accept().unwrap().0)
+        };
+        let ((mut client, from), (to, mut store)) = (pair(), pair());
+        client.write_all(b"question").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let shared = quiet();
+        let watch = Mutex::new(Watch::new(shared.clock.instant()));
+        SIGNAL.set(true);
+        pump(from, to, &watch, &AtomicBool::new(false), &shared, true);
+        assert!(!SIGNAL.get(), "no signal came");
+        let mut came = String::new();
+        store
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
+        store.read_to_string(&mut came).unwrap();
+        assert_eq!(came, "question");
+    }
+
+    #[test]
+    fn a_signal_does_not_cut_a_connection() {
+        use std::io::ErrorKind::{ConnectionReset, Interrupted, TimedOut, WouldBlock};
+        for kind in [WouldBlock, TimedOut, Interrupted] {
+            assert!(nothing_yet(&kind.into()), "{kind:?}");
+        }
+        assert!(!nothing_yet(&ConnectionReset.into()));
+    }
 
     #[test]
     fn a_port_that_only_fails_is_said_once_per_cause_and_the_guard_ends_at_the_idle_limit() {

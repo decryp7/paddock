@@ -250,6 +250,7 @@ fn read_answer(
         Err(Waited::Failed(e)) => Err(e),
         Ok(n) => Ok(n),
     };
+    // conformance: dropped-error — `read` goes to the caller at the end
     let ended = !matches!(read, Ok(n) if n > 0);
     if ended && !alive(hint) {
         return Err(Waited::OwnerGone);

@@ -182,6 +182,7 @@ fn down(ask: &Ask, step: &Step, args: &[Word]) -> Option<String> {
         .find_map(|w| w.text.strip_prefix("--project-name="))
         .or(project);
     let place = folder.as_deref().map(|f| ask.see.checkout(f));
+    // conformance: dropped-error — a folder nobody could look at counts as not yours, and is refused
     if !matches!(place, Some(Ok(Some(place))) if !(ask.sub && place.main)) {
         return Some("This `compose down` does not run in a checkout of your own, so it may end what others use.".into());
     }

@@ -53,6 +53,7 @@ impl Finding {
         match self.what {
             Ok(Judged::Silence) => true,
             Ok(Judged::Spin) => !macos,
+            // conformance: dropped-error — not known ends nothing
             Ok(Judged::Waiting | Judged::Paused | Judged::Alive) | Err(_) => false,
         }
     }
@@ -61,6 +62,7 @@ impl Finding {
     pub fn text(&self, ends: bool) -> String {
         let s = self.after.as_secs_f64();
         let what = match self.what {
+            // conformance: dropped-error — the text says that it is not known
             Err(_) => {
                 format!("not known whether it is at work: no sign of life was seen for {s:.0} s")
             }
@@ -216,6 +218,7 @@ impl Judging {
         // A wait and a pause are no fault of the step, and a spin may only be reported; what comes after them can be more.
         let weight = |found| match found {
             Ok(Judged::Alive) => 0,
+            // conformance: dropped-error — not known has a weight of its own
             Err(_) => 1,
             Ok(Judged::Waiting | Judged::Paused) => 2,
             Ok(Judged::Spin) => 3,
@@ -266,6 +269,7 @@ impl Judging {
             found: match self.found {
                 Ok(found) if found != Judged::Alive => Ok(found),
                 // It had ended before the first look.
+                // conformance: dropped-error — the counts below say why nothing was found
                 _ if self.due == 0 => Err(Unread::Gone),
                 _ if self.looks == self.not_measured || self.watch.since_life() > self.silence => {
                     Err(Unread::Failed)

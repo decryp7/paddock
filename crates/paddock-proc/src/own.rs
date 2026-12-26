@@ -97,12 +97,28 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
         .collect()
 }
 
-/// The start time of a process starting now, for "started after" comparisons with [`ProcessId::started`].
+/// The start time of a process starting now, for "started after" comparisons with [`ProcessId::started`]. A clock that stands before 1970
+/// gives the latest time there is: then nobody started after it, and nobody is ended as one of ours by that comparison.
 pub fn now() -> StartTime {
-    let micros = std::time::SystemTime::now()
+    start_at(std::time::SystemTime::now())
+}
+
+fn start_at(wall: std::time::SystemTime) -> StartTime {
+    let micros = wall
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
+        .map_or(u64::MAX, |d| {
+            u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+        });
     StartTime::from_micros(micros)
+}
+
+#[cfg(test)]
+#[test]
+fn a_clock_before_1970_makes_nobody_younger_than_the_unit() {
+    let second = std::time::Duration::from_secs(1);
+    let of = |wall| start_at(wall).as_micros();
+    assert_eq!(of(std::time::UNIX_EPOCH + second), 1_000_000);
+    assert_eq!(of(std::time::UNIX_EPOCH - second), u64::MAX);
 }
 
 #[cfg(unix)]

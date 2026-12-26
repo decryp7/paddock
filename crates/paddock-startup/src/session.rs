@@ -238,6 +238,7 @@ fn admit(doc: &SessionDoc, label: &str, ui: Option<&Value>) -> Result<(), Sessio
     if !ui.is_object() {
         return Err(SessionError::NotAnObject);
     }
+    // conformance: dropped-error — a size that nobody can tell counts as too large, and the state is refused
     let bytes = serde_json::to_vec(ui).map_or(usize::MAX, |b| b.len());
     if bytes > MAX_WINDOW_BYTES {
         return Err(SessionError::TooLarge { bytes });
@@ -412,6 +413,7 @@ fn run(shared: &Shared) {
         let error = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e.to_string()),
+            // conformance: dropped-error — a panic: the hook logged it, and the text says that it was one
             Err(_) => Some("the session writer panicked".to_string()),
         };
         if error != q.last_error {

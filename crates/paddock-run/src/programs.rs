@@ -1002,6 +1002,7 @@ impl Build {
     fn fits(&self) -> bool {
         match (self.built, self.stale) {
             (Ok(built), Ok(stale)) => (built == 0) == (stale == Stale::Nothing),
+            // conformance: dropped-error — a reading that is not there is no contradiction, and the record says that it is not there
             _ => true,
         }
     }
@@ -1282,6 +1283,7 @@ impl End {
         };
         // The judge ends a program only for a reason it names.
         if outcome == Outcome::EndedByJudge
+            // conformance: dropped-error — a record whose reason was not read is refused too
             && !matches!(end.judge.found, Ok(Judged::Silence | Judged::Spin))
         {
             return Err(Refusal::Value("Judged"));

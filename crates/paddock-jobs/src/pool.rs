@@ -88,6 +88,7 @@ impl JobPool {
                                         );
                                     }
                                 }
+                                // conformance: dropped-error — the pool is gone and its last task was taken: the worker has nothing left to do
                                 Err(_) => return,
                             }
                         }

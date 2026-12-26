@@ -93,6 +93,7 @@ fn list(dir: &Path) -> io::Result<Entries> {
             Ok(_) => EntryKind::Other,
             // Deleted since it was listed.
             Err(why) if why.kind() == io::ErrorKind::NotFound => EntryKind::Other,
+            // conformance: dropped-error — `Unreadable` is counted, so the size says that it is not whole
             Err(_) => EntryKind::Unreadable,
         };
         (entry.path(), kind)
@@ -169,6 +170,7 @@ pub fn folder_size_with(
             EntryKind::Dir(_) if depth >= limits.max_depth => size.skipped += 1,
             EntryKind::Dir(_) => match list(&path) {
                 Ok(children) => stack.push((depth + 1, children)),
+                // conformance: dropped-error — it is counted, so the size says that it is not whole
                 Err(_) => size.skipped += 1,
             },
             EntryKind::Unreadable => size.skipped += 1,

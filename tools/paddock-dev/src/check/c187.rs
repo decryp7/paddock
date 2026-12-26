@@ -41,6 +41,7 @@
 
 use super::finding::Finding;
 use super::record::Precondition;
+use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
@@ -251,31 +252,31 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !super::c181::is_test_attr(&m.attrs) {
+        if !only_tests(&m.attrs) {
             syn::visit::visit_item_mod(self, m);
         }
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        if !super::c181::is_test_attr(&i.attrs) {
+        if !only_tests(&i.attrs) {
             syn::visit::visit_item_impl(self, i);
         }
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !only_tests(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_item_fn(w, f));
         }
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !only_tests(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_impl_item_fn(w, f));
         }
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !only_tests(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_trait_item_fn(w, f));
         }
     }
@@ -430,6 +431,11 @@ impl Check for C187 {
                     "crates/a/src/lib.rs",
                     "pub fn sweep(sys: &S, p: P) {\n    let pid = 1;\n    if sys.process(p).is_some() {\n        return;\n    }\n    safe_remove(&dir);\n}\npub fn takeover(h: &H) {\n    if h.process_start != now {\n        return;\n    }\n    let _ = std::fs::remove_file(&path);\n}\npub fn take(dir: &D) {\n    let p = dir.join(format!(\"{}.lock\", s));\n    let _ = OpenOptions::new().write(true).create_new(true).open(&p);\n}\npub fn take2(p: &P) {\n    let q = p.with_extension(\"take\");\n    let _ = std::fs::File::create_new(q);\n}\n",
                 ),
+                // Red: code that Windows ships, beside its tests.
+                (
+                    "crates/a/src/shipped.rs",
+                    "#[cfg(any(windows, test))]\npub fn take(p: &P) {\n    let _ = OpenOptions::new().create_new(true).open(\"a.lock\");\n}\n",
+                ),
                 // Green: the same removal after `== Gone`, in a `matches!`, a delete with no judgement, a plain create_new, a
                 // `create_new(false)`, and test code.
                 (
@@ -442,6 +448,7 @@ impl Check for C187 {
                 ("crates/a/src/lib.rs", 12),
                 ("crates/a/src/lib.rs", 16),
                 ("crates/a/src/lib.rs", 20),
+                ("crates/a/src/shipped.rs", 3),
             ],
         }
     }

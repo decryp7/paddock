@@ -101,6 +101,28 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
+
+- **Commit:** in CI d41e86747c (trial 12423, merged as 6c174bc5bd); on the Mac, with and without `--windows`, 43df922283.
+- **Machine:** the job `crate` on the CI runners; Mac mini M4 Pro, 14 cores.
+- **Load:** in CI the other jobs of the run; on the Mac nothing else of this branch.
+- **Corpus:** the shared crates, 78 files that are the root of a crate, every feature on.
+- **Command:** `../dev check dropped-errors` in `crates/`; on the Mac also with `--windows`.
+- **Runs:** single. "First": the build folder of this look was new, so Clippy read every crate and dependency.
+- **Numbers:**
+
+  | System | Look | Time | Places on a `Result` | Open |
+  |---|---|---|---|---|
+  | Linux runner | first | 25 s | 265 | 0 |
+  | macOS runner | first | 53 s | 265 | 0 |
+  | Mac | first | 16 s | 265 | 0 |
+  | Mac | again, nothing changed | 2.5 s | 265 | 0 |
+  | Mac, `--windows` | first | 16 s | 268 | 0 |
+  | Mac, `--windows` | again, nothing changed | 2.6 s | 268 | 0 |
+
+- **Notes:** the times in CI are from the step's first line to its answer, so `./dev` itself is in them. Windows runner: not measured; the step could not
+  start its program in this run (`the_tool_is_not_given_to_its_own_launcher`).
+
 ### 2026-12-21, the checkout step of CI jobs, split by phase (run 11271; fix/checkout-lost-server)
 
 - **Commit:** run 11271 on `fix/ci-contract-duplicate-keys` (landing 58's trial), commit 3f868d8ab4; step totals also from runs 11253 and 11262.

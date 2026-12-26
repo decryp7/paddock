@@ -242,8 +242,8 @@ impl Downloader {
         let Ok(free) = (self.free_space)(dir) else {
             return Ok(());
         };
-        // Not known counts as nothing written yet: that asks for more room than needed, never for less.
         let written = std::fs::metadata(req.part_path())
+            // conformance: dropped-error — not known counts as nothing written yet: that asks for more room than needed, never for less
             .map_or(0, |m| m.len())
             .min(size);
         let needed = (size - written).saturating_add(self.net.config.disk_reserve);
@@ -1227,6 +1227,7 @@ impl Segments {
                 bytes: self.size,
                 file,
             }),
+            // conformance: dropped-error — the writer behind the hash is `io::sink`, which never fails
             _ => self.ctl.fail(network(&self.host, ENDED_EARLY.into())),
         }
     }

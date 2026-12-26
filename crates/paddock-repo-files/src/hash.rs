@@ -48,6 +48,7 @@ pub fn hash_files(
     threads: usize,
     max_bytes: u64,
 ) -> Result<Vec<String>, RepoFilesError> {
+    // conformance: dropped-error — one thread for a machine that does not tell; it decides only the speed
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = threads.clamp(1, cores.min(files.len().max(1)));
     let chunk = files.len().div_ceil(threads).max(1);

@@ -197,6 +197,7 @@ impl Member {
         // The work has returned: the join waits only for the thread's own exit.
         match self.handle.join() {
             Ok(()) => Outcome::Ended,
+            // conformance: dropped-error — a panic: the hook logged it, and `Panicked` says that it was one
             Err(_) => Outcome::Panicked,
         }
     }
@@ -1093,11 +1094,11 @@ impl Accepting {
                     return;
                 }
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((stream, peer)) => {
                         // mio accepts in non-blocking mode; the connection's reads and writes block (in slices).
                         let stream = TcpStream::from(stream);
                         match stream.set_nonblocking(false) {
-                            Ok(()) => self.serve(stream),
+                            Ok(()) => self.serve(stream, peer),
                             Err(e) => {
                                 log::warn!(
                                     "paddock_mcp: an accepted connection could not be served: {e} ({:?}); it is closed",
@@ -1133,14 +1134,14 @@ impl Accepting {
 
     /// Serves one accepted connection on its own thread: paired or refused with `key`/`handshake` by
     /// [`serve_connection`], or refused `busy` here and drained.
-    fn serve(&self, mut stream: TcpStream) {
+    fn serve(&self, mut stream: TcpStream, peer: SocketAddr) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(gate) = &self.bounds.act_gate {
             gate(&stream);
         }
         let accepted = Instant::now();
         let id = endlog::next_accept_number();
-        if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
+        if !peer.ip().is_loopback() {
             log_end(
                 id,
                 accepted,
@@ -1160,9 +1161,9 @@ impl Accepting {
         // Checked under the lock the stop takes the list with: a connection accepted while the listener stops gets no thread
         // the stop would not wait for; it is closed here.
         if self.stop.load(Ordering::SeqCst) {
-            let peer = stream.peer_addr().map_or(0, |p| p.port());
             log::info!(
-                "paddock_mcp: a connection from port {peer} closed: the listener is stopping"
+                "paddock_mcp: a connection from port {} closed: the listener is stopping",
+                peer.port()
             );
             log_end(
                 id,
@@ -1186,6 +1187,7 @@ impl Accepting {
                 m.handle.join().map_err(|_| "its thread panicked"),
             );
         }
+        // conformance: dropped-error — port 0 in the line says that it is not known
         let peer = stream.peer_addr().map_or(0, |p| p.port());
         let max_connections = self.max_connections;
         let Some(place) = Place::take(&self.taken, max_connections) else {
@@ -2326,7 +2328,7 @@ mod tests {
         let accepting = accepting_of(&serving);
         let (server_end, mut client) = pair();
         serving.stop.store(true, Ordering::SeqCst);
-        accepting.serve(server_end);
+        accepting.serve(server_end, client.local_addr().unwrap());
         assert!(
             serving.conns.lock().unwrap().is_empty(),
             "a thread was started for a connection accepted during the stop"
@@ -2350,6 +2352,29 @@ mod tests {
             paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the connection closed during the stop");
+        drop(serving);
+    }
+
+    #[test]
+    fn a_caller_from_another_computer_is_closed_not_served() {
+        capture_logs();
+        let serving = serve_loopback(
+            test_server(),
+            Arc::new(crate::keys::KeyStore::new()),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            4,
+        )
+        .unwrap();
+        let (server_end, mut client) = pair();
+        // An address for documentation (RFC 5737): nobody has it.
+        accepting_of(&serving).serve(server_end, SocketAddr::from(([192, 0, 2, 1], 4242)));
+        assert!(serving.conns.lock().unwrap().is_empty(), "it is served");
+        client
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
+        let mut heard = Vec::new();
+        client.read_to_end(&mut heard).unwrap();
+        assert!(heard.is_empty(), "{heard:?}");
         drop(serving);
     }
 

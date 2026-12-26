@@ -111,6 +111,7 @@ fn mac_acl_allows_write(path: &str) -> bool {
         Ok(o) if o.status.success() => {
             crate::privileged::trust::acl_allows_write(&String::from_utf8_lossy(&o.stdout))
         }
+        // conformance: dropped-error — `true` refuses the folder
         _ => true,
     }
 }

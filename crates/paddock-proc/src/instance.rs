@@ -161,6 +161,7 @@ fn judge(refused: TryLockError) -> std::io::Result<Verdict> {
 /// check. Never call it inside a loop that looks again at its own pace: the wait slows every look (CI run 7257); that loop
 /// uses [`is_held_now`].
 pub fn is_held_settled(path: &Path) -> bool {
+    // conformance: dropped-error — only a clear "held" is told here; `held_state` says "unknown"
     matches!(InstanceLock::claim(path), Ok(Claim::Held))
 }
 
@@ -181,6 +182,7 @@ fn held_at_one_check(
     path: &Path,
     mut lock: impl FnMut(File) -> Result<HeldLock, TryLockError>,
 ) -> bool {
+    // conformance: dropped-error — as above
     matches!(InstanceLock::claim_once(path, &mut lock), Ok(Claim::Held))
 }
 
@@ -200,6 +202,7 @@ pub fn held_state(path: &Path) -> HeldState {
     match InstanceLock::claim(path) {
         Ok(Claim::Held) => HeldState::Held,
         Ok(Claim::Acquired(_)) => HeldState::Free,
+        // conformance: dropped-error — `Unknown` says that nobody can tell
         Ok(Claim::Unsupported) | Err(_) => HeldState::Unknown,
     }
 }

@@ -18,7 +18,7 @@ impl FileLog {
 
 impl LogFs for FileLog {
     fn len(&self) -> u64 {
-        // Not known counts as empty: the log is not rotated, and the write that follows says what is wrong.
+        // conformance: dropped-error — not known counts as empty: the log is not rotated, and the write that follows says what is wrong
         std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
     }
     fn append(&mut self, text: &str) -> std::io::Result<()> {

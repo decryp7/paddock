@@ -252,6 +252,7 @@ impl Dispatcher {
                 phase: Phase::Sending,
             });
             let result = catch_unwind(AssertUnwindSafe(|| self.attempt(cfg, secret, msg)))
+                // conformance: dropped-error — a panic: the hook logged it, and `Panicked` says that it was one
                 .unwrap_or(Err(SendError::Panicked));
             let Err(err) = result else {
                 return Delivery {

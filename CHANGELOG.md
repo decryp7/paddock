@@ -4,6 +4,42 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
+
+- Conformance C202 refuses `Err(_)`, and, where no `Err` is named, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))`.
+  `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result`.
+  Both hold outside tests, unless a reason stands beside the place. The second ends with 5 for a finding and 7 when it could not look.
+- C178, C187, C191 and C202 ask one function whether only tests see some code, and C181 and C189 one whether tests hold it. Code under
+  `cfg(any(windows, test))` is both, so all six read it.
+- `cargo paddock-plugin`: a `manifest.toml` that can't be looked at is no longer called missing. `paddock-plugin-package`: a program whose entry in the
+  package is damaged is no longer called missing. `paddock-pitwall`: a discovery file that can't be read is no longer called damaged.
+- `paddock-live`: `RegisterError::Thread` holds what the system said. `paddock-window`: a step of closing the app whose thread
+  can't start logs why.
+- `paddock-service`: after a crash in the service manager, "Open Login Items" works again; before, it said "busy" until the app was started again.
+- `paddock-run`: `Pressure` says `failed` for a file that can't be read; before, "not offered". The lines of a log stay readable after a panic.
+- `paddock-assistant`: when the size of the conversations isn't known, none is removed for it. `paddock-ipc`: when the number of processors isn't
+  known, a start gets the longest time; before, the shortest.
+- `paddock-ipc`: a child no longer ends because a signal broke off its wait for the host. `paddock-proc`: `Supervised::is_running` says no only when the
+  process is known to have ended. `paddock-env`: a damaged file that was just set aside is not removed as the oldest copy after the clock was set back.
+- `paddock-service`: on Linux the login item says why the app's program can't be found.
+- `paddock-service`: a state file that can't be read or is damaged proves no service: a start keeps waiting, and a first run doesn't say that its
+  service came up. An uninstall whose service can't say which process it runs leaves the service as it is and says so; before, it
+  removed the program without waiting for that process. The waits of an installation end by the clock too, and an update whose first questions
+  took 15 s (`Waits::begin`) doesn't begin; before, it could more easily be ended between "delete" and "create". Nothing holds for a
+  command that hangs later. A launchd job without a state, or one that runs without a process number, isn't called stopped.
+- Tests: `FakeSystem` answers a command nobody gave it an answer for as a machine without services does, and fails the test for a question it
+  doesn't know; before, every such answer was an empty success.
+- `paddock-pitwall`: only a refused connection is called "not running". Any other failure is said, and so are a discovery file that can't be used
+  and the last failed look of a pairing that ran out of time.
+- `paddock-run`: a front in a folder whose name can't stand in a list of folders starts nothing and says why; before, two such fronts started each
+  other without end. `paddock-startup`: a question that a busy app closes late counts as closed, so the window can ask again.
+- `paddock-plugin-package`: a disk that fails while a package is read is `io`; before, "not a plugin package". `paddock-net`: a signal no longer cuts a
+  connection of the stall guard.
+- **Breaking:** `paddock-live`: `RegisterError::Thread` is `Thread(String)`, and `RegisterError` is not `Copy`. `paddock-plugin-package`:
+  `Package::extract` answers `NotAPackage` for a damaged entry, not `MissingFile`. `paddock-service`: `RecordFile::peek`, `Manager::recorded` and
+  `Backend::job_process` answer a `Result`, and `parse::sc_pid` and `parse_main_pid` tell "no process" from "not said". `paddock-pitwall`: new
+  `FoundKind::Unclear`; its reason is in `problem`.
+
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
 - `paddock-panels`: a drag goes on when the system doesn't say where the pointer is, and the log names it once a drag. New:

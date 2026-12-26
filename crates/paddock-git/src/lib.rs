@@ -553,6 +553,7 @@ impl Gix {
                 info,
                 data: o.detach().data,
             }),
+            // conformance: dropped-error — git is asked for the same object, and says what is wrong with it
             _ => Said::AskGit,
         }
     }

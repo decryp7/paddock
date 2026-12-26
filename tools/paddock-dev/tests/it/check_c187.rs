@@ -174,7 +174,7 @@ fn c187_does_not_read_test_code() {
     assert!(got.is_empty(), "{got:?}");
 }
 
-/// The positive control (ER-33): the host ran the check over its planted tree and it saw all four planted sites.
+/// The positive control (ER-33): the host ran the check over its planted tree and it saw every planted site.
 #[test]
 fn c187_control_sees_a_builder() {
     let tree = tree_of(&[("crates/a/src/lib.rs", "pub fn f() {}\n")]);

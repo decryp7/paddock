@@ -79,6 +79,7 @@ pub(crate) fn from_read(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3) => {
             RunState::Exited
         }
+        // conformance: dropped-error — `Unknown` says that nobody can tell
         Err(_) => RunState::Unknown,
     }
 }

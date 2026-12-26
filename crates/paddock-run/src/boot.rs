@@ -112,6 +112,7 @@ pub fn run_id(get: &dyn Fn(&str) -> Option<String>, clock: &dyn Clock, pid: u32)
         let now = clock.now_micros();
         let next = |last: u64| now.max(last + 1);
         let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(next(l)));
+        // conformance: dropped-error — the closure always has a next number, so there is no error
         format!("{:x}-{pid:x}", next(last.unwrap_or_default()))
     })
 }

@@ -417,8 +417,12 @@ pub trait Backend: Send {
     fn job_gone(&mut self) -> bool;
     /// The process of the running job (pid and start time, read now), so a stop can wait for that process to end: the OS may
     /// drop the job's entry while the process still holds its program open (Windows: the program cannot then be deleted).
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
-        None
+    /// `None`: the job runs no process.
+    ///
+    /// # Errors
+    /// Whether a process runs, or which one, is not known; the text says why. A stop must not go on as if none ran.
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
+        Err("this kind of service does not name its process".into())
     }
     /// Whether `process` still runs (by identity, never by pid alone: rule 53). `Unknown` when the process table or the
     /// holder's start time cannot be read: a stop must not go on as if the process were gone.
@@ -484,6 +488,17 @@ pub(crate) fn ask_again(
     }
     log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
     true
+}
+
+/// The process that the OS names as the job's, by identity. The backend asks for it itself and hands the answer on: Pitwall's audit of the
+/// elevated registration reads in its text what it asks the system.
+fn identified(
+    process: Option<paddock_proc::ProcessId>,
+    pid: u32,
+) -> Result<paddock_proc::ProcessId, String> {
+    process.ok_or_else(|| {
+        format!("the service's process {pid} could not be looked at, or has just ended")
+    })
 }
 
 pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {

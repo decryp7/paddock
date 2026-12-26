@@ -30,7 +30,11 @@ impl Project {
             CliError::failure(format!("{} has no manifest.toml.", dir.display()))
                 .with_hint("Run the command inside a plugin project (`cargo paddock-plugin new <name>` makes one), or pass --dir <project>.")
         };
-        let meta = std::fs::metadata(&path).map_err(|_| not_a_project())?;
+        let meta = match there(std::fs::metadata(&path)) {
+            There::Yes(meta) => meta,
+            There::No => return Err(not_a_project()),
+            There::NotKnown(why) => return Err(not_looked_at(&path, &why)),
+        };
         if meta.len() > MAX_MANIFEST {
             return Err(CliError::failure(format!(
                 "{} is larger than {MAX_MANIFEST} bytes.",
@@ -91,11 +95,12 @@ pub fn is_file(path: &Path) -> Result<bool, CliError> {
     match there(path.metadata()) {
         There::Yes(of) => Ok(of.is_file()),
         There::No => Ok(false),
-        There::NotKnown(why) => Err(CliError::failure(format!(
-            "{} cannot be looked at: {why}.",
-            path.display()
-        ))),
+        There::NotKnown(why) => Err(not_looked_at(path, &why)),
     }
+}
+
+fn not_looked_at(path: &Path, why: &std::io::Error) -> CliError {
+    CliError::failure(format!("{} cannot be looked at: {why}.", path.display()))
 }
 
 #[cfg(test)]
@@ -114,6 +119,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = Project::load(dir.path()).unwrap_err();
         assert!(e.message.contains("no manifest.toml") && e.hint.contains("--dir"));
+        // No system can look at such a name: that is not "there is none".
+        let e = Project::load(Path::new("a\0b")).unwrap_err();
+        assert!(e.message.contains("cannot be looked at"), "{e:?}");
         std::fs::write(dir.path().join("manifest.toml"), "format = 1\n").unwrap();
         let e = Project::load(dir.path()).unwrap_err();
         assert!(

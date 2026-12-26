@@ -290,6 +290,7 @@ impl Reporter {
                 self.emit_locked(g);
                 true
             }
+            // conformance: dropped-error — `false` says that this end was refused, and the state stays as it is
             Err(_) => false,
         }
     }

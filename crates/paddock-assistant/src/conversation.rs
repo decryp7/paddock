@@ -437,8 +437,8 @@ fn bound_conversation(c: &mut Conversation, overflow: Overflow) {
     c.messages.drain(..first_user);
 }
 
-fn size_of(data: &Data) -> u64 {
-    serde_json::to_vec(data).map_or(u64::MAX, |v| v.len() as u64)
+fn size_of(data: &Data) -> serde_json::Result<u64> {
+    serde_json::to_vec(data).map(|v| v.len() as u64)
 }
 
 /// The bounds of a [`ConversationStore`]. The defaults are [`MAX_CONVERSATIONS`] and [`MAX_FILE_BYTES`]; tests use small
@@ -460,12 +460,19 @@ impl Default for StoreLimits {
     }
 }
 
-/// Keeps the file within its bounds; `keep` (the conversation being written) is the last to go.
-fn bound_data(data: &mut Data, keep: &str, limits: StoreLimits) {
+/// Keeps the file within its bounds, which `size` measures ([`size_of`]); `keep` (the conversation being written) is the last to go.
+fn bound_data(
+    data: &mut Data,
+    keep: &str,
+    limits: StoreLimits,
+    size: impl Fn(&Data) -> serde_json::Result<u64>,
+) {
+    let most = limits.file_bytes.saturating_sub(4096);
     data.conversations
         .sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
     data.conversations.truncate(limits.conversations.max(1));
-    while size_of(data) > limits.file_bytes.saturating_sub(4096) && data.conversations.len() > 1 {
+    // conformance: dropped-error — no conversation goes for a size that is not known; the save writes the same data and tells the error
+    while size(data).is_ok_and(|size| size > most) && data.conversations.len() > 1 {
         let oldest = data
             .conversations
             .iter()
@@ -593,7 +600,7 @@ impl ConversationStore {
             bound_conversation(c, Overflow::EvictOldest);
         }
         data.conversations.retain(|c| !c.messages.is_empty());
-        bound_data(&mut data, "", limits);
+        bound_data(&mut data, "", limits, size_of);
         ConversationStore {
             file: Some(file),
             state: Mutex::new(State {
@@ -670,7 +677,8 @@ impl ConversationStore {
             }
             _ => {}
         }
-        if size_of(&state.data) >= self.limits.file_bytes {
+        // conformance: dropped-error — as in `bound_data`
+        if size_of(&state.data).is_ok_and(|size| size >= self.limits.file_bytes) {
             return Err(SaveError(format!(
                 "the conversations take {} KB, the most kept; delete one to go on.",
                 self.limits.file_bytes / 1024
@@ -831,7 +839,7 @@ impl ConversationStore {
 
     fn persist(&self, state: &mut State, keep: &str) -> Result<(), SaveError> {
         if self.overflow == Overflow::EvictOldest {
-            bound_data(&mut state.data, keep, self.limits);
+            bound_data(&mut state.data, keep, self.limits, size_of);
         }
         match &self.file {
             Some(file) => file.save(&state.data).map_err(|e| SaveError(e.to_string())),
@@ -870,4 +878,30 @@ pub fn history_of(conversation: &Conversation, history_chars: usize) -> Vec<Chat
         .filter(|m| !(m.role == Role::Assistant && m.text.is_empty() && m.tool_calls.is_empty()))
         .map(StoredMessage::to_chat)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_conversation_goes_for_a_size_that_is_not_known() {
+        let kept = |size: fn(&Data) -> serde_json::Result<u64>| {
+            let one = |id: &str| Conversation {
+                id: id.into(),
+                title: String::new(),
+                created_ms: 0,
+                updated_ms: 0,
+                messages: Vec::new(),
+            };
+            let mut data = Data {
+                conversations: vec![one("a"), one("b"), one("c")],
+            };
+            bound_data(&mut data, "b", StoreLimits::default(), size);
+            data.conversations.len()
+        };
+        assert_eq!(kept(|_| Ok(0)), 3);
+        assert_eq!(kept(|_| Ok(u64::MAX)), 1, "too large");
+        assert_eq!(kept(|_| Err(serde::ser::Error::custom("not known"))), 3);
+    }
 }

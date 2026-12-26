@@ -864,6 +864,7 @@ impl Turn<'_, '_> {
             hears &= stop.is_ok();
             let due = match stop {
                 Ok(Some(signal)) => Some(By::Stop(signal)),
+                // conformance: dropped-error — a question that panicked is not asked again (`hears`), and the limit still holds
                 _ if self.limit.is_some_and(|l| self.begun.elapsed() >= l) => Some(By::Limit),
                 _ => self.judged.get().map(|found| By::Judge(*found)),
             };
@@ -891,7 +892,7 @@ impl Turn<'_, '_> {
         self.unread.get_or_insert_with(|| why.to_string());
         match self.child.try_exit_status() {
             Ok(status) => status.map(Some),
-            // Why it is not known stands in `unread` already.
+            // conformance: dropped-error — why it is not known stands in `unread` already
             Err(_) => {
                 let gone = |id| presence_of(id) == Presence::Gone;
                 // Told to end, and nobody can be asked: the end of the step waits for it.
@@ -1230,6 +1231,7 @@ impl Watch {
         match said {
             Ok(whole) => (whole.unwrap_or(Ok(())), false),
             Err(RecvTimeoutError::Timeout) => (Err(late("its end was not written", most)), true),
+            // conformance: dropped-error — the reader has gone, and the text says so
             Err(_) => (Err("the part that writes it has stopped".into()), false),
         }
     }
@@ -1349,6 +1351,7 @@ impl Watcher {
                     // nobody asks for the end, and the record stays without one.
                     match asked.recv() {
                         Ok(Ask::Finish(end, say)) => break (end, say),
+                        // conformance: dropped-error — the launcher is gone: nobody asks for the end, and the record stays without one
                         Ok(Ask::Last(_)) | Err(_) => return,
                     }
                 }

@@ -459,6 +459,7 @@ impl Store {
                     Ok(size) if size > LONGEST_NOTE => {
                         unread.push(format!("{file} (over {} MB)", LONGEST_NOTE >> 20))
                     }
+                    // conformance: dropped-error — the file is read next, and that says why it cannot be
                     _ => match read_file(&path) {
                         Ok(text) => texts.extend(text.map(|text| Text { file, text })),
                         Err(e) => unread.push(format!("{file} ({e})")),
@@ -499,6 +500,7 @@ impl Store {
             // The same exit code for "no server branch" and for a fault: the state of the branch tells them apart.
             Err(why) => match self.git(&["status", "--porcelain=v2", "--branch", "-uno"]) {
                 Ok(state) if !state.contains("\n# branch.ab ") => Push::NoServer,
+                // conformance: dropped-error — `NotKnown` says it, with the cause of the first question
                 _ => Push::NotKnown(why),
             },
         }
@@ -646,9 +648,9 @@ impl Store {
     fn judged(&self, texts: &Texts, status: &Status) -> Result<Loaded, Error> {
         let loaded = load(texts)?;
         if status.own.iter().any(|f| f == OPEN_FILE || f == DONE_FILE) {
-            // A committed version that is broken itself has no numbers to compare with.
             let before = load(&self.committed()?)
                 .map(|l| l.roadmap)
+                // conformance: dropped-error — a committed version that is broken itself has no numbers to compare with, and what is there now was read above
                 .unwrap_or_default();
             let now: BTreeSet<u32> = loaded.roadmap.all().map(|e| e.id).collect();
             let lost: Vec<String> = before
@@ -675,6 +677,7 @@ impl Store {
     fn hand_edit(&self, now: &Roadmap) -> Result<String, Error> {
         let before = match load(&self.committed()?) {
             Ok(before) => before.roadmap,
+            // conformance: dropped-error — the text says that it is not known; the commit it goes into puts the broken one right
             Err(_) => return Ok("the last commit was broken, so what changed is not known".into()),
         };
         let mut parts = Vec::new();

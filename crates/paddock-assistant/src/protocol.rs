@@ -186,6 +186,7 @@ fn parse_call(body: &str, n: usize) -> ToolCall {
                     .unwrap_or(json!({}));
                 // Some models double-encode the arguments as a string.
                 let args = match args {
+                    // conformance: dropped-error — text that is no JSON is the argument itself, and the tool's own check says what is wrong with it
                     Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
                     other => other,
                 };

@@ -22,20 +22,17 @@ pub mod run;
 
 use clap::Args;
 use paddock_cli::{CliError, Report};
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_env::held_lock::HeldLock;
 use registry::Registry;
 use run::{Host, Verdict};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The longest a second preparer waits for the worktree's lock: the `./dev` build wait (60 minutes), the longest wait this tool has. A hang
 /// detector, not a speed limit (ER-12).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60 * 60);
-/// How often a waiter looks at a held lock again.
-const LOCK_POLL: Duration = Duration::from_millis(500);
 /// The longest one setup runs: a cold `npm ci` and the ui build, with the same wait for the cache's lock (`deps_cache` waits at most
 /// `NPM_CI_TIMEOUT + UI_BUILD_TIMEOUT`); a hang detector.
 const SETUP_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -68,7 +65,7 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
 pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join("ready.lock");
-    lock_file(
+    crate::waiting_lock::lock_file(
         &path,
         wait,
         || {},
@@ -80,37 +77,6 @@ pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
             )
         },
     )
-}
-
-/// Takes the exclusive kernel lock of the file at `path` (made when missing; its folder must exist), waiting at most `wait` and polling
-/// (never blocking forever, ER-32): the one waiting lock of the tool. `busy` words the error when it was not free in time. The file is
-/// only a place for the lock: opening it never claims anything by its existence (rule 105). `waiting` runs once, when the lock is first
-/// found held (the caller says that a wait starts).
-pub fn lock_file(path: &Path, wait: Duration, waiting: impl FnOnce(), busy: impl FnOnce() -> String) -> Result<HeldLock, String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let deadline = Instant::now() + wait;
-    let mut file = file;
-    let mut waiting = Some(waiting);
-    loop {
-        match HeldLock::attempt(file, Mode::Exclusive) {
-            Ok(Attempt::Held(held)) => return Ok(held),
-            Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
-                if let Some(say) = waiting.take() {
-                    say();
-                }
-                file = back;
-                std::thread::sleep(LOCK_POLL.min(wait));
-            }
-            Ok(Attempt::Busy(_)) => return Err(busy()),
-            Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
-        }
-    }
 }
 
 /// Makes what `ids` reach ready under the worktree's lock with `host`, the lock waited for at most `wait`.

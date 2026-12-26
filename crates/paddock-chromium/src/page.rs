@@ -682,6 +682,7 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
 /// or none (it is being started again), and the document got no answer (an answered one, a 204 or a download, was
 /// carried to its end). A failed lookup or no process before is unknown, never a loss.
 fn lost_by_the_browser(before: Option<u32>, after: &Result<Option<u32>>, answered: bool) -> bool {
+    // conformance: dropped-error — a lookup that failed is no proof of a loss, and the caller keeps its error
     !answered && before.is_some() && matches!(after, Ok(now) if *now != before)
 }
 

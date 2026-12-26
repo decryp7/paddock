@@ -324,7 +324,7 @@ impl Real {
         )?;
         let path = PathBuf::from(common).join(REMOTE_LOCK);
         let started = std::time::Instant::now();
-        let held = crate::prerequisites::lock_file(
+        let held = crate::waiting_lock::lock_file(
             &path,
             self.lock_wait,
             || {

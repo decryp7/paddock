@@ -264,7 +264,7 @@ pub fn signal_probe(identifier: &str) -> SignalProbe {
     match open_signal(identifier) {
         Ok(None) => SignalProbe::Absent,
         Ok(Some(h)) => probe_handle(&h),
-        // An administrator's program can open what another one made, so a signal it can't open is a stranger's.
+        // conformance: dropped-error — an administrator's program can open what another one made, so a signal it can't open is a stranger's
         Err(_) => SignalProbe::Foreign,
     }
 }
@@ -283,6 +283,8 @@ pub fn wait_for_installer(identifier: &str, bound: Duration) -> InstallerState {
         Ok(Some(h)) if probe_handle(&h) == SignalProbe::Active => {
             handoff::after_wait(wait(&h, Some(bound)))
         }
-        _ => InstallerState::Gone,
+        Ok(_) => InstallerState::Gone,
+        // conformance: dropped-error — every signed-in user may open an installer's signal, so this is a stranger's; and `apply-update` asks its own lock
+        Err(_) => InstallerState::Gone,
     }
 }

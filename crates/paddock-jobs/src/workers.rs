@@ -20,6 +20,7 @@ impl Workers {
 
     /// Cores minus one (keeps the UI responsive), at least 1, at most 16.
     pub fn auto() -> Self {
+        // conformance: dropped-error — a number of workers for a machine that does not tell; it decides only the speed
         let cores = std::thread::available_parallelism().map_or(2, NonZeroUsize::get);
         Self::new(cores.saturating_sub(1).clamp(1, 16))
     }

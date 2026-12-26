@@ -21,7 +21,7 @@ pub fn validate(doc: &ViewDoc) -> Result<(), ViewError> {
     c.label("title", &doc.title)?;
     c.node(&doc.root, "root", 1)?;
     // Last: the cheap checks above bound what is left to count.
-    // An encoding that fails is as unusable as one that is too large.
+    // conformance: dropped-error — an encoding that fails is as unusable as one that is too large, and the view is refused
     let bytes = postcard::experimental::serialized_size(doc).unwrap_or(usize::MAX);
     if bytes > MAX_ENCODED {
         return Err(ViewError::TooLarge { bytes });
@@ -114,6 +114,7 @@ impl Checker {
     }
 
     fn args(&self, path: &str, args: &paddock_ipc::Json) -> Result<(), ViewError> {
+        // conformance: dropped-error — a size that nobody can tell counts as too large, and the view is refused
         let bytes = serde_json::to_vec(&args.0).map_or(usize::MAX, |b| b.len());
         if bytes > MAX_ARGS {
             return Err(invalid(
