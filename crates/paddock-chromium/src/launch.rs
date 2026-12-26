@@ -658,9 +658,11 @@ impl Chromium {
         std::fs::create_dir_all(&dir)
             .map_err(|e| Error::Launch(format!("the profile folder could not be created: {e}")))?;
         // An old one would name the port of a browser that is gone.
-        if let There::NotKnown(why) = there(std::fs::remove_file(dir.join("DevToolsActivePort"))) {
+        let old = dir.join("DevToolsActivePort");
+        if let There::NotKnown(why) = there(std::fs::remove_file(&old)) {
             return Err(Error::Launch(format!(
-                "the port file of an earlier browser could not be removed: {why}"
+                "{} is the port file of an earlier browser and could not be removed: {why}. Close that browser, or delete the file",
+                old.display()
             )));
         }
         if let Some(c) = opts.accent

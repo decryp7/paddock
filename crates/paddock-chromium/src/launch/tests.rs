@@ -107,7 +107,8 @@ fn a_port_file_that_stays_stops_the_start() {
         Err(e) => e.to_string(),
     };
     assert!(
-        refused.contains("the port file of an earlier browser could not be removed"),
+        refused
+            .contains("DevToolsActivePort is the port file of an earlier browser and could not be"),
         "{refused}"
     );
 }
