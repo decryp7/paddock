@@ -7,7 +7,6 @@
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
 
-use crate::ci_rust_pin::channel_of;
 use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -174,6 +173,12 @@ pub fn build_rustc(config: &str) -> Option<String> {
         return Some(value[..end].to_string());
     }
     None
+}
+
+/// The `channel` of a `rust-toolchain.toml`'s text.
+pub fn channel_of(text: &str) -> Option<String> {
+    let t: toml::Table = text.parse().ok()?;
+    t.get("toolchain")?.get("channel")?.as_str().map(str::to_string)
 }
 
 /// The compiler program cargo will use: `RUSTC`, `CARGO_BUILD_RUSTC`, then the first config (closest first) with a
