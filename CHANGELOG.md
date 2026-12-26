@@ -6,13 +6,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
+- `paddock-panels`: a drag goes on when the system doesn't say where the pointer is, and the log names it once a drag. New:
+  `Pointer::position` for a source that knows the place itself. `paddock-plugin-package`: `damaged_keys` and `remove_damaged_key` show and remove
+  a stored key that is no key any more. Dyno: a job that no thread can run is refused and no longer counts as running.
 - An error in `crates/` can't be thrown away without a word any more: conformance C202 and the lint `let_underscore_must_use` refuse it outside
-  tests. A place where the error doesn't matter says why beside it (`// conformance: dropped-error — <why>`).
+  tests. A place where the error doesn't matter says why beside it (`// conformance: dropped-error — <why>`). An exception to the lint needs a
+  `reason`, and no crate root takes it back.
 - `paddock-env`: `there` tells "it is there", "it isn't" and "not known" apart. New: `nobody_waits` for a message whose reader may be gone, and
   `var`, which warns about a value that is no Unicode. `AppDirs::for_app` and `VersionedFile::save` answer an error where the system doesn't say
   what is there; a file that can't be read isn't replaced.
-- `paddock-proc`: `StopReport` has `table_error`; when the list of programs can't be read, the exit code is 11 and not 0. An `Output` that
-  couldn't be read to its end says `truncated`, and a read that a signal broke off is tried again.
+- `paddock-proc`: `StopReport` has `table_error`; when neither the list of programs nor the Restart Manager answers, the exit code is 11 and
+  not 0. An `Output` that couldn't be read to its end says `truncated`, and a read that a signal broke off is tried again.
 - `paddock-run`: a build folder that can't be checked against the home folder stops the run (exit 78). A tool that may be the front itself is
   passed over and named: before, it was started. A last log, lock or folder that can't be cleaned up is said.
 - `paddock-cli`: a result that could not be written (a full disk) ends with exit code 1 and says so; before, the code was 0. A closed pipe stays no
