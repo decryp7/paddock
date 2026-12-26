@@ -4511,6 +4511,7 @@ dependencies = [
  "paddock-commands",
  "paddock-dialogs",
  "paddock-env",
+ "paddock-testkit",
  "paddock-window",
  "paddock-workspace-hack",
  "percent-encoding",
