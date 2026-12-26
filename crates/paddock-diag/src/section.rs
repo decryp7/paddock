@@ -343,7 +343,7 @@ pub mod builtin {
                             name: if process == "app" { "crash.json".into() } else { format!("crash-{process}.json") },
                             kind: FileKind::Crash,
                             summary: format!("A run of {process} ended in a crash at {when}: which thread and where"),
-                            content: Content::Json(serde_json::to_value(marker).unwrap_or_default()),
+                            content: Content::Json(crate::json::value(&marker)),
                         });
                     }
                     // Gone since the listing.
@@ -414,7 +414,7 @@ pub mod builtin {
             SectionOutput::one(SectionFile::app(
                 "breadcrumbs.json",
                 "What was done just before: the latest actions, oldest first (names and outcomes, never content)",
-                Content::Json(serde_json::to_value(crumbs).unwrap_or_default()),
+                Content::Json(crate::json::value(&crumbs)),
             ))
         }
     }

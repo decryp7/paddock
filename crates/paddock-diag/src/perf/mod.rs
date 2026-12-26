@@ -275,8 +275,9 @@ fn flush_locked() -> std::io::Result<()> {
         if !st.dirty {
             return Ok(());
         }
+        let bytes = st.ring.to_bytes(now_ms())?;
         st.dirty = false;
-        (path, st.ring.to_bytes(now_ms()))
+        (path, bytes)
     };
     let written = paddock_env::write_atomic(&path, &bytes, false).map_err(std::io::Error::from);
     if written.is_err() {
@@ -536,7 +537,7 @@ mod tests {
         let mut ring = Ring::new();
         ring.insert(Slow::new("a", "b", 10, now), now);
         ring.insert(Slow::new("c", "d", 20, now), now);
-        std::fs::write(dir.path().join(RING_FILE), ring.to_bytes(now)).unwrap();
+        std::fs::write(dir.path().join(RING_FILE), ring.to_bytes(now).unwrap()).unwrap();
         assert_eq!(load_into(&mut st, dir.path(), now), Loaded::Entries(2));
         assert_eq!(st.ring.len(), 2);
         std::fs::write(dir.path().join(RING_FILE), b"{ damaged").unwrap();
@@ -556,7 +557,7 @@ mod tests {
         assert_eq!(read_ring(&path, now), Ok(None));
         let mut ring = Ring::new();
         ring.insert(Slow::new("a", "b", 10, now), now);
-        std::fs::write(&path, ring.to_bytes(now)).unwrap();
+        std::fs::write(&path, ring.to_bytes(now).unwrap()).unwrap();
         assert_eq!(read_ring(&path, now).unwrap().unwrap().len(), 1);
         std::fs::write(&path, b"{ damaged").unwrap();
         assert!(matches!(read_ring(&path, now), Err(RingError::Damaged(_))));

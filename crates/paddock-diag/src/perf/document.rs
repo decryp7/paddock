@@ -69,7 +69,7 @@ impl Document {
 
     /// The document as pretty-printed JSON text, ending in a newline.
     pub fn to_json_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let mut text = String::from_utf8_lossy(&crate::json::pretty(self)).into_owned();
         text.push('\n');
         text
     }

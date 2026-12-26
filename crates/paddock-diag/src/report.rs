@@ -260,7 +260,7 @@ impl Collected {
                 "The index of the other {} files and what was removed from them",
                 files.len()
             ),
-            data: serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+            data: crate::json::pretty(&manifest),
         });
         all.extend(files);
         Report {
@@ -314,7 +314,7 @@ fn redact_content(redactor: &Redactor, content: Content) -> (Vec<u8>, RedactionC
         }
         Content::Json(v) => {
             let (v, c) = redactor.json(&v);
-            let mut bytes = serde_json::to_vec_pretty(&v).unwrap_or_default();
+            let mut bytes = crate::json::pretty(&v);
             bytes.push(b'\n');
             (bytes, c)
         }
