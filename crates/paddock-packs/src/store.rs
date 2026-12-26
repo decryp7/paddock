@@ -48,8 +48,11 @@ impl<K: PackKind> PackStore<K> {
         let next = Arc::new(snapshot.clone());
         *self.current.write().unwrap_or_else(|p| p.into_inner()) = next.clone();
         drop(loader);
-        // An observer that panics is the observer's bug; it must not stop the reload thread or the observers after it.
         for f in lock(&self.observers).iter() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panic is said by the panic hook, and it must stop neither the reload nor the observers after it"
+            )]
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&next)));
         }
         true

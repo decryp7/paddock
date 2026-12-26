@@ -131,8 +131,10 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, setup: Setup) -> Arc<Packs> {
             if let Some((id, r)) = &wired {
                 report(r, id, &view);
             }
-            // A failed emit means the app is closing; nothing is left to tell.
-            let _ = handle.emit(EVENT, &view);
+            paddock_env::warned(
+                "The windows did not hear of the new packs",
+                handle.emit(EVENT, &view),
+            );
         }));
     }
     app.manage(packs.clone());

@@ -1,5 +1,6 @@
 use crate::PackError;
 use paddock_env::AppDirs;
+use paddock_env::{There, there};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -53,11 +54,16 @@ impl PackSource for DirSource {
         };
         let mut out = Vec::new();
         for entry in rd {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+            let is_file = match there(entry.file_type()) {
+                There::Yes(of) => of.is_file(),
+                // Removed since the folder was read.
+                There::No => false,
+                There::NotKnown(why) => return Err(why),
+            };
             if is_file && is_pack_name(&name) {
                 out.push(name);
             }
