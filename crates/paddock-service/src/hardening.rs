@@ -11,6 +11,11 @@ use crate::spec::MAX_NAME;
 pub const SDDL_USERS_MAY_START: &str =
     "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRPLORC;;;IU)";
 
+/// The same while an update replaces the program: `IU` can't start the service, so nobody starts the old program in between. The next set-up
+/// puts [`SDDL_USERS_MAY_START`] back; an update that finds these rights was cut off.
+pub(crate) const SDDL_DURING_UPDATE: &str =
+    "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCLORC;;;IU)";
+
 /// The systemd sandbox of a system unit (systemd.exec(5)). The fixed keys are the ADR 0027 list; the variable parts are
 /// the capabilities, the socket families and the state and runtime folders.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

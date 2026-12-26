@@ -59,10 +59,11 @@ pub(crate) fn from_stat(
     if holder(id, start(ticks)) != Holder::Same {
         return RunState::Exited;
     }
-    match state {
-        'Z' | 'X' | 'x' => RunState::Exited,
-        s if is_stop_letter(s) => RunState::Stopped,
-        _ => RunState::Running,
+    match crate::sys::ended_in_stat(stat) {
+        None => RunState::Unknown,
+        Some(true) => RunState::Exited,
+        Some(false) if is_stop_letter(state) => RunState::Stopped,
+        Some(false) => RunState::Running,
     }
 }
 
@@ -159,6 +160,11 @@ mod tests {
         ] {
             assert_eq!(from_stat(me, &stat(letter, 7), at), want, "{letter}");
         }
+        // The first thread has ended: the program runs on in others, or nobody can tell.
+        let first_ended =
+            |threads: &str| stat('Z', 7).replace(" 20 0 1 0 ", &format!(" 20 0 {threads} 0 "));
+        assert_eq!(from_stat(me, &first_ended("2"), at), RunState::Running);
+        assert_eq!(from_stat(me, &first_ended("many"), at), RunState::Unknown);
         assert_eq!(
             from_stat(me, &stat('T', 8), at),
             RunState::Exited,

@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: nothing is ended or removed for an answer that is not known (roadmap 1799 and 1793)
+
+- `paddock-proc`: on Linux a program whose first thread has ended still runs while it has other threads. Before, it counted as gone, so what it held
+  could be taken from it. When the number of its threads can't be read, the answer is "not known".
+- `paddock-service`: an update of a privileged service keeps the service's registration. Whenever it is cut off, or a command gives no answer, the system
+  still starts the old or the new program with the computer, and running the update again ends as one full run. On Windows the service is set up again in
+  place and read back. Only one that reads back different, or whose rights somebody changed, is deleted and made again, with a short time without a
+  service, as before; the log says why. A step that fails deletes nothing, also when the new version changes the property that it sets: the
+  service stays, isn't started, and the error says what to do. What `sc`, `reg`,
+  `launchctl` or `systemctl` print counts only when it was read whole, and an access list that can't be read stops the update before anything is
+  changed. An error says "not known" where the answer to the delete or to the last change of the rights was lost. During the update only an administrator can start the
+  service, and an update that ends early says so.
+- `paddock-service`: on every system a failed command, a refusal, a missing approval or the person's switch removes only a service that this
+  install made. One that was ours before an update stays, and the error says so; it goes only when it starts another program or one that others can
+  change, or when the program or the registration is not what was written. Whether others can change the program or its folder is looked at
+  whichever step failed. An update still switches a service that was off on again on Windows and Linux.
+- `paddock-service`: an install that can't find out what is there changes nothing and says so. One whose old service doesn't stop within 20 s
+  replaces nothing. An uninstall asks again after a lost answer, and says "gone" only when the system says so.
+- `paddock-service`: `Backend::hold` (its answer is `Held`) and `Backend::update` are new (by default: nothing, and the same as `register`), and `Inspection::withdrawn` is no longer true for a job whose state isn't
+  known. Test support: `FakeScm`, a service manager that remembers, and `Cut`, which ends the work before a step.
+
 ### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
 
 - Conformance C202 refuses `Err(_)`, and, where no `Err` is named, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))`.

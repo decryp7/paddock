@@ -11,11 +11,13 @@
     )
 )]
 
+use super::scm_setup::{self, Differs, SetUp};
 use super::{
-    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
-    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, as_written,
-    ask_again, identified, no_answer, with_failure,
+    ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism, OLD_IS_GONE,
+    ONLY_ADMINISTRATORS, Registration, Target, UnitFile, UnitFileState, UnitOrigin,
+    UnregisterError, as_started, as_written, ask_again, identified, no_answer, with_failure,
 };
+use crate::hardening::SDDL_DURING_UPDATE;
 use crate::parse::{
     SC_DEMAND_START, SC_DISABLED, SC_RUNNING, SC_SERVICE_SPECIFIC, SC_STOPPED, has_last_exit,
     run_value_program, sc_config, sc_exit, sc_exit_codes, sc_privileges, sc_state,
@@ -352,13 +354,13 @@ fn no_setup(why: &str) -> String {
 }
 
 impl WindowsService {
-    /// Runs `sc` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
+    /// Runs `program` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
     /// system itself: an app's audit of the elevated step reads them here.
-    fn answered(&mut self, args: &[&str]) -> Result<(Output, u32), RunError> {
+    fn answered(&mut self, program: &str, args: &[&str]) -> Result<(Output, u32), RunError> {
         let mut tries = 1;
         loop {
-            let got = self.sys.run(SC, args);
-            if !ask_again(SC, args, &got, tries) {
+            let got = self.sys.run(program, args);
+            if !ask_again(program, args, &got, tries) {
                 return got.map(|out| (out, tries));
             }
             tries += 1;
@@ -373,7 +375,7 @@ impl WindowsService {
     fn make(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         for call in sc_commands(config) {
             let args: Vec<&str> = call.iter().map(String::as_str).collect();
-            match self.answered(&args).map_err(|e| no_answer(SC, &e))? {
+            match self.answered(SC, &args).map_err(|e| no_answer(SC, &e))? {
                 (o, _) if o.success() => {}
                 // The try that gave no answer has made it.
                 (o, tries)
@@ -385,11 +387,137 @@ impl WindowsService {
         self.verify_before_start(config)
     }
 
+    /// Gives a service that is there the state of a new one, reads it back, and judges it.
+    fn set_up_again(&mut self, config: &ScmConfig) -> SetUp {
+        let mut failed = Vec::new();
+        for call in scm_setup::set_up_again(config) {
+            let args: Vec<&str> = call.iter().map(String::as_str).collect();
+            match self.asked(SC, &args) {
+                Ok(out) if out.success() => {}
+                Ok(out) => {
+                    log::warn!(service = config.name.as_str(), step = args[0], why = out.reason().as_str(); "windows: a step of the set-up failed; what the service is now is read back");
+                    failed.push(format!("sc {}: {}", args[0], out.reason()));
+                }
+                // The other steps would take as long.
+                Err(why) => return SetUp::NotKnown(why),
+            }
+        }
+        let registry = self.said(REG, &["query", &scm_setup::key(&config.name)]);
+        let rights = self.said(SC, &["sdshow", &config.name]);
+        let read = match (&registry, &rights) {
+            (Ok(registry), Ok(rights)) => Ok((registry.as_str(), rights.as_str())),
+            (Err(why), _) | (_, Err(why)) => Err(why.clone()),
+        };
+        scm_setup::judged(&failed, read, config)
+    }
+
+    /// [`answered`](Self::answered), with why there was no answer in words.
+    fn asked(&mut self, program: &str, args: &[&str]) -> Result<Output, String> {
+        let got = self.answered(program, args);
+        got.map(|(out, _)| out)
+            .map_err(|e| format!("{program} {}: {e}", args[0]))
+    }
+
+    /// What `program` prints; an error too when it fails.
+    fn said(&mut self, program: &str, args: &[&str]) -> Result<String, String> {
+        let out = self.asked(program, args)?;
+        if out.success() {
+            return Ok(out.stdout);
+        }
+        Err(format!("{program} {}: {}", args[0], out.reason()))
+    }
+
+    /// Lets the users start the service again, as planned: the last step of an update.
+    fn give_back(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
+        let Some(planned) = &config.sddl else {
+            return Ok(());
+        };
+        let name = config.name.as_str();
+        let rights = match self.asked(SC, &["sdset", name, planned]) {
+            Ok(o) if !o.success() => {
+                return Err(stays(name, &format!("sc sdset: {}", o.reason())));
+            }
+            Ok(_) => self.said(SC, &["sdshow", name]),
+            Err(why) => Err(why),
+        };
+        let why = match rights {
+            Ok(rights) if scm_setup::same_rights(&rights, planned) => return Ok(()),
+            Ok(rights) => format!("its rights are `{}`", rights.trim()),
+            Err(why) => why,
+        };
+        Err(unfinished(
+            name,
+            &why,
+            "It stays, and it isn't known who can start it. Install it again; if it says the same then, remove the service first.",
+        ))
+    }
+
+    /// The one place that deletes in an update: the service can't be made like a new one, so a new one is made.
+    fn make_anew(
+        &mut self,
+        config: &ScmConfig,
+        proof: &Differs,
+    ) -> Result<Inspection, RegisterError> {
+        let name = config.name.as_str();
+        log::warn!(service = name, why = proof.why(); "windows: the service is deleted and made again, because it reads back different from a new one");
+        match self.asked(SC, &["delete", name]) {
+            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+                self.register().map_err(|e| self.after_the_delete(name, e))
+            }
+            Ok(o) if o.code != Some(sc_exit::MARKED_FOR_DELETE) => {
+                Err(stays(name, &format!("sc delete: {}", o.reason())))
+            }
+            Ok(o) => Err(maybe_deleted(name, &format!("sc delete: {}", o.reason()))),
+            Err(why) => Err(maybe_deleted(name, &why)),
+        }
+    }
+
+    /// The error of the new service that was made for a deleted one. The installer removes no service that was there before, so a new one that
+    /// Windows refused is taken back here, as an install does with it on a new computer.
+    fn after_the_delete(&mut self, name: &str, error: RegisterError) -> RegisterError {
+        match error {
+            RegisterError::NoAnswer(why) => {
+                RegisterError::NoAnswer(format!("{why}. {OLD_IS_GONE}"))
+            }
+            // It was taken back already, and `why` says to install again.
+            RegisterError::UncheckedBeforeStart(why) => {
+                RegisterError::UncheckedBeforeStart(format!("The old service was deleted. {why}"))
+            }
+            e => {
+                // It may have been started.
+                if let Err(why) = self.evict() {
+                    log::warn!(service = name, error:% = why; "windows: the new service could not be stopped before it is deleted");
+                }
+                let removed = self.take_back(name);
+                log::error!(service = name, error:% = e, removed = removed.as_str(); "windows: the new service was refused after the old one was deleted");
+                RegisterError::UncheckedBeforeStart(format!("{e}; {removed}. {OLD_IS_GONE}"))
+            }
+        }
+    }
+
+    /// Starts the service and looks at it.
+    fn start(&mut self, name: &str) -> Result<Inspection, RegisterError> {
+        let late = match self.sys.run(SC, &["start", name]) {
+            // 1056: already running.
+            Ok(o) if o.success() || o.code == Some(1056) => None,
+            Ok(o) => return Err(sc_failure("sc start", &o)),
+            // Whether it started is not known; the look below and the caller's wait for the start say it.
+            Err(e) if e.was_started() => {
+                log::warn!(service = name, error:% = e; "windows: sc start gave no answer; the service is looked at");
+                Some(no_answer("sc start", &e))
+            }
+            Err(e) => return Err(no_answer(SC, &e)),
+        };
+        let after = self.inspect();
+        log::info!(service = name, registration:? = after.registration, job:? = after.job; "windows: service registered, read back");
+        as_started(after, false, late)
+    }
+
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
     /// command line that was written, the checked program with its arguments.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         let (out, _) = self
-            .answered(&["qc", &config.name])
+            .answered(SC, &["qc", &config.name])
             .map_err(|e| no_answer(SC, &e))?;
         let held = out
             .success()
@@ -406,7 +534,7 @@ impl WindowsService {
         let removed = self.take_back(&config.name);
         log::error!(service = config.name.as_str(), held = held.as_str(), written = config.command_line.as_str(), removed = removed.as_str(); "windows: the registration read back is not what was written");
         Err(RegisterError::Refused(format!(
-            "the service {} reads back as {held}, not as the command line written ({}); {removed}",
+            "the service {} reads back as {held}, not as the command line written ({}); {removed}, and it was not started",
             config.name, config.command_line
         )))
     }
@@ -414,19 +542,15 @@ impl WindowsService {
     /// Deletes a service that was made and never started, because it is not what was written or because nobody could check it: Windows would
     /// start it with the computer, and it runs as the system, so a service nobody checked must not run once. The answer says what became of it.
     fn take_back(&mut self, name: &str) -> String {
-        match self.answered(&["delete", name]) {
-            Ok((o, _))
-                if o.success()
-                    || o.code == Some(sc_exit::DOES_NOT_EXIST)
-                    || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
-            {
-                "it was deleted and not started".to_string()
+        match self.answered(SC, &["delete", name]) {
+            Ok((o, _)) if o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+                "nothing of it is left".to_string()
             }
-            Ok((o, _)) => format!(
-                "it could not be deleted ({}) and was not started",
-                o.reason()
-            ),
-            Err(e) => format!("it could not be deleted (sc.exe {e}) and was not started"),
+            Ok((o, _)) if o.success() || o.code == Some(sc_exit::MARKED_FOR_DELETE) => {
+                "it was deleted".to_string()
+            }
+            Ok((o, _)) => format!("it could not be deleted ({})", o.reason()),
+            Err(e) => format!("it could not be deleted (sc.exe {e})"),
         }
     }
 
@@ -437,7 +561,7 @@ impl WindowsService {
             return Ok(());
         }
         let (out, _) = self
-            .answered(&["qprivs", name])
+            .answered(SC, &["qprivs", name])
             .map_err(|e| no_answer(SC, &e))?;
         if !out.success() {
             return Err(sc_failure("sc qprivs", &out));
@@ -455,6 +579,34 @@ impl WindowsService {
             want.join(", ")
         )))
     }
+}
+
+/// An update that could not finish: the service was there before, stays, and was not started.
+fn stays(name: &str, why: &str) -> RegisterError {
+    unfinished(
+        name,
+        why,
+        &format!(
+            "It stays. Install it again; if it says the same then, remove the service first. {ONLY_ADMINISTRATORS}"
+        ),
+    )
+}
+
+/// The same when Windows was told to delete it and didn't say that it is gone.
+fn maybe_deleted(name: &str, why: &str) -> RegisterError {
+    unfinished(
+        name,
+        why,
+        "It isn't known whether it was deleted. Install it again; if it says the same then, restart the computer first.",
+    )
+}
+
+/// An update that ended before the service was started: why, and what is known of it now.
+fn unfinished(name: &str, why: &str, now: &str) -> RegisterError {
+    log::error!(service = name, why = why, now = now; "windows: the update did not finish; the service is not started");
+    RegisterError::UncheckedBeforeStart(format!(
+        "the service {name} could not be set up for the new version ({why}), so it was not started. {now}"
+    ))
 }
 
 /// The first few frames of the call stack that led here, for the log line before a service is deleted.
@@ -558,24 +710,64 @@ impl Backend for WindowsService {
             let removed = self.take_back(&config.name);
             log::error!(service = config.name.as_str(), error = why.as_str(), removed = removed.as_str(); "windows: a new service that nobody could check does not stay");
             return Err(RegisterError::UncheckedBeforeStart(format!(
-                "Windows did not answer while the service {} was set up ({why}), so nobody knows whether it is right; {removed}. Install it again",
+                "Windows did not answer while the service {} was set up ({why}), so nobody knows whether it is right; {removed}, and it was not started. Install it again",
                 config.name
             )));
         }
-        let late = match self.sys.run(SC, &["start", &config.name]) {
-            // 1056: already running.
-            Ok(o) if o.success() || o.code == Some(1056) => None,
-            Ok(o) => return Err(sc_failure("sc start", &o)),
-            // Whether it started is not known; the look below and the caller's wait for the start say it.
-            Err(e) if e.was_started() => {
-                log::warn!(service = config.name.as_str(), error:% = e; "windows: sc start gave no answer; the service is looked at");
-                Some(no_answer("sc start", &e))
-            }
-            Err(e) => return Err(no_answer(SC, &e)),
+        self.start(&config.name)
+    }
+
+    /// Reads the access list first: rights that are not ours show that somebody changed the service, and a handle that was opened with them
+    /// stays open when they are set back. Such a service doesn't stay.
+    fn hold(&mut self) -> Result<Held, String> {
+        let config = scm_config(&self.spec, &self.target.exe_text());
+        let name = config.name.as_str();
+        let Some(planned) = &config.sddl else {
+            log::warn!(service = name; "windows: the service is deleted and made again, because this app doesn't state its rights, so they can't be checked");
+            return Ok(Held::MustGo);
         };
-        let after = self.inspect();
-        log::info!(service = config.name.as_str(), registration:? = after.registration, job:? = after.job; "windows: service registered, read back");
-        as_started(after, false, late)
+        let (rights, _) = self
+            .answered(SC, &["sdshow", name])
+            .map_err(|e| format!("sc sdshow: {e}"))?;
+        if !rights.success() {
+            return Err(format!("sc sdshow: {}", rights.reason()));
+        }
+        if scm_setup::aces(&rights.stdout).is_none() {
+            return Err(format!(
+                "sc sdshow: its answer is no access list: `{}`",
+                rights.stdout.trim()
+            ));
+        }
+        if !scm_setup::rights_are_ours(&rights.stdout, planned) {
+            log::warn!(service = name, rights = rights.stdout.trim(); "windows: the service is deleted and made again, because its rights were changed");
+            return Ok(Held::MustGo);
+        }
+        let (set, _) = self
+            .answered(SC, &["sdset", name, SDDL_DURING_UPDATE])
+            .map_err(|e| {
+                format!("sc sdset: {e}. It isn't known whether the users can still start it")
+            })?;
+        if !set.success() {
+            return Err(format!("sc sdset: {}", set.reason()));
+        }
+        log::info!(service = name; "windows: until the update is done, only an administrator can start the service");
+        Ok(Held::ForAdministrators)
+    }
+
+    /// The service was there before, and stays there: it is set up again in place, so that whenever this is cut off Windows still has a
+    /// service that it starts with the computer. Only one that can't be made like a new one ([`Differs`]) is deleted and made again. While that
+    /// isn't known, nothing is deleted and nothing is started.
+    fn update(&mut self) -> Result<Inspection, RegisterError> {
+        let config = scm_config(&self.spec, &self.target.exe_text());
+        self.register_event_source();
+        match self.set_up_again(&config) {
+            SetUp::AsNew => {}
+            SetUp::Differs(proof) => return self.make_anew(&config, &proof),
+            SetUp::NotKnown(why) => return Err(stays(&config.name, &why)),
+        }
+        self.give_back(&config)?;
+        log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
+        self.start(&config.name)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {
@@ -593,8 +785,8 @@ impl Backend for WindowsService {
             }
             Ok(_) => {}
         }
-        match self.sys.run(SC, &["delete", &name]) {
-            Ok(o)
+        match self.answered(SC, &["delete", &name]) {
+            Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
                     || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
@@ -607,7 +799,7 @@ impl Backend for WindowsService {
                 }
                 Ok(after)
             }
-            Ok(o) => Err(UnregisterError::Failed(
+            Ok((o, _)) => Err(UnregisterError::Failed(
                 sc_failure("sc delete", &o).to_string(),
             )),
             Err(e) => Err(UnregisterError::Failed(format!("sc.exe {e}"))),

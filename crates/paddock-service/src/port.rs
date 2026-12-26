@@ -63,7 +63,8 @@ pub enum RunError {
     NotStarted(String),
     /// It did not finish in time and its tree was ended.
     TimedOut(String),
-    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked. What it was asked to do may be
+    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked, or only a part of its text
+    /// could be read. What it was asked to do may be
     /// done.
     NoReply(String),
 }
@@ -183,13 +184,13 @@ pub enum RegisterError {
     /// It cannot be registered from here (the app outside /Applications, no systemd user manager). Retrying cannot help.
     Unavailable(String),
     /// The tool or the OS ANSWERED that it did not do it; the text is its words. Worth another try. A command that gave no answer is
-    /// [`RegisterError::NoAnswer`], never this: an installer removes what was refused.
+    /// [`RegisterError::NoAnswer`], never this: an installer takes back a new service that was refused.
     Refused(String),
     /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
     /// nothing is removed because of it.
     NoAnswer(String),
-    /// A new service that would start with the computer could not be checked before its first start, so it was taken back at once, on purpose:
-    /// it was never started, and nobody knows what it would run or may do. The text says why and that an install again is the way out.
+    /// A service could not be checked before its start, so it was not started, and nobody knows whether it is right. A new one was taken back at
+    /// once, on purpose; one that was there before an update stays. The text says why and that an install again is the way out.
     UncheckedBeforeStart(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).

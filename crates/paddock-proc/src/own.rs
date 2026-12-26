@@ -84,7 +84,8 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
                 parent: p.parent().map(Pid::as_u32),
                 group,
                 same_user,
-                zombie: matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead),
+                zombie: matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
+                    && crate::sys::is_ended(pid) == Some(true),
                 carries: same_user
                     && wanted
                         .as_ref()
@@ -178,7 +179,7 @@ pub fn become_child_subreaper() -> bool {
 /// may still be held by a `std::process::Child`, whose `wait` would then lose its exit status. Does nothing elsewhere.
 pub fn reap_zombie(id: ProcessId) {
     #[cfg(target_os = "linux")]
-    if crate::sys::is_zombie(id.pid())
+    if crate::sys::is_ended(id.pid()) == Some(true)
         && let Ok(pid) = libc::pid_t::try_from(id.pid())
     {
         let mut status = 0;
@@ -193,7 +194,7 @@ pub fn reap_zombie(id: ProcessId) {
 pub fn has_ended(id: ProcessId) -> bool {
     id.has_ended()
         || (crate::sys::start_time(id.pid()) == Some(id.started())
-            && crate::sys::is_zombie(id.pid()))
+            && crate::sys::is_ended(id.pid()) == Some(true))
 }
 
 /// Windows: a kill-on-close job. A child assigned to it, and every process it starts afterwards, ends when the job is

@@ -1120,7 +1120,29 @@ fn every_unregister_error_has_words_and_the_other_backends_return_what_they_read
         ..Inspection::absent()
     });
     assert!(still.to_string().contains("Registered"));
-    assert!(Inspection::absent().withdrawn());
+    use crate::backend::{Job, LastExit};
+    for (job, withdrawn) in [
+        (Job::Absent, true),
+        (Job::NotRunning, true),
+        (Job::Failed(LastExit::Code(1)), true),
+        (Job::Running, false),
+        (Job::Refused, false),
+        (Job::Unknown, false),
+    ] {
+        let look = |registration| Inspection {
+            registration,
+            job,
+            ..Inspection::absent()
+        };
+        assert_eq!(look(Registration::Absent).withdrawn(), withdrawn, "{job:?}");
+        assert_eq!(
+            look(Registration::SwitchedOff).withdrawn(),
+            withdrawn,
+            "{job:?}"
+        );
+        assert!(!look(Registration::Registered).withdrawn());
+        assert!(!look(Registration::Unavailable("busy".into())).withdrawn());
+    }
     let sys = FakeSystem::new();
     let mut run = WindowsRun::new(pitwall(), Target::exe("C:\\p.exe"), Box::new(sys.clone()));
     assert_eq!(run.unregister().unwrap().registration, Registration::Absent);
@@ -1456,18 +1478,19 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     sys.emulate_scm();
     sys.answer("sc start", Output::code(1056));
     assert!(b.register().is_ok(), "already running");
-    sys.answer("sc start", Output::code(1053));
     // Each time a new machine: a service that exists can't be made again.
     sys.emulate_scm();
+    sys.answer("sc start", Output::code(1053));
     assert!(b.register().is_err());
-    sys.on("sc start", |_, _| Err(RunError::NotStarted("sc".into())));
     sys.emulate_scm();
+    sys.on("sc start", |_, _| Err(RunError::NotStarted("sc".into())));
     assert!(b.register().is_err());
     // No answer in time says nothing: what the service manager holds decides.
-    sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
     sys.emulate_scm();
+    sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
     assert!(matches!(b.register(), Err(RegisterError::NoAnswer(_))));
     sys.emulate_scm();
+    sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
     sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     assert!(b.register().is_ok());
     // Inspect.

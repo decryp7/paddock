@@ -10,6 +10,49 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+mod scm;
+pub use scm::{FakeScm, HeldService};
+
+/// Ends whoever works on the fakes after some steps, as a power cut does: what they hold then is what stays. Clones share the count, so one
+/// can stand in a [`FakeSystem`] and in a [`FakeFiles`]. A step is a command, a written or a removed file.
+#[derive(Clone)]
+pub struct Cut {
+    left: Arc<Mutex<Option<usize>>>,
+}
+
+impl Cut {
+    /// Cuts off instead of doing step `step` (counted from 0).
+    pub fn at(step: usize) -> Self {
+        Self {
+            left: Arc::new(Mutex::new(Some(step))),
+        }
+    }
+
+    /// Runs `work` until the cut. `None`: it was cut off.
+    pub fn run<T>(work: impl FnOnce() -> T) -> Option<T> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+            Ok(done) => Some(done),
+            Err(why) if why.is::<Cut>() => None,
+            Err(why) => std::panic::resume_unwind(why),
+        }
+    }
+
+    fn step(cut: Option<Cut>) {
+        let Some(cut) = cut else { return };
+        let mut left = cut.left.lock().unwrap_or_else(PoisonError::into_inner);
+        match *left {
+            None => {}
+            Some(0) => {
+                *left = None;
+                drop(left);
+                // Without the message of a panic.
+                std::panic::resume_unwind(Box::new(cut));
+            }
+            Some(n) => *left = Some(n - 1),
+        }
+    }
+}
+
 /// One thing a fake was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -47,7 +90,11 @@ struct Inner {
     cpu_times: BTreeMap<u32, Duration>,
     run_states: BTreeMap<u32, paddock_proc::RunState>,
     lost: Option<Lost>,
+    cut: Option<Cut>,
+    others: Option<Others>,
 }
+
+type Others = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Answers that never arrive ([`FakeSystem::lose_answer`]).
 struct Lost {
@@ -138,6 +185,18 @@ impl FakeSystem {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Somebody else, who does `act` right before each command runs; it is given the command.
+    pub fn before_each(&self, act: impl Fn(&str) + Send + Sync + 'static) -> &Self {
+        self.lock().others = Some(Arc::new(act));
+        self
+    }
+
+    /// Cuts the work off at a step (`None`: no longer).
+    pub fn cut(&self, cut: Option<Cut>) -> &Self {
+        self.lock().cut = cut;
+        self
     }
 
     /// The command `line` gives no answer, `times` times, after it was run `skip` times; `how` says what became of it. `done`: it did its work
@@ -245,55 +304,7 @@ impl FakeSystem {
     /// `BINARY_PATH_NAME`), a second `sc create` exits 1073 (it exists), and `sc delete` forgets it (`sc qc` then exits 1060, no such service); `sc query` calls it never started. A later `answer("sc qc", ..)`
     /// still wins, so a test can show a registration that reads back as something else.
     pub fn emulate_scm(&self) -> &Self {
-        let held: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
-        let store = held.clone();
-        self.on("sc create", move |args, _| {
-            let path = args
-                .iter()
-                .position(|a| a == "binPath=")
-                .and_then(|i| args.get(i + 1));
-            if let (Some(name), Some(path)) = (args.get(2), path) {
-                let mut held = store.lock().unwrap_or_else(PoisonError::into_inner);
-                if held.contains_key(name) {
-                    return Ok(Output::code(crate::parse::sc_exit::EXISTS));
-                }
-                held.insert(name.clone(), path.clone());
-            }
-            Ok(Output::code(0))
-        });
-        let store = held.clone();
-        self.on("sc delete", move |args, _| {
-            if let Some(name) = args.get(2) {
-                store
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(name);
-            }
-            Ok(Output::code(0))
-        });
-        let store = held.clone();
-        self.on("sc query", move |args, _| {
-            let held = store.lock().unwrap_or_else(PoisonError::into_inner);
-            Ok(if args.get(2).is_some_and(|name| held.contains_key(name)) {
-                Output::ok("STATE : 1  STOPPED\nWIN32_EXIT_CODE : 1077  (0x435)\nPID : 0\n")
-            } else {
-                Output::code(crate::parse::sc_exit::DOES_NOT_EXIST)
-            })
-        });
-        self.on("sc qc", move |args, _| {
-            let path = args.get(2).and_then(|name| {
-                held.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(name)
-                    .map(|p| (name.clone(), p.clone()))
-            });
-            Ok(match path {
-                Some((name, path)) => Output::ok(&format!(
-                    "[SC] QueryServiceConfig SUCCESS\r\n\r\nSERVICE_NAME: {name}\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        START_TYPE         : 2   AUTO_START  (DELAYED)\r\n        ERROR_CONTROL      : 1   NORMAL\r\n        BINARY_PATH_NAME   : {path}\r\n"
-                )),
-                None => Output::code(1060),
-            })
-        });
+        FakeScm::default().answer_on(self);
         self
     }
 
@@ -415,6 +426,14 @@ impl System for FakeSystem {
     }
 
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
+        let (cut, others) = {
+            let inner = self.lock();
+            (inner.cut.clone(), inner.others.clone())
+        };
+        Cut::step(cut);
+        if let Some(act) = others {
+            act(&format!("{program} {}", args.join(" ")));
+        }
         let mut words = vec![program.to_string()];
         words.extend(args.iter().map(|a| a.to_string()));
         let line = words.join(" ");
@@ -490,6 +509,8 @@ impl System for FakeSystem {
     }
 
     fn write(&mut self, path: &Path, text: &str) -> std::io::Result<()> {
+        let cut = self.lock().cut.clone();
+        Cut::step(cut);
         let mut inner = self.lock();
         inner
             .calls
@@ -502,6 +523,8 @@ impl System for FakeSystem {
     }
 
     fn remove(&mut self, path: &Path) -> std::io::Result<()> {
+        let cut = self.lock().cut.clone();
+        Cut::step(cut);
         let mut inner = self.lock();
         inner.calls.push(Call::Remove(path.to_path_buf()));
         if let Some(kind) = inner.remove_error {
@@ -693,9 +716,12 @@ struct FilesInner {
     calls: Vec<String>,
     no_owner: bool,
     new_owner: Option<u32>,
+    hidden: Vec<PathBuf>,
+    refuse_copy: bool,
     tamper: bool,
     fail: Option<std::io::ErrorKind>,
     swap_after_open: Option<Vec<u8>>,
+    cut: Option<Cut>,
 }
 
 impl FakeFiles {
@@ -735,6 +761,12 @@ impl FakeFiles {
         inner.entries.insert(path.clone(), facts);
         inner.content.insert(path, content.to_vec());
         drop(inner);
+        self
+    }
+
+    /// Cuts the work off at a step (`None`: no longer).
+    pub fn cut(&self, cut: Option<Cut>) -> &Self {
+        self.lock().cut = cut;
         self
     }
 
@@ -781,6 +813,18 @@ impl FakeFiles {
         self
     }
 
+    /// The program can be read, and the copy of it can't be written.
+    pub fn refuse_the_copy(&self) -> &Self {
+        self.lock().refuse_copy = true;
+        self
+    }
+
+    /// A look at these paths fails from now on.
+    pub fn hide(&self, paths: &[&Path]) -> &Self {
+        self.lock().hidden = paths.iter().map(|p| p.to_path_buf()).collect();
+        self
+    }
+
     /// Makes the next hash reads differ from what was written (a copy changed under the installer).
     pub fn tamper(&self, on: bool) -> &Self {
         self.lock().tamper = on;
@@ -813,6 +857,9 @@ impl crate::privileged::ProtectedFiles for FakeFiles {
     fn facts(&mut self, path: &Path) -> std::io::Result<Option<crate::privileged::FileFacts>> {
         let mut inner = self.lock();
         inner.calls.push(format!("facts {}", path.display()));
+        if inner.hidden.iter().any(|hidden| hidden == path) {
+            return Err(std::io::Error::other("the disk did not answer"));
+        }
         Ok(inner.entries.get(path).cloned())
     }
 
@@ -865,8 +912,13 @@ impl crate::privileged::ProtectedFiles for FakeFiles {
 
     fn write_program(&mut self, bytes: &[u8], to: &Path, mode: u32) -> std::io::Result<String> {
         use crate::privileged::{FileFacts, FileKind};
+        let cut = self.lock().cut.clone();
+        Cut::step(cut);
         let mut inner = self.lock();
         inner.calls.push(format!("write {}", to.display()));
+        if inner.refuse_copy {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
         if let Some(kind) = inner.fail {
             return Err(std::io::Error::from(kind));
         }
@@ -919,6 +971,8 @@ impl crate::privileged::ProtectedFiles for FakeFiles {
     }
 
     fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
+        let cut = self.lock().cut.clone();
+        Cut::step(cut);
         let mut inner = self.lock();
         inner.calls.push(format!("remove_file {}", path.display()));
         inner.content.remove(path);

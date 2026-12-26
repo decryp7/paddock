@@ -10,9 +10,9 @@
 )]
 
 use super::{
-    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
-    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, ask_again,
-    identified, no_answer, with_failure,
+    ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
+    Registration, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started,
+    ask_again, identified, no_answer, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -110,11 +110,17 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
+        let got = self.answered(args);
+        Self::judged(args, got)
+    }
+
+    /// A step that may be run twice, until it answers.
+    fn answered(&mut self, args: &[&str]) -> Result<Output, RunError> {
         let mut tries = 1;
         loop {
             let got = self.ctl(args);
             if !ask_again(SYSTEMCTL, args, &got, tries) {
-                return Self::judged(args, got);
+                return got;
             }
             tries += 1;
             self.sys.pause(ANSWER_PAUSE);
@@ -329,7 +335,7 @@ impl Backend for Systemd {
         let unit = self.spec.unit_file_name();
         // `disable --now` is checked (ADR 0054 RC-2): a unit that is already stopped, disabled or unknown is fine, anything
         // else is remembered and judged against what systemd says afterwards.
-        let tool_failure = match self.ctl(&["disable", "--now", &unit]) {
+        let tool_failure = match self.answered(&["disable", "--now", &unit]) {
             Ok(o) if o.success() || unit_unknown(&o.stderr) => None,
             Ok(o) if systemd_unreachable(&o.stderr) => {
                 return Err(UnregisterError::Unavailable(explain_systemctl(&o.stderr)));
@@ -358,7 +364,14 @@ impl Backend for Systemd {
                 .map_err(|e| UnregisterError::Failed(e.to_string()))?;
         }
         // The read-back decides: a packaged unit stays on disk but must read as disabled and not running.
-        let after = self.inspect();
+        let mut after = self.inspect();
+        for _ in 1..ANSWER_TRIES {
+            if !after.not_known() {
+                break;
+            }
+            self.sys.pause(ANSWER_PAUSE);
+            after = self.inspect();
+        }
         log::info!(unit = unit.as_str(), registration:? = after.registration, job:? = after.job; "systemd: unregistered, read back");
         match (after.withdrawn(), tool_failure) {
             (true, _) => Ok(after),
