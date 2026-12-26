@@ -185,8 +185,10 @@ impl Pending {
     /// answer after a close) is dropped.
     fn post(&self, event: Event) {
         let last = !matches!(event, Event::Item(_));
-        // silent: false only for an event after the call's end, which has no reader by design (one completion)
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_untyped,
+            reason = "false only for an event after the call's end, which has no reader by design (one completion)"
+        )]
         let _ = self.tx.post(event, last);
     }
 

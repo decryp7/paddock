@@ -314,8 +314,11 @@ impl Runner {
     /// Waits `d` on the clock; false when the client is stopping. A Retry ends the wait early.
     fn pause(&self, d: Duration) -> bool {
         let retry = lock(&self.shared.retry).clone();
-        // silent: Err(Cancelled) is the wake-up (stop or Retry); the state is read right after
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            clippy::let_underscore_untyped,
+            reason = "Err(Cancelled) is the wake-up (stop or Retry); the state is read right after"
+        )]
         let _ = self.config.clock.wait(d, &retry);
         if retry.is_cancelled() {
             *lock(&self.shared.retry) = CancelToken::new();

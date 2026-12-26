@@ -1303,8 +1303,11 @@ mod scm {
 
         let mut size = 0usize;
         // SAFETY: the first call only computes the size (it fails with ERROR_INSUFFICIENT_BUFFER by design).
-        // silent: the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design; the second call below is checked
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            clippy::let_underscore_untyped,
+            reason = "the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design; the second call below is checked"
+        )]
         let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
         let mut list_buf = vec![0u8; size.max(64)];
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(list_buf.as_mut_ptr().cast());
