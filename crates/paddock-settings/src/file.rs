@@ -2,7 +2,8 @@
 //! atomically after each change.
 //!
 //! - **Versioned**: [`FORMAT_VERSION`]. A file written by a newer app version is not read (its fields may mean something
-//!   else) and is moved aside as `settings.json.v<N>` (`.v<N>.1`, ... when that name is taken), so a downgrade never overwrites it.
+//!   else) and is moved aside as `settings.json.v<N>` (`.v<N>.1`, ... when that name is taken), so a downgrade doesn't overwrite it. Five
+//!   copies of a kind are kept; when all their names are taken, the next one replaces the last.
 //! - **Tolerant**: a missing file means defaults; a damaged one (not JSON, the wrong shape, larger than
 //!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. A file
 //!   that can't be read or can't be moved aside stays where it is, and nothing is saved over it ([`Loaded::keep`]). Each
