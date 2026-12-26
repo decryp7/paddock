@@ -6,7 +6,7 @@
 //! stored file), applies it, writes the file atomically and tells every listener ([`ChangeSink`]; the Tauri adapter sends
 //! it to every window). Values reach the app only as [`ValidValues`] (parse, don't validate).
 
-use crate::file::{self, LoadProblem, SettingsFile};
+use crate::file::{self, LoadProblem, Loaded, SettingsFile};
 use crate::schema::{SchemaError, SettingsSection};
 use crate::values::{FieldError, ValidValues, sanitize, validate};
 use serde::Serialize;
@@ -140,6 +140,9 @@ pub enum SettingsError {
     Apply { section: String, message: String },
     /// The values took effect but could not be written to the settings file.
     Save(String),
+    /// The values took effect and were not saved, on purpose: a settings file that could not be used stands at the path, and saving
+    /// would write over it.
+    Kept(String),
 }
 
 /// The stable codes of [`SettingsError`] on the wire.
@@ -161,7 +164,7 @@ impl SettingsError {
             SettingsError::UnknownSection(_) => SettingsErrorCode::UnknownSection,
             SettingsError::UnknownField { .. } => SettingsErrorCode::UnknownField,
             SettingsError::Apply { .. } => SettingsErrorCode::ApplyFailed,
-            SettingsError::Save(_) => SettingsErrorCode::SaveFailed,
+            SettingsError::Save(_) | SettingsError::Kept(_) => SettingsErrorCode::SaveFailed,
         }
     }
 
@@ -193,7 +196,7 @@ impl fmt::Display for SettingsError {
                 f,
                 "The settings of \"{section}\" could not be applied: {message}"
             ),
-            SettingsError::Save(why) => {
+            SettingsError::Save(why) | SettingsError::Kept(why) => {
                 write!(f, "The settings took effect but could not be saved: {why}")
             }
         }
@@ -274,6 +277,8 @@ impl State {
 pub struct Settings {
     path: Option<PathBuf>,
     problem: Option<LoadProblem>,
+    /// Why nothing is written to `path` in this run ([`Loaded::keep`]).
+    keep: Option<String>,
     state: RwLock<State>,
     /// One change at a time: validate, apply, persist and announce happen in order.
     writer: Mutex<()>,
@@ -301,20 +306,21 @@ impl Settings {
         if let Some(p) = &loaded.problem {
             log::warn!(target: "paddock_settings", "{}", p.message);
         }
-        Settings::with(Some(path), loaded.file, loaded.problem)
+        Settings::with(Some(path), loaded)
     }
 
     /// Settings that live in memory only (tests, a portable or safe mode that must not write).
     pub fn in_memory() -> Settings {
-        Settings::with(None, SettingsFile::default(), None)
+        Settings::with(None, Loaded::default())
     }
 
-    fn with(path: Option<PathBuf>, file: SettingsFile, problem: Option<LoadProblem>) -> Settings {
+    fn with(path: Option<PathBuf>, loaded: Loaded) -> Settings {
         Settings {
             path,
-            problem,
+            problem: loaded.problem,
+            keep: loaded.keep,
             state: RwLock::new(State {
-                file,
+                file: loaded.file,
                 ..State::default()
             }),
             writer: Mutex::new(()),
@@ -408,10 +414,9 @@ impl Settings {
     /// The current values of section `id`.
     pub fn values(&self, id: &str) -> Option<ValidValues> {
         let state = read(&self.state);
-        state
-            .find(id)
-            .ok()
-            .map(|i| state.sections[i].values.clone())
+        // conformance: dropped-error — the one error is that no section has this id, which is what `None` says
+        let found = state.find(id).ok()?;
+        Some(state.sections[found].values.clone())
     }
 
     /// The current values of section `id` as the app's type (see [`ValidValues::decode`]).
@@ -486,11 +491,16 @@ impl Settings {
             state.restart_pending |= restart_required;
             (state.file.clone(), state.restart_pending)
         };
-        let saved = match &self.path {
-            Some(path) => {
+        let saved = match (&self.path, &self.keep) {
+            (None, _) => Ok(()),
+            (Some(path), None) => {
                 file::save(path, &next_file).map_err(|e| SettingsError::Save(e.to_string()))
             }
-            None => Ok(()),
+            (Some(path), Some(why)) => Err(SettingsError::Kept(format!(
+                "{} still holds settings that this app could not use ({why}). Close the app, repair or move that file and start the app \
+                 again.",
+                path.display()
+            ))),
         };
         let change = SettingsChanged {
             section: id.to_string(),
@@ -824,8 +834,8 @@ mod tests {
         let e = settings
             .set("sd.general", &json!({ "count": 1 }))
             .unwrap_err();
-        assert!(matches!(e, SettingsError::Save(_)));
-        assert!(e.retryable() && e.to_string().contains("could not be saved"));
+        assert!(matches!(e, SettingsError::Kept(_)));
+        assert!(!e.retryable() && e.to_string().contains("could not be saved"));
         assert_eq!(
             settings.values("sd.general").unwrap().int("count"),
             Some(1),
@@ -895,5 +905,82 @@ mod tests {
         assert!(settings.state.is_poisoned());
         assert_eq!(settings.values("sd.general").unwrap().int("count"), Some(3));
         settings.set("sd.general", &json!({ "count": 2 })).unwrap();
+    }
+
+    /// Changes a setting while a file that was not used stands at `path`, and expects the file to stay as it is.
+    fn saves_nothing_over(path: &Path, kept: &str) {
+        let settings = Settings::open(path);
+        let problem = settings.problem().expect("a problem").message.clone();
+        assert!(problem.contains("changes are not saved"), "{problem}");
+        settings.register(Arc::new(schema())).unwrap();
+        let e = settings
+            .set("sd.general", &json!({ "count": 1 }))
+            .unwrap_err();
+        assert!(matches!(e, SettingsError::Kept(_)), "{e:?}");
+        assert!(
+            !e.retryable() && e.to_string().contains("start the app again"),
+            "{e}"
+        );
+        assert_eq!(
+            settings.values("sd.general").unwrap().int("count"),
+            Some(1),
+            "in effect"
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_moved_aside_is_never_written_over() {
+        let newer = r#"{"version":7,"sections":{"a":{"x":1}}}"#;
+        for (text, taken) in [
+            (
+                "{ damaged",
+                &[
+                    "corrupt",
+                    "corrupt.1",
+                    "corrupt.2",
+                    "corrupt.3",
+                    "corrupt.4",
+                ][..],
+            ),
+            (newer, &["v7"][..]),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("settings.json");
+            std::fs::write(&path, text).unwrap();
+            // A folder stands where the copy would go: the move fails on every system, for an administrator too.
+            for name in taken {
+                std::fs::create_dir_all(t.path().join(format!("settings.json.{name}/x"))).unwrap();
+            }
+            saves_nothing_over(&path, text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("settings.json");
+        let text = r#"{"version":1,"sections":{"sd.general":{"count":5}}}"#;
+        std::fs::write(&path, text).unwrap();
+        let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        if std::fs::File::open(&path).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let settings = Settings::open(&path);
+        settings.register(Arc::new(schema())).unwrap();
+        let e = settings
+            .set("sd.general", &json!({ "count": 1 }))
+            .unwrap_err();
+        assert!(matches!(e, SettingsError::Kept(_)), "{e:?}");
+        mode(0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // The way out works: a file that can be read again is used after a start.
+        let again = Settings::open(&path);
+        again.register(Arc::new(schema())).unwrap();
+        assert_eq!(again.values("sd.general").unwrap().int("count"), Some(5));
+        again.set("sd.general", &json!({ "count": 1 })).unwrap();
     }
 }

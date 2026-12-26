@@ -4,11 +4,13 @@
 //! - **Versioned**: [`FORMAT_VERSION`]. A file written by a newer app version is not read (its fields may mean something
 //!   else) and is moved aside as `settings.json.v<N>`, so a downgrade never overwrites it.
 //! - **Tolerant**: a missing file means defaults; a damaged one (not JSON, the wrong shape, larger than
-//!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. Each
+//!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. A file
+//!   that can't be read or can't be moved aside stays where it is, and nothing is saved over it ([`Loaded::keep`]). Each
 //!   case gives one [`LoadProblem`] for the app to report once. Single values that fail their field's validation are
 //!   replaced by the default when the section is registered (`sanitize`), never the whole file.
 //! - **Atomic**: written to a temporary file in the same folder, flushed to disk, then renamed over the old one.
 
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -65,6 +67,9 @@ pub struct LoadProblem {
 pub struct Loaded {
     pub file: SettingsFile,
     pub problem: Option<LoadProblem>,
+    /// Why nothing may be written to the path: a file that was not used still stands there (it can't be read, or it could not be moved
+    /// aside), and a save would write over it.
+    pub keep: Option<String>,
 }
 
 /// Reads the settings file at `path`. Never fails: every problem gives defaults and a [`LoadProblem`].
@@ -73,51 +78,63 @@ pub fn load(path: &Path) -> Loaded {
         Ok(None) => Loaded::default(),
         Ok(Some(file)) if file.version > FORMAT_VERSION => {
             let aside = path.with_file_name(format!("{}.v{}", file_name(path), file.version));
-            let kept = std::fs::rename(path, &aside)
-                .ok()
-                .map(|()| file_name(&aside));
-            let message = format!(
-                "The settings were written by a newer version of the app (format {}). Defaults are in use{}.",
-                file.version,
-                kept.as_ref()
-                    .map(|k| format!("; the file was kept as {k}"))
-                    .unwrap_or_default()
-            );
-            problem(LoadProblemKind::Newer, message, kept)
+            unused(
+                LoadProblemKind::Newer,
+                format!(
+                    "The settings were written by a newer version of the app (format {}).",
+                    file.version
+                ),
+                moved(path, &aside),
+            )
         }
         Ok(Some(file)) => Loaded {
             file,
-            problem: None,
+            ..Loaded::default()
         },
-        Err(Failure::Damaged(why)) => {
-            let kept = keep_aside(path);
-            let message = format!(
-                "The settings file could not be read ({why}). Defaults are in use{}.",
-                kept.as_ref()
-                    .map(|k| format!("; the damaged file was kept as {k}"))
-                    .unwrap_or_default()
-            );
-            problem(LoadProblemKind::Damaged, message, kept)
-        }
-        Err(Failure::Unreadable(why)) => problem(
+        Err(Failure::Damaged(why)) => unused(
+            LoadProblemKind::Damaged,
+            format!("The settings file could not be read ({why})."),
+            keep_aside(path),
+        ),
+        Err(Failure::Unreadable(why)) => unused(
             LoadProblemKind::Unreadable,
-            format!(
-                "The settings file could not be opened ({why}). Defaults are in use and changes may not be saved."
-            ),
-            None,
+            "The settings file could not be opened.".into(),
+            Err(why),
         ),
     }
 }
 
-fn problem(kind: LoadProblemKind, message: String, kept_as: Option<String>) -> Loaded {
+/// The defaults in place of a file that is not used. `kept` is the name it was moved to, or why it still stands at its path.
+fn unused(kind: LoadProblemKind, what: String, kept: Result<String, String>) -> Loaded {
+    let done = match &kept {
+        Ok(name) => {
+            let file = if kind == LoadProblemKind::Damaged {
+                "the damaged file"
+            } else {
+                "the file"
+            };
+            format!("Defaults are in use; {file} was kept as {name}.")
+        }
+        Err(why) => format!(
+            "Defaults are in use, and changes are not saved, because that would replace the file ({why}). Close the app, repair or \
+             move the file and start the app again."
+        ),
+    };
     Loaded {
         file: SettingsFile::default(),
         problem: Some(LoadProblem {
             kind,
-            message,
-            kept_as,
+            message: format!("{what} {done}"),
+            kept_as: kept.as_ref().ok().cloned(),
         }),
+        keep: kept.err(),
     }
+}
+
+/// Moves the file to `aside`; the name it has there.
+fn moved(path: &Path, aside: &Path) -> Result<String, String> {
+    std::fs::rename(path, aside).map_err(|e| format!("it could not be moved aside: {e}"))?;
+    Ok(file_name(aside))
 }
 
 enum Failure {
@@ -175,7 +192,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Moves a damaged file aside to the first free `.corrupt` slot (the last one is replaced when all are taken).
-fn keep_aside(path: &Path) -> Option<String> {
+fn keep_aside(path: &Path) -> Result<String, String> {
     let base = file_name(path);
     let slot = |n: u32| {
         path.with_file_name(if n == 0 {
@@ -186,11 +203,10 @@ fn keep_aside(path: &Path) -> Option<String> {
     };
     let target = (0..MAX_KEPT)
         .map(slot)
-        .find(|p| !p.exists())
+        // A slot that can't be looked at may hold a copy: it counts as taken.
+        .find(|p| matches!(there(p.symlink_metadata()), There::No))
         .unwrap_or_else(|| slot(MAX_KEPT - 1));
-    std::fs::rename(path, &target)
-        .ok()
-        .map(|()| file_name(&target))
+    moved(path, &target)
 }
 
 /// Writes `file` (as [`FORMAT_VERSION`]) to `path` atomically: a temporary file next to it, flushed, then renamed over
