@@ -164,6 +164,11 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
+      # PROBE, this measuring branch only: Debrief's tests need the pinned libduckdb, as its own workflow fetches it.
+      - name: libduckdb
+        if: ${{ success() && inputs.workspace == 'apps/debrief' }}
+        run: bash "$GITHUB_WORKSPACE/apps/debrief/scripts/ci/libduckdb-env.sh"
+
       - uses: ./.gitea/actions/host-tools
 
       # An installer job runs it between setup-rust and its build.

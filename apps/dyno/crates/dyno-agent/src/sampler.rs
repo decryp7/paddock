@@ -192,7 +192,10 @@ impl Sampler {
         t: Timestamp,
     ) {
         let fresh = table.is_some();
+        let waited = crate::probe::Span(&crate::probe::WAIT_MAX_US, std::time::Instant::now());
         let mut core = lock(&shared.core);
+        drop(waited);
+        let _held = crate::probe::Span(&crate::probe::TICK_MAX_US, std::time::Instant::now());
         if let Some((procs, groups)) = table {
             core.latest.processes = procs;
             core.latest.groups = groups;

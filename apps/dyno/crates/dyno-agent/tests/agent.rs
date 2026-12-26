@@ -170,6 +170,7 @@ impl Drop for Harness {
         if let Some(r) = self.running.take() {
             r.stop();
         }
+        dyno_agent::probe::say("the agent has ended");
     }
 }
 
@@ -288,16 +289,16 @@ fn probe_delete(step: &std::sync::atomic::AtomicU64, ms: u64) {
     r.unwrap();
 }
 #[test]
-fn probe_commit_takes_17_s() {
-    probe_delete(&dyno_agent::probe::IN_COMMIT, 17_000);
+fn probe_commit_takes_25_s() {
+    probe_delete(&dyno_agent::probe::IN_COMMIT, 25_000);
 }
 #[test]
 fn probe_commit_takes_5_s() {
     probe_delete(&dyno_agent::probe::IN_COMMIT, 5_000);
 }
 #[test]
-fn probe_17_s_before_the_lock() {
-    probe_delete(&dyno_agent::probe::BEFORE_LOCK, 17_000);
+fn probe_25_s_before_the_lock() {
+    probe_delete(&dyno_agent::probe::BEFORE_LOCK, 25_000);
 }
 #[test]
 fn probe_disk_natural() {

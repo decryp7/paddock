@@ -525,6 +525,27 @@ pub mod probe {
     pub static COMMIT_MAX_US: AtomicU64 = AtomicU64::new(0);
     /// The slowest write of the settings file.
     pub static SAVE_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// The longest a tick held the core lock.
+    pub static TICK_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// The longest a tick waited for the core lock.
+    pub static WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// Keeps the longest life of a value of it in the given maximum.
+    pub struct Span(pub &'static AtomicU64, pub std::time::Instant);
+    impl Drop for Span {
+        fn drop(&mut self) {
+            self.0.fetch_max(self.1.elapsed().as_micros() as u64, SeqCst);
+        }
+    }
+    /// All longest times in one line.
+    pub fn say(at: &str) {
+        println!(
+            "PROBE {at}: slowest commit {} us, settings file {} us, tick under the lock {} us, tick waited for the lock {} us",
+            COMMIT_MAX_US.load(SeqCst),
+            SAVE_MAX_US.load(SeqCst),
+            TICK_MAX_US.load(SeqCst),
+            WAIT_MAX_US.load(SeqCst)
+        );
+    }
     /// Sleeps for the step's time, once.
     pub fn slow(step: &AtomicU64) {
         let ms = step.swap(0, SeqCst);
