@@ -513,7 +513,7 @@ impl GitTrain {
                 "git {} ended before it answered (limit {}): {}",
                 args.first().unwrap_or(&""),
                 crate::wait::fmt_duration(self.timeout),
-                self.redact(out.stderr().shown().trim())
+                self.redact(out.stderr().last_words().trim())
             ));
         }
         Ok(out)

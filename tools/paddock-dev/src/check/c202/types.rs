@@ -216,8 +216,8 @@ pub fn start(c: Command) -> Result<String, String> {
     if out.success() {
         return Ok(out.stdout().text()?);
     }
-    let errors = first_errors(&out.stdout().shown());
-    let text = out.stderr().shown();
+    let errors = first_errors(&out.stdout().last_words());
+    let text = out.stderr().last_words();
     let end: Vec<&str> = text.lines().rev().take(TAIL_LINES).collect();
     let end: Vec<&str> = end.into_iter().rev().collect();
     Err(format!("it failed ({:?}).\n{errors}{}", out.outcome, end.join("\n")))

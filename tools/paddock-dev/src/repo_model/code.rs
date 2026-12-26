@@ -285,7 +285,7 @@ impl CodeExtractor {
             other => {
                 return Err(format!(
                     "git grep was ended before it finished ({other:?}): {}",
-                    out.stderr().shown().trim()
+                    out.stderr().last_words().trim()
                 ));
             }
         };

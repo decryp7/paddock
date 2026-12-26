@@ -659,7 +659,7 @@ fn nextest_said(out: &paddock_proc::Output) -> Result<String, CliError> {
         (Err(cut), _) | (_, Err(cut)) => Err(fail(format!(
             "::error::ci test-cache: nextest {}, and no pass is kept: {cut}.\n{}",
             if out.success() { "ended well" } else { "failed" },
-            out.stderr().shown()
+            out.stderr().last_words()
         ))),
     }
 }

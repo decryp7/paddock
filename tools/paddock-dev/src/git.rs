@@ -534,7 +534,7 @@ impl<'a> Git<'a> {
                 "git {} failed ({:?}): {}",
                 args.join(" "),
                 out.outcome,
-                out.stderr().shown().trim()
+                out.stderr().last_words().trim()
             )),
         }
     }

@@ -106,8 +106,8 @@ impl Real {
 
 /// The text a failed command leaves: the tail of its stderr, else of its stdout.
 fn tail_of(out: &paddock_proc::Output) -> String {
-    let said = out.stderr().shown();
-    let text = if said.is_empty() { out.stdout().shown() } else { said };
+    let said = out.stderr().last_words();
+    let text = if said.is_empty() { out.stdout().last_words() } else { said };
     let text = text.trim();
     let from = text.len().saturating_sub(600);
     let from = (from..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(0);

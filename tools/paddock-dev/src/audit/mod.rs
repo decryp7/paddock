@@ -230,7 +230,7 @@ fn ran_of(o: &paddock_proc::Output) -> Ran {
         (Err(cut), _) | (_, Err(cut)) => Ran {
             code: None,
             stdout: String::new(),
-            stderr: format!("{cut}. It said: {}", o.stderr().shown().trim()),
+            stderr: format!("{cut}. It said: {}", o.stderr().last_words().trim()),
         },
     }
 }

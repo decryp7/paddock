@@ -173,7 +173,7 @@ fn list_of(program: &str, out: &paddock_proc::Output) -> Result<String, String> 
         return Err(format!(
             "{program} was ended or failed before its list was whole ({:?}): {}",
             out.outcome,
-            out.stderr().shown().trim()
+            out.stderr().last_words().trim()
         ));
     }
     let list = out.stdout().text().map_err(|cut| cut.to_string())?;

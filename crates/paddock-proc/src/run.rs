@@ -307,6 +307,12 @@ impl Output {
         self
     }
 
+    /// The same run, whose program was ended before it was done.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stopped(self) -> Output {
+        self.ended_by_the_caller("the program")
+    }
+
     /// The same run, whose program the caller ended: a stream that isn't cut already is not whole. Windows ends a program with an exit
     /// code, so the run itself can't tell.
     pub(crate) fn ended_by_the_caller(mut self, program: &str) -> Output {

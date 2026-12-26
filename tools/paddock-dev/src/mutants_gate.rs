@@ -318,7 +318,7 @@ impl Ran {
         Ok(Ran {
             code: exit_code(out),
             stdout: out.printed()?,
-            stderr: tail(&out.stderr().shown()),
+            stderr: tail(&out.stderr().last_words()),
         })
     }
 
