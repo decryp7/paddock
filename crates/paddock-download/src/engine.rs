@@ -242,6 +242,7 @@ impl Downloader {
         let Ok(free) = (self.free_space)(dir) else {
             return Ok(());
         };
+        // Not known counts as nothing written yet: that asks for more room than needed, never for less.
         let written = std::fs::metadata(req.part_path())
             .map_or(0, |m| m.len())
             .min(size);
@@ -294,7 +295,12 @@ impl Downloader {
             Integrity::Unpinned => None,
         };
         let mut state = ResumeState::new(req.url(), size, pinned, validator.clone());
-        let part_len = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let part_len = match there(part.metadata()) {
+            There::Yes(found) => found.len(),
+            There::No => 0,
+            // It is not thrown away because it can't be looked at for a moment.
+            There::NotKnown(why) => return Err(DownloadError::Io(why)),
+        };
         let have = ResumeState::load(&resume_path)
             .filter(|s| s.matches(&state) && s.hashed <= part_len)
             .map_or(0, |s| s.hashed);
