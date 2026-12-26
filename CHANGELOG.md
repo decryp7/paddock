@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: the life cycle of a service (roadmap 1806)
+
+- `paddock-service`, Windows: two installers at once no longer delete each other's service. The one that comes second is told that another
+  install was faster, and changes nothing (`RegisterError::MadeByAnother`).
+
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 
 - `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,

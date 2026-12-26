@@ -1222,6 +1222,7 @@ fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
         (RegisterError::NotAsWritten(not_known), false),
         (RegisterError::NoAnswer(why()), false),
         (RegisterError::UncheckedBeforeStart(why()), false),
+        (RegisterError::MadeByAnother(why()), false),
         (RegisterError::StillRunning(why()), false),
         (RegisterError::Unavailable(why()), false),
     ] {
@@ -2703,7 +2704,10 @@ fn a_service_that_existed_before_is_not_taken_for_the_new_one() {
     let mut backend =
         crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
     let got = backend.register();
-    assert!(matches!(got, Err(RegisterError::Refused(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(RegisterError::MadeByAnother(_))),
+        "{got:?}"
+    );
     let later = ["sc description", "sc failure", "sc start", "sc delete"];
     let commands = sys.commands();
     assert!(
@@ -2712,6 +2716,49 @@ fn a_service_that_existed_before_is_not_taken_for_the_new_one() {
             .any(|c| later.iter().any(|l| c.starts_with(l))),
         "{commands:?}"
     );
+}
+
+/// Two installers at once: the second hears that the service exists. It is the other one's and good, so it is neither deleted nor changed: on a
+/// new computer, after the old service was deleted, and after another program's was.
+#[test]
+fn a_service_that_somebody_else_made_first_stays() {
+    let of_another_program = Machine::with_the_old_version(Os::Windows);
+    of_another_program.scm.change("DynoHelper", |s| {
+        let other = "REG_EXPAND_SZ    \"C:\\Old\\helper.exe\"";
+        s.values.insert("ImagePath".into(), other.into());
+    });
+    for (machine, deleted) in [
+        (Machine::new(Os::Windows, &FakeSystem::new(), 0), false),
+        (that_must_be_made_again(), true),
+        (of_another_program, true),
+    ] {
+        let scm = machine.scm.clone();
+        machine.sys.before_each(move |line| {
+            if line.starts_with("sc create") {
+                let program = format!("\"{WIN_PROGRAM}\" --service");
+                let make = ["sc", "create", "DynoHelper", "binPath=", &program];
+                assert!(scm.answer(&make.map(String::from)).success());
+                scm.change("DynoHelper", |s| s.runs = true);
+            }
+        });
+        let why = machine.install().unwrap_err().to_string();
+        let held = machine.scm.service("DynoHelper");
+        assert!(held.is_some_and(|s| s.runs), "{why}");
+        let steps = machine.sys.commands();
+        let made = steps
+            .iter()
+            .position(|s| s.starts_with("sc create"))
+            .unwrap();
+        let after = &steps[made + 1..];
+        assert!(!after.iter().any(|s| s.starts_with("sc ")), "{after:?}");
+        assert!(why.contains("Another install was faster"), "{why}");
+        assert_eq!(
+            why.contains("The old service was deleted"),
+            deleted,
+            "{why}"
+        );
+        assert!(!why.contains("nstall it again"), "{why}");
+    }
 }
 
 #[test]

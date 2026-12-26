@@ -380,6 +380,12 @@ impl WindowsService {
                 // The try that gave no answer has made it.
                 (o, tries)
                     if tries > 1 && args[0] == "create" && o.code == Some(sc_exit::EXISTS) => {}
+                (o, _) if args[0] == "create" && o.code == Some(sc_exit::EXISTS) => {
+                    return Err(RegisterError::MadeByAnother(format!(
+                        "Another install was faster: the service {} was there already when Windows was to make it. It stays as it is. Look whether it runs before you try again",
+                        config.name
+                    )));
+                }
                 (o, _) => return Err(sc_failure(&format!("sc {}", args[0]), &o)),
             }
         }
@@ -482,6 +488,9 @@ impl WindowsService {
             // It was taken back already, and `why` says to install again.
             RegisterError::UncheckedBeforeStart(why) => {
                 RegisterError::UncheckedBeforeStart(format!("The old service was deleted. {why}"))
+            }
+            RegisterError::MadeByAnother(why) => {
+                RegisterError::MadeByAnother(format!("The old service was deleted. {why}"))
             }
             e => {
                 // It may have been started.

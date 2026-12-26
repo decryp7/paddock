@@ -192,6 +192,9 @@ pub enum RegisterError {
     /// A service could not be checked before its start, so it was not started, and nobody knows whether it is right. A new one was taken back at
     /// once, on purpose; one that was there before an update stays. The text says why and that an install again is the way out.
     UncheckedBeforeStart(String),
+    /// Somebody else registered it between our look and our step, so it isn't ours: nothing of it was changed, and nobody takes it back. The
+    /// text says so and what to do.
+    MadeByAnother(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).
     StillRunning(String),
@@ -208,6 +211,7 @@ impl RegisterError {
             RegisterError::Refused(_)
                 | RegisterError::NoAnswer(_)
                 | RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::MadeByAnother(_)
                 | RegisterError::NotAsWritten(_)
         )
     }
@@ -223,6 +227,7 @@ impl std::fmt::Display for RegisterError {
             | RegisterError::Refused(why)
             | RegisterError::NoAnswer(why)
             | RegisterError::UncheckedBeforeStart(why)
+            | RegisterError::MadeByAnother(why)
             | RegisterError::StillRunning(why) => f.write_str(why),
             RegisterError::NotAsWritten(look) => write!(
                 f,

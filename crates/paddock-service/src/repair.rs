@@ -161,6 +161,7 @@ fn stop_for(e: RegisterError) -> Option<RepairOutcome> {
         RegisterError::Refused(_)
         | RegisterError::NoAnswer(_)
         | RegisterError::UncheckedBeforeStart(_)
+        | RegisterError::MadeByAnother(_)
         | RegisterError::NotAsWritten(_) => None,
     }
 }

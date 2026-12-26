@@ -325,8 +325,9 @@ mod proof {
                     Some(WRONG)
                 }
                 RegisterError::NotAsWritten(look) => Self::seen(look),
-                // Already taken back.
+                // The first is taken back already, the second isn't ours.
                 RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::MadeByAnother(_)
                 | RegisterError::NoAnswer(_)
                 | RegisterError::StillRunning(_)
                 | RegisterError::Unavailable(_) => None,
@@ -1163,6 +1164,9 @@ impl<'a> Installer<'a> {
                 error: match e {
                     RegisterError::NeedsElevation => InstallError::NeedsElevation,
                     RegisterError::Declined => InstallError::Declined,
+                    e @ RegisterError::MadeByAnother(_) if self.old_is_gone => {
+                        failed(Step::Register, format!("The old service was deleted. {e}"))
+                    }
                     e => failed(Step::Register, e),
                 },
             }),
