@@ -178,7 +178,14 @@ fn list_of(program: &str, out: &paddock_proc::Output) -> Result<String, String> 
     }
     let list = out.stdout().text().map_err(|cut| cut.to_string())?;
     if code == Some(1) {
-        let why = out.stderr().text().map_err(|cut| cut.to_string())?;
+        let why = out.stderr().shown();
+        let why = why
+            .split("(not all")
+            .next()
+            .unwrap_or_default()
+            .split("(perhaps")
+            .next()
+            .unwrap_or_default();
         if !why.trim().is_empty() {
             return Err(format!("{program} could not look at everything: {}", why.trim()));
         }
