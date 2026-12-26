@@ -1207,16 +1207,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_child_without_its_first_thread_looks_gone_and_still_runs() {
-        let mut command = child(Mode::LosesFirstThread);
-        command.stdin(Stdio::piped()).stdout(Stdio::null());
-        let mut s = Supervised::spawn(command).unwrap();
-        let input = s.take_stdin().unwrap();
-        let id = s.process().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (gone, release) = (dir.path().join("gone"), dir.path().join("release"));
+        let tool = paddock_testkit::StandIn::new(dir.path(), "tool")
+            .answers(paddock_testkit::Actions::new().loses_its_first_thread(&gone, &release))
+            .install()
+            .unwrap();
+        let mut s = Supervised::spawn(crate::command(tool.program())).unwrap();
         paddock_testkit::wait::wait_until("the end of its first thread", || {
-            id.presence() == crate::Presence::Gone
+            gone.try_exists().unwrap()
         });
+        let id = s.process().unwrap();
+        assert_eq!(id.presence(), crate::Presence::Gone);
         assert_eq!(s.try_exit_status().unwrap(), None, "it still runs");
-        drop(input);
+        std::fs::write(&release, "").unwrap();
         let status = paddock_testkit::wait::wait_for("its end", || s.try_exit_status().unwrap());
         assert_eq!(status.code(), Some(3));
     }

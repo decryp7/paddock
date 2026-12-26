@@ -432,6 +432,7 @@ fn run_steps(actions: &Value, ctx: &Ctx) -> Result<Option<i32>, String> {
             "ignore_term" => ignore_term()?,
             "stop_self" => stop_self()?,
             "kill_self" => kill_self()?,
+            "lose_first_thread" => lose_first_thread(arg, ctx)?,
             "sleep_ms" => {
                 let ms = arg
                     .as_i64()
@@ -703,6 +704,60 @@ fn stop_self() -> Result<(), String> {
 #[cfg(not(unix))]
 fn stop_self() -> Result<(), String> {
     Err("stop_self exists only on Unix".into())
+}
+
+/// Ends the first thread, which runs this program, and goes on in a second one: that one writes the file `gone` once the system shows the
+/// program as ended (`Z`), waits for the file `release` and exits with 3.
+#[cfg(target_os = "linux")]
+fn lose_first_thread(arg: &Value, ctx: &Ctx) -> Result<(), String> {
+    unsafe extern "C" {
+        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    // `exit`, which ends one thread; the other one is `exit_group`.
+    let exit = if cfg!(target_arch = "aarch64") {
+        93
+    } else {
+        60
+    };
+    let get = |k: &str| {
+        let path = arg.get(k).and_then(Value::as_str);
+        expand(path.ok_or(format!("lose_first_thread needs `{k}`"))?, ctx)
+    };
+    let gone = get("gone")?;
+    let release = arg
+        .get("release")
+        .ok_or("lose_first_thread needs `release`")?;
+    let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
+    let ended = || {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z'))
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !ended() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let told = std::fs::write(&gone, if ended() { "" } else { "it never looked gone" });
+            let went = told.map_err(|e| format!("cannot write {gone}: {e}"));
+            let code = match went.and_then(|()| wait_file(release, ctx)) {
+                Ok(()) => 3,
+                Err(why) => {
+                    eprintln!("stand-in: {why}");
+                    70
+                }
+            };
+            std::process::exit(code)
+        });
+        let _ = std::io::stdout().flush();
+        // SAFETY: ends only this thread, which holds no lock; the other one ends the program.
+        unsafe { syscall(exit, 0) };
+    });
+    Err("the first thread did not end".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lose_first_thread(_: &Value, _: &Ctx) -> Result<(), String> {
+    Err("only Linux shows a program as ended while a thread of it runs".into())
 }
 
 /// Ends this process by SIGKILL (9 on every Unix), as a program the OS killed: no exit code, no clean-up.

@@ -327,6 +327,18 @@ impl Actions {
         self.step("kill_self", Value::Null)
     }
 
+    /// Ends its first thread and goes on in another one (Linux only): the system shows it as ended (`Z`) from then on. It writes the file
+    /// `gone` when that is so, waits for the file `release`, and exits with 3.
+    #[must_use]
+    pub fn loses_its_first_thread(self, gone: &Path, release: &Path) -> Actions {
+        let path = |p: &Path| Value::Str(template_literal(&p.to_string_lossy()));
+        let m = vec![
+            ("gone".to_string(), path(gone)),
+            ("release".to_string(), path(release)),
+        ];
+        self.step("lose_first_thread", Value::Obj(m))
+    }
+
     /// Ignores SIGTERM from here on (Unix only), as `trap '' TERM` does.
     #[must_use]
     pub fn ignores_term(self) -> Actions {

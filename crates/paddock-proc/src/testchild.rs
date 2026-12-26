@@ -68,9 +68,6 @@ pub enum Mode {
     /// Touch [`FREED_BYTES`] of fresh pages, give them back the way mimalloc does (`MADV_FREE_REUSABLE`, they stay
     /// resident until the kernel needs them), print `ready`, sleep (macOS).
     Freed,
-    /// End its first thread and run on in another one until its standard input is closed, then exit with code 3 (Linux).
-    #[cfg(target_os = "linux")]
-    LosesFirstThread,
 }
 
 /// How much the [`Mode::Freed`] child touches and frees.
@@ -99,8 +96,6 @@ impl Mode {
             #[cfg(windows)]
             Mode::StopSelf => "stop_self",
             Mode::Freed => "freed",
-            #[cfg(target_os = "linux")]
-            Mode::LosesFirstThread => "loses_first_thread",
         }
     }
 }
@@ -337,28 +332,6 @@ pub fn lived_marker(ready: &std::path::Path) -> std::path::PathBuf {
     name.into()
 }
 
-/// The first thread ends in the handler of a signal that is sent to it alone: the runner of the tests owns it, and it may only wait.
-#[cfg(target_os = "linux")]
-fn loses_first_thread() {
-    extern "C" fn end_this_thread(_: libc::c_int) {
-        // SAFETY: ends only the calling thread; no lock is held by a thread that waits for its test.
-        unsafe { libc::syscall(libc::SYS_exit, 0) };
-    }
-    let last = std::thread::spawn(|| {
-        // silent: a closed or a broken input both end the child
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        std::process::exit(3);
-    });
-    let handler: extern "C" fn(libc::c_int) = end_this_thread;
-    // SAFETY: the handler makes one system call; the first thread of this process has its number.
-    unsafe {
-        libc::signal(libc::SIGUSR1, handler as libc::sighandler_t);
-        let own = libc::getpid();
-        libc::syscall(libc::SYS_tgkill, own, own, libc::SIGUSR1);
-    }
-    drop(last.join());
-}
-
 #[test]
 fn helper_main() {
     let Ok(mode) = std::env::var(MODE) else {
@@ -421,8 +394,6 @@ fn helper_main() {
                 say(&format!("{k}={v}"));
             }
         }
-        #[cfg(target_os = "linux")]
-        "loses_first_thread" => loses_first_thread(),
         "exit3" => {
             say("bye");
             std::process::exit(3);
