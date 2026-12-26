@@ -312,7 +312,7 @@ impl ChannelsControl {
                 // The settings are right already, so the save stands.
                 paddock_env::warned(
                     &format!(
-                        "The secret of the removed channel {} stays in the credential store",
+                        "The secret of the removed channel {} may still be in the credential store",
                         old.id
                     ),
                     old.forget_secret(self.secrets.as_ref()),
