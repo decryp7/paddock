@@ -9,11 +9,11 @@ use crate::paths::HelperPaths;
 use crate::serve::os_of;
 use dyno_core::helper_wire::HelperUser;
 use dyno_helper_service::source_check::FamilyKey;
-use dyno_helper_service::{install_in_place, install_roots, preflight_in_place, uninstall_in_place, uninstall_self_in_place};
+use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
 use paddock_env::Os;
 use paddock_service::privileged::trust_real::RealTrust;
-use paddock_service::privileged::{OsKnownFolders, ProtectedFiles, RealFiles, Report};
-use paddock_service::{RealSystem, System};
+use paddock_service::privileged::{OsKnownFolders, Prepare, ProtectedFiles, RealFiles, Report};
+use paddock_service::{RealSystem, Switch, System};
 use std::path::Path;
 
 fn system() -> Box<dyn System> {
@@ -75,12 +75,13 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// The elevated install for `owner`: the configuration first, then the protected copy of this program and its
-/// registration. Run again (an update, or over an older helper) it takes the old registration over.
+/// registration. Run again (an update, or over an older helper) it takes the old registration over. With [`Switch::Leave`] a helper that is
+/// switched off stays off, and where none is installed nothing is done and an error says so.
 ///
 /// # Errors
 /// What went wrong, with the next step.
-pub fn install(owner: HelperUser) -> Result<Report, String> {
-    install_recorded(owner, None)
+pub fn install(owner: HelperUser, switch: Switch) -> Result<Report, String> {
+    install_recorded(owner, None, switch)
 }
 
 /// The version `config.json` names while an install runs: the one a refresh passes (what it replaces), else what is recorded
@@ -95,47 +96,47 @@ fn recorded_for_install(explicit: Option<&str>, existing: Option<String>) -> Str
 
 /// [`install`], recording `recorded` as the version in `config.json` until the install has succeeded (a refresh passes the
 /// version it replaces, so a failed refresh is tried again at the next update; a first install passes its own).
-fn install_recorded(owner: HelperUser, recorded: Option<&str>) -> Result<Report, String> {
+fn install_recorded(owner: HelperUser, recorded: Option<&str>, switch: Switch) -> Result<Report, String> {
     #[cfg(unix)]
     if !crate::sys::is_elevated() {
         return Err(
             "Installing the helper needs administrator rights; turn it on from Dyno (Settings > Dyno > Administrator readings).".into(),
         );
     }
-    audit_run("install", "");
+    audit_run("install", &format!("({switch:?})"));
     let source = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("This program's own path cannot be read: {e}"))?;
     let (host, paths) = (this_host(), helper_paths());
-    let mut files = RealFiles;
-    // First of all: is this the helper that may be installed (its place on Windows, its signature on macOS)? A refusal leaves no
-    // folder made and no configuration written. The folders come from the OS, never from the environment (an elevated process
-    // may inherit a user-writable one).
+    // The folders come from the OS, never from the environment (an elevated process may inherit a user-writable one).
     let roots = install_roots(&OsKnownFolders).map_err(|e| e.to_string())?;
     let verifier = FamilyKey::compiled_in();
-    preflight_in_place(os_of(host), &roots, &source, &mut files, &mut RealTrust, &verifier, &system).map_err(|e| e.to_string())?;
-    // Repair: the data root and its tools and staging folders are locked first; one a user made is removed (links are
-    // removed, never followed), so nothing in it is trusted. Then the configuration is written into the locked root.
-    #[cfg(windows)]
-    crate::protect::TrustGuard::system(host, &paths.data_dir)
-        .prepare_folders(&paths.data_dir, crate::protect::OnUntrusted::Purge)
-        .map_err(|e| e.to_string())?;
-    let recorded = recorded_for_install(recorded, HelperConfig::load(&paths.config).ok().map(|c| c.version));
-    let recorded = recorded.as_str();
+    let recorded = || {
+        // Repair: the data root and its tools and staging folders are locked first; one a user made is removed (links are
+        // removed, never followed), so nothing in it is trusted. Then the configuration is written into the locked root.
+        #[cfg(windows)]
+        crate::protect::TrustGuard::system(host, &paths.data_dir)
+            .prepare_folders(&paths.data_dir, crate::protect::OnUntrusted::Purge)
+            .map_err(|e| e.to_string())?;
+        Ok(recorded_for_install(
+            recorded,
+            HelperConfig::load(&paths.config).ok().map(|c| c.version),
+        ))
+    };
     let app = crate::orphan::app_location(&source);
     let make = |version: &str| HelperConfig::new(owner.clone(), version).with_app(app.clone());
-    // The configuration goes in before the service is registered (its first start finds it).
-    let files = std::cell::RefCell::new(files);
     install_sequence(
-        recorded,
+        &recorded,
         &make,
-        &mut |c| write_config(&paths, c, &mut *files.borrow_mut()),
-        &mut || {
+        &mut |c| write_config(&paths, c, &mut RealFiles),
+        &mut |configure| {
             install_in_place(
                 os_of(host),
                 &roots,
                 &source,
-                &mut *files.borrow_mut(),
+                switch,
+                configure,
+                &mut RealFiles,
                 &mut RealTrust,
                 &verifier,
                 &system,
@@ -145,18 +146,24 @@ fn install_recorded(owner: HelperUser, recorded: Option<&str>) -> Result<Report,
     )
 }
 
-/// The order of an install: the configuration naming `recorded` first, then the install, and only after it succeeded the
-/// configuration naming this program's version. A failed install leaves the old version recorded, so the next refresh
-/// retries instead of believing the helper is current.
+/// The order of an install. `do_install` gets what it runs once nothing refuses the install any more and before the service is touched: the
+/// folder and the version of `recorded`, and the configuration with that version, which the first start of the service finds. A refused install
+/// (not the helper that may be installed, or none to update) so leaves no folder and no configuration. Only after the install succeeded the
+/// configuration names this program's version: a failed one is tried again by the next refresh.
 fn install_sequence(
-    recorded: &str,
+    recorded: &dyn Fn() -> Result<String, String>,
     make: &dyn Fn(&str) -> HelperConfig,
     write: &mut dyn FnMut(&HelperConfig) -> Result<(), String>,
-    do_install: &mut dyn FnMut() -> Result<Report, String>,
+    do_install: &mut dyn FnMut(Prepare<'_>) -> Result<Report, String>,
 ) -> Result<Report, String> {
-    write(&make(recorded))?;
-    let report = do_install()?;
-    if recorded != crate::VERSION {
+    let mut named = None;
+    let report = do_install(&mut || {
+        let version = recorded()?;
+        write(&make(&version))?;
+        named = Some(version);
+        Ok(())
+    })?;
+    if named.as_deref() != Some(crate::VERSION) {
         write(&make(crate::VERSION))?;
     }
     Ok(report)
@@ -206,7 +213,7 @@ pub fn refresh_decision(recorded: Option<&str>, this: &str) -> Refresh {
 /// The elevated refresh after an update (`dyno-helper refresh`, run by the installer from the newly installed copy): when the
 /// helper is installed and older than this program, installs this program over it for the owner recorded in `config.json`
 /// (the policy file and the data folder stay). Nothing recorded means nothing installed: nothing is done and the helper is not
-/// turned on. The same trust checks as `install` apply (the program must be in its place on Windows, signed on macOS).
+/// turned on; one that the person switched off is replaced and stays off. The same trust checks as `install` apply (the program must be in its place on Windows, signed on macOS).
 ///
 /// # Errors
 /// What went wrong, with the next step; the installer logs it and carries on (a failed refresh never fails the update).
@@ -232,7 +239,7 @@ pub fn refresh() -> Result<Report, RefreshError> {
         )
     };
     refresh_with(&trusted, &|| HelperConfig::load(&paths.config), &builds, &mut |owner, from| {
-        install_recorded(owner, Some(from))
+        install_recorded(owner, Some(from), Switch::Leave)
     })
 }
 
@@ -645,7 +652,9 @@ mod tests {
         if crate::sys::is_elevated() {
             return;
         }
-        assert!(install(HelperUser::Uid(1)).unwrap_err().contains("administrator"));
+        for switch in [Switch::Leave, Switch::TurnOn] {
+            assert!(install(HelperUser::Uid(1), switch).unwrap_err().contains("administrator"));
+        }
         assert!(uninstall().unwrap_err().contains("administrator"));
     }
 
@@ -1011,17 +1020,36 @@ mod refresh_flow_tests {
         };
         let make = |v: &str| config(v);
         // A refresh over 0.0.1: the old version stays on disk until the install is done.
-        let ok = install_sequence("0.0.1", &make, &mut write, &mut || Ok(Report::default()));
+        let ok = install_sequence(&|| Ok("0.0.1".into()), &make, &mut write, &mut |configure| {
+            configure()?;
+            Ok(Report::default())
+        });
         assert!(ok.is_ok());
         assert_eq!(*writes.borrow(), ["0.0.1".to_string(), crate::VERSION.to_string()]);
         // A failed install leaves the old version recorded, so the next update refreshes again.
         writes.borrow_mut().clear();
-        let bad = install_sequence("0.0.1", &make, &mut write, &mut || Err("locked".to_string()));
+        let bad = install_sequence(&|| Ok("0.0.1".into()), &make, &mut write, &mut |configure| {
+            configure()?;
+            Err("locked".to_string())
+        });
         assert_eq!(bad, Err("locked".to_string()));
         assert_eq!(*writes.borrow(), ["0.0.1".to_string()]);
         // A first install records its own version once.
         writes.borrow_mut().clear();
-        install_sequence(crate::VERSION, &make, &mut write, &mut || Ok(Report::default())).unwrap();
+        install_sequence(&|| Ok(crate::VERSION.into()), &make, &mut write, &mut |configure| {
+            configure()?;
+            Ok(Report::default())
+        })
+        .unwrap();
         assert_eq!(*writes.borrow(), [crate::VERSION.to_string()]);
+        // Refused before anything is touched, for example an update where no helper is installed: nothing is written.
+        writes.borrow_mut().clear();
+        let read = Cell::new(false);
+        let recorded = || {
+            read.set(true);
+            Ok("0.0.1".to_string())
+        };
+        let refused = install_sequence(&recorded, &make, &mut write, &mut |_| Err("isn't installed".to_string()));
+        assert!(refused.is_err() && writes.borrow().is_empty() && !read.get());
     }
 }

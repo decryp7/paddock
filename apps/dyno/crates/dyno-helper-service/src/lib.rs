@@ -1,6 +1,6 @@
 //! Dyno's helper as a system service (ADR 0027 §1 and §4, WP-2). Two sides use it:
 //!
-//! - The **agent** (unprivileged) turns the helper on, updates it and turns it off: [`turn_on`], [`turn_off`] run the
+//! - The **agent** (unprivileged) turns the helper on, updates it and turns it off: [`install_for`], [`turn_off`] run the
 //!   bundled helper's own `install` and `uninstall` verbs through the OS's one prompt ([`prompt_notice`] says first what
 //!   the prompt will look like), and [`assess`] decides from the helper's answer whether to offer anything (D5: only a
 //!   protocol or minimum-version change asks).
@@ -13,16 +13,16 @@
 //! where Dyno keeps it ([`windows_roots`], [`install_roots`]).
 
 use dyno_core::helper_paths::WindowsRoots;
-use dyno_core::helper_wire::{HelperUser, HELPER_API};
+use dyno_core::helper_wire::{HelperAction, HelperUser, HELPER_API};
 use paddock_env::Os;
 use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
-    assess as assess_installed, backend_for, layout, run_elevated, Assessment, BundledHelper, Cause, ElevationError, InstallError,
-    InstalledHelper, Installer, KnownFolders, Layout, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
+    assess as assess_installed, backend_for, layout, run_elevated, start_kind, Assessment, BundledHelper, Cause, ElevationError,
+    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
-use paddock_service::{Elevator, ServiceError, System};
+use paddock_service::{Elevator, ServiceError, Start, Switch, System};
 use std::path::{Path, PathBuf};
 
 /// The launchd label (also the protected file's name on macOS).
@@ -40,6 +40,10 @@ pub const MIN_HELPER_VERSION: &str = "1.1.0";
 pub const INSTALL_VERB: &str = "install";
 /// The flag that carries the owner to `install`.
 pub const OWNER_FLAG: &str = "--for";
+/// The flags of `install` that say what becomes of the person's switch: on with "Turn on", as it is with an update or a repair.
+pub const TURN_ON_FLAG: &str = "--turn-on";
+/// See [`TURN_ON_FLAG`].
+pub const LEAVE_FLAG: &str = "--leave";
 /// See [`INSTALL_VERB`].
 pub const UNINSTALL_VERB: &str = "uninstall";
 
@@ -145,8 +149,8 @@ pub fn prompt_notice(os: Os) -> &'static str {
 pub const MACOS_PROMPT: &str = "Dyno wants to install its helper, which shows the readings that need administrator rights.";
 
 /// The dialog text of the macOS password prompt for `action`: it says what this change does, so a repair does not look like an install.
-pub fn macos_prompt(action: dyno_core::helper_wire::HelperAction) -> &'static str {
-    use dyno_core::helper_wire::HelperAction as A;
+pub fn macos_prompt(action: HelperAction) -> &'static str {
+    use HelperAction as A;
     match action {
         A::TurnOn => MACOS_PROMPT,
         A::Repair => "Dyno wants to repair its helper, which shows the readings that need administrator rights.",
@@ -155,36 +159,43 @@ pub fn macos_prompt(action: dyno_core::helper_wire::HelperAction) -> &'static st
     }
 }
 
-/// Turns the helper on or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
+/// What `action` does with the person's switch: only "Turn on" switches the helper on.
+pub fn switch_for(action: HelperAction) -> Switch {
+    match action {
+        HelperAction::TurnOn => Switch::TurnOn,
+        HelperAction::Repair | HelperAction::Update | HelperAction::TurnOff => Switch::Leave,
+    }
+}
+
+/// Turns the helper on, repairs it or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
 /// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: `/usr/bin/dyno-helper`).
 ///
 /// # Errors
 /// What the user did or what went wrong.
-pub fn turn_on(
+pub fn install_for(
     os: Os,
     bundled: &Path,
     owner: &HelperUser,
+    action: HelperAction,
     sys: &mut dyn System,
     elevator: &mut dyn Elevator,
 ) -> Result<(), ElevationError> {
-    turn_on_with(os, bundled, owner, sys, elevator, MACOS_PROMPT)
+    let flag = match switch_for(action) {
+        Switch::TurnOn => TURN_ON_FLAG,
+        Switch::Leave => LEAVE_FLAG,
+    };
+    log::info!(os:? = os, action:? = action, switch = flag; "installing the helper");
+    let owner = owner.to_arg();
+    let args = [INSTALL_VERB, OWNER_FLAG, &owner, flag];
+    run_elevated(os, sys, elevator, bundled, &args, macos_prompt(action))
 }
 
-/// [`turn_on`] with the macOS dialog's text given ([`macos_prompt`]).
+/// How the helper's service starts, read with the rights of any user; `None`: it isn't registered.
 ///
 /// # Errors
-/// What the user did or what went wrong.
-pub fn turn_on_with(
-    os: Os,
-    bundled: &Path,
-    owner: &HelperUser,
-    sys: &mut dyn System,
-    elevator: &mut dyn Elevator,
-    prompt: &str,
-) -> Result<(), ElevationError> {
-    log::info!(os:? = os; "turning the helper on");
-    let owner = owner.to_arg();
-    run_elevated(os, sys, elevator, bundled, &[INSTALL_VERB, OWNER_FLAG, &owner], prompt)
+/// Why the system doesn't say it.
+pub fn registered_start(os: Os, roots: &Roots, sys: Box<dyn System>) -> Result<Option<Start>, String> {
+    start_kind(&helper_layout(os, roots).map_err(|e| e.to_string())?, &spec(), sys)
 }
 
 /// Turns the helper off when it does not answer the authenticated `Uninstall` request: runs the installed helper's
@@ -193,13 +204,7 @@ pub fn turn_on_with(
 /// # Errors
 /// What the user did or what went wrong.
 pub fn turn_off(os: Os, installed: &Path, sys: &mut dyn System, elevator: &mut dyn Elevator) -> Result<(), ElevationError> {
-    turn_off_with(
-        os,
-        installed,
-        sys,
-        elevator,
-        macos_prompt(dyno_core::helper_wire::HelperAction::TurnOff),
-    )
+    turn_off_with(os, installed, sys, elevator, macos_prompt(HelperAction::TurnOff))
 }
 
 /// [`turn_off`] with the macOS dialog's text given.
@@ -237,7 +242,8 @@ pub fn assess(answer: Option<(&str, u32)>) -> Assessment {
 
 /// The elevated side of "turn on" and "update": copies `source` (the running helper) into the protected place and
 /// registers it. Idempotent: run again it takes over an older registration (a 0.x helper under the same label).
-/// `make_system` builds the OS (one for the registration, one for `icacls`).
+/// `make_system` builds the OS (one for the registration, one for `icacls`). `switch` and `prepare` are those of [`Installer`]: what becomes
+/// of a helper that the person switched off, and what is written before the service is touched.
 ///
 /// # Errors
 /// An [`InstallError`] (also when the layout cannot be built).
@@ -245,10 +251,13 @@ pub fn assess(answer: Option<(&str, u32)>) -> Assessment {
 /// Windows: `trust` judges Program Files, the helper's folder and the copy, and the source must sit in a folder only
 /// administrators can change. macOS: `verifier` must accept the bytes of `source` against the signature next to it
 /// ([`source_check::signature_locations`]). Both fail closed (security review F1, F2).
+#[allow(clippy::too_many_arguments, reason = "each is one port or one decision of the caller")]
 pub fn install_in_place(
     os: Os,
     roots: &Roots,
     source: &Path,
+    switch: Switch,
+    prepare: Prepare<'_>,
     files: &mut dyn ProtectedFiles,
     trust: &mut dyn TrustPort,
     verifier: &dyn SourceVerifier,
@@ -265,44 +274,15 @@ pub fn install_in_place(
             locations: source_check::signature_locations(source),
         });
     }
-    let report = installer.install(source)?;
+    let report = installer.with_preparation(prepare).install(source, switch)?;
     log::info!(
         os:? = os,
         sha256 = report.sha256.as_deref().unwrap_or(""),
         signature = report.signature.as_deref().unwrap_or("not required"),
-        replaced = report.replaced_existing;
+        replaced = report.replaced_existing,
+        stays_off = report.stays_off;
         "the helper was installed"
     );
-    Ok(report)
-}
-
-/// The source and signature check of [`install_in_place`] alone: nothing is made, written or registered. The helper runs it before
-/// it prepares its own folders or writes its configuration, so a refused source leaves nothing behind.
-///
-/// # Errors
-/// The [`InstallError`] that [`install_in_place`] would give for the source.
-pub fn preflight_in_place(
-    os: Os,
-    roots: &Roots,
-    source: &Path,
-    files: &mut dyn ProtectedFiles,
-    trust: &mut dyn TrustPort,
-    verifier: &dyn SourceVerifier,
-    make_system: &dyn Fn() -> Box<dyn System>,
-) -> Result<Report, InstallError> {
-    let spec = spec();
-    let layout = helper_layout(os, roots).map_err(|e| Cause::Refused(e.to_string()))?;
-    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
-    let mut sys = make_system();
-    let mut installer = Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).with_trust(trust);
-    if os == Os::MacOs {
-        installer = installer.with_signature(SignatureCheck {
-            verifier,
-            locations: source_check::signature_locations(source),
-        });
-    }
-    let report = installer.preflight(source)?;
-    log::info!(os:? = os, signature = report.signature.as_deref().unwrap_or("not required"); "the helper to install passed the source check");
     Ok(report)
 }
 

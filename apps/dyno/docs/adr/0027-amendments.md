@@ -77,3 +77,20 @@ What the install does about what it can control (rule 55: one implementation, `p
 - The macOS helper signature is made under the file name `dyno-helper-<version>-<target triple>`, and the helper requires its own
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
+
+## Proposed, 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
+
+Until now every install ended with the helper switched on, also an update of one that the person had switched off in the system's settings.
+
+- `dyno-helper install --for <owner>` needs `--turn-on` or `--leave`; without one of them it is refused. "Turn on" sends `--turn-on`, "Repair" and
+  "Update" send `--leave`. `refresh`, which Dyno's installer starts, always leaves the switch.
+- With `--leave` a helper that is off gets the new program and stays off. Where no helper is registered nothing is installed, and the message
+  says "turn it on". That is also so after an update that was cut off between the delete and the new registration: whether the helper was on
+  before isn't known then.
+- When the helper doesn't answer, Dyno asks the system whether its service is registered and switched on. If not, the card shows "Off" with
+  "Turn on". Without an answer it stays "Not running" with "Repair".
+- The source and signature check still runs before the helper prepares a folder or writes its configuration. Now the look at the service does
+  too, so an update where nothing is installed leaves nothing behind.
+
+Checks: `dyno-helper-service` `turning_on_and_off_asks_once_through_the_os_prompt`, `dyno-helper` `cli::tests`, `dyno-agent`
+`the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on`, `paddock-service` `an_update_that_is_cut_off_never_switches_a_service_on`.

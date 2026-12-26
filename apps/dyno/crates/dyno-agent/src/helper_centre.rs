@@ -7,6 +7,7 @@ use crate::helper_link::{HelperLink, HelperTransport, Wait};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::{HelperAction, HelperState, HelperStatus};
 use paddock_jobs::{JobContext, JobError, Phase};
+use paddock_service::Switch;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -168,6 +169,15 @@ impl<T: HelperTransport> HelperCentre<T> {
                 ctx.phase(Phase::discovering("verify", "Checking the helper answers"));
                 log::info!(Action = format!("{action:?}").as_str(); "The helper job finished");
                 return Ok(now);
+            }
+            // "Turn on" goes on waiting: there "Off" only means that it isn't up yet.
+            if now.state == HelperState::Off && dyno_helper_service::switch_for(action) == Switch::Leave {
+                let done = if action == HelperAction::Repair { "Repaired" } else { "Updated" };
+                log::info!(Action = format!("{action:?}").as_str(); "The helper job finished, and the helper is still switched off");
+                return Ok(HelperStatus {
+                    message: format!("{done}. It is still switched off."),
+                    ..now
+                });
             }
             if now.state == HelperState::Outdated {
                 // It answers, but it is not a build this Dyno accepts: waiting longer changes nothing.
@@ -347,6 +357,40 @@ mod tests {
             clock.monotonic() >= Duration::from_millis(1500),
             "it waited on the injected clock, not the wall clock"
         );
+    }
+
+    /// The person switched the helper off: an update or a repair that went well leaves it so, and that is no error.
+    #[test]
+    fn an_update_of_a_helper_that_is_switched_off_ends_well_and_only_turn_on_waits_for_it() {
+        struct StaysOff;
+        impl HelperInstaller for StaysOff {
+            fn install(&mut self, _: HelperAction) -> Result<(), String> {
+                Ok(())
+            }
+            fn uninstall(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        for (action, says) in [
+            (HelperAction::Update, Some("Updated. It is still switched off.")),
+            (HelperAction::Repair, Some("Repaired. It is still switched off.")),
+            (HelperAction::TurnOn, None),
+        ] {
+            let (c, _, clock) = centre(false, 0, Ok(()));
+            let c = HelperCentre {
+                installer: Mutex::new(Box::new(StaysOff)),
+                ..c
+            };
+            let out = Run::new().job(|ctx| c.run(ctx, action));
+            match says {
+                Some(says) => {
+                    let out = out.unwrap();
+                    assert_eq!((out.state, out.message.as_str()), (HelperState::Off, says));
+                    assert_eq!(clock.monotonic(), Duration::ZERO, "nothing to wait for");
+                }
+                None => assert!(out.is_err(), "{out:?}"),
+            }
+        }
     }
 
     #[test]
