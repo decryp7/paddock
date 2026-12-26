@@ -26,9 +26,11 @@
 //! and every start prunes the folders of processes that are no longer alive.
 //! A crashed separate instance is therefore not offered for recovery.
 
+use crate::storage::walk::reason;
 use crate::windows::{CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult, State};
 use debrief_core::project::ProjectFile;
+use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -368,32 +370,31 @@ impl Lifecycle {
         self.sessions.as_ref().and_then(|s| s.last_session(label))
     }
 
-    /// The store folders the autosaved sessions (this run's and the recovered ones) reopen.
-    pub fn session_stores(&self) -> Vec<PathBuf> {
-        let Some(s) = &self.sessions else { return Vec::new() };
-        s.all_files()
-            .into_iter()
-            .filter_map(|f| ProjectFile::load(&f).ok())
-            .filter_map(|p| p.store.map(PathBuf::from))
-            .collect()
+    /// The store folders the autosaved sessions reopen. An error when one session cannot be read: what it needs is not known, so no
+    /// store may be removed as unused.
+    pub fn session_stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
+        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::stores)
     }
 
-    /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name. A session file that
-    /// cannot be read is skipped. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
+    /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error as in
+    /// [`Lifecycle::session_stores`]. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
-    pub fn session_sources(&self) -> Vec<PathBuf> {
-        let Some(s) = &self.sessions else { return Vec::new() };
-        let mut sources: Vec<PathBuf> = s
-            .all_files()
+    pub fn session_sources(&self) -> Result<Vec<PathBuf>, SessionUnread> {
+        let mut sources: Vec<PathBuf> = self
+            .saved_sessions()?
             .into_iter()
-            .filter_map(|f| ProjectFile::load(&f).ok())
-            .flat_map(|p| p.sources)
+            .flat_map(|(_, session)| session.sources)
             .map(PathBuf::from)
             .collect();
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         sources.sort();
         sources.dedup();
-        sources
+        Ok(sources)
+    }
+
+    /// None without a data folder: no session is saved then.
+    fn saved_sessions(&self) -> Result<Vec<(PathBuf, ProjectFile)>, SessionUnread> {
+        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::saved)
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -401,6 +402,34 @@ impl Lifecycle {
         if let Some(s) = &self.sessions {
             s.forget(label);
         }
+    }
+}
+
+/// A saved session, or the folder of them, that cannot be read: which stores and bundles it needs is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionUnread {
+    /// Below Debrief's data folder, so it may stand in the log.
+    file: PathBuf,
+    why: String,
+}
+
+impl SessionUnread {
+    fn new(data: &Path, file: &Path, why: String) -> SessionUnread {
+        let file = file.strip_prefix(data).unwrap_or(file).to_path_buf();
+        SessionUnread { file, why }
+    }
+}
+
+impl std::fmt::Display for SessionUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Debrief cannot read the saved session {} in its data folder ({}), so what it still needs is not known. Make it readable, or \
+             clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
+             the next start of Debrief on",
+            self.file.display(),
+            self.why
+        )
     }
 }
 
@@ -521,21 +550,63 @@ impl SessionStore {
         }
     }
 
-    /// Every session file there is (this run's and the recovered ones).
-    pub fn all_files(&self) -> Vec<PathBuf> {
-        [SESSIONS_DIR, RECOVERED_DIR]
-            .iter()
-            .flat_map(|folder| {
-                std::fs::read_dir(self.dir.join(folder))
-                    .map(|r| {
-                        r.flatten()
-                            .map(|e| e.path().join(SESSION_FILE))
-                            .filter(|f| f.is_file())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect()
+    /// Every saved session (this run's and the recovered ones) with its file. One that cannot be read is an error, never left out:
+    /// whoever asks removes what no session names.
+    fn saved(&self) -> Result<Vec<(PathBuf, ProjectFile)>, SessionUnread> {
+        let mut found = Vec::new();
+        for folder in [SESSIONS_DIR, RECOVERED_DIR] {
+            let dir = self.dir.join(folder);
+            let unread = |why: std::io::Error| SessionUnread::new(&self.dir, &dir, reason(&why));
+            let entries = match there(std::fs::read_dir(&dir)) {
+                There::Yes(entries) => entries,
+                There::No => continue,
+                There::NotKnown(why) => return Err(unread(why)),
+            };
+            for entry in entries {
+                let file = entry.map_err(unread)?.path().join(SESSION_FILE);
+                match there(file.metadata()) {
+                    There::Yes(_) => {}
+                    There::No => continue,
+                    // A file beside the sessions' folders, such as the manifest, holds no session.
+                    There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => continue,
+                    There::NotKnown(why) => return Err(SessionUnread::new(&self.dir, &file, reason(&why))),
+                }
+                match ProjectFile::load(&file) {
+                    Ok(session) => found.push((file, session)),
+                    Err(why) => match why.root_cause().downcast_ref::<std::io::Error>() {
+                        // Its window was closed meanwhile.
+                        Some(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                        Some(why) => return Err(SessionUnread::new(&self.dir, &file, reason(why))),
+                        // The cause may quote what the file holds: not for the log.
+                        None => {
+                            return Err(SessionUnread::new(
+                                &self.dir,
+                                &file,
+                                "it is damaged, or a newer Debrief saved it".into(),
+                            ))
+                        }
+                    },
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The stores the saved sessions name ([`Lifecycle::session_stores`]).
+    fn stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
+        let mut stores = Vec::new();
+        for (file, session) in self.saved()? {
+            let Some(store) = session.store.map(PathBuf::from) else {
+                continue;
+            };
+            // Whoever compares it with a folder has to resolve it, and could not say whose it is.
+            if let Err(why) = crate::paths::resolved(&store) {
+                let why = format!("where its store is could not be found out: {}", reason(&why));
+                return Err(SessionUnread::new(&self.dir, &file, why));
+            }
+            stores.push(store);
+        }
+        Ok(stores)
     }
 
     /// The previous run's sessions, `main` first.
@@ -1592,9 +1663,9 @@ mod tests {
         }
     }
 
-    /// The sources saved sessions name: this run's, the recovered ones, and nothing from a session file that is corrupt.
+    /// The sources saved sessions name: this run's and the recovered ones. One that is damaged is named, never left out.
     #[test]
-    fn session_sources_come_from_saved_and_recovered_sessions_and_skip_a_corrupt_one() {
+    fn session_sources_come_from_every_saved_session_and_a_damaged_one_is_named() {
         let d = temp("session-sources");
         {
             let store = SessionStore::new(d.clone());
@@ -1608,17 +1679,76 @@ mod tests {
             .unwrap()
             .save(MAIN, &project_naming(&["/bundles/b/new.log", "/bundles/b/more.log"]))
             .unwrap();
-        let corrupt = d.join(SESSIONS_DIR).join("w-bad");
-        std::fs::create_dir_all(&corrupt).unwrap();
-        std::fs::write(corrupt.join(SESSION_FILE), "{ not json").unwrap();
-        let mut got = life.session_sources();
-        got.sort();
+        let got = life.session_sources().unwrap();
         let want: Vec<PathBuf> = ["/bundles/a/old.log", "/bundles/b/more.log", "/bundles/b/new.log"]
             .iter()
             .map(PathBuf::from)
             .collect();
         assert_eq!(got, want);
-        assert!(Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources().is_empty());
+        let corrupt = d.join(SESSIONS_DIR).join("w-bad");
+        std::fs::create_dir_all(&corrupt).unwrap();
+        std::fs::write(corrupt.join(SESSION_FILE), "{ \"private words\" }").unwrap();
+        for unread in [life.session_sources().unwrap_err(), life.session_stores().unwrap_err()] {
+            let said = unread.to_string();
+            assert!(said.contains("w-bad") && said.contains("Session backups"), "{said}");
+            assert!(!said.contains("private words") && !said.contains(&*d.to_string_lossy()), "{said}");
+        }
+        assert_eq!(
+            Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(),
+            Ok(Vec::new())
+        );
+    }
+
+    /// A file in the place of the folder: reading it as one fails on every system, for an administrator too.
+    #[test]
+    fn a_folder_of_sessions_that_cannot_be_read_is_named() {
+        let d = temp("session-folder");
+        std::fs::write(d.join(RECOVERED_DIR), "").unwrap();
+        let unread = SessionStore::new(d.clone()).saved().unwrap_err();
+        assert!(unread.to_string().contains(RECOVERED_DIR), "{unread}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The folder of a session is there, and whether the session is in it nobody can say.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_folder_cannot_be_entered_is_named() {
+        let d = temp("session-shut");
+        let store = SessionStore::new(d.clone());
+        let saved = store.save("w-5", &project("shut")).unwrap();
+        assert_eq!(store.saved().unwrap().len(), 1);
+        {
+            let _rights = paddock_testkit::shut_folder(saved.parent().unwrap(), 0o000);
+            if saved.metadata().is_ok() {
+                paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+            }
+            let unread = store.saved().unwrap_err().to_string();
+            assert!(unread.contains("w-5"), "{unread}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Where a store is that leads to itself nobody can say, and only the session tells whose it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_store_cannot_be_found_out_is_named() {
+        let d = temp("session-store-lost");
+        let (store, link) = (SessionStore::new(d.clone()), d.join("round"));
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let naming = |store: &Path| ProjectFile {
+            store: Some(store.to_string_lossy().into_owned()),
+            ..project("naming")
+        };
+        store.save("w-5", &naming(&link)).unwrap();
+        // One that is gone is no store that could be removed.
+        store.save("w-6", &naming(&d.join("gone"))).unwrap();
+        let life = Lifecycle::begin(Some(d.clone()), false);
+        let unread = life.session_stores().unwrap_err().to_string();
+        assert!(unread.contains("w-5") && unread.contains("where its store is"), "{unread}");
+        assert!(unread.contains("next start"), "the recovered copy stays until then: {unread}");
+        std::fs::remove_file(&link).unwrap();
+        assert!(life.session_stores().unwrap().contains(&d.join("gone")));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     fn name_of(path: &Path) -> String {

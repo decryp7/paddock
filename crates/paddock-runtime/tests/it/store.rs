@@ -5,7 +5,7 @@ use paddock_jobs::time::FakeClock;
 use paddock_jobs::{EventSink, JobContext, JobRegistry, JobSnapshot, JobState};
 use paddock_runtime::{
     ArchiveOptions, Catalogue, Installed, MARKER, Pinned, RuntimeError, RuntimeKind, RuntimeStore,
-    STATE_FILE, Status,
+    STATE_FILE, SelfTestError, Status,
 };
 use std::collections::HashMap;
 use std::io::Write;
@@ -60,17 +60,18 @@ impl EventSink for Phases {
 struct Tool;
 
 impl RuntimeKind for Tool {
-    fn locate(&self, root: &Path) -> Option<PathBuf> {
+    fn locate(&self, root: &Path) -> std::io::Result<Option<PathBuf>> {
         let rel = PathBuf::from("bin").join("tool");
-        paddock_testkit::path::is_file(root.join(&rel)).then_some(rel)
+        Ok(paddock_testkit::path::is_file(root.join(&rel)).then_some(rel))
     }
 
-    fn self_test(&self, exe: &Path, version: &str) -> Result<String, String> {
+    fn self_test(&self, exe: &Path, version: &str) -> Result<String, SelfTestError> {
         match std::fs::read_to_string(exe)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| SelfTestError::NotKnown(e.to_string()))?
             .as_str()
         {
-            "broken" => Err("it crashed".into()),
+            "broken" => Err(SelfTestError::Failed("it crashed".into())),
+            "slow" => Err(SelfTestError::NotKnown("no answer in time".into())),
             text => Ok(format!("{text} {version}")),
         }
     }
@@ -80,10 +81,10 @@ impl RuntimeKind for Tool {
 struct Outside;
 
 impl RuntimeKind for Outside {
-    fn locate(&self, _: &Path) -> Option<PathBuf> {
-        Some(PathBuf::from("../x"))
+    fn locate(&self, _: &Path) -> std::io::Result<Option<PathBuf>> {
+        Ok(Some(PathBuf::from("../x")))
     }
-    fn self_test(&self, _: &Path, _: &str) -> Result<String, String> {
+    fn self_test(&self, _: &Path, _: &str) -> Result<String, SelfTestError> {
         Ok(String::new())
     }
 }
@@ -92,10 +93,10 @@ impl RuntimeKind for Outside {
 struct Missing;
 
 impl RuntimeKind for Missing {
-    fn locate(&self, _: &Path) -> Option<PathBuf> {
-        Some(PathBuf::from("nope"))
+    fn locate(&self, _: &Path) -> std::io::Result<Option<PathBuf>> {
+        Ok(Some(PathBuf::from("nope")))
     }
-    fn self_test(&self, _: &Path, _: &str) -> Result<String, String> {
+    fn self_test(&self, _: &Path, _: &str) -> Result<String, SelfTestError> {
         Ok(String::new())
     }
 }
@@ -589,7 +590,12 @@ fn sweep_removes_leftovers_but_keeps_a_resumable_download() {
     let store = w.store();
     let p = w.publish("1.0.0", "a");
     w.install(&store, &p, &Tool).unwrap();
-    for d in [".staging-2.0.0", "3.0.0", "downloads"] {
+    for d in [
+        ".staging-2.0.0",
+        "..staging-2.0.0.paddock-staging-1-0",
+        "3.0.0",
+        "downloads",
+    ] {
         std::fs::create_dir_all(w.root.join(d)).unwrap();
     }
     std::fs::write(w.root.join("downloads/old.zip.part"), b"x").unwrap();
@@ -601,7 +607,7 @@ fn sweep_removes_leftovers_but_keeps_a_resumable_download() {
         b"x",
     )
     .unwrap();
-    assert_eq!(store.sweep(Some(&next)).unwrap(), 3);
+    assert_eq!(store.sweep(Some(&next)).unwrap(), 4);
     assert!(
         paddock_testkit::path::is_dir(w.root.join("1.0.0"))
             && !w.root.join("3.0.0").try_exists().unwrap()
@@ -642,6 +648,73 @@ fn a_release_that_cannot_be_read_is_not_used_and_never_deleted() {
     assert!(w.root.join("1.0.0/bin/tool").try_exists().unwrap());
     let e = store.remove("3.0.0").unwrap_err();
     assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+}
+
+/// The executable of the new release cannot be looked at: that does not say that there is none, so the archive stays for the next try.
+#[cfg(unix)]
+#[test]
+fn an_install_whose_release_cannot_be_read_keeps_the_archive() {
+    struct Shut;
+    impl RuntimeKind for Shut {
+        fn locate(&self, root: &Path) -> std::io::Result<Option<PathBuf>> {
+            Tool.locate(root)
+        }
+        fn self_test(&self, exe: &Path, _: &str) -> Result<String, SelfTestError> {
+            std::fs::remove_file(exe).unwrap();
+            // It leads to its own name, wherever the folder is moved.
+            std::os::unix::fs::symlink("tool", exe).unwrap();
+            Ok(String::new())
+        }
+    }
+    let w = World::new();
+    let e = w
+        .install(&w.store(), &w.publish("1.0.0", "a"), &Shut)
+        .unwrap_err();
+    assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+    let kept = std::fs::read_dir(w.root.join("downloads")).unwrap().count();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_program_that_could_not_be_looked_for_or_tested_changes_nothing() {
+    struct Unread;
+    impl RuntimeKind for Unread {
+        fn locate(&self, _: &Path) -> std::io::Result<Option<PathBuf>> {
+            Err(std::io::Error::other("a folder is locked"))
+        }
+        fn self_test(&self, _: &Path, _: &str) -> Result<String, SelfTestError> {
+            unreachable!("nothing was found")
+        }
+    }
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    let archives = || std::fs::read_dir(w.root.join("downloads")).unwrap().count();
+
+    let e = w
+        .install(&store, &w.publish("3.0.0", "c"), &Unread)
+        .unwrap_err();
+    assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+    assert_eq!(archives(), 1);
+    let e = w
+        .install(&store, &w.publish("4.0.0", "slow"), &Tool)
+        .unwrap_err();
+    assert!(matches!(e, RuntimeError::NotTested { .. }), "{e}");
+    assert!(e.to_string().contains("no answer in time"), "{e}");
+    assert_eq!(archives(), 2);
+
+    // The only release to go back to, and a complete one that is installed again.
+    std::fs::write(w.root.join("1.0.0/bin/tool"), "slow").unwrap();
+    for e in [
+        store.rollback(&Tool).unwrap_err(),
+        w.install(&store, &w.publish("1.0.0", "a"), &Tool)
+            .unwrap_err(),
+    ] {
+        assert!(matches!(e, RuntimeError::NotTested { .. }), "{e}");
+    }
+    assert_eq!(store.previous().unwrap().version, "1.0.0");
+    assert!(store.quarantined().is_empty());
 }
 
 /// Takes the marker of `version` away for a moment: what is given back puts it back.
@@ -711,6 +784,93 @@ fn a_release_that_cannot_be_read_for_a_moment_stays_the_one_to_go_back_to() {
     );
     back();
     assert_eq!(store.active().unwrap().version, "2.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_never_deletes_the_only_release_that_can_be_read() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    let back = marker_that_cannot_be_read(&w, "2.0.0");
+    assert_eq!(store.active().unwrap().version, "1.0.0");
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.previous().unwrap().version, "1.0.0");
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
+    back();
+    assert!(store.installed_versions().contains(&"2.0.0".to_string()));
+}
+
+/// The one in use is gone for good, the one before it can't be read for a moment.
+#[cfg(unix)]
+#[test]
+fn an_update_keeps_the_name_of_an_unreadable_release_when_there_is_no_better_one() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    std::fs::remove_dir_all(w.root.join("2.0.0")).unwrap();
+    let back = marker_that_cannot_be_read(&w, "1.0.0");
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    back();
+    assert_eq!(store.previous().unwrap().version, "1.0.0");
+}
+
+#[test]
+fn an_update_after_a_damaged_state_keeps_the_release_that_was_used() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    assert_eq!(store.active().unwrap().version, "1.0.0");
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
+}
+
+/// Without the state it is not known which release was used and which is there to go back to: here the newest was neither.
+#[test]
+fn nothing_is_removed_while_the_state_is_lost() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
+    let incomplete = w.root.join("0.9.0");
+    std::fs::create_dir(&incomplete).unwrap();
+    // Its backup goes too: that one is older than what is lost.
+    for name in [STATE_FILE.to_string(), format!("{STATE_FILE}.bak")] {
+        std::fs::write(w.root.join(name), "{ damaged").unwrap();
+    }
+    assert_eq!(store.sweep(None).unwrap(), 0);
+    for name in [STATE_FILE.to_string(), format!("{STATE_FILE}.bak")] {
+        std::fs::write(w.root.join(name), "{ damaged").unwrap();
+    }
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["1.0.0", "2.0.0", "3.0.0"]);
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    for _ in 0..2 {
+        let e = store.remove("1.0.0").unwrap_err();
+        assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+    }
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    // The state is known again.
+    w.install(&store, &w.publish("4.0.0", "d"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["3.0.0", "4.0.0"]);
+    assert_eq!(store.sweep(None).unwrap(), 1);
+}
+
+/// The backup is one change old: it names 1.0.0 as the release in use.
+#[test]
+fn an_older_state_is_not_taken_for_the_one_that_is_lost() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["1.0.0", "2.0.0", "3.0.0"]);
+    assert_eq!(store.previous().unwrap().version, "2.0.0");
 }
 
 #[test]

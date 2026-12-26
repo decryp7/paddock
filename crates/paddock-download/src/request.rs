@@ -4,7 +4,7 @@
 use crate::error::DownloadError;
 use crate::resume::ResumeState;
 use crate::transport::Header;
-use paddock_env::{shown_address, shown_host};
+use paddock_env::{There, known, shown_address, shown_host, there};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -152,9 +152,13 @@ impl Request {
     /// promises. `None` for a fresh start. The host is not asked: a changed file is still detected when the download connects
     /// (it then starts over), so this says "there is something to continue", for a "Resume" button or the text beside it.
     pub fn resumable(&self) -> Option<Resumable> {
-        let state = ResumeState::load(&self.resume_path())?;
-        // conformance: dropped-error — without the bytes there is nothing to go on from, and a new start is always right
-        let len = std::fs::metadata(self.part_path()).ok()?.len();
+        const NOT_KNOWN: &str = "Whether a stopped download can go on is not known";
+        let state = known(NOT_KNOWN, ResumeState::load(&self.resume_path())).flatten()?;
+        let len = match there(self.part_path().metadata()) {
+            There::Yes(found) => found.len(),
+            There::No => return None,
+            There::NotKnown(why) => return known(NOT_KNOWN, Err(why)),
+        };
         (state.hashed > 0
             && len >= state.hashed
             && self.pinned_size().is_none_or(|n| n == state.size))

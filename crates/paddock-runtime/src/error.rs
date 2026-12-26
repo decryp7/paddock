@@ -28,6 +28,13 @@ pub enum RuntimeError {
         /// What the self-test said.
         reason: String,
     },
+    /// The self-test gave no answer (the program did not start, or not in time). Nothing was removed or set aside.
+    NotTested {
+        /// The version that was tested.
+        version: String,
+        /// Why there is no answer.
+        reason: String,
+    },
     /// Another install of this runtime runs (in this process or another one).
     Busy,
     /// There is nothing to roll back to, or the version asked for is not installed.
@@ -73,6 +80,10 @@ impl fmt::Display for RuntimeError {
             Self::SelfTestFailed { version, reason } => write!(
                 f,
                 "version {version} did not pass its check ({reason}); it was set aside and the previous version stays in use"
+            ),
+            Self::NotTested { version, reason } => write!(
+                f,
+                "whether version {version} works could not be found out ({reason}); nothing was changed, so try it again"
             ),
             Self::Busy => f.write_str(
                 "another installation of this runtime is running; wait for it to finish",
@@ -145,6 +156,10 @@ mod tests {
                 version: "1".into(),
                 reason: "r".into(),
             },
+            RuntimeError::NotTested {
+                version: "1".into(),
+                reason: "r".into(),
+            },
             RuntimeError::Busy,
             RuntimeError::NotInstalled("x".into()),
             RuntimeError::InUse("1".into()),
@@ -154,8 +169,8 @@ mod tests {
         for e in &all {
             assert!(!e.to_string().is_empty());
         }
-        assert!(all[9].to_string().contains("could not rename /p: denied"));
-        assert!(std::error::Error::source(&all[9]).is_some());
+        assert!(all[10].to_string().contains("could not rename /p: denied"));
+        assert!(std::error::Error::source(&all[10]).is_some());
         assert!(std::error::Error::source(&all[3]).is_none());
         let failed: JobError = RuntimeError::NoExecutable.into();
         assert!(matches!(failed, JobError::Failed(m) if m.contains("does not contain")));

@@ -1293,8 +1293,13 @@ impl Step<'_> {
             .as_str()
             .map(str::to_string)
             .ok_or("the slot tool named no slot")?;
+        let token = report.json()["token"].as_str().ok_or("the slot tool named no token")?.to_string();
         // A failed write is not dropped: the later steps would not know the lane, so this job does not use it.
-        let mut env_lines = vec![format!("PADDOCK_CI_SLOT={slot}"), format!("PADDOCK_CI_LANE_ROOT={mount}/lanes")];
+        let mut env_lines = vec![
+            format!("PADDOCK_CI_SLOT={slot}"),
+            format!("PADDOCK_CI_LANE_ROOT={mount}/lanes"),
+            format!("PADDOCK_CI_LANE_TOKEN={token}"),
+        ];
         if let Some(lock) = report.json()["lock"].as_str() {
             env_lines.push(format!("PADDOCK_CI_LANE_LOCK={lock}"));
         }

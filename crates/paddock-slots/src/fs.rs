@@ -64,6 +64,24 @@ pub struct OwnerInfo {
     pub token: String,
 }
 
+/// What a holder writes beside its lock. The next holder of the slot removes both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// Why it let go although the job may still run (`sN.lost`).
+    Lost,
+    /// What it cannot find out and therefore goes on holding (`sN.unread`).
+    Unread,
+}
+
+impl Note {
+    fn extension(self) -> &'static str {
+        match self {
+            Note::Lost => "lost",
+            Note::Unread => "unread",
+        }
+    }
+}
+
 /// The longest file name a job key becomes.
 const LAST_KEY_MAX: usize = 120;
 
@@ -197,9 +215,42 @@ impl FsLocks {
     }
 
     fn forget(path: &Path) {
-        if let There::NotKnown(why) = there(std::fs::remove_file(path)) {
-            warned("A record of a slot stays", Err(io(path)(why)));
+        warned("A record of a slot stays", Self::remove(path));
+    }
+
+    /// Nothing there is as good as removed.
+    fn remove(path: &Path) -> Result<(), SlotError> {
+        match there(std::fs::remove_file(path)) {
+            There::Yes(()) | There::No => Ok(()),
+            There::NotKnown(why) => Err(io(path)(why)),
         }
+    }
+
+    /// Writes what a holder has to say beside its lock: its own output reaches nobody.
+    pub fn write_note(&self, id: SlotId, note: Note, text: &str) -> Result<(), SlotError> {
+        let p = self.file(id, note.extension());
+        std::fs::write(&p, text).map_err(io(&p))
+    }
+
+    /// What the holder said, or `None`.
+    ///
+    /// # Errors
+    /// A note is there and could not be read.
+    pub fn read_note(&self, id: SlotId, note: Note) -> Result<Option<String>, SlotError> {
+        let path = self.file(id, note.extension());
+        match there(std::fs::read_to_string(&path)) {
+            There::Yes(text) => Ok(Some(text.trim().to_string())),
+            There::No => Ok(None),
+            There::NotKnown(why) => Err(io(&path)(why)),
+        }
+    }
+
+    /// Removes a note that no longer holds.
+    ///
+    /// # Errors
+    /// The note stays.
+    pub fn clear_note(&self, id: SlotId, note: Note) -> Result<(), SlotError> {
+        Self::remove(&self.file(id, note.extension()))
     }
 
     /// Asks the holder whose token is `token` to release `id`. A holder with another token ignores the request.

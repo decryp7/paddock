@@ -117,6 +117,18 @@ impl DownloadError {
     }
 }
 
+impl DownloadError {
+    /// A failed look at, read of or write to `path`, which it names.
+    pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> DownloadError + '_ {
+        move |e| match DownloadError::from(e) {
+            DownloadError::Io(e) => {
+                DownloadError::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+            }
+            other => other,
+        }
+    }
+}
+
 impl From<io::Error> for DownloadError {
     fn from(e: io::Error) -> Self {
         if e.kind() == io::ErrorKind::StorageFull {
@@ -203,7 +215,10 @@ impl fmt::Display for DownloadError {
                     .unwrap_or_default(),
                 human_bytes(*free)
             ),
-            DownloadError::Io(e) => write!(f, "the file could not be written ({e})"),
+            DownloadError::Io(e) => write!(
+                f,
+                "a file of the download could not be read or written ({e}); check that file and the rights on its folder, then run it again"
+            ),
         }
     }
 }

@@ -208,11 +208,12 @@ Check that this job still holds its slot (the lock file is the one it locked, it
 Usage: dev ci slot check [OPTIONS] --slot <SLOT> --root <ROOT>
 
 Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --slot <SLOT>  The slot this job holds (`s1`...)
-      --root <ROOT>  The CI home that holds `slots/`
-      --lock <LOCK>  The lock file's identity `acquire` reported (`lock` with --json: device:inode): the file must still be that one
-  -h, --help         Print help
+      --json           Write exactly one JSON object to standard output (errors included)
+      --slot <SLOT>    The slot this job holds (`s1`...)
+      --root <ROOT>    The CI home that holds `slots/`
+      --lock <LOCK>    The lock file's identity `acquire` reported (`lock` with --json: device:inode): the file must still be that one
+      --token <TOKEN>  The token `acquire` printed: the holder must still be this job's own. Without it PADDOCK_CI_LANE_TOKEN is read, and without both the answer is "not known"
+  -h, --help           Print help
 
 === ci slot idle-run
 Run a command only while a slot is idle, holding its lock until the command ends (skips a busy slot)

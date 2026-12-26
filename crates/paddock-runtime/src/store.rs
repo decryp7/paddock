@@ -3,7 +3,7 @@ use crate::{Result, RuntimeError};
 use paddock_archive::{ArchiveError, Links, Options};
 use paddock_download::{Downloader, Integrity, Request, phases};
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_env::{AppDirs, Problem, There, VersionedFile, there};
+use paddock_env::{AppDirs, There, VersionedFile, there};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_jobs::{JobContext, Phase};
 use paddock_proc::cleanup::{remove_dir_all_warn, remove_file_warn};
@@ -30,11 +30,35 @@ const LOCK: &str = ".lock";
 /// What differs between runtimes: where the program is inside the unpacked archive and how to check that it runs.
 pub trait RuntimeKind: Send + Sync {
     /// The executable inside the unpacked tree `root`, as a path relative to it; `None` when the archive has none.
-    fn locate(&self, root: &Path) -> Option<PathBuf>;
+    ///
+    /// # Errors
+    /// A part of the tree can't be read, so whether it is there is not known. The archive is then kept.
+    fn locate(&self, root: &Path) -> std::io::Result<Option<PathBuf>>;
 
-    /// Runs the executable once (bounded) and says whether it works: `Ok` with what it reported (a version line), or
-    /// `Err` with the reason. `version` is the pinned version, which a good self-test compares with the output.
-    fn self_test(&self, executable: &Path, version: &str) -> std::result::Result<String, String>;
+    /// Runs the executable once (bounded) and says whether it works: `Ok` with what it reported (a version line).
+    /// `version` is the pinned version, which a good self-test compares with the output.
+    fn self_test(
+        &self,
+        executable: &Path,
+        version: &str,
+    ) -> std::result::Result<String, SelfTestError>;
+}
+
+/// Why a self-test did not pass, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfTestError {
+    /// It ran and gave a wrong answer: the release is set aside.
+    Failed(String),
+    /// Whether the release works is not known (it did not start, or gave no answer in time): nothing is changed.
+    NotKnown(String),
+}
+
+impl std::fmt::Display for SelfTestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SelfTestError::Failed(why) | SelfTestError::NotKnown(why) => f.write_str(why),
+        }
+    }
 }
 
 /// A release that was set aside: it failed its self-test, or the app found it broken.
@@ -197,7 +221,8 @@ impl RuntimeStore {
         }
         let root = root.into();
         Ok(RuntimeStore {
-            state: VersionedFile::new(root.join(STATE_FILE), STATE_VERSION),
+            // The backup names the release that was in use before the last change: taken for the state, it would lead to a wrong delete.
+            state: VersionedFile::new(root.join(STATE_FILE), STATE_VERSION).no_restore(),
             root,
             name: name.to_string(),
             keep_quarantined: DEFAULT_KEEP_QUARANTINED,
@@ -398,14 +423,22 @@ impl RuntimeStore {
             .and_then(|v| self.read_release(v))
             .or_else(|| s.previous.as_deref().and_then(|v| self.read_release(v)))
             .or_else(|| {
-                let quarantined: Vec<&str> =
-                    s.quarantined.iter().map(|q| q.version.as_str()).collect();
-                self.installed_versions()
-                    .into_iter()
-                    .rev()
-                    .find(|v| !quarantined.contains(&v.as_str()))
+                self.newest_complete(&s, None)
                     .and_then(|v| self.read_release(&v))
             })
+    }
+
+    /// Whether the state says which release is in use. One that was lost or could not be used says nothing, and then no release is removed.
+    fn names_the_used(s: &State) -> bool {
+        s.active.is_some()
+    }
+
+    /// The newest complete release that was not set aside and is not `except`.
+    fn newest_complete(&self, s: &State, except: Option<&str>) -> Option<String> {
+        self.installed_versions()
+            .into_iter()
+            .rev()
+            .find(|v| Some(v.as_str()) != except && !s.quarantined.iter().any(|q| q.version == *v))
     }
 
     /// The release kept for [`rollback`](Self::rollback), when it is complete.
@@ -489,7 +522,7 @@ impl RuntimeStore {
                     self.activate(ctx, &pinned.version)?;
                     Ok(self.read_release(&pinned.version).unwrap_or(existing))
                 }
-                Err(why) => Err(self.set_aside(&existing.dir, &pinned.version, why)?),
+                Err(why) => Err(self.not_passed(&existing.dir, &pinned.version, why)?),
             };
         }
         let downloads = self.root.join(DOWNLOADS);
@@ -530,7 +563,10 @@ impl RuntimeStore {
         sha256: &str,
     ) -> Result<Installed> {
         paddock_archive::extract(archive, staging, &self.archive, ctx).map_err(archive_error)?;
-        let rel = kind.locate(staging).ok_or(RuntimeError::NoExecutable)?;
+        let rel = kind
+            .locate(staging)
+            .map_err(|why| RuntimeError::io("read", staging, why))?
+            .ok_or(RuntimeError::NoExecutable)?;
         let rel_text = slashed(&rel).ok_or(RuntimeError::NoExecutable)?;
         let exe = staging.join(&rel);
         match there(exe.metadata()) {
@@ -540,7 +576,7 @@ impl RuntimeStore {
         }
         let text = match self.self_test_phase(ctx, kind, &exe, &pinned.version) {
             Ok(t) => t,
-            Err(reason) => return Err(self.set_aside(staging, &pinned.version, reason)?),
+            Err(why) => return Err(self.not_passed(staging, &pinned.version, why)?),
         };
         ctx.cancel_token().check()?;
         let marker = Marker {
@@ -564,7 +600,8 @@ impl RuntimeStore {
         std::fs::rename(staging, &dir).map_err(|e| RuntimeError::io("move into place", &dir, e))?;
         self.activate_now(&pinned.version)?;
         ctx.set(1);
-        self.read_release(&pinned.version)
+        self.look_release(&pinned.version)
+            .map_err(|why| RuntimeError::io("read", &dir, why))?
             .ok_or(RuntimeError::NoExecutable)
     }
 
@@ -575,7 +612,7 @@ impl RuntimeStore {
         kind: &dyn RuntimeKind,
         exe: &Path,
         version: &str,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<String, SelfTestError> {
         ctx.phase(Phase::items(phases::SELF_TEST, phases::SELF_TEST_LABEL, 1));
         let r = kind.self_test(exe, version);
         ctx.set(1);
@@ -589,25 +626,49 @@ impl RuntimeStore {
         Ok(())
     }
 
-    /// Makes `version` the one in use, keeps the one before it for a rollback and removes older releases.
+    /// Makes `version` the one in use, keeps the one before it for a rollback and removes older releases. The one before it is the newest
+    /// that can be read now; when none can, one that may be there keeps its name.
     fn activate_now(&self, version: &str) -> Result<()> {
+        // A state that can't be read is not saved over, so this ends before anything is removed.
         let mut s = self.load();
-        let old = s
-            .active
-            .take()
-            .filter(|a| a != version && self.may_be_there(a));
-        s.previous = old.or(s
-            .previous
-            .take()
-            .filter(|p| p != version && self.may_be_there(p)));
+        let known = Self::names_the_used(&s);
+        let mut before: Vec<String> = [s.active.take(), s.previous.take()]
+            .into_iter()
+            .flatten()
+            .filter(|v| v != version)
+            .collect();
+        // Last, any other: the state may have been lost, or name only releases that can't be read.
+        before.extend(self.newest_complete(&s, Some(version)));
+        let readable = before.iter().find(|v| self.read_release(v).is_some());
+        s.previous = readable
+            .or_else(|| before.iter().find(|v| self.may_be_there(v)))
+            .cloned();
         s.active = Some(version.to_string());
         self.save(&s)?;
         for v in self.installed_versions() {
             if Some(&v) != s.active.as_ref() && Some(&v) != s.previous.as_ref() {
+                if !known {
+                    log::warn!(
+                        "which {} runtime was in use before is not known, so {v} stays until the next update",
+                        self.name
+                    );
+                    continue;
+                }
                 remove_dir_all_warn(&self.release_dir(&v));
             }
         }
         Ok(())
+    }
+
+    /// What a self-test of `folder` that did not pass leads to: one that failed is set aside, one that is not known changes nothing.
+    fn not_passed(&self, folder: &Path, version: &str, why: SelfTestError) -> Result<RuntimeError> {
+        match why {
+            SelfTestError::Failed(reason) => self.set_aside(folder, version, reason),
+            SelfTestError::NotKnown(reason) => Ok(RuntimeError::NotTested {
+                version: version.to_string(),
+                reason,
+            }),
+        }
     }
 
     /// Moves `folder` (a staging folder or a release) to the quarantine and records it; returns the error to report.
@@ -682,7 +743,7 @@ impl RuntimeStore {
     }
 
     /// Goes back to the release before the one in use, after it passed its self-test again; the one in use becomes the
-    /// rollback target. A previous release that fails is set aside.
+    /// rollback target. A previous release that fails is set aside; one whose self-test gave no answer stays.
     pub fn rollback(&self, kind: &dyn RuntimeKind) -> Result<Installed> {
         let _hold = self.hold()?;
         let s = self.load();
@@ -698,8 +759,8 @@ impl RuntimeStore {
             .ok_or_else(|| {
                 RuntimeError::NotInstalled(format!("a previous {} version", self.name))
             })?;
-        if let Err(reason) = kind.self_test(&prev.executable, &prev.version) {
-            return Err(self.set_aside(&prev.dir, &prev.version, reason)?);
+        if let Err(why) = kind.self_test(&prev.executable, &prev.version) {
+            return Err(self.not_passed(&prev.dir, &prev.version, why)?);
         }
         let mut s = s;
         s.previous = s.active.take();
@@ -712,17 +773,15 @@ impl RuntimeStore {
     pub fn remove(&self, version: &str) -> Result<()> {
         let _hold = self.hold()?;
         let loaded = self.state.load();
-        if let Some(
-            why @ (Problem::Unreadable { .. }
-            | Problem::Newer { .. }
-            | Problem::MissingMigration { .. }),
-        ) = &loaded.problem
-        {
-            // Which release is in use is not known.
+        if !Self::names_the_used(&loaded.value) {
+            let why = loaded.problem.map_or_else(
+                || "it does not name a release; install one first".to_string(),
+                |problem| problem.to_string(),
+            );
             return Err(RuntimeError::io(
                 "read",
                 self.state.path(),
-                std::io::Error::other(why.to_string()),
+                std::io::Error::other(why),
             ));
         }
         let mut s = loaded.value;
@@ -756,9 +815,13 @@ impl RuntimeStore {
         for e in entries(&self.root)? {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
-            let stale_staging = name.starts_with(STAGING);
+            // With what the archive code left beside a staging folder (its names start with one more dot).
+            let stale_staging = name
+                .strip_prefix('.')
+                .is_some_and(|rest| name.starts_with(STAGING) || rest.starts_with(STAGING));
             let incomplete = is_folder_name(&name)
                 && name != DOWNLOADS
+                && Self::names_the_used(&s)
                 && s.active.as_deref() != Some(name.as_str())
                 && self.known_incomplete(&name);
             if stale_staging || incomplete {

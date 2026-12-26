@@ -5,7 +5,7 @@
 
 use crate::category::{Category, How, Source};
 use crate::error::StorageError;
-use crate::guard::{Seen, recheck};
+use crate::guard::{Seen, not_whole, recheck};
 use crate::model::{
     CategoryClearResult, ClearRequest, ItemView, Kind, StorageCategory, StorageClearResult,
     StorageTree, StorageUsage,
@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 
 /// The biggest items listed per category in a preview.
 pub const MAX_PREVIEW_ITEMS: usize = 8;
-/// Entries the re-check of one item looks at at most.
-pub const RECHECK_ENTRIES: u64 = 200_000;
+/// Entries the re-check of one item looks at at most: as many as were measured, or what the preview offers could not be cleared.
+pub const RECHECK_ENTRIES: u64 = MAX_ENTRIES;
 /// How long the re-check of one item may take.
 pub const RECHECK_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 /// Categories one clear request names at most.
@@ -130,7 +130,6 @@ impl Storage {
     /// Measures every category and keeps what it saw as the preview a later clear is checked against. Cancel changes nothing.
     pub fn scan(&self, run: &dyn Run) -> Result<StorageUsage, StorageError> {
         let categories = self.source.categories();
-        let mut budget = self.budget();
         let mut snapshot = Snapshot::new();
         let mut rows = Vec::with_capacity(categories.len());
         for c in &categories {
@@ -142,7 +141,8 @@ impl Storage {
                 &format!("Measuring {}", c.label),
                 Some(c.items.len() as u64),
             );
-            let (row, seen) = self.measure(c, &mut budget, run);
+            // Each has its own limits: a large one takes nothing from those after it.
+            let (row, seen) = self.measure(c, &mut self.budget(), run);
             if run.cancelled() {
                 return Err(StorageError::Cancelled);
             }
@@ -199,7 +199,8 @@ impl Storage {
             row.files += size.files;
             row.capped |= size.capped || size.unread > 0;
             unread += size.unread;
-            if verdict.is_ok() && item.protect.is_none() {
+            let not_whole = not_whole(&size);
+            if verdict.is_ok() && item.protect.is_none() && not_whole.is_none() {
                 row.clearable_bytes += size.bytes;
                 row.clearable_items += 1;
             }
@@ -210,7 +211,7 @@ impl Storage {
                     Seen {
                         folder: found.is_dir(),
                         newest: size.newest,
-                        whole: !size.capped && size.unread == 0,
+                        not_whole,
                     },
                 );
             }
@@ -222,7 +223,10 @@ impl Storage {
                     .to_string_lossy()
                     .into_owned(),
                 bytes: size.bytes,
-                protected: item.protect.clone(),
+                protected: item
+                    .protect
+                    .clone()
+                    .or_else(|| not_whole.map(str::to_string)),
             });
         }
         views.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
@@ -1109,6 +1113,46 @@ mod tests {
         let row = unknown.scan(&()).unwrap().categories.remove(0);
         assert!(!row.clearable);
         assert!(row.note.unwrap().contains("not known"));
+    }
+
+    /// An item behind the limit is not offered, and the refusal does not send the user to look for rights.
+    #[test]
+    fn an_item_that_was_not_measured_whole_is_not_offered_and_stays() {
+        let fx = fx();
+        let s = storage(&fx, standard(&fx)).limits(3, Duration::from_secs(60));
+        let usage = s.scan(&()).unwrap();
+        // Of the cache: a.bin, then the folder and one of its two files. The logs have limits of their own.
+        let (cache, logs) = (&usage.categories[0], &usage.categories[1]);
+        assert!(cache.capped && !logs.capped, "{usage:?}");
+        assert_eq!((cache.clearable_items, cache.clearable_bytes), (1, 100));
+        let dir = cache.items.iter().find(|i| i.name == "dir").unwrap();
+        assert!(dir.protected.as_deref().unwrap().contains("too large"));
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert_eq!((r.freed_bytes, r.categories[0].skipped_count), (100, 1));
+        assert!(r.categories[0].skipped[0].reason.contains("too large"));
+        assert!(fx.root.join("cache/dir/b.bin").try_exists().unwrap());
+    }
+
+    /// What a preview offers was measured whole, and the re-check can measure as much.
+    #[test]
+    fn the_re_check_of_an_item_reaches_as_far_as_the_scan() {
+        let s = Storage::new(Arc::new(Vec::<Category>::new()));
+        let (mut scan, mut item) = (s.budget(), s.item_budget());
+        while scan.take() {
+            assert!(item.take(), "a scan measures more than a re-check");
+        }
+    }
+
+    /// The items of the category are all measured whole: only that there are more makes the numbers lower bounds.
+    #[test]
+    fn a_category_with_more_items_than_are_listed_says_so() {
+        let fx = fx();
+        let mut cats = standard(&fx);
+        assert!(!storage(&fx, cats.clone()).scan(&()).unwrap().capped);
+        cats[0].more = true;
+        assert!(storage(&fx, cats).scan(&()).unwrap().categories[0].capped);
     }
 
     /// A part that could not be read when it was measured can be read at the clear: no preview ever counted it, so it stays.

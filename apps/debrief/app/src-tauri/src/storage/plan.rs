@@ -2,7 +2,10 @@
 //! folders resolved by the caller ([`Folders`]), so it is tested with temporary folders.
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
-use super::walk::{confined, remove, size_of, Budget};
+use super::walk::{confined, reason, remove, size_of, Budget};
+use crate::lifecycle::SessionUnread;
+use crate::paths::resolved;
+use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -26,6 +29,8 @@ pub struct Folders {
     pub main_instance: bool,
     /// The previous run crashed: its sessions are kept so they can be restored.
     pub previous_crash: bool,
+    /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
+    pub bundle_sources: Result<Vec<PathBuf>, SessionUnread>,
 }
 
 /// One top-level thing in a category.
@@ -62,6 +67,8 @@ pub struct Category {
     pub clearable: Result<(), String>,
     /// What clearing keeps (shown under the row).
     pub note: Option<String>,
+    /// `items` does not name everything: a part could not be read, or there is more than [`MAX_ITEMS`]. The sizes are lower bounds then.
+    pub partial: bool,
 }
 
 impl Category {
@@ -77,44 +84,101 @@ impl Category {
             items: Vec::new(),
             clearable,
             note: None,
+            partial: false,
+        }
+    }
+
+    /// The entries of the category's folder `dir`. When it can't be read, nothing of the category can be cleared.
+    fn listed(&mut self, dir: &Path) -> Vec<PathBuf> {
+        match entries(dir) {
+            Ok(found) => {
+                self.partial |= found.more;
+                found.paths
+            }
+            Err(why) => {
+                self.partial = true;
+                self.clearable = Err(format!(
+                    "Debrief cannot read {} ({}), so what is in it is not known",
+                    dir.display(),
+                    reason(&why)
+                ));
+                Vec::new()
+            }
         }
     }
 }
 
-/// The entries of `dir` (at most [`MAX_ITEMS`]), sorted; nothing when it is missing.
-fn entries(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|it| it.flatten().take(MAX_ITEMS).map(|e| e.path()).collect())
-        .unwrap_or_default();
-    out.sort();
-    out
+/// The entries of a folder.
+#[derive(Debug, Default)]
+struct Entries {
+    /// Sorted, at most [`MAX_ITEMS`].
+    paths: Vec<PathBuf>,
+    /// There are more than that.
+    more: bool,
+}
+
+/// The entries of `dir`; nothing when it is missing. A folder that can't be read to its end is an error, never an empty one.
+fn entries(dir: &Path) -> std::io::Result<Entries> {
+    let listed = match there(std::fs::read_dir(dir)) {
+        There::Yes(listed) => listed,
+        There::No => return Ok(Entries::default()),
+        There::NotKnown(why) => return Err(why),
+    };
+    let mut paths: Vec<PathBuf> = listed
+        .take(MAX_ITEMS + 1)
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()?;
+    let more = paths.len() > MAX_ITEMS;
+    paths.truncate(MAX_ITEMS);
+    paths.sort();
+    Ok(Entries { paths, more })
 }
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn is_dir(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+/// Whether `p` itself is a folder (a link is none); `None` when it went meanwhile.
+fn is_dir(p: &Path) -> std::io::Result<Option<bool>> {
+    match there(p.symlink_metadata()) {
+        There::Yes(found) => Ok(Some(found.is_dir())),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(why),
+    }
 }
 
-/// The newest modification time of a file, or of the files directly in a folder (the folder's own when
-/// it holds none).
-fn newest(p: &Path) -> Option<SystemTime> {
-    let modified = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
-    if !is_dir(p) {
-        return modified(p);
+/// Why something that can't be looked at stays.
+fn not_looked_at(why: &std::io::Error) -> String {
+    format!("Debrief could not look at it ({}), so it stays", reason(why))
+}
+
+/// The newest modification time of a file, or of the files directly in a folder (the folder's own when it holds none). A folder with more
+/// than [`MAX_ITEMS`] entries is an error: the newest one may be among those that were not looked at.
+fn newest(p: &Path) -> std::io::Result<SystemTime> {
+    let own = p.symlink_metadata()?;
+    if !own.is_dir() {
+        return own.modified();
     }
-    let files = entries(p)
-        .into_iter()
-        .filter(|e| std::fs::symlink_metadata(e).is_ok_and(|m| m.is_file()));
-    files.filter_map(|e| modified(&e)).max().or_else(|| modified(p))
+    let found = entries(p)?;
+    if found.more {
+        return Err(std::io::Error::other(format!("it holds more than {MAX_ITEMS} files")));
+    }
+    let mut newest = None;
+    for file in found.paths {
+        match there(file.symlink_metadata()) {
+            There::Yes(m) if m.is_file() => newest = newest.max(Some(m.modified()?)),
+            There::Yes(_) | There::No => {}
+            There::NotKnown(why) => return Err(why),
+        }
+    }
+    newest.map_or_else(|| own.modified(), Ok)
 }
 
 /// Kept when written in this run, or when that cannot be told (unknown start or modification time).
 fn from_this_run(p: &Path, start: Option<SystemTime>, what: &str) -> Option<String> {
     match (start, newest(p)) {
-        (Some(start), Some(t)) if t < start => None,
+        (_, Err(why)) => Some(not_looked_at(&why)),
+        (Some(start), Ok(t)) if t < start => None,
         _ => Some(format!("{what} in this session")),
     }
 }
@@ -153,16 +217,49 @@ pub fn categories(f: &Folders) -> Vec<Category> {
 fn bundle_extracts(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::BundleExtracts, f.bundles.clone(), f.bundles.clone());
     if let Some(root) = &f.bundles {
-        c.items = entries(root)
+        let found = c.listed(root);
+        let named = match named_bundles(root, &f.bundle_sources) {
+            Ok(named) => named,
+            Err(why) => {
+                c.clearable = c.clearable.and(Err(why));
+                Vec::new()
+            }
+        };
+        c.items = found
             .into_iter()
             .map(|p| {
-                let keep = from_this_run(&p, f.session_start, "opened");
-                Item::path(p).protected(keep)
+                let by_session = match resolved(&p) {
+                    Ok(real) => named.contains(&real).then(|| "a saved session opens it again".to_string()),
+                    Err(why) => Some(not_looked_at(&why)),
+                };
+                let keep = marked_in_this_run(&p, f.session_start).or_else(|| from_this_run(&p, f.session_start, "opened"));
+                Item::path(p).protected(by_session).protected(keep)
             })
             .collect();
-        c.note = Some("Bundles opened in this session are kept.".into());
+        c.note = Some("Bundles opened in this session or needed by a saved one are kept.".into());
     }
     c
+}
+
+/// The bundle folders that saved sessions name; an error with the reason when that is not known.
+fn named_bundles(root: &Path, sources: &Result<Vec<PathBuf>, SessionUnread>) -> Result<Vec<PathBuf>, String> {
+    let sources = sources.as_ref().map_err(ToString::to_string)?;
+    sources
+        .iter()
+        .filter_map(|source| crate::share::bundle_folder_of(root, source))
+        .map(|folder| {
+            resolved(&folder).map_err(|why| format!("Debrief could not look at a bundle that a saved session needs ({})", reason(&why)))
+        })
+        .collect()
+}
+
+/// A bundle folder's own time is the mark of its last use (`share::touch_bundle_folder`), while the files in it keep their old times.
+fn marked_in_this_run(bundle: &Path, start: Option<SystemTime>) -> Option<String> {
+    match (start, bundle.symlink_metadata().and_then(|m| m.modified())) {
+        (_, Err(why)) => Some(not_looked_at(&why)),
+        (Some(start), Ok(used)) if used < start => None,
+        _ => Some("opened in this session".to_string()),
+    }
 }
 
 fn webview_cache(f: &Folders) -> Category {
@@ -170,8 +267,11 @@ fn webview_cache(f: &Folders) -> Category {
     if let Some(root) = &f.webview {
         c.items = webview_cache_dirs(root)
             .into_iter()
-            .filter(|p| p.exists())
-            .map(Item::path)
+            .filter_map(|p| match there(p.metadata()) {
+                There::Yes(_) => Some(Item::path(p)),
+                There::No => None,
+                There::NotKnown(why) => Some(Item::path(p).protected(Some(not_looked_at(&why)))),
+            })
             .collect();
         if cfg!(target_os = "macos") {
             c.clearable = Err("macOS manages the web view's cache".into());
@@ -182,20 +282,31 @@ fn webview_cache(f: &Folders) -> Category {
     c
 }
 
+/// `path` as an item, unless it is a folder or went meanwhile. One that can't be looked at stays, with the reason.
+fn files_only(path: PathBuf) -> Option<Item> {
+    match is_dir(&path) {
+        Ok(Some(false)) => Some(Item::path(path)),
+        Ok(Some(true) | None) => None,
+        Err(why) => Some(Item::path(path).protected(Some(not_looked_at(&why)))),
+    }
+}
+
 fn logs(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::Logs, f.log.clone(), f.log.clone());
     if let Some(dir) = &f.log {
         let prefix = format!("{}.", crate::diagnostics::LOG_NAME);
-        c.items = entries(dir)
+        c.items = c
+            .listed(dir)
             .into_iter()
             .filter(|p| {
                 let n = name_of(p);
-                !is_dir(p) && n.starts_with(&prefix) && n.ends_with(".log")
+                n.starts_with(&prefix) && n.ends_with(".log")
             })
-            .map(|p| {
+            .filter_map(|p| files_only(p).map(|item| (item.path.clone(), item)))
+            .map(|(p, item)| {
                 let current =
                     f.active_log.as_ref().is_some_and(|a| a == &p) || name_of(&p) == format!("{}.log", crate::diagnostics::LOG_NAME);
-                Item::path(p).protected(current.then(|| "Debrief is writing to it".to_string()))
+                item.protected(current.then(|| "Debrief is writing to it".to_string()))
             })
             .collect();
         c.note = Some("Today's log is kept.".into());
@@ -208,10 +319,11 @@ fn error_snapshots(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::ErrorSnapshots, dir.clone(), dir.clone());
     if let Some(dir) = &dir {
         // Images and their sidecars; the "notice shown" marker is a preference, not a snapshot.
-        c.items = entries(dir)
+        c.items = c
+            .listed(dir)
             .into_iter()
-            .filter(|p| !is_dir(p) && name_of(p) != "notice-shown")
-            .map(Item::path)
+            .filter(|p| name_of(p) != "notice-shown")
+            .filter_map(files_only)
             .collect();
     }
     c
@@ -227,8 +339,22 @@ fn sessions(f: &Folders) -> Category {
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
         let crash = (folder == "recovered" && f.previous_crash).then(|| "kept to restore the session after the crash".to_string());
-        for p in entries(&data.join(folder)).into_iter().filter(|p| is_dir(p)) {
-            let keep = from_this_run(&p, f.session_start, "saved");
+        let dir = data.join(folder);
+        let found = match entries(&dir) {
+            Ok(found) => found,
+            Err(why) => {
+                // The other folder can still be cleared.
+                items.push(Item::path(dir).protected(Some(not_looked_at(&why))));
+                continue;
+            }
+        };
+        c.partial |= found.more;
+        for p in found.paths {
+            let keep = match is_dir(&p) {
+                Ok(Some(true)) => from_this_run(&p, f.session_start, "saved"),
+                Ok(Some(false) | None) => continue,
+                Err(why) => Some(not_looked_at(&why)),
+            };
             items.push(Item::path(p).protected(crash.clone()).protected(keep));
         }
     }
@@ -238,9 +364,18 @@ fn sessions(f: &Folders) -> Category {
 }
 
 fn stores(f: &Folders) -> Option<Category> {
-    let dir = f.data.as_ref().map(|d| d.join("stores")).filter(|d| d.is_dir())?;
+    let dir = f.data.as_ref().map(|d| d.join("stores"))?;
+    match there(dir.metadata()) {
+        There::Yes(found) if found.is_dir() => {}
+        There::Yes(_) | There::No => return None,
+        // The listing below fails the same way, and the row says so.
+        There::NotKnown(_) => {}
+    }
     let mut c = Category::new(CategoryId::Stores, Some(dir.clone()), Some(dir.clone()));
-    c.items = entries(&dir).into_iter().map(Item::path).collect();
+    c.items = c.listed(&dir).into_iter().map(Item::path).collect();
+    if c.clearable.is_err() {
+        return Some(c);
+    }
     c.clearable = Err("persistent stores are removed with their project; clearing them here is not available yet".into());
     Some(c)
 }
@@ -250,13 +385,16 @@ pub fn usage(c: &Category, budget: &mut Budget) -> StorageCategory {
     let mut bytes = 0;
     let mut files = 0;
     let mut clearable_bytes = 0;
-    let mut capped = c.items.len() >= MAX_ITEMS;
+    let mut capped = c.partial;
+    let mut unread = 0;
     for item in &c.items {
         let s = size_of(&item.path, budget);
         bytes += s.bytes;
         files += s.files;
         capped |= s.capped;
-        if item.protect.is_none() {
+        unread += s.unread;
+        // [`clear`] leaves what was not read whole.
+        if item.protect.is_none() && s.unread == 0 {
             clearable_bytes += s.bytes;
         }
     }
@@ -266,15 +404,26 @@ pub fn usage(c: &Category, budget: &mut Budget) -> StorageCategory {
         label: c.id.label().to_string(),
         kind: c.id.kind(),
         path: c.shown.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        exists: c.shown.as_ref().is_some_and(|p| p.is_dir()),
+        exists: c.shown.as_ref().is_some_and(|p| match there(p.metadata()) {
+            There::Yes(found) => found.is_dir(),
+            There::No => false,
+            // Something is there, and the file manager may say more about it.
+            There::NotKnown(_) => true,
+        }),
         bytes,
         files,
         clearable_bytes: if clearable { clearable_bytes } else { 0 },
-        capped,
+        // What could not be read has no size here.
+        capped: capped || unread > 0,
         clearable,
-        note: match &c.clearable {
-            Err(e) => Some(e.clone()),
-            Ok(()) => c.note.clone(),
+        note: match (&c.clearable, unread) {
+            (Err(e), _) => Some(e.clone()),
+            (Ok(()), 0) => c.note.clone(),
+            (Ok(()), n) => {
+                let what = if n == 1 { "1 file or folder" } else { "Some files or folders" };
+                let note = c.note.as_deref().unwrap_or_default();
+                Some(format!("{note} {what} could not be read and will stay.").trim_start().to_string())
+            }
         },
     }
 }
@@ -304,6 +453,9 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
         } else {
             match confined(&root, &item.path) {
                 Err(e) => out.skip(&item.path, e),
+                Ok(path) if size_of(&path, &mut Budget::standard()).unread > 0 => {
+                    out.skip(&item.path, "a part of it could not be read, so all of it stays");
+                }
                 Ok(path) => {
                     remove(&path, cancel, &mut out);
                 }

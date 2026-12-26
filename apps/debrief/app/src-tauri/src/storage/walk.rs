@@ -9,6 +9,7 @@
 //!   ([`confined`]), and reports what it could not delete (in use, read-only) instead of failing.
 
 use super::model::CategoryClearResult;
+use paddock_env::{there, There};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -56,6 +57,8 @@ pub struct Size {
     pub bytes: u64,
     pub files: u64,
     pub capped: bool,
+    /// Files and folders that could not be read: they are not in the numbers.
+    pub unread: u64,
 }
 
 /// The size of a file or a folder (recursively), without following links. Missing paths are empty.
@@ -67,7 +70,14 @@ pub fn size_of(path: &Path, budget: &mut Budget) -> Size {
     }
     let mut stack = vec![(path.to_path_buf(), 0usize)];
     while let Some((p, depth)) = stack.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        let meta = match there(p.symlink_metadata()) {
+            There::Yes(meta) => meta,
+            There::No => continue,
+            There::NotKnown(_) => {
+                size.unread += 1;
+                continue;
+            }
+        };
         let ft = meta.file_type();
         if ft.is_symlink() {
             continue;
@@ -84,13 +94,27 @@ pub fn size_of(path: &Path, budget: &mut Budget) -> Size {
             size.capped = true;
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&p) else { continue };
-        for entry in entries.flatten() {
+        let entries = match there(std::fs::read_dir(&p)) {
+            There::Yes(entries) => entries,
+            There::No => continue,
+            There::NotKnown(_) => {
+                size.unread += 1;
+                continue;
+            }
+        };
+        for entry in entries {
             if !budget.take() {
                 size.capped = true;
                 return size;
             }
-            stack.push((entry.path(), depth + 1));
+            match entry {
+                Ok(entry) => stack.push((entry.path(), depth + 1)),
+                Err(_) => {
+                    size.unread += 1;
+                    // The listing of this folder ended here.
+                    break;
+                }
+            }
         }
     }
     size
@@ -220,7 +244,8 @@ pub(crate) mod tests {
             Size {
                 bytes: 60,
                 files: 3,
-                capped: false
+                capped: false,
+                unread: 0
             }
         );
         assert_eq!(size_of(&d.0.join("a.bin"), &mut budget).bytes, 10);

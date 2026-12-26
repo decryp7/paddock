@@ -18,12 +18,14 @@ pub(crate) mod store_failure;
 pub(crate) mod summary;
 
 use crate::error::{CmdError, CmdResult};
+use crate::paths::resolved;
 use crate::ErrorCode;
 use debrief_core::package::ProjectManifest;
 use debrief_core::ports::{Store, StoreError, StoreResult};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::redact::Redactor;
 use debrief_core::{PluginRegistry, Profile};
+use paddock_env::{there, There};
 use paddock_proc::Presence;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -433,15 +435,35 @@ pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
 /// [`sweep_scratch`] over a look at a pid (tests give one that cannot read the process table). A folder goes only when
 /// its owner is **proven gone**: `Running` and `Unknown` keep it (rule 53, rule 105 (3)).
 fn sweep_scratch_by(root: &Path, keep: &[PathBuf], look: &dyn Fn(u32) -> Presence) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    let keep: Vec<PathBuf> = keep
-        .iter()
-        .map(|k| std::fs::canonicalize(k).unwrap_or_else(|_| k.clone()))
-        .collect();
-    for e in entries.flatten() {
-        let path = e.path();
-        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !path.is_dir() || keep.iter().any(|k| k == &canonical) {
+    let entries = match there(std::fs::read_dir(root)) {
+        There::Yes(entries) => entries,
+        There::No => return,
+        There::NotKnown(e) => {
+            return log::warn!("The left-over stores could not be listed ({e}): none was removed; the next start tries again")
+        }
+    };
+    let keep: Vec<PathBuf> = match keep.iter().map(|k| resolved(k)).collect() {
+        Ok(keep) => keep,
+        Err(e) => {
+            return log::warn!(
+                "Where a store of a saved session is could not be read ({e}): no left-over store was removed; the next start tries again"
+            )
+        }
+    };
+    for entry in entries {
+        let looked = entry.and_then(|e| {
+            let path = e.path();
+            Ok((e.file_type()?.is_dir(), resolved(&path)?, path))
+        });
+        let (is_dir, real, path) = match looked {
+            Ok(looked) => looked,
+            Err(e) => {
+                log::warn!("A left-over store could not be looked at ({e}) and stays; the next start tries again");
+                continue;
+            }
+        };
+        // A link is no store folder, whatever it points to.
+        if !is_dir || keep.contains(&real) {
             continue;
         }
         if let Some(pid) = scratch_pid(&path) {
@@ -450,6 +472,7 @@ fn sweep_scratch_by(root: &Path, keep: &[PathBuf], look: &dyn Fn(u32) -> Presenc
             }
         }
         if let Err(e) = std::fs::remove_dir_all(&path) {
+            // The next start tries again.
             log::debug!("a scratch store is still in use ({e})");
         }
     }
@@ -748,6 +771,19 @@ mod tests {
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));
         assert_eq!(scratch_pid(Path::new("stale")), None);
+    }
+
+    /// A link that leads to itself: where the store of a session is cannot be found out, for an administrator neither.
+    #[cfg(unix)]
+    #[test]
+    fn no_scratch_folder_is_removed_while_it_is_not_known_where_a_kept_one_is() {
+        let t = crate::test_support::TempDir::new("engine-sweep-loop");
+        let store = t.0.join("stores").join("w-7-4294967290-1");
+        std::fs::create_dir_all(&store).unwrap();
+        let looped = t.0.join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        sweep_scratch_by(&t.0.join("stores"), &[looped], &|_| Presence::Gone);
+        assert!(store.try_exists().unwrap());
     }
 
     /// Rule 105 (3), rule 53: a scratch folder whose owner cannot be looked at (`Unknown`) stays; only a proven `Gone` removes it.
