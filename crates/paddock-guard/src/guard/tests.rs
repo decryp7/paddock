@@ -176,6 +176,26 @@ fn repeated_overruns_quarantine() {
     drop(gates);
 }
 
+thread_local! {
+    /// The name of a thread that this test's system can't start.
+    pub(super) static NO_THREAD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_call_goes_on_without_its_timer_and_does_not_begin_without_its_worker() {
+    let (g, _clock) = guard();
+    NO_THREAD.set(Some("paddock-guard-timer"));
+    assert_eq!(g.call("p", "x", Some(BUDGET), || Ok::<_, ()>(1)), Ok(1));
+    NO_THREAD.set(Some("paddock-guard-worker"));
+    let refused = g.call("p", "x", Some(BUDGET), || Ok::<u8, ()>(1));
+    assert!(matches!(refused, Err(CallError::Unavailable(_))));
+    assert_eq!(
+        g.quarantine().status("p").total,
+        0,
+        "the owner did no wrong"
+    );
+}
+
 #[test]
 fn a_call_that_finishes_in_time_leaves_no_timer_behind() {
     let (g, clock) = guard();

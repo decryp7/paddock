@@ -215,6 +215,10 @@ fn resolve<T, E>(
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::NO_THREAD.get() == Some(name) {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
     std::thread::Builder::new()
         .name(name.into())
         .spawn(f)
