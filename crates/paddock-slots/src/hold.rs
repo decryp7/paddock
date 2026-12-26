@@ -1,5 +1,5 @@
-use crate::{FsLocks, OwnerInfo, SlotError, SlotId, SlotLocks};
-use paddock_env::{RepeatedFailure, There, there, warned};
+use crate::{FsLocks, Note, OwnerInfo, SlotError, SlotId, SlotLocks};
+use paddock_env::{There, there, warned};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,51 +76,75 @@ struct FsProbe<'a> {
     unread: Unread,
 }
 
-/// What a holder could not find out, each cause said once: it looks many times a minute.
+/// What a holder can't find out now, a line per question.
 #[derive(Default)]
 struct Unread {
-    lock: RepeatedFailure,
-    release: RepeatedFailure,
-    owner: RepeatedFailure,
+    lock: Option<String>,
+    release: Option<String>,
+    owner: Option<String>,
 }
 
-/// The answer, or `unknown` when nobody could say: a holder that can't look goes on holding, because letting go would give the slot to a
-/// second job while the first may still run. The lifetime cap still ends it.
-fn or_goes_on<E: std::fmt::Display>(
-    seen: &mut RepeatedFailure,
-    what: &str,
-    unknown: bool,
-    look: Result<bool, E>,
-) -> bool {
-    match look {
-        Ok(answer) => {
-            seen.over();
-            answer
+impl FsProbe<'_> {
+    /// The answer, or `unknown` when nobody could say: a holder that can't look goes on holding, because letting go would give the slot to
+    /// a second job while the first may still run. The lifetime cap still ends it, and until then [`Note::Unread`] says why it holds.
+    fn or_goes_on<E: std::fmt::Display>(
+        &mut self,
+        which: impl FnOnce(&mut Unread) -> &mut Option<String>,
+        what: &str,
+        unknown: bool,
+        look: Result<bool, E>,
+    ) -> bool {
+        let (answer, now) = match look {
+            Ok(answer) => (answer, None),
+            Err(why) => (
+                unknown,
+                Some(format!("{what}, so its holder keeps the slot: {why}")),
+            ),
+        };
+        let before = which(&mut self.unread);
+        // It looks many times a minute: only a change is written.
+        if *before != now {
+            *before = now;
+            self.note_unread();
         }
-        Err(why) => {
-            if seen.note(&why) {
-                log::warn!("{what}, so this holder keeps the slot: {why}");
-            }
-            unknown
+        answer
+    }
+
+    fn note_unread(&self) {
+        let lines: Vec<&str> = [&self.unread.lock, &self.unread.release, &self.unread.owner]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if lines.is_empty() {
+            self.locks.clear_note(self.id, Note::Unread);
+        } else {
+            warned(
+                "Nobody can see why a slot stays held",
+                self.locks
+                    .write_note(self.id, Note::Unread, &lines.join("\n")),
+            );
         }
     }
 }
 
 impl HoldProbe for FsProbe<'_> {
     fn lock_intact(&mut self) -> bool {
-        or_goes_on(
-            &mut self.unread.lock,
+        let look = self.guard.lock_intact(&self.locks.lock_file(self.id));
+        self.or_goes_on(
+            |unread| &mut unread.lock,
             "It is not known whether the lock file is still the same",
             true,
-            self.guard.lock_intact(&self.locks.lock_file(self.id)),
+            look,
         )
     }
     fn release_requested(&mut self) -> bool {
-        or_goes_on(
-            &mut self.unread.release,
+        let look = self.locks.release_requested(self.id, self.token);
+        self.or_goes_on(
+            |unread| &mut unread.release,
             "It is not known whether a release was asked for",
             false,
-            self.locks.release_requested(self.id, self.token),
+            look,
         )
     }
     fn owner_present(&mut self) -> bool {
@@ -129,8 +153,8 @@ impl HoldProbe for FsProbe<'_> {
             There::No => Ok(false),
             There::NotKnown(why) => Err(why),
         };
-        or_goes_on(
-            &mut self.unread.owner,
+        self.or_goes_on(
+            |unread| &mut unread.owner,
             "It is not known whether the job's folder is still there",
             true,
             look,
@@ -300,6 +324,10 @@ pub fn hold_while(
     }
     let token = fresh_token();
     locks.clear_release(id);
+    // What the holder before said is about its job, not this one.
+    for note in [Note::Lost, Note::Unread] {
+        locks.clear_note(id, note);
+    }
     locks.write_owner(
         id,
         &OwnerInfo {
@@ -641,6 +669,40 @@ mod tests {
         assert!(probe.lock_intact(), "not known is not lost");
         assert!(probe.owner_present(), "not known is not gone");
         assert!(!probe.release_requested(), "not known is not asked for");
+        let note = locks.read_note(id, Note::Unread).unwrap().unwrap();
+        for what in ["the lock file", "a release was asked", "the job's folder"] {
+            assert!(note.contains(what), "{what}: {note}");
+        }
+        std::fs::remove_file(&owner).unwrap();
+        assert!(!probe.owner_present());
+        let note = locks.read_note(id, Note::Unread).unwrap().unwrap();
+        assert!(
+            !note.contains("the job's folder") && note.contains("the lock file"),
+            "{note}"
+        );
+        std::fs::remove_file(locks.lock_file(id)).unwrap();
+        std::fs::remove_dir(dir.path().join("slots/s1.release")).unwrap();
+        assert!(!probe.lock_intact() && !probe.release_requested());
+        assert_eq!(locks.read_note(id, Note::Unread).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_holder_removes_what_the_one_before_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        drop(locks.try_lock(id).unwrap());
+        for note in [Note::Lost, Note::Unread] {
+            locks.write_note(id, note, "an earlier job").unwrap();
+        }
+        // The job's folder is gone already: it ends at its first look.
+        let gone = dir.path().join("job");
+        hold(&locks, 1, &gone, Duration::ZERO, None, &mut Vec::new())
+            .unwrap()
+            .unwrap();
+        for note in [Note::Lost, Note::Unread] {
+            assert_eq!(locks.read_note(id, note).unwrap(), None, "{note:?}");
+        }
     }
 
     struct Script {

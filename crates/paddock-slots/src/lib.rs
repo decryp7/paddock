@@ -36,7 +36,7 @@ mod hold;
 mod slot;
 
 pub use error::SlotError;
-pub use fs::{FsGuard, FsLocks, OwnerInfo};
+pub use fs::{FsGuard, FsLocks, Note, OwnerInfo};
 pub use hold::{
     ACQUIRE_GRACE, Announcement, HoldEnd, HoldProbe, ReleaseLocks, acquire_within,
     acquire_within_preferring, fresh_token, hold, hold_until, hold_while, hold_with, release,

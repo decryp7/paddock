@@ -29,9 +29,11 @@
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_CI_IDLE_SLOT;
 use paddock_cli::{CliError, Report};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use paddock_proc::Unanswered;
-use paddock_slots::{Announcement, FsLocks, SlotError, SlotId, SlotLocks, release as release_slot, slot_states, with_idle};
+use paddock_slots::{
+    Announcement, FsLocks, Note, SlotError, SlotId, SlotLocks, SlotState, release as release_slot, slot_states, with_idle,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -370,7 +372,11 @@ fn acquire_judged(
                     "token": token,
                     "max": a.max,
                     "holder_pid": holder_pid(&a.root, id),
-                    "lock": lock_identity(&FsLocks::new(&a.root).lock_file(id)),
+                    "lock": paddock_env::known(
+                        "The end of the job cannot compare the lock file with the one it got",
+                        lock_identity(&FsLocks::new(&a.root).lock_file(id)),
+                    )
+                    .flatten(),
                 }),
                 format!("{id} {token}"),
             ))
@@ -448,7 +454,7 @@ pub fn hold(a: &HoldArgs) -> Result<Report, CliError> {
         // The holder's pipes are cleared, so its error reaches nobody: the reason is also written next to the lock for `check`. When that
         // fails, `check` still finds that the holder is gone; the error below names both.
         let reason = format!("the lock file was deleted or replaced while it was held (at {})", a.root.display());
-        let note = match std::fs::write(locks.lock_file(id).with_extension("lost"), &reason) {
+        let note = match locks.write_note(id, Note::Lost, &reason) {
             Ok(()) => String::new(),
             Err(why) => format!(" The reason could not be written beside the lock: {why}."),
         };
@@ -461,18 +467,23 @@ pub fn hold(a: &HoldArgs) -> Result<Report, CliError> {
     Ok(Report::new(json!({"ended": end.map(|(id, why)| format!("{id} {why:?}"))}), ""))
 }
 
-/// The identity of a lock file as text: `device:inode` on Unix (what the holder compares), else `present`. `None`: it is not there.
-pub fn lock_identity(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+/// The identity of a lock file as text: `device:inode` on Unix (what the holder compares), else `present`. `None`: it is not there. An
+/// error: whether it is, nobody can say.
+pub fn lock_identity(path: &Path) -> std::io::Result<Option<String>> {
+    let meta = match there(std::fs::metadata(path)) {
+        There::Yes(meta) => meta,
+        There::No => return Ok(None),
+        There::NotKnown(why) => return Err(why),
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some(format!("{}:{}", meta.dev(), meta.ino()))
+        Ok(Some(format!("{}:{}", meta.dev(), meta.ino())))
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Some("present".to_string())
+        Ok(Some("present".to_string()))
     }
 }
 
@@ -483,13 +494,15 @@ pub fn lock_identity(path: &Path) -> Option<String> {
 pub fn check(a: &CheckArgs) -> Result<Report, CliError> {
     let id: SlotId = a.slot.parse().map_err(failure)?;
     let locks = FsLocks::new(&a.root);
-    let lost = locks.lock_file(id).with_extension("lost");
     let next = "The slot's folders may have been shared with another job meanwhile: treat this job's cache results as unverified, \
         and remove old-style jobs (the ones that used the root of the shared mount) from the runner.";
-    if let Ok(why) = std::fs::read_to_string(&lost) {
-        return Err(CliError::failure(format!("Slot {id} was lost during this job: the holder said \"{}\".", why.trim())).with_hint(next));
+    let not_known = |why: &dyn std::fmt::Display| {
+        CliError::failure(format!("Whether this job still holds slot {id} is not known: {why}.")).with_hint(next)
+    };
+    if let Some(why) = locks.read_note(id, Note::Lost).map_err(|e| not_known(&e))? {
+        return Err(CliError::failure(format!("Slot {id} was lost during this job: the holder said \"{why}\".")).with_hint(next));
     }
-    let Some(now) = lock_identity(&locks.lock_file(id)) else {
+    let Some(now) = lock_identity(&locks.lock_file(id)).map_err(|e| not_known(&e))? else {
         return Err(CliError::failure(format!("The lock file of slot {id} in {} is gone.", a.root.display())).with_hint(next));
     };
     if let Some(want) = &a.lock
@@ -559,6 +572,16 @@ pub fn idle_run(a: &IdleRunArgs) -> Result<Report, CliError> {
     }
 }
 
+/// What the holder of a busy slot cannot find out and therefore goes on holding. Its own output reaches nobody.
+fn unread_of(locks: &FsLocks, slot: &SlotState) -> Option<String> {
+    if !slot.busy {
+        return None;
+    }
+    locks
+        .read_note(slot.id, Note::Unread)
+        .unwrap_or_else(|why| Some(format!("its holder left a note that cannot be read: {why}")))
+}
+
 /// `dev ci slot status`.
 pub fn status(a: &StatusArgs) -> Result<Report, CliError> {
     check_max(a.max)?;
@@ -568,17 +591,22 @@ pub fn status(a: &StatusArgs) -> Result<Report, CliError> {
         .iter()
         .map(|s| {
             let owner = if s.busy { holder(&locks, s.id) } else { None };
+            let unread = unread_of(&locks, s);
             json!({
                 "slot": s.id.to_string(),
                 "busy": s.busy,
                 "pid": owner.as_ref().map(|o| o.pid),
                 "owner": owner.as_ref().map(|o| o.owner.display().to_string()),
+                "unread": unread,
             })
         })
         .collect();
     let text = states
         .iter()
-        .map(|s| format!("{} {}", s.id, if s.busy { "busy" } else { "free" }))
+        .map(|s| {
+            let unread = unread_of(&locks, s).map_or_else(String::new, |why| format!(" ({})", why.replace('\n', "; ")));
+            format!("{} {}{unread}", s.id, if s.busy { "busy" } else { "free" })
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Report::new(json!({"slots": rows}), text))

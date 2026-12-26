@@ -46,6 +46,10 @@ fn acquire_waiting(root: &Path, owner: &Path, max: &str, grace_ms: &str) -> (i32
     ])
 }
 
+fn status(root: &Path) -> Value {
+    dev(&["ci", "slot", "status", "--max", "1", "--root", root.to_str().unwrap()]).1
+}
+
 /// `acquire` for a kind of job (`--key`): the kind's last slot is tried first.
 fn acquire_key(root: &Path, owner: &Path, max: &str, key: &str) -> (i32, Value, String) {
     dev(&[
@@ -658,8 +662,6 @@ fn a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists() {
     assert!(job.exists(), "the job folder was never removed");
 }
 
-// Every caller is a Unix test (the lost-lane checks), so the helper is Unix-only too (`-D warnings` on Windows, ci.yml 8495).
-#[cfg(unix)]
 fn check(root: &Path, slot: &str, lock: Option<&str>) -> (i32, Value, String) {
     let mut args = vec!["ci", "slot", "check", "--slot", slot, "--root", root.to_str().unwrap()];
     if let Some(l) = lock {
@@ -715,6 +717,61 @@ fn the_end_of_job_check_reports_a_replaced_lock_file_and_a_holder_that_is_gone()
     let (code, _, err) = check(&root, "s1", None);
     assert_ne!(code, 0);
     assert!(err.contains("Nobody holds slot s1"), "{err}");
+}
+
+/// The holder's own output reaches nobody, so what it cannot find out stands beside its lock: through the real holder. A folder in the
+/// place of the request can be read as a file by nobody, on no system.
+#[test]
+fn the_status_says_why_a_holder_that_cannot_look_keeps_its_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, job) = (d.path().join("ci"), d.path().join("job"));
+    std::fs::create_dir(&job).unwrap();
+    // What the holder before said is not about this one.
+    std::fs::create_dir_all(root.join("slots")).unwrap();
+    for old in ["s1.lost", "s1.unread"] {
+        std::fs::write(root.join("slots").join(old), "an earlier job").unwrap();
+    }
+    let (code, v, err) = acquire(&root, &job, "1");
+    assert_eq!(code, 0, "{v} {err}");
+    let unread = || status(&root)["slots"][0]["unread"].clone();
+    assert_eq!(unread(), Value::Null);
+    let (code, _, err) = check(&root, "s1", None);
+    assert_eq!(code, 0, "{err}");
+
+    let request = root.join("slots/s1.release");
+    std::fs::create_dir(&request).unwrap();
+    let until = |what: &str, done: &dyn Fn(&Value) -> bool| {
+        assert!(
+            paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || done(&unread())),
+            "{what}: {}",
+            unread()
+        );
+    };
+    until("the holder says what it cannot read", &|v| {
+        v.as_str().is_some_and(|why| why.contains("whether a release was asked for"))
+    });
+    std::fs::remove_dir(&request).unwrap();
+    until("the note goes when it can look again", &Value::is_null);
+}
+
+/// What cannot be read is not known: neither "gone" nor passed over.
+#[test]
+fn the_end_of_job_check_does_not_guess_about_a_file_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    let slots = d.path().join("slots");
+    let refused = || {
+        let (code, _, err) = check(d.path(), "s1", None);
+        assert_ne!(code, 0);
+        assert!(err.contains("still holds slot s1 is not known"), "{err}");
+    };
+    std::fs::create_dir_all(slots.join("s1.lost")).unwrap();
+    refused();
+    std::fs::remove_dir(slots.join("s1.lost")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(slots.join("s1.lock"), slots.join("s1.lock")).unwrap();
+        refused();
+    }
 }
 
 /// Slot affinity: `crate` and `paddock-dev` start together and race for s1 and s2; a job that lands on another slot than last time
