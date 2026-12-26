@@ -509,7 +509,9 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         match self.corrupt_copies() {
             Ok(copies) => {
                 let excess = copies.len().saturating_sub(self.keep_corrupt);
-                for (_, path) in copies.into_iter().take(excess) {
+                // The one kept just now is the newest, whatever its stamp says: a clock that was set back made it look old.
+                let others = copies.into_iter().filter(|(_, path)| *path != target);
+                for (_, path) in others.take(excess) {
                     remove_left(&path);
                 }
             }

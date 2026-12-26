@@ -44,28 +44,31 @@ pub fn xdg_config_dir(
         .or_else(|| home.map(|h| PathBuf::from(h).join(".config")))
 }
 
+fn no_program(why: std::io::Error) -> String {
+    format!("the app's folder cannot be found: {why}")
+}
+
 impl AppItem<'_> {
     /// The XDG autostart file `<config>/autostart/<file_stem>.desktop` that starts `exe` with the item's arguments.
     ///
     /// # Errors
-    /// The config folder or the program is not known.
+    /// The config folder or the program is not known; for the program, why.
     pub fn xdg(
         &self,
         config: Option<PathBuf>,
         exe: std::io::Result<PathBuf>,
         sys: Box<dyn System>,
     ) -> Result<XdgAutostart, String> {
-        match (config, exe) {
-            (Some(config), Ok(exe)) => Ok(XdgAutostart::new(
-                &config,
-                self.file_stem,
-                self.name,
-                exe,
-                self.args,
-                sys,
-            )),
-            _ => Err("the home folder or the app's folder cannot be found".into()),
-        }
+        let exe = exe.map_err(no_program)?;
+        let config = config.ok_or("the home folder or the app's folder cannot be found")?;
+        Ok(XdgAutostart::new(
+            &config,
+            self.file_stem,
+            self.name,
+            exe,
+            self.args,
+            sys,
+        ))
     }
 
     /// The per-user `Run` value that starts `exe` with the item's arguments, never written while elevated.
@@ -78,7 +81,7 @@ impl AppItem<'_> {
         sys: Box<dyn System>,
         elevation: Box<dyn super::Elevation>,
     ) -> Result<UserRunEntry, String> {
-        let exe = exe.map_err(|e| format!("the app's folder cannot be found: {e}"))?;
+        let exe = exe.map_err(no_program)?;
         Ok(UserRunEntry::new(
             self.run_value,
             exe,
@@ -264,7 +267,7 @@ mod tests {
         assert_eq!(
             DEMO.xdg(Some("/home/u/.config".into()), missing(), Box::new(sys))
                 .err(),
-            Some(why.to_string())
+            Some("the app's folder cannot be found: gone".to_string())
         );
     }
 

@@ -172,6 +172,22 @@ fn connect_on(
     )
 }
 
+/// Reads until the host has closed `input`. A read that a signal broke off is made again: the host is still there.
+fn until_closed(mut input: impl Read) {
+    let mut sink = [0u8; 256];
+    loop {
+        match input.read(&mut sink) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            Err(why) => {
+                log::warn!("The host can't be heard any more ({why}); this child ends");
+                return;
+            }
+        }
+    }
+}
+
 /// The lifeline of a child that has no connection to close: when the host closes stdin (or dies), exit at once. Once the
 /// peer is up use [`lifeline_closing`]: two threads in `exit` crashed the store worker.
 pub fn lifeline() {
@@ -180,8 +196,7 @@ pub fn lifeline() {
         std::thread::Builder::new()
             .name("paddock-ipc-lifeline".into())
             .spawn(|| {
-                let mut sink = [0u8; 256];
-                while matches!(io::stdin().read(&mut sink), Ok(n) if n > 0) {}
+                until_closed(io::stdin());
                 std::process::exit(0);
             }),
     );
@@ -198,8 +213,7 @@ pub fn lifeline_closing(peer: &Peer) {
         std::thread::Builder::new()
             .name("paddock-ipc-lifeline".into())
             .spawn(move || {
-                let mut sink = [0u8; 256];
-                while matches!(io::stdin().read(&mut sink), Ok(n) if n > 0) {}
+                until_closed(io::stdin());
                 let end = || end_without_destructors(0);
                 lifeline_end(&peer, &PHASE, LIFELINE_WAIT, &mut io::stderr(), end);
             }),
@@ -281,6 +295,26 @@ mod tests {
         .unwrap();
         // The other end stays open for the test's length.
         (peer, theirs)
+    }
+
+    /// The answers of a pipe, one by one; asked once more it panics.
+    struct Pipe(Vec<io::Result<usize>>);
+
+    impl Read for Pipe {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.remove(0)
+        }
+    }
+
+    #[test]
+    fn the_lifeline_ends_when_the_host_is_gone_and_not_for_a_signal() {
+        let signal = || Err(io::ErrorKind::Interrupted.into());
+        let mut pipe = Pipe(vec![Ok(3), signal(), Ok(256), signal(), Ok(0)]);
+        until_closed(&mut pipe);
+        assert!(pipe.0.is_empty(), "{:?}", pipe.0);
+        let mut broken = Pipe(vec![Err(io::ErrorKind::BrokenPipe.into())]);
+        until_closed(&mut broken);
+        assert!(broken.0.is_empty());
     }
 
     #[test]

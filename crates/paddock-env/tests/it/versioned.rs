@@ -283,6 +283,23 @@ fn damaged_copies_do_not_collide_and_only_the_newest_are_kept() {
     );
 }
 
+/// The clock was set back: the copy made just now has the lowest stamp of all and is still the newest.
+#[test]
+fn the_copy_made_just_now_is_kept_when_the_clock_was_set_back() {
+    let t = tempfile::tempdir().unwrap();
+    for later in ["5000", "6000"] {
+        let earlier = format!("state.json.corrupt-{later}");
+        std::fs::write(t.path().join(earlier), "bad before").unwrap();
+    }
+    let f = file(t.path()).keep_corrupt(2);
+    std::fs::write(f.path(), "bad now").unwrap();
+    assert!(f.load().problem.is_some());
+    assert_eq!(
+        names(t.path()),
+        ["state.json.corrupt-1000", "state.json.corrupt-6000"]
+    );
+}
+
 #[test]
 fn a_newer_version_is_refused_and_left_untouched() {
     let t = tempfile::tempdir().unwrap();
