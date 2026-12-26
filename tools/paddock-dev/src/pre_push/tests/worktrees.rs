@@ -217,7 +217,7 @@ fn the_sweep_keeps_gits_entry_of_a_folder_that_cannot_be_looked_at() {
     let crashed = Detached::new(&main, &trees, &sha, BUILDS).unwrap();
     let ours = crashed.path.clone();
     std::mem::forget(crashed);
-    std::fs::remove_dir_all(&ours).unwrap();
+    crate::safe_remove::delete_folder(&ours).unwrap();
     std::os::unix::fs::symlink(&ours, &ours).unwrap();
     let said = sweep_stale(&main, &trees, BUILDS, &|_, _| false).1.join(" ");
     assert!(git(&["worktree", "list", "--porcelain"]).contains("pp-"), "{said}");

@@ -939,7 +939,7 @@ mod tests {
     #[test]
     fn a_worktree_that_cannot_be_looked_at_is_not_a_missing_one() {
         let (_d, repo, wt) = repo_with_worktree("other");
-        std::fs::remove_dir_all(&wt).unwrap();
+        crate::safe_remove::delete_folder(&wt).unwrap();
         let of = |repo: &Repo| {
             let rows = rows_with(repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
             let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn a_slot_that_cannot_be_looked_at_counts_as_held() {
         let (_d, repo, wt) = repo_with_worktree("land-1");
-        std::fs::remove_dir_all(&wt).unwrap();
+        crate::safe_remove::delete_folder(&wt).unwrap();
         std::os::unix::fs::symlink(&wt, &wt).unwrap();
         let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
             panic!("it was removed");
