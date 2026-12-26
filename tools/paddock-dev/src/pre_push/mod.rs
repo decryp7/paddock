@@ -189,7 +189,7 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
     // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
     if let Folder::NotKnown(why) = Folder::of(tree) {
         return vec![format!(
-            "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to; a later push looks again"
+            "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to look at it; a later push looks again"
         )];
     }
     let _ = git_text(main, &["worktree", "unlock", &p]);

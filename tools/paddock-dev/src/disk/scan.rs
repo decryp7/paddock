@@ -157,8 +157,10 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     let Discovered { folders: found, unread } = discover(s);
     note(&format!("disk: {} folders under {} root(s)", found.len(), s.roots.len()));
     for (path, why) in unread {
-        snap.notes
-            .push(format!("{}: {why}; what is in it is not in this list", path.display()));
+        snap.notes.push(format!(
+            "{}: {why}; what is in it is not in this list until this user may look there",
+            path.display()
+        ));
     }
     for f in &found {
         if let Some(e) = &f.record_error {
@@ -168,7 +170,8 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     let ctx = context(s, now);
     for (row, unread) in par_map(&found, s.jobs, |f| row_of(f, &ctx)) {
         if let Some(why) = unread {
-            snap.notes.push(format!("{}: {why}; counted as unsaved", row.path));
+            snap.notes
+                .push(format!("{}: {why}; it counts as unsaved until this user may look there", row.path));
         }
         snap.folders.push(row);
     }

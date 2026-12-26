@@ -431,6 +431,13 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             continue;
         }
         let d = f.with_extension("");
+        // The folder is made before its owner file, so an owner file alone is a left-over: of a folder that somebody deleted by hand.
+        if matches!(there(d.symlink_metadata()), There::No) {
+            if let Err(e) = remove_internal(&d, " (only its owner file was left)", io) {
+                io.say(format!("::warning::job-tmpdir: {e}"));
+            }
+            continue;
+        }
         let done = match owner_that_is_gone(&d.display().to_string(), &f) {
             Ok(Some(owner)) => remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io),
             Ok(None) => Ok(()),
@@ -726,7 +733,16 @@ mod tests {
         for kept in &folders[..2] {
             let name = kept.file_name().unwrap().to_str().unwrap();
             assert!(err.contains(&format!("{name} stays: whether its runner folder")), "{err}");
+            // What the warning says to do ends the warning.
+            crate::safe_remove::delete_folder(kept).unwrap();
         }
+        let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
+        assert!(!err.contains("::warning::") && code == 0, "{err}");
+        assert_eq!(
+            std::fs::read_dir(&internal).unwrap().count(),
+            0,
+            "the owner file goes with its folder"
+        );
     }
 
     /// Without its socket file nobody can reach a compile cache server any more, so a folder whose socket cannot be looked at stays: in the

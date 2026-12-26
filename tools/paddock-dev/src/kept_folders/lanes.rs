@@ -139,7 +139,10 @@ pub fn hold(dir: &Path) -> Result<Hold, String> {
         There::Yes(_) => {}
         There::No => return Ok(Hold::NotALane),
         There::NotKnown(e) => {
-            return Err(format!("{} cannot be looked at ({e}); give this user the right to", dir.display()));
+            return Err(format!(
+                "{} cannot be looked at ({e}); give this user the right to look at it, then try again",
+                dir.display()
+            ));
         }
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;

@@ -294,7 +294,7 @@ fn unfinished_in(git_dir: &Path) -> Result<Option<&'static str>, String> {
             There::No => {}
             There::NotKnown(e) => {
                 return Err(format!(
-                    "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}",
+                    "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}; give this user the right to look at it",
                     file.display()
                 ));
             }
@@ -462,7 +462,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             let tree = match read_tree_with(&SlotGit::new(&path, cfg.clone())) {
                 Ok(t) => t,
                 Err(e) => {
-                    why.push(format!("{name} could not be read ({e})"));
+                    why.push(format!("{name} could not be read ({e}); repair what this names, then land again"));
                     continue;
                 }
             };

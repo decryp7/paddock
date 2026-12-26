@@ -553,7 +553,11 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
         eprintln!("deps: {what} {said} ({name}, {:.1} s)", started.elapsed().as_secs_f64());
         // The entry's name ends with the hash of its inputs.
         if let Some((kind, key)) = name.rsplit_once('-') {
-            let answer = if how == Fetched::Hit { Ok(None) } else { Err(MissReason::NoRecord) };
+            let answer = match how {
+                Fetched::Hit => Ok(None),
+                Fetched::Built => Err(MissReason::NoRecord),
+                Fetched::BuiltOnly => Err(MissReason::Unread),
+            };
             crate::facts::tell(crate::facts::reuse(kind, key, answer));
         }
         lines.push(format!("{what}: {said} ({name})"));
