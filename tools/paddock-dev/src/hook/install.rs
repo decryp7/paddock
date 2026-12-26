@@ -306,6 +306,8 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     let is_file = match there(exe.metadata()) {
         There::Yes(m) => m.is_file(),
         There::No => false,
+        // Nothing is below a file.
+        There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => false,
         There::NotKnown(e) => return Err(fail(&format!("{} could not be looked at", exe.display()), e)),
     };
     if !is_file {
@@ -710,8 +712,10 @@ mod tests {
     #[test]
     fn a_missing_binary_or_a_folder_that_is_no_repository_is_refused_with_a_next_step() {
         let f = fixture();
-        let e = install(&f.exec, &f.root, &f.root.join("nope"), &Origin::Local).unwrap_err();
-        assert!(e.to_string().contains("not a file"));
+        for missing in [f.root.join("nope"), f.exe.join("below-a-file")] {
+            let e = install(&f.exec, &f.root, &missing, &Origin::Local).unwrap_err();
+            assert!(e.to_string().contains("not a file"), "{e}");
+        }
         let outside = f.exe.parent().unwrap().join("not-a-repo");
         std::fs::create_dir_all(&outside).unwrap();
         // the temp folder's parents hold no repository

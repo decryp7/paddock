@@ -896,7 +896,11 @@ impl Flow {
         match there(self.stable.join(".git").join("paddock-kept-clone").metadata()) {
             There::Yes(m) if m.is_file() => {}
             There::Yes(_) | There::No => return Ok(false),
-            There::NotKnown(e) => return Err(format!("whether {t} is a clone of this step is not known ({e})")),
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "whether {t} is a clone of this step is not known ({e}): give the runner's user the right to look at it, or delete the folder"
+                ));
+            }
         }
         Ok(self.kc.git(false, &["-C", &t, "rev-parse", "--git-dir"]).is_ok()
             && self

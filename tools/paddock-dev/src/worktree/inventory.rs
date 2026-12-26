@@ -229,7 +229,8 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
         Folder::Gone => return Some("its folder is missing (git worktree prune)".to_string()),
         Folder::NoGit => {
             return Some(
-                "its folder is there, but the `.git` in it is gone: read what the folder holds and delete it by hand, then `git worktree prune`"
+                "its folder is there, but the `.git` in it is gone, or a file took its place: look at what is there and delete it by hand, then \
+                 `git worktree prune`"
                     .to_string(),
             );
         }
@@ -964,6 +965,13 @@ mod tests {
         let (folder, list, clean) = said_of_the_worktree(&repo);
         assert_eq!(folder, Folder::Gone);
         assert!(list.contains("missing") && clean.contains("its folder is missing"), "{list}{clean}");
+        std::fs::write(&wt, "somebody's file").unwrap();
+        let (folder, list, clean) = said_of_the_worktree(&repo);
+        assert_eq!(folder, Folder::NoGit);
+        assert!(list.contains("no-.git") && clean.contains("a file took its place"), "{list}{clean}");
+        assert!(super::super::pool::remove(&repo, wt.to_str().unwrap(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&wt).unwrap(), "somebody's file", "it is not ours");
+        std::fs::remove_file(&wt).unwrap();
         std::os::unix::fs::symlink(&wt, &wt).unwrap();
         let (folder, list, clean) = said_of_the_worktree(&repo);
         assert!(matches!(folder, Folder::NotKnown(_)), "{folder:?}");

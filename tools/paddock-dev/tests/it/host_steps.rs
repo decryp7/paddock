@@ -1750,7 +1750,9 @@ fn kept_clone_keeps_a_clone_that_cannot_be_looked_at() {
     let seen = run_one(&fx, &step, true);
     assert!(fx.p(kept).symlink_metadata().unwrap().is_symlink(), "the clone was made again");
     assert!(
-        seen.stdout.contains("is a clone of this step is not known") && !seen.stdout.contains("(created, profile lean"),
+        seen.stdout.contains("is a clone of this step is not known")
+            && seen.stdout.contains("or delete the folder")
+            && !seen.stdout.contains("(created, profile lean"),
         "{}",
         seen.stdout
     );

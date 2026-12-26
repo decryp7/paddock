@@ -466,6 +466,22 @@ mod tests {
         assert_eq!(Index::open_read_only(&old).unwrap().meta("k").unwrap(), None);
     }
 
+    /// An index that cannot be looked at is not a damaged one: nothing is set aside, and the caller works without it.
+    #[cfg(unix)]
+    #[test]
+    fn an_index_that_cannot_be_looked_at_is_left_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let (index, notes) = Index::open_or_recover(&path, 7);
+        assert!(index.is_none() && notes.len() == 1, "{notes:?}");
+        assert!(
+            notes[0].contains("cannot be looked at") && notes[0].contains("left as it is"),
+            "{notes:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn folders_and_sizes_round_trip_and_gone_folders_leave() {
         let dir = tempfile::tempdir().unwrap();

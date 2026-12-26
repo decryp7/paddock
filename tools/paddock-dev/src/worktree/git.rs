@@ -115,7 +115,7 @@ pub enum Folder {
     There,
     /// Nothing.
     Gone,
-    /// The folder, but no `.git` in it: git takes it for no worktree any more.
+    /// The folder, but no `.git` in it, or a file in the folder's place: git takes it for no worktree any more.
     NoGit,
     /// That could not be looked at, and why.
     NotKnown(String),
@@ -127,8 +127,9 @@ impl Folder {
         let checkout = there(dir.join(".git").metadata());
         match checkout {
             There::Yes(_) => Folder::There,
-            There::NotKnown(e) => Folder::NotKnown(e.to_string()),
-            There::No => match there(dir.metadata()) {
+            There::NotKnown(e) if e.kind() != std::io::ErrorKind::NotADirectory => Folder::NotKnown(e.to_string()),
+            // Nothing is below a file (Windows says so at once).
+            There::No | There::NotKnown(_) => match there(dir.metadata()) {
                 There::Yes(_) => Folder::NoGit,
                 There::No => Folder::Gone,
                 There::NotKnown(e) => Folder::NotKnown(e.to_string()),

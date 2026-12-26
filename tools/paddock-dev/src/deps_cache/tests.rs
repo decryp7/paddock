@@ -438,6 +438,18 @@ fn workspace_folders_come_from_package_json() {
     );
 }
 
+/// A folder that cannot be looked at stays in the list, so that its copy fails and says why. Without it, the entry would count as whole.
+#[cfg(unix)]
+#[test]
+fn a_workspace_folder_that_cannot_be_looked_at_stays_in_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("package.json"), r#"{"workspaces": ["ui", "gone"]}"#).unwrap();
+    std::fs::create_dir(d.path().join("ui")).unwrap();
+    let modules = d.path().join("ui/node_modules");
+    std::os::unix::fs::symlink(&modules, &modules).unwrap();
+    assert_eq!(node_roots(d.path()), ["ui/node_modules"]);
+}
+
 #[test]
 fn clone_tree_keeps_links_and_refuses_nothing_it_can_copy() {
     let d = tempfile::tempdir().unwrap();
