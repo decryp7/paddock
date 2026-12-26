@@ -50,8 +50,30 @@ Conventional Commits; one semver tag for the whole repo.
   most, and said once.
 - `paddock-proc`: the guardian, a scope and the reader of a program's output log after they let go of their lock. Before, a logger that starts
   a program itself could wait for ever.
-- `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
-- `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
+- `paddock-setup`: the installer include is version 12. When nobody can say what runs, an install or update stops, and an uninstall goes on with a
+  warning and then says "uninstall again". A folder check that fails stops the install (`check-dir` exit 6, `apply-update` exit 32); a lock that
+  can't be read is exit 33. A desktop user who can't be read stops no install.
+- `paddock-secrets`: new error `OldCopyLeft` (`value_saved()` says whether the new value is saved).
+- `paddock-service`: `Manager::installed` answers a `Result`. On Windows and with a launchd file a system that doesn't answer is "not known", as
+  on Linux. `System::is_program` returns `Option<bool>`; `None` is "not known". `RealSystem` is no longer `Clone`.
+- `paddock-env`: `shown_address`, `shown_host` and `login_of` are the one place that says where a login in an address ends. `RepeatedFailure`: a
+  failure that comes back at every look is said once per cause.
+- `paddock-download` depends on `log`. An address whose login can't be told from its host is refused; the host is read as the request reads it. A
+  partial file that can't be looked at stays. A message names the host only where it is clear where a login ends, otherwise "the server".
+- `paddock-updater`: `UpdateKey::resolve` answers a `Result`: a damaged key is told apart from none.
+- `paddock-storage`: a clear keeps an item that the preview could not read or count, and a folder with more files than are looked at. The unused
+  public `entries` is gone.
+- `paddock-files`, `paddock-settings`: a save that failed is remembered, so "applied" is said only when the file holds the value. New:
+  `Settings::peek`, which reads and moves nothing. A file of a newer version is kept as `.v7`, `.v7.1` and so on.
+- `paddock-archive`: a folder that was moved aside is deleted only after a fresh look shows that it isn't the only copy. One warning per archive
+  for rights that stay as they are.
+- `paddock-runtime`: a release that can't be read for a moment stays in the state and is never removed while it is in use.
+- `paddock-diag`: an unreadable log, folder or crash marker is named in the report and left where it is. `tail_of`, `log_files` and `log_window`
+  are replaced by `try_log_files` and `log_window_report`. What can't be written as JSON leaves its cause.
+- `paddock-log`: `CrashMarker::read` tells "damaged" from "could not be read" (`MarkerError`).
+- `paddock-slots`: a holder that can't look at its job folder or its lock keeps the slot. `ReleaseLocks` and `read_owner` return a `Result`.
+- `paddock-net`, `paddock-ipc`: a failed address lookup, a broken-off answer and unreadable groups of an account are logged with their cause.
+- Dyno: a login service that can't be read no longer takes a running agent for unsupervised.
 - `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a
   folder of fronts can't be looked at, and a tool nobody can look at is named when none is found.
 - `paddock-plugin-host`: `list` answers `Listed` with the plugins and what couldn't be read; running plugins keep running then.
