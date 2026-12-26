@@ -495,7 +495,8 @@ impl GitTrain {
         crate::health::hold_gitea(&server, reach, clock, max, &mut std::io::stderr()).map(|_| ())
     }
 
-    fn run_in(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
+    /// One git command, run until it ended by itself.
+    fn ended(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<paddock_proc::Output, String> {
         if kind == Child::Authed {
             self.ensure_askpass()?;
             if args.first() == Some(&"push") {
@@ -515,6 +516,11 @@ impl GitTrain {
                 self.redact(out.stderr().shown().trim())
             ));
         }
+        Ok(out)
+    }
+
+    fn run_in(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
+        let out = self.ended(dir, kind, args)?;
         let (mut text, said) = crate::git::answer(&out)?;
         if !out.success() {
             text.push_str(&said);
@@ -530,6 +536,25 @@ impl GitTrain {
     /// output (the token redacted). The trial merge of `./dev ci dispatch --trial` reads and pushes through it.
     pub fn run_git(&self, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
         self.run_in(None, kind, args).map(|(ok, out)| (ok, self.redact(&out)))
+    }
+
+    /// A question to git in the clone that exit 0 answers with yes and exit 1 with no (an ancestor, a merge without a conflict), and its
+    /// standard output. Any other end is no answer: the error says it in git's words.
+    pub fn ask(&self, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
+        let out = self.ended(None, kind, args)?;
+        let (text, said) = crate::git::answer(&out)?;
+        let paddock_proc::Outcome::Exited(end) = out.outcome else {
+            return Err(format!("git {} was ended before it answered", args.join(" ")));
+        };
+        match end.code() {
+            Some(0 | 1) => Ok((end.success(), self.redact(&text))),
+            _ => Err(self.redact(&format!(
+                "git {} failed ({}): {}",
+                args.join(" "),
+                crate::log_text::describe_status(end),
+                said.trim()
+            ))),
+        }
     }
 
     fn ok(&self, args: &[&str]) -> Result<String, String> {

@@ -72,7 +72,7 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
         ],
     )?;
     for name in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let (ok, _) = g.run_git(Child::Local, &["merge-base", "--is-ancestor", name, "origin/main"])?;
+        let (ok, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", name, "origin/main"])?;
         if !ok {
             return Ok(Some(name.to_string()));
         }
@@ -202,7 +202,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
     // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
     let exe = crate::git::driver_exe();
     let args = merge_tree_args(exe.as_deref(), &target_sha, &branch_sha);
-    let (clean, out) = g.run_git(Child::Local, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let (clean, out) = g.ask(Child::Local, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     if !clean {
         let files: Vec<String> = out
             .lines()
@@ -212,7 +212,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
             .map(str::to_string)
             .collect();
         if files.is_empty() {
-            return Err(format!("git merge-tree failed: {}", out.trim()));
+            return Err("git merge-tree found a conflict and named no file".to_string());
         }
         // A branch that is sent back keeps no trial ref from an earlier, cleaner trial.
         delete(g, &format!("trial/{branch}"))?;
@@ -233,7 +233,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
             .map_err(|e| format!("--reland {r} is not a commit of the clone: {e}"))?
             .trim()
             .to_string();
-        let (on_target, _) = g.run_git(Child::Local, &["merge-base", "--is-ancestor", &revert, &target_sha])?;
+        let (on_target, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", &revert, &target_sha])?;
         if !on_target {
             return Err(format!(
                 "--reland {r}: that commit is not part of {target}, so it is not a revert the trial's merge re-lands"
@@ -373,7 +373,8 @@ pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
     )?;
     let mut stale = Vec::new();
     // The sync refs: one bulk read of those whose tip main contains, and the member branch of each (`sync/<member>/<sha>`).
-    let (_, landed_out) = g.run_git(
+    let landed_out = git(
+        g,
         Child::Local,
         &[
             "for-each-ref",
@@ -432,7 +433,7 @@ pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
         // per-item: one `merge-base --is-ancestor` of a trial's second parent, which no bulk form answers (`for-each-ref --merged` tests
         // the ref's own tip); the loop is bounded by the live trial refs, which prune keeps to a handful.
         // The head the trial merged is its second parent: on main, the branch landed.
-        let (landed, _) = g.run_git(Child::Local, &["merge-base", "--is-ancestor", &format!("{short}^2"), "origin/main"])?;
+        let (landed, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", &format!("{short}^2"), "origin/main"])?;
         if landed {
             stale.push(Stale {
                 trial_ref: trial_ref.to_string(),
@@ -1159,6 +1160,57 @@ mod tests {
         commit(&w, "feat/f", "shared.txt", "branch\n", "feat/f");
         assert!(matches!(prepare(&g, "feat/f", None, &ok).unwrap(), Outcome::Conflict { .. }));
         assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).is_empty());
+    }
+
+    /// Git that could not merge (exit 128, its error in several lines) is no conflict: the branch's trial ref stays on the server.
+    #[test]
+    fn a_merge_that_git_could_not_make_is_an_error_and_deletes_nothing() {
+        let w = world();
+        commit(&w, "feat/f", "f.txt", "f", "main");
+        let g = open(&w);
+        assert!(matches!(prepare(&g, "feat/f", None, &ok).unwrap(), Outcome::Ready { .. }));
+        let trial = || git_in(&w.origin, &["rev-parse", "refs/heads/trial/feat/f"]);
+        let before = trial();
+        commit(&w, "train/open", "shared.txt", "train\n", "train/open");
+        commit(&w, "feat/f", "shared.txt", "branch\n", "feat/f");
+        // Everything is fetched, then the clone's own copy of a file that the merge has to read is damaged.
+        git(
+            &g,
+            Child::Local,
+            &["fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"],
+        )
+        .unwrap();
+        let blob = git_in(&w.work, &["rev-parse", "feat/f:shared.txt"]);
+        let object = g.root.join(".git").join("objects").join(&blob[..2]).join(&blob[2..]);
+        let mut may = std::fs::metadata(&object).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false, reason = "the test's own file, in its own folder")]
+        may.set_readonly(false);
+        std::fs::set_permissions(&object, may).unwrap();
+        std::fs::write(&object, "damaged").unwrap();
+        let said = prepare(&g, "feat/f", None, &ok).unwrap_err();
+        assert!(
+            said.contains("merge-tree") && said.contains("exit 128") && said.contains(&blob),
+            "{said}"
+        );
+        assert_eq!(trial(), before, "nothing is deleted");
+    }
+
+    /// Exit 0 is yes, exit 1 is no, and every other end is an error in git's words.
+    #[test]
+    fn a_question_to_git_is_answered_by_exit_0_and_1_only() {
+        let w = world();
+        let g = open(&w);
+        for (code, answer) in [(0, Some(true)), (1, Some(false)), (2, None), (128, None), (129, None)] {
+            let alias = format!("alias.say=!echo out; echo why >&2; exit {code}");
+            let said = g.ask(Child::Local, &["-c", &alias, "say"]);
+            match answer {
+                Some(yes) => assert_eq!(said.unwrap(), (yes, "out\n".to_string()), "{code}"),
+                None => {
+                    let e = said.unwrap_err();
+                    assert!(e.contains(&format!("exit {code}")) && e.contains("why"), "{e}");
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
