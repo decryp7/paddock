@@ -28,6 +28,7 @@ use paddock_log::{CrashMarker, MarkerError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// File name of the running marker.
@@ -424,8 +425,8 @@ pub struct Lifecycle {
     file: VersionedFile<MarkerBody>,
     previous: PreviousRun,
     crash: Option<CrashInfo>,
-    /// The crash marker could not be read at the start.
-    crash_unread: bool,
+    /// The crash marker could not be read at the start, and it stands there still.
+    crash_unread: AtomicBool,
     store: Arc<SessionStore>,
     saver: Autosaver,
     decision: Mutex<Option<Decision>>,
@@ -538,7 +539,7 @@ impl Lifecycle {
             file,
             previous,
             crash,
-            crash_unread,
+            crash_unread: AtomicBool::new(crash_unread),
             store,
             saver,
             decision: Mutex::new(None),
@@ -617,19 +618,32 @@ impl Lifecycle {
         }
     }
 
-    /// The next start would offer to recover from it again. A marker that this start could not read stays: nobody was told what it says.
+    /// The next start would offer to recover from it again. A marker that this start could not read is no reason to ask for ever: it is moved to
+    /// one kept name, and nobody deletes unread what it says.
     fn clear_crash(&self) {
-        if self.crash_unread {
-            log::warn!(
-                "The record of a crash stays, because it could not be read when the app started: {}. The next start reads it again. Delete the file when this comes back at every start.",
-                self.crash_marker.display()
+        if !self.crash_unread.load(Ordering::Relaxed) {
+            warned(
+                "The record of the last crash stays",
+                CrashMarker::clear(&self.crash_marker),
             );
             return;
         }
-        warned(
-            "The record of the last crash stays",
-            CrashMarker::clear(&self.crash_marker),
-        );
+        let kept = self.crash_marker.with_extension("unread.json");
+        match there(std::fs::rename(&self.crash_marker, &kept)) {
+            There::Yes(()) => log::warn!(
+                "The record of a crash could not be read when the app started. It is kept as {}, in the place of an earlier one",
+                kept.display()
+            ),
+            There::No => {}
+            There::NotKnown(why) => {
+                log::warn!(
+                    "The record of a crash could neither be read nor moved away: {why}. The next start asks about it again. Delete {} when that comes back",
+                    self.crash_marker.display()
+                );
+                return;
+            }
+        }
+        self.crash_unread.store(false, Ordering::Relaxed);
     }
 
     /// Keeps window `label`'s UI state in the session (written on the autosave thread). A state that cannot be kept is

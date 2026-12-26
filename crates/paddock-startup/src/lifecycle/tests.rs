@@ -731,26 +731,20 @@ fn what_nobody_can_look_at_is_not_taken_for_a_clean_end() {
     assert_eq!(run.previous_run(), PreviousRun::Crashed);
 }
 
-/// Seen in the review of roadmap 1719: the start only logged that the crash marker was unreadable, and the clean end or the user's answer
-/// deleted it, so nobody ever learned of the crash.
+/// Two reviews of roadmap 1719: first the clean end or the user's answer deleted a marker that nobody had read; then it stayed, and every start
+/// asked again although the user had answered.
 #[cfg(unix)]
 #[test]
-fn a_crash_marker_that_could_not_be_read_at_the_start_is_left_for_the_next_one() {
+fn a_crash_marker_that_could_not_be_read_is_kept_aside_and_asked_about_once() {
     use std::os::unix::fs::PermissionsExt;
-    type Step = fn(&Path, &Path);
+    type Step = fn(&Path);
     // The file is there and may not be read.
-    let locked: (Step, Step) = (
-        |_, crash| std::fs::set_permissions(crash, std::fs::Permissions::from_mode(0o000)).unwrap(),
-        |_, crash| std::fs::set_permissions(crash, std::fs::Permissions::from_mode(0o600)).unwrap(),
-    );
+    let locked: Step = |crash| {
+        write_crash(crash.parent().unwrap(), 100);
+        std::fs::set_permissions(crash, std::fs::Permissions::from_mode(0o000)).unwrap();
+    };
     // Not even a look works: a link to itself stands in its place.
-    let hidden: (Step, Step) = (
-        |dir, crash| {
-            std::fs::rename(crash, dir.join("kept")).unwrap();
-            std::os::unix::fs::symlink(crash, crash).unwrap();
-        },
-        |dir, crash| std::fs::rename(dir.join("kept"), crash).unwrap(),
-    );
+    let hidden: Step = |crash| std::os::unix::fs::symlink(crash, crash).unwrap();
     let ends: [fn(&Lifecycle); 3] = [
         |run| run.end(),
         |run| {
@@ -759,37 +753,58 @@ fn a_crash_marker_that_could_not_be_read_at_the_start_is_left_for_the_next_one()
         },
         |run| {
             run.restore("main");
+            run.end();
         },
     ];
-    for (n, (hide, show)) in [locked, hidden].into_iter().enumerate() {
+    crate::test_log::capture();
+    for (n, hide) in [locked, hidden].into_iter().enumerate() {
         for (m, end) in ends.iter().enumerate() {
             let t = tempfile::tempdir().unwrap();
-            let procs = Procs::default().with(200, 9000);
-            write_crash(t.path(), 100);
             let crash = CrashMarker::path_for(t.path(), "app");
-            hide(t.path(), &crash);
-            if std::fs::read(&crash).is_ok() {
-                paddock_testkit::not_measured!(
-                    "this user may read every file",
-                    "run it as another user than root"
-                );
+            let kept = t.path().join("crash-app.unread.json");
+            let procs = Procs::default().with(200, 9000);
+            // The second time an earlier one is kept already.
+            for time in 0..2 {
+                hide(&crash);
+                if std::fs::read(&crash).is_ok() {
+                    paddock_testkit::not_measured!(
+                        "this user may read every file",
+                        "run it as another user than root"
+                    );
+                }
+                let before = crate::test_log::mine().len();
+                let run = begin(t.path(), &procs, 200);
+                assert_ne!(run.previous_run(), PreviousRun::Clean, "{n} {m} {time}");
+                end(&run);
+                drop(run);
+                let said = crate::test_log::mine()[before..].to_vec();
+                let kept_as = |l: &&String| l.contains("crash-app.unread.json");
+                assert_eq!(said.iter().filter(kept_as).count(), 1, "{n} {m} {said:?}");
+                assert!(kept.symlink_metadata().is_ok(), "{n} {m} {time}");
+                let next = begin(t.path(), &procs, 200);
+                assert_eq!(next.previous_run(), PreviousRun::Clean, "{n} {m} {time}");
+                next.end();
             }
-            let run = begin(t.path(), &procs, 200);
-            assert_ne!(run.previous_run(), PreviousRun::Clean, "{n} {m}");
-            show(t.path(), &crash);
-            end(&run);
-            drop(run);
-            procs.gone(200);
-            let next = begin(t.path(), procs.with_pid(300, 9100), 300);
-            let told = next.report(true).unclean.and_then(|u| u.crash);
-            assert_eq!(
-                told.map(|c| c.location).as_deref(),
-                Some("x.rs:9"),
-                "{n} {m}"
-            );
-            // Read and told: now the answer clears it.
-            next.start_fresh();
-            assert!(!crash.try_exists().unwrap(), "{n} {m}");
         }
     }
+}
+
+/// When it can't be moved either, it stays, and the log says which file to delete.
+#[cfg(unix)]
+#[test]
+fn a_crash_marker_that_can_neither_be_read_nor_moved_is_named() {
+    crate::test_log::capture();
+    let t = tempfile::tempdir().unwrap();
+    let crash = CrashMarker::path_for(t.path(), "app");
+    std::os::unix::fs::symlink(&crash, &crash).unwrap();
+    // A folder stands at the kept name.
+    std::fs::create_dir(t.path().join("crash-app.unread.json")).unwrap();
+    let procs = Procs::default().with(200, 9000);
+    let run = begin(t.path(), &procs, 200);
+    run.start_fresh();
+    run.end();
+    assert!(crash.symlink_metadata().is_ok(), "nobody deleted it");
+    let name = format!("Delete {} ", crash.display());
+    let said = crate::test_log::mine();
+    assert!(said.iter().any(|l| l.contains(&name)), "{said:?}");
 }
