@@ -75,7 +75,7 @@ mod tests {
         fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
             for e in std::fs::read_dir(dir).unwrap() {
                 let p = e.unwrap().path();
-                if p.is_dir() {
+                if paddock_testkit::path::is_dir(&p) {
                     walk(&p, out);
                 } else if p.extension().is_some_and(|x| x == "rs")
                     && p.file_name().is_some_and(|n| n != "test_log.rs")

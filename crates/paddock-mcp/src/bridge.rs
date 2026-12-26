@@ -73,6 +73,7 @@ fn cancelled_id(line: &str) -> Option<Id> {
         Ok(Incoming::Notification { method, params }) if method == "notifications/cancelled" => {
             params
                 .get("requestId")
+                // conformance: dropped-error — a cancel without a usable id names no request, and a notification gets no answer.
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
         }
         _ => None,
@@ -90,6 +91,7 @@ struct Probe {
 /// The id of `line` when it is a reply (a result or an error) with an id.
 fn reply_id(line: &str) -> Option<Id> {
     serde_json::from_str::<Probe>(line)
+        // conformance: dropped-error — a line that is no JSON-RPC answers nothing; it goes to the host as it is.
         .ok()
         .filter(|p| p.method.is_none())
         .and_then(|p| p.id)

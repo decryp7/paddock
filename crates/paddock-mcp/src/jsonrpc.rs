@@ -164,9 +164,12 @@ pub fn notification_line(method: &str, params: Option<Value>) -> String {
 /// A response read by a client: the id and either the result or the error.
 pub fn parse_response(line: &str) -> Result<(Option<Id>, Result<Value, RpcError>), String> {
     let v: Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
-    let id = v
-        .get("id")
-        .and_then(|i| serde_json::from_value::<Id>(i.clone()).ok());
+    let id = match v.get("id") {
+        None | Some(Value::Null) => None,
+        Some(id) => {
+            Some(serde_json::from_value::<Id>(id.clone()).map_err(|e| format!("bad id: {e}"))?)
+        }
+    };
     if let Some(e) = v.get("error") {
         let e: RpcError =
             serde_json::from_value(e.clone()).map_err(|e| format!("bad error object: {e}"))?;
@@ -181,6 +184,19 @@ pub fn parse_response(line: &str) -> Result<(Option<Id>, Result<Value, RpcError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_whose_id_is_none_is_said_and_an_error_without_an_id_is_read() {
+        let e = parse_response(r#"{"id":{"a":1},"result":{}}"#).unwrap_err();
+        assert!(e.contains("bad id"), "{e}");
+        for id in ["", r#""id":null,"#] {
+            let line = format!(r#"{{{id}"error":{{"code":-32700,"message":"m"}}}}"#);
+            assert!(
+                matches!(parse_response(&line), Ok((None, Err(_)))),
+                "{line}"
+            );
+        }
+    }
 
     #[test]
     fn requests_notifications_and_responses_are_told_apart() {

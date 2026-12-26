@@ -11,6 +11,7 @@ use crate::types::{
     ListToolsResult, ReadResourceResult, Resource, ResourceContents, ServerCapabilities, Tool,
     ToolAnnotations, negotiate,
 };
+use paddock_env::nobody_waits;
 use paddock_jobs::{CancelReason, CancelToken, Clock};
 use paddock_log::Redact;
 use serde_json::{Map, Value, json};
@@ -262,6 +263,7 @@ impl Server {
     fn cancel_call(&self, session: &Session, params: &Map<String, Value>) {
         let Some(id) = params
             .get("requestId")
+            // conformance: dropped-error — a cancel without a usable id names no call, and a notification gets no answer.
             .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok())
         else {
             return;
@@ -269,7 +271,7 @@ impl Server {
         let mut calls = session.calls();
         if let Some(call) = calls.running.get(&id) {
             call.token.cancel_with(CancelReason::User);
-            let _ = call.wake.send(Msg::Cancelled);
+            nobody_waits(call.wake.send(Msg::Cancelled));
         } else {
             if calls.early.len() == MAX_EARLY_CANCELS {
                 calls.early.pop_front();
@@ -552,7 +554,7 @@ impl Server {
             if let Some(i) = calls.early.iter().position(|e| e == id) {
                 calls.early.remove(i);
                 ctx.cancel.cancel_with(CancelReason::User);
-                let _ = tx.send(Msg::Cancelled);
+                nobody_waits(tx.send(Msg::Cancelled));
             }
             calls.running.insert(
                 id.clone(),
@@ -618,7 +620,7 @@ impl Server {
         );
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&ctx, &args)));
-            let _ = tx.send(Msg::Done(r));
+            nobody_waits(tx.send(Msg::Done(r)));
             abandoned.finish(&st);
         });
         wait(&rx, &state, &cancel, &self.abandoned, timeout)

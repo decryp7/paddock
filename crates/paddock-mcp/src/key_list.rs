@@ -5,7 +5,7 @@
 //! created by another ad-hoc signed build blocks the process on a SecurityAgent prompt before the first window (Dyno 1.1.0).
 
 use crate::keys::KeyEntry;
-use paddock_env::{EnvError, Problem, VersionedFile};
+use paddock_env::{EnvError, Problem, There, VersionedFile, there};
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -68,11 +68,18 @@ fn distrust(mode: u32, owner: u32, running_user: u32, folder_mode: Option<u32>) 
 #[cfg(unix)]
 fn untrusted(path: &Path) -> Option<String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let meta = std::fs::metadata(path).ok()?;
-    let folder_mode = path
-        .parent()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.permissions().mode() & 0o7777);
+    let unseen =
+        |what: &str, why: std::io::Error| Some(format!("{what} cannot be looked at ({why})"));
+    let meta = match there(std::fs::metadata(path)) {
+        There::Yes(meta) => meta,
+        There::No => return None,
+        There::NotKnown(why) => return unseen("itself", why),
+    };
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let folder_mode = match folder.map(std::fs::metadata).transpose() {
+        Ok(folder) => folder.map(|m| m.permissions().mode() & 0o7777),
+        Err(why) => return unseen("is in a folder that", why),
+    };
     distrust(
         meta.permissions().mode() & 0o777,
         meta.uid(),
@@ -95,16 +102,23 @@ fn secure_folder(path: &Path) {
     let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return;
     };
-    let _ = std::fs::DirBuilder::new()
+    let made = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir);
-    if let Ok(meta) = std::fs::metadata(dir) {
-        let mode = meta.permissions().mode();
-        if meta.uid() == paddock_proc::effective_uid() && mode & 0o022 != 0 && mode & 0o1000 == 0 {
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        }
-    }
+        .create(dir)
+        .and_then(|()| std::fs::metadata(dir))
+        .and_then(|meta| {
+            let mode = meta.permissions().mode();
+            let mine = meta.uid() == paddock_proc::effective_uid();
+            if mine && mode & 0o022 != 0 && mode & 0o1000 == 0 {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        });
+    paddock_env::warned(
+        "The folder of the AI access key list could not be made private",
+        made,
+    );
 }
 
 #[cfg(not(unix))]
@@ -123,14 +137,29 @@ impl FileKeys {
 
     /// Whether the file parses and holds a list other than the one this store knows.
     fn changed_by_hand(&self) -> bool {
+        match there(self.listed()) {
+            There::Yes(keys) => keys != *self.known.lock().unwrap_or_else(PoisonError::into_inner),
+            There::No => false,
+            There::NotKnown(why) => {
+                log::warn!(
+                    "The saved AI access key list cannot be compared with the one in use: {why}"
+                );
+                false
+            }
+        }
+    }
+
+    /// The keys in the file as it is now.
+    fn listed(&self) -> std::io::Result<Vec<KeyEntry>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            keys: Vec<KeyEntry>,
+        }
         let mut bytes = Vec::new();
-        let read = std::fs::File::open(&self.path)
-            .and_then(|f| f.take(MAX_LIST_BYTES).read_to_end(&mut bytes));
-        let keys = read
-            .ok()
-            .and_then(|_| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|v| serde_json::from_value::<Vec<KeyEntry>>(v.get("keys")?.clone()).ok());
-        keys.is_some_and(|k| k != *self.known.lock().unwrap_or_else(PoisonError::into_inner))
+        std::fs::File::open(&self.path)?
+            .take(MAX_LIST_BYTES)
+            .read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice::<Listed>(&bytes)?.keys)
     }
 
     fn remember(&self, entries: &[KeyEntry]) {
@@ -278,7 +307,7 @@ mod tests {
         assert_eq!(
             distrust(0o600, 501, 501, None),
             None,
-            "a folder that cannot be read says nothing"
+            "a list named without a folder has none to judge"
         );
         assert!(
             distrust(0o666, 501, 501, Some(0o700))

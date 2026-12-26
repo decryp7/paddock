@@ -12,6 +12,7 @@ use crate::client::{
 use crate::jsonrpc::{Id, RpcError, notification_line, parse_response};
 use crate::lines::{Line, read_line};
 use crate::types::{CallToolResult, InitializeResult, PROTOCOL_VERSIONS, Tool};
+use paddock_env::nobody_waits;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -165,9 +166,9 @@ impl Shared {
         };
         let cause = locked(&self.state).closed.clone().unwrap_or_default();
         for tx in waiting {
-            let _ = tx.send(Err(ClientError::Closed {
+            nobody_waits(tx.send(Err(ClientError::Closed {
                 cause: cause.clone(),
-            }));
+            })));
         }
     }
 
@@ -191,13 +192,16 @@ impl Shared {
         let tx = locked(&self.state).pending.remove(id);
         let Some(tx) = tx else { return false };
         if let Some(e) = with {
-            let _ = tx.send(Err(e));
+            nobody_waits(tx.send(Err(e)));
         }
         let line = notification_line(
             "notifications/cancelled",
             Some(json!({"requestId": id, "reason": reason})),
         );
-        // A failed write already closed the connection and says so to everyone else.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a failed write already closed the connection and says so to everyone who waits"
+        )]
         let _ = self.send_line(&line);
         true
     }
@@ -208,17 +212,22 @@ impl Shared {
                 let tx = locked(&self.state).pending.remove(&id);
                 match tx {
                     Some(tx) => {
-                        let _ = tx.send(result.map_err(|e: RpcError| ClientError::Rpc {
+                        nobody_waits(tx.send(result.map_err(|e: RpcError| ClientError::Rpc {
                             code: e.code,
                             message: e.message,
-                        }));
+                        })));
                     }
                     // A reply to a call that was cancelled or timed out meanwhile.
                     None => log::debug!("paddock_mcp client: reply to a call nobody waits for"),
                 }
             }
             // A notification or request from the server, or an error without an id: nothing here sends requests that need it.
-            _ => log::debug!("paddock_mcp client: ignored a line that answers no call"),
+            Ok((None, _)) => {
+                log::debug!("paddock_mcp client: ignored an error that names no call")
+            }
+            Err(why) => {
+                log::debug!("paddock_mcp client: ignored a line that answers no call: {why}")
+            }
         }
     }
 }
@@ -448,18 +457,13 @@ impl PendingCall {
     /// # Errors
     /// A [`ClientError`].
     pub fn wait(self, timeout: Option<Duration>) -> Result<Value, ClientError> {
-        let reply = match timeout {
-            None => self.rx.recv().ok(),
+        let result = match timeout {
+            None => self.rx.recv().unwrap_or_else(|_| Err(dropped())),
             Some(limit) => match self.rx.recv_timeout(limit) {
-                Ok(reply) => Some(reply),
+                Ok(reply) => reply,
                 Err(_) => return self.after_limit(limit),
             },
         };
-        let result = reply.unwrap_or_else(|| {
-            Err(ClientError::Closed {
-                cause: "the call was dropped".into(),
-            })
-        });
         let outcome = match &result {
             Ok(_) => "ok",
             Err(e) => e.kind(),
@@ -485,11 +489,7 @@ impl PendingCall {
                 after: limit,
             });
         }
-        self.rx.try_recv().unwrap_or_else(|_| {
-            Err(ClientError::Closed {
-                cause: "the call was dropped".into(),
-            })
-        })
+        self.rx.try_recv().unwrap_or_else(|_| Err(dropped()))
     }
 
     /// [`PendingCall::wait`], read as a `tools/call` result.
@@ -502,6 +502,12 @@ impl PendingCall {
             method: "tools/call".into(),
             detail,
         })
+    }
+}
+
+fn dropped() -> ClientError {
+    ClientError::Closed {
+        cause: "the call was dropped".into(),
     }
 }
 

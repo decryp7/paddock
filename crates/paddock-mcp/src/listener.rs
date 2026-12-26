@@ -41,6 +41,7 @@ pub struct Discovery {
 impl Discovery {
     /// The file's content, `None` when missing or not one.
     pub fn read(path: &Path) -> Option<Discovery> {
+        // conformance: dropped-error — a file that is no such hint is none (its writer may be in the middle of it): no hint proves nothing, and who waits asks again.
         serde_json::from_slice(&hint::read_bounded(path)?).ok()
     }
 

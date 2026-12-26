@@ -24,8 +24,11 @@ pub fn install<R: Runtime, E>(
     }
     let handle = app.clone();
     let emit: crate::control::Emit = Arc::new(move |e: &McpEvent| {
-        // A failed emit means the app is closing; nothing is left to tell.
-        let _ = handle.emit(EVENT, e);
+        // Mostly the app is closing.
+        paddock_env::warned(
+            "The windows did not hear an event of AI access",
+            handle.emit(EVENT, e),
+        );
     });
     let control = build(emit)?;
     app.manage(control.clone());
