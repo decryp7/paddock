@@ -308,7 +308,8 @@ fn a_build_without_the_family_key_refuses_every_helper() {
     let err = none.verify(SIGNED, SIGNATURE).unwrap_err();
     assert!(err.contains("no update key") && err.contains("official download"), "{err}");
     assert!(FamilyKey::new(Some("   "), "n").verify(SIGNED, SIGNATURE).is_err());
-    assert!(FamilyKey::new(Some("not a key"), "n").verify(SIGNED, SIGNATURE).is_err());
+    let damaged = FamilyKey::new(Some("not a key"), "n").verify(SIGNED, SIGNATURE).unwrap_err();
+    assert!(damaged.contains("is damaged") && !damaged.contains("not a key"), "{damaged}");
     let key = FamilyKey::new(Some(KEY), SIGNED_NAME);
     assert!(key.verify(SIGNED, SIGNATURE).unwrap().starts_with("valid"));
 }

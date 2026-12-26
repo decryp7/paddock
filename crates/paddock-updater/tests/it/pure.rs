@@ -580,12 +580,19 @@ fn the_update_key_is_parsed_once_and_resolved_from_the_first_given() {
             .unwrap_err()
             .contains("not a minisign public key")
     );
-    assert!(UpdateKey::resolve([None, Some("  "), Some(key_text().as_str())]).is_some());
-    assert!(
-        UpdateKey::resolve([Some("garbage")]).is_none(),
-        "an invalid key means no updates, not another key"
+    let good = key_text();
+    let found = |k: Result<Option<UpdateKey>, String>| k.map(|k| k.is_some());
+    assert_eq!(
+        found(UpdateKey::resolve([None, Some("  "), Some(good.as_str())])),
+        Ok(true)
     );
-    assert!(UpdateKey::resolve([None, None]).is_none());
+    assert_eq!(found(UpdateKey::resolve([None, None])), Ok(false));
+    let damaged = UpdateKey::resolve([Some("garbage"), Some(good.as_str())])
+        .expect_err("a damaged key is told apart from no key, and no other one is tried");
+    assert!(
+        damaged.contains("the update public key") && !damaged.contains("garbage"),
+        "{damaged}"
+    );
 }
 
 // ---- the phase machine ----

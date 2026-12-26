@@ -368,7 +368,7 @@ fn apply_update(
     // The log exists only after check-dir passed (a refusal returns before any write).
     let Checked {
         proof,
-        log,
+        mut log,
         updates_unsafe,
     } = match checked(&instdir) {
         Ok(c) => c,
@@ -390,9 +390,16 @@ fn apply_update(
         );
         return refused(Refusal::NoKey);
     };
-    let key = BAKED
-        .update_key
-        .and_then(|k| paddock_updater::signature::UpdateKey::resolve([Some(k)]));
+    let key = match paddock_updater::signature::UpdateKey::resolve([BAKED.update_key]) {
+        Ok(key) => key,
+        Err(why) => {
+            log.line("apply-update", &format!(
+                "the update key of this build is damaged: {why}. Install the new version by hand"
+            ));
+            eprintln!("paddock-setup: the update key of this build is damaged: {why}");
+            return refused(Refusal::NoKey);
+        }
+    };
     let started = SystemClock.unix_ms();
     let request = crate::apply::Request {
         file,

@@ -40,15 +40,21 @@ impl UpdateKey {
             .map_err(|e| format!("the update public key is not a minisign public key ({e})"))
     }
 
-    /// The build's key from the first non-empty of `candidates` (the build-time one, then the configured one). `None` when
-    /// there is none or it is not a valid key: then updates are not available in this build.
-    pub fn resolve<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> Option<UpdateKey> {
-        let text = candidates
+    /// The build's key from the first non-empty of `candidates` (the build-time one, then the configured one). `None` when there is none:
+    /// this build has no updates.
+    ///
+    /// # Errors
+    /// The key is damaged, and why. No other candidate is tried, and this build has no updates either.
+    pub fn resolve<'a>(
+        candidates: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<Option<UpdateKey>, String> {
+        candidates
             .into_iter()
             .flatten()
             .map(str::trim)
-            .find(|k| !k.is_empty())?;
-        UpdateKey::parse(text).ok()
+            .find(|k| !k.is_empty())
+            .map(UpdateKey::parse)
+            .transpose()
     }
 }
 

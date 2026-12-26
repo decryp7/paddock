@@ -627,11 +627,8 @@ impl Updater {
         std::thread::Builder::new()
             .name("paddock-update-check".into())
             .spawn(move || {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "it fails only when the check was cancelled, and then nobody waits for the answer"
-                )]
-                let _ = tx.send(get_manifest(transport.as_ref(), &url));
+                // It fails only when the check was cancelled, and then nobody waits for the answer.
+                paddock_env::nobody_waits(tx.send(get_manifest(transport.as_ref(), &url)));
             })
             .map_err(|e| {
                 Fetch::Failed(UpdateError::Unreachable {

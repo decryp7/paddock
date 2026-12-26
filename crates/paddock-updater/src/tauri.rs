@@ -390,7 +390,11 @@ pub fn install<R: Runtime>(
             .iter()
             .map(Option::as_deref)
             .chain([config_key.as_deref()]),
-    );
+    )
+    .unwrap_or_else(|why| {
+        log::error!("this build has no updates, because its key is damaged: {why}. Install a new build by hand.");
+        None
+    });
     let config_dir = b.config_dir.or_else(|| {
         folder(
             app.path().app_config_dir(),
