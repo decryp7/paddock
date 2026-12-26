@@ -153,3 +153,13 @@ fn a_path_no_volume_holds_has_no_space() {
             .is_none()
     );
 }
+
+/// A folder above it may be on another disk: the space of the volume that its name begins with is no answer.
+#[test]
+fn a_path_that_nobody_can_look_at_has_no_known_space() {
+    let (scratch, _script, clock, fake) = setup();
+    let mut sampler = Sampler::new(fake, Arc::new(clock));
+    let below = paddock_env::winpath::real(&scratch.work()).unwrap();
+    assert!(sampler.disk_space(&below.join("not/yet")).is_some());
+    assert!(sampler.disk_space(&below.join("a\0b")).is_none());
+}

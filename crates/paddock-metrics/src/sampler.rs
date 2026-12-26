@@ -31,6 +31,8 @@ pub struct Sampler<P: MachineProbe> {
     pid: Option<u32>,
     mounts_every: Duration,
     mounts: Option<(Duration, Vec<Mount>)>,
+    /// Why the disk was not known at the last look.
+    said: Option<String>,
 }
 
 impl<P: MachineProbe> Sampler<P> {
@@ -43,6 +45,7 @@ impl<P: MachineProbe> Sampler<P> {
             pid: None,
             mounts_every: DEFAULT_MOUNTS_EVERY,
             mounts: None,
+            said: None,
         }
     }
 
@@ -67,7 +70,8 @@ impl<P: MachineProbe> Sampler<P> {
         self
     }
 
-    /// Free and total space of the volume holding `path`, from the cached list of volumes. `None` when no volume holds it.
+    /// Free and total space of the volume holding `path`, from the cached list of volumes. `None` when no volume holds it or that
+    /// is not known.
     pub fn disk_space(&mut self, path: &Path) -> Option<Space> {
         let now = self.clock.monotonic();
         let stale = self
@@ -83,8 +87,20 @@ impl<P: MachineProbe> Sampler<P> {
             .map(|(_, m)| m.as_slice())
             .unwrap_or_default();
         // A path that does not exist yet is looked up through its nearest existing ancestor.
-        let path = crate::disk::existing_ancestor(path).unwrap_or_else(|| path.to_path_buf());
-        volume_free(&path, mounts)
+        match crate::disk::nearest(path) {
+            Ok(path) => {
+                self.said = None;
+                volume_free(&path?, mounts)
+            }
+            // A folder above it may be on another disk. Said once, not at every sample.
+            Err(why) => {
+                if self.said.as_ref() != Some(&why) {
+                    log::warn!("{why}");
+                    self.said = Some(why);
+                }
+                None
+            }
+        }
     }
 
     /// Reads the machine now. A disk that cannot be found reports 0 free of 0.
