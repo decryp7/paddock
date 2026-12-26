@@ -70,14 +70,14 @@ fn it_adds_files_and_counts_what_it_could_not_enter() {
 fn an_entry_that_nobody_can_look_at_makes_the_figure_a_lower_bound() {
     let mut t = Tree::new();
     t.insert(
-        PathBuf::from("/r"),
+        PathBuf::from("r"),
         vec![
-            (PathBuf::from("/r/a"), EntryKind::File(10)),
-            (PathBuf::from("/r/b"), EntryKind::Unreadable),
+            (PathBuf::from("r/a"), EntryKind::File(10)),
+            (PathBuf::from("r/b"), EntryKind::Unreadable),
         ],
     );
     let s = folder_size_with(
-        Path::new("/r"),
+        Path::new("r"),
         None,
         SizeLimits::default(),
         Arc::new(FakeClock::new()),

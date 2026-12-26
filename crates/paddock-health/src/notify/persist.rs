@@ -224,7 +224,7 @@ mod tests {
         assert!(load_file(tmp.path()).is_empty(), "a folder cannot be read");
         // A name that no system takes: whether the file is there is not known, so its loss is said.
         crate::tests::capture_logs();
-        let said = || crate::tests::logged(log::Level::Warn, "NUL byte");
+        let said = || crate::tests::logged(log::Level::Warn, "could not be read and starts empty");
         assert!(load_file(&tmp.path().join("none.json")).is_empty() && !said());
         assert!(load_file(&tmp.path().join("no\0name.json")).is_empty() && said());
         // Writing into a file where the folder should be fails cleanly.
