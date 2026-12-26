@@ -28,7 +28,7 @@ Conventional Commits; one semver tag for the whole repo.
   connection of the stall guard.
 - **Breaking:** `paddock-live`: `RegisterError::Thread` is `Thread(String)`, and `RegisterError` is not `Copy`. `paddock-plugin-package`:
   `Package::extract` answers `NotAPackage` for a damaged entry, not `MissingFile`. `paddock-service`: `RecordFile::peek`, `Manager::recorded` and
-  `Backend::job_process` answer a `Result`. `paddock-pitwall`: new `FoundKind::Unclear`; its reason is in `problem`.
+  `Backend::job_process` answer a `Result`, and `parse::sc_pid` and `parse_main_pid` tell "no process" from "not said". `paddock-pitwall`: new `FoundKind::Unclear`; its reason is in `problem`.
 
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
