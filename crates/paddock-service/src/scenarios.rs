@@ -1818,11 +1818,14 @@ fn backend_contract_details() {
     assert!(ws.capabilities().automatic);
     sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     sys.answer("sc qc", Output::code(5));
+    // Whose program is registered is not known: no copy may take it over, and it is not "no program named".
     let i = ws.inspect();
-    assert_eq!(
-        (i.registration, i.job, i.program),
-        (Registration::Registered, Job::Running, None)
-    );
+    assert!(matches!(&i.registration, Registration::Unavailable(why) if why.contains("sc qc")));
+    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // It went away between the two questions.
+    sys.answer("sc qc", Output::code(1060));
+    assert_eq!(ws.inspect().registration, Registration::Absent);
+    sys.answer("sc qc", Output::ok(""));
     // From the app: registering directly is one elevated install too; mechanism and evict.
     let mut el = ElevatedWindowsService::new(
         svc,

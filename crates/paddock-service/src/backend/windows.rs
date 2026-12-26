@@ -436,22 +436,24 @@ impl Backend for WindowsService {
     }
 
     fn inspect(&mut self) -> Inspection {
+        let not_known = |why| Inspection {
+            registration: Registration::Unavailable(why),
+            job: Job::Unknown,
+            ..Inspection::absent()
+        };
         let (state, last_exit) = match self.status() {
             Ok(None) => return Inspection::absent(),
             Ok(Some(s)) => s,
-            Err(why) => {
-                return Inspection {
-                    registration: Registration::Unavailable(why),
-                    job: Job::Unknown,
-                    ..Inspection::absent()
-                };
-            }
+            Err(why) => return not_known(why),
         };
         let name = self.spec.name().to_string();
         let (program, start) = match self.sys.run(SC, &["qc", &name]) {
             Ok(o) if o.success() => sc_config(&o.stdout),
-            // Not known, which `None` says; what the service does was answered by `sc query`.
-            _ => (None, None),
+            // It went away since `sc query`.
+            Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => return Inspection::absent(),
+            // Whose program it starts, and whether it is switched off, is not known: nothing may be decided from that.
+            Ok(o) => return not_known(format!("sc qc: {}", o.reason())),
+            Err(e) => return not_known(format!("sc.exe {e}")),
         };
         let program_exists = if self.look_at_program {
             program
