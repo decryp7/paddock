@@ -6,11 +6,11 @@
 //! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
 //! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root denies it. The ban in `crates/clippy.toml` holds
 //! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
-//! This check holds `.ok()` and the `let Ok(..)` forms.
+//! This check holds `.ok()`, the `let Ok(..)` forms and `Err(_)`.
 //!
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
-//! arguments), `let Ok(..) = .. else`, `if let Ok(..)` or `while let Ok(..)`. It passes when
+//! arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, or `Err(_)` in a pattern (also `Err(..)` and `Err(_name)`). It passes when
 //!
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
@@ -25,7 +25,7 @@
 //! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
-//! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
+//! `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
 //! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
 //!
 //! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
@@ -120,6 +120,8 @@ pub enum Form {
     LetElse,
     /// `if let Ok(..)`, `while let Ok(..)` or the same in a chain of conditions.
     IfLet,
+    /// `Err(_)` in a pattern, also `Err(..)` and `Err(_name)`.
+    ErrUnread,
 }
 
 impl Form {
@@ -128,6 +130,7 @@ impl Form {
             Form::Ok => ".ok()",
             Form::LetElse => "let Ok(..) = .. else",
             Form::IfLet => "if let Ok(..)",
+            Form::ErrUnread => "Err(_)",
         }
     }
 }
@@ -170,18 +173,59 @@ fn maker(e: &syn::Expr) -> Maker {
     }
 }
 
-/// Whether a pattern takes the value of an `Ok`.
-fn takes_ok(p: &syn::Pat) -> bool {
-    struct Find(bool);
+/// The patterns `Ok(..)` in a pattern, and those `Err(..)` that leave the error unread: the line of each.
+fn results(p: &syn::Pat) -> (Vec<usize>, Vec<usize>) {
+    #[derive(Default)]
+    struct Find {
+        ok: Vec<usize>,
+        unread: Vec<usize>,
+    }
     impl<'ast> Visit<'ast> for Find {
         fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {
-            self.0 |= p.path.segments.last().is_some_and(|s| s.ident == "Ok");
+            if let Some(name) = p.path.segments.last() {
+                let line = name.ident.span().start().line;
+                if name.ident == "Ok" {
+                    self.ok.push(line);
+                } else if name.ident == "Err" && p.elems.iter().all(nobody_reads) {
+                    self.unread.push(line);
+                }
+            }
             syn::visit::visit_pat_tuple_struct(self, p);
         }
     }
-    let mut f = Find(false);
+    let mut f = Find::default();
     f.visit_pat(p);
-    f.0
+    (f.ok, f.unread)
+}
+
+/// `_`, `..`, or a name that says that nobody reads it.
+fn nobody_reads(p: &syn::Pat) -> bool {
+    match p {
+        syn::Pat::Wild(_) | syn::Pat::Rest(_) => true,
+        syn::Pat::Ident(i) => i.subpat.is_none() && i.ident.to_string().starts_with('_'),
+        _ => false,
+    }
+}
+
+/// `matches!(<value>, <pattern> if <guard>)`.
+struct Matches {
+    value: syn::Expr,
+    pattern: syn::Pat,
+    guard: Option<syn::Expr>,
+}
+
+impl syn::parse::Parse for Matches {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Matches> {
+        let value = input.parse()?;
+        input.parse::<syn::Token![,]>()?;
+        let pattern = syn::Pat::parse_multi_with_leading_vert(input)?;
+        let guard = match input.parse::<Option<syn::Token![if]>>()? {
+            Some(_) => Some(input.parse()?),
+            None => None,
+        };
+        input.parse::<Option<syn::Token![,]>>()?;
+        Ok(Matches { value, pattern, guard })
+    }
 }
 
 /// The attributes of a node, by the names of its kinds; one that `syn` does not take apart has none.
@@ -237,25 +281,53 @@ impl Walk {
         self.sites.push(Site { line, form, of });
     }
 
-    /// A pattern beside what it is matched with; two results in a tuple are two questions.
-    fn pattern(&mut self, line: usize, form: Form, pat: &syn::Pat, value: &syn::Expr) {
+    /// A pattern beside what it is matched with; two results in a tuple are two questions. `ok`: the form of a pattern that takes the value of
+    /// an `Ok` and leaves the error behind, with its line; in a `match` that is no form of its own, because the errors have an arm.
+    fn pattern(&mut self, ok: Option<(usize, Form)>, pat: &syn::Pat, value: &syn::Expr) {
         if let (syn::Pat::Tuple(p), syn::Expr::Tuple(v)) = (pat, value)
             && p.elems.len() == v.elems.len()
         {
             for (p, v) in p.elems.iter().zip(&v.elems) {
-                self.pattern(line, form, p, v);
+                self.pattern(ok, p, v);
             }
-        } else if takes_ok(pat) {
+            return;
+        }
+        let (takes_ok, unread) = results(pat);
+        for line in unread {
+            self.site(line, Form::ErrUnread, maker(value));
+        }
+        if let Some((line, form)) = ok.filter(|_| !takes_ok.is_empty()) {
             self.site(line, form, maker(value));
         }
     }
 
-    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result.
+    /// The arguments of `matches!`; what does not parse as such is read like those of any other macro.
+    fn matches(&mut self, ts: TokenStream) {
+        match syn::parse2::<Matches>(ts.clone()) {
+            Ok(m) => {
+                self.pattern(None, &m.pattern, &m.value);
+                self.visit_expr(&m.value);
+                m.guard.iter().for_each(|g| self.visit_expr(g));
+            }
+            Err(_) => self.tokens(ts),
+        }
+    }
+
+    /// `.ok()` and `Err(_)` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result of `.ok()`.
     fn tokens(&mut self, ts: TokenStream) {
         let ts: Vec<TokenTree> = ts.into_iter().collect();
+        let macro_named = |i: usize, name: &str| matches!((ts.get(i), ts.get(i + 1)), (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(p))) if id == name && p.as_char() == '!');
         for (i, t) in ts.iter().enumerate() {
             match t {
+                TokenTree::Group(g) if i >= 2 && macro_named(i - 2, "matches") => self.matches(g.stream()),
                 TokenTree::Group(g) => self.tokens(g.stream()),
+                TokenTree::Ident(id) if id == "Err" => {
+                    if let Some(TokenTree::Group(g)) = ts.get(i + 1)
+                        && unread(g)
+                    {
+                        self.site(id.span().start().line, Form::ErrUnread, Maker::NotShown);
+                    }
+                }
                 TokenTree::Ident(id) if id == "ok" => {
                     let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
                     let before = |n: usize| i.checked_sub(n).and_then(|at| ts.get(at));
@@ -273,6 +345,12 @@ impl Walk {
             }
         }
     }
+}
+
+/// Whether the brackets behind an `Err` hold only a pattern that nobody reads.
+fn unread(g: &proc_macro2::Group) -> bool {
+    let parse = |input: syn::parse::ParseStream| syn::Pat::parse_single(input);
+    g.delimiter() == Delimiter::Parenthesis && syn::parse::Parser::parse2(parse, g.stream()).is_ok_and(|p| nobody_reads(&p))
 }
 
 impl<'ast> Visit<'ast> for Walk {
@@ -361,22 +439,32 @@ impl<'ast> Visit<'ast> for Walk {
         if only_tests(&l.attrs) {
             return;
         }
-        if let Some(init) = &l.init
-            && init.diverge.is_some()
-        {
-            self.pattern(l.let_token.span.start().line, Form::LetElse, &l.pat, &init.expr);
+        if let Some(init) = &l.init {
+            let ok = init.diverge.as_ref().map(|_| (l.let_token.span.start().line, Form::LetElse));
+            self.pattern(ok, &l.pat, &init.expr);
         }
         syn::visit::visit_local(self, l);
     }
 
     fn visit_expr_let(&mut self, l: &'ast syn::ExprLet) {
-        self.pattern(l.let_token.span.start().line, Form::IfLet, &l.pat, &l.expr);
+        self.pattern(Some((l.let_token.span.start().line, Form::IfLet)), &l.pat, &l.expr);
         syn::visit::visit_expr_let(self, l);
+    }
+
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        for arm in m.arms.iter().filter(|a| !only_tests(&a.attrs)) {
+            self.pattern(None, &arm.pat, &m.expr);
+        }
+        syn::visit::visit_expr_match(self, m);
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         attributes(m.tokens.clone(), &|a| lifts(a) == Some(Reason::Missing), &mut self.lifted);
-        self.tokens(m.tokens.clone());
+        if m.path.is_ident("matches") {
+            self.matches(m.tokens.clone());
+        } else {
+            self.tokens(m.tokens.clone());
+        }
     }
 }
 
@@ -637,7 +725,7 @@ impl Check for C202 {
     }
 
     fn title(&self) -> &'static str {
-        "the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else` or `if let Ok(..)`, and every crate root denies it for `let _ =`"
+        "the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)` or `Err(_)`, and every crate root denies it for `let _ =`"
     }
 
     fn scope(&self) -> CheckScope {
@@ -650,14 +738,14 @@ impl Check for C202 {
 
     fn control(&self) -> Control {
         let red = "crates/paddock-a/src/red.rs";
-        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11].into_iter().map(|line| (red, line)).collect();
+        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11, 15].into_iter().map(|line| (red, line)).collect();
         expect.push(("crates/paddock-b/src/lib.rs", 1));
         expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         Control {
             files: vec![
                 (
                     red,
-                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\n",
+                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\nfn d() {\n    match look() {\n        Err(_) => {}\n        Ok(()) => {}\n    }\n}\n",
                 ),
                 (
                     "crates/paddock-a/src/lib.rs",
