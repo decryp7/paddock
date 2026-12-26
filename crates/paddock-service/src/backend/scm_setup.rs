@@ -472,6 +472,51 @@ mod tests {
         }
     }
 
+    /// Measurement only: the raw text, and which values services of the same form as ours have.
+    #[cfg(windows)]
+    #[test]
+    fn measure_raw_text() {
+        use crate::paths::{REG, SC};
+        use crate::port::System as _;
+        let mut sys = crate::RealSystem::new();
+        for name in [
+            "EventLog",
+            "BFE",
+            "Dnscache",
+            "Schedule",
+            "LanmanServer",
+            "Spooler",
+        ] {
+            println!("RAW {:?}", sys.run(REG, &["query", &key(name)]));
+            println!("RAW {:?}", sys.run(SC, &["sdshow", name]));
+        }
+        println!("RAW {:?}", sys.run(SC, &["qc", "Spooler"]));
+        let all = sys
+            .run(REG, &["query", r"HKLM\SYSTEM\CurrentControlSet\Services"])
+            .unwrap();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut services = 0;
+        for line in all.stdout.lines().filter(|l| l.starts_with("HKEY_")) {
+            let name = line.rsplit('\\').next().unwrap();
+            let one = sys.run(REG, &["query", &key(name)]).unwrap();
+            let (values, keys) = entries(&one.stdout);
+            if values.get("Type").copied() == Some("0x10")
+                && values.get("ObjectName").copied() == Some("LocalSystem")
+            {
+                services += 1;
+                for k in values.keys() {
+                    *counts.entry(k.to_string()).or_default() += 1;
+                }
+                for k in keys {
+                    *counts.entry(format!("key {k}")).or_default() += 1;
+                }
+            }
+        }
+        counts.retain(|_, n| *n > 1);
+        println!("RAW own-process LocalSystem services: {services}, values: {counts:?}");
+        panic!("measured");
+    }
+
     #[test]
     fn damaged_failure_actions_are_none() {
         for odd in [
