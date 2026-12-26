@@ -336,7 +336,13 @@ fn the_server_of_a_repository_url_keeps_no_credentials_and_skips_paths() {
         Some("https://dev.example:3000")
     );
     assert_eq!(server_of("http://127.0.0.1:9/x").as_deref(), Some("http://127.0.0.1:9"));
-    for none in ["/a/local/clone", "file:///a/clone", "ssh://git@host/o/r", "https://", "https://bot:s/cret@host/o/r"] {
+    for none in [
+        "/a/local/clone",
+        "file:///a/clone",
+        "ssh://git@host/o/r",
+        "https://",
+        "https://bot:s/cret@host/o/r",
+    ] {
         assert_eq!(server_of(none), None, "{none}");
     }
 }
