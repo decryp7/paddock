@@ -60,7 +60,7 @@ for m in any all; do "$tool" merge -sparse --failure-mode=$m -f "$T/list" -o "$T
 say "=== 2. the real test programs"
 want=16712472478787033568
 export CARGO_TERM_COLOR=never
-cargo llvm-cov nextest --profile ci --workspace --all-features --no-run --no-report > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
+cargo llvm-cov nextest --profile ci --workspace --all-features --no-report --no-tests=pass -E 'none()' > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
 say "the build with the nightly's own command, without running"
 target=$PWD/target/llvm-cov-target
 [ -d "$target" ] || { say "no $target"; find target -maxdepth 1; exit 1; }
