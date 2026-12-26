@@ -3167,6 +3167,47 @@ fn a_job_that_somebody_else_started_first_stays() {
     }
 }
 
+/// The same, and the other one's registration starts another program: that is a proof, so it goes.
+#[test]
+fn a_registration_of_another_program_is_found_when_launchd_refuses_the_job() {
+    for machine in [
+        Machine::new(Os::MacOs, &FakeSystem::new(), 0),
+        Machine::with_the_old_version(Os::MacOs),
+    ] {
+        let (sys, on) = (machine.sys.clone(), machine.on.clone());
+        let plist = machine.layout.registration.clone().unwrap();
+        machine.sys.before_each(move |line| {
+            if line.starts_with("/bin/launchctl bootstrap") {
+                let text = sys.file(&plist).unwrap();
+                let program = crate::parse::plist_program(&text).unwrap();
+                sys.put_file(&plist, &text.replace(&program, "/opt/other"));
+                on.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let why = machine.install().unwrap_err();
+        assert!(machine.plist().is_none(), "{why}");
+    }
+}
+
+/// launchd refuses the switch, before this install wrote anything. What is registered then is another install's.
+#[test]
+fn a_refused_switch_removes_nothing_that_another_install_wrote() {
+    let machine = Machine::new(Os::MacOs, &FakeSystem::new(), 0);
+    let theirs = Machine::with_the_old_version(Os::MacOs).plist().unwrap();
+    let plist = machine.layout.registration.clone().unwrap();
+    let (sys, text) = (machine.sys.clone(), theirs.clone());
+    machine.sys.before_each(move |line| {
+        if line.starts_with("/bin/launchctl enable") {
+            sys.put_file(&plist, &text);
+        }
+    });
+    machine
+        .sys
+        .on("/bin/launchctl enable", |_, _| Ok(Output::code(1)));
+    let why = machine.install().unwrap_err();
+    assert_eq!(machine.plist(), Some(theirs), "{why}");
+}
+
 /// macOS, two versions at once: while this install waits for the start, the other one writes its own plist for the same program.
 #[test]
 fn a_plist_that_another_version_wrote_later_stays() {

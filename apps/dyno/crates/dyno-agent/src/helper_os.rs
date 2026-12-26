@@ -506,6 +506,26 @@ mod tests {
         }
     }
 
+    /// A service that is switched off can still be removed, and so can one that nobody could look at.
+    #[test]
+    fn a_registered_helper_can_be_removed_also_when_it_is_off_or_not_known() {
+        use paddock_service::testing::FakeSystem;
+        use paddock_service::Output;
+        let roots = Roots {
+            program_files: PathBuf::from("C:\\Program Files"),
+        };
+        for (code, there) in [(0, true), (5, true), (1060, false)] {
+            let sys = FakeSystem::new();
+            sys.answer("sc query", Output::code(code));
+            sys.answer(
+                "reg query",
+                Output::ok("\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\DynoHelper\r\n    Start    REG_DWORD    0x4\r\n"),
+            );
+            assert_eq!(registered(Os::Windows, &roots, Box::new(sys)), there, "{code}");
+        }
+        assert!(!registered(Os::MacOs, &roots, Box::new(FakeSystem::new())), "no plist");
+    }
+
     #[test]
     fn windows_removes_the_installed_helper_with_the_bundled_one() {
         let (b, i) = (Path::new("/app/dyno-helper"), Path::new("/lib/dyno-helper"));

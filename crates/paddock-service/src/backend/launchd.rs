@@ -384,16 +384,18 @@ impl LaunchdFile {
             return RegisterError::Refused(why);
         }
         let look = self.inspect();
-        let has_a_job = match look.job {
-            Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_) => true,
-            Job::Absent | Job::Unknown => false,
-        };
-        if has_a_job && look.points_here == Some(true) {
-            return RegisterError::MadeByAnother(format!(
-                "launchd has a job of this name already ({why})"
-            ));
+        log::warn!(why = why.as_str(), job:? = look.job, points_here:? = look.points_here; "launchd: the job was refused; looked at what is there");
+        if look.points_here == Some(false) {
+            return RegisterError::NotAsWritten(look);
         }
-        RegisterError::Refused(why)
+        match look.job {
+            Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_) => {
+                RegisterError::MadeByAnother(format!(
+                    "launchd has a job of this name already ({why})"
+                ))
+            }
+            Job::Absent | Job::Unknown => RegisterError::Refused(why),
+        }
     }
 }
 
