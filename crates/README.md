@@ -1684,7 +1684,8 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   disable`) and a pending approval are never overridden, not even by Repair; a refused job while the service is down is
   replaced (R03); where the OS pins the build (macOS) the registration is replaced once per version change, elsewhere only
   when the definition differs (otherwise the version is just remembered); a missing or moved program is re-pointed; a
-  registration a newer copy made is left to it (two copies never ping-pong); nothing is installed unasked; where every
+  registration a newer copy made is left to it, also when nobody can say whether its program is still there (two copies never
+  ping-pong; Repair takes it over then); nothing is installed unasked; where every
   change needs a prompt (a Windows service from the app) a repair is offered, never started. `repair::replace` runs
   unregister → evict (`launchctl bootout`) → wait until gone (bounded) → register → check, retried with a growing pause,
   then a bounded wait for the service; approval, elevation, a declined prompt and "unavailable" stop at once; a cancel is
@@ -1713,7 +1714,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 - **The Windows service host (X4b).** `scm_host::supervise` is the `--service` supervisor over a `Sessions` port: the
   logged-on user's session (connected before disconnected, console first, never session 0; Remote Desktop users are
   found), the program started there with the user's token and environment plus the supervised variable, restarted after
-  a pause, moved when the session changes, stopped gracefully (its `stop` verb, a grace period, then ended).
+  a pause, moved when the session changes, left alone while nobody can say who is logged on, stopped gracefully (its `stop` verb, a grace period, then ended).
   `native::host_program(spec, exe)` runs it under `service_main` (the one entry point: SCM dispatcher, OS log from the first line, exit codes), with the Win32 side in `native`. Pitcrew's pipe SDDL is the app ↔ service
   link and stays with `paddock-ipc` (X13).
 - **In the app** (`tauri` feature, `control::ServiceControl`): `service_status`, `service_repair`, `service_install`,

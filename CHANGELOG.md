@@ -35,6 +35,10 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-chromium`: browser settings that can't be read are not replaced by the frame colour, and damaged ones are named. A browser doesn't
   start when the port file of an earlier one stays, or when nothing could watch its time limit.
 - `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
+  Where nobody can say who is signed in, the Windows service host leaves the running program alone and starts none; before, it stopped it or
+  moved it to a second user. A program it can't ask about for 10 seconds is stopped and started again. An older copy leaves the registration of
+  a newer one when it can't look at that copy's program, and offers Repair; before, it replaced it. New: `scm_host::target_of`, `SessionUser`,
+  `Life` and `Target::NotKnown`; `HostedChild::life` replaces `exited`. An `sc qc` that fails is "not known".
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
 - `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a
