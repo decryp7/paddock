@@ -618,11 +618,14 @@ fn is_there(path: &str) -> bool {
 
 /// Waits until the file exists, for at most `MAX_SLEEP_MS`: a test that never lets it appear gets a broken stand-in, not a hang.
 fn wait_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
-    let path = expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?;
+    wait_for_path(&expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?)
+}
+
+fn wait_for_path(path: &str) -> Result<(), String> {
     let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
     loop {
         // A look that fails says nothing yet: a file that is just made can be shut for a moment.
-        let look = Path::new(&path).try_exists();
+        let look = Path::new(path).try_exists();
         if matches!(look, Ok(true)) {
             break;
         }
@@ -723,10 +726,7 @@ fn lose_first_thread(arg: &Value, ctx: &Ctx) -> Result<(), String> {
         let path = arg.get(k).and_then(Value::as_str);
         expand(path.ok_or(format!("lose_first_thread needs `{k}`"))?, ctx)
     };
-    let gone = get("gone")?;
-    let release = arg
-        .get("release")
-        .ok_or("lose_first_thread needs `release`")?;
+    let (gone, release) = (get("gone")?, get("release")?);
     let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
     let ended = || {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
@@ -739,7 +739,7 @@ fn lose_first_thread(arg: &Value, ctx: &Ctx) -> Result<(), String> {
             }
             let told = std::fs::write(&gone, if ended() { "" } else { "it never looked gone" });
             let went = told.map_err(|e| format!("cannot write {gone}: {e}"));
-            let code = match went.and_then(|()| wait_file(release, ctx)) {
+            let code = match went.and_then(|()| wait_for_path(&release)) {
                 Ok(()) => 3,
                 Err(why) => {
                     eprintln!("stand-in: {why}");
