@@ -358,7 +358,7 @@ fn a_save_that_fails_is_reported_and_clears_when_a_later_save_works() {
     std::fs::create_dir(&folder).unwrap();
     j.record(rule("saved"));
     assert_eq!(j.save_error(), None);
-    assert!(folder.join("activity.json").exists());
+    assert!(folder.join("activity.json").try_exists().unwrap());
 }
 
 #[test]

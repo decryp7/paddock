@@ -621,7 +621,9 @@ fn a_push_that_hangs_keeps_no_other_writer_waiting() {
     add(&store, "first").unwrap();
     std::thread::scope(|s| {
         let push = s.spawn(|| store.push());
-        paddock_testkit::wait::wait_until("the push asking the server", || started.exists());
+        paddock_testkit::wait::wait_until("the push asking the server", || {
+            started.try_exists().unwrap()
+        });
         add(&place.store(), "second").unwrap();
         std::fs::write(&go, "").unwrap();
         assert!(matches!(push.join().unwrap(), Push::Behind(2, why) if !why.is_empty()));
