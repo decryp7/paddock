@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 /// Remembers what a repeated look failed with last, so a log names each cause once instead of filling up with one line per look.
 ///
-/// ```
+/// ```text
 /// let mut failure = paddock_env::RepeatedFailure::default();
 /// assert!(failure.note("no such file"));
 /// assert!(!failure.note("no such file"));
