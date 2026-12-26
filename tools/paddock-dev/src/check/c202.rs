@@ -16,8 +16,8 @@
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok`
 //! handed on as a function, and `.ok()` in a macro's arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, `Err(_)` in a
-//! pattern (also `Err(..)` and `Err(_name)`), and, where no `Err(..)` is named, `_ => ..` in a `match` with an `Ok(..)` and
-//! `matches!(.., Ok(..))`. It passes when
+//! pattern (also `Err(..)` and `Err(_name)`), and an `Ok(..)` in a `match` or in `matches!` when no `Err(..)` stands at the same place and no arm
+//! gives the rest a name that is read: `_ => ..`, `Some(_) => ..` and `(_, _) => ..` end the error. It passes when
 //!
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
@@ -32,7 +32,8 @@
 //! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
-//! `let _r = r`; the `let` and `match` forms in a macro's arguments; of an error that a `match` names in part (`Err(Gone) => .., _ => ..`), the
+//! `let _r = r`; the `let` and `match` forms in a macro's arguments; `std::matches!`, `look() == Ok(1)`, and a result that gets a name and
+//! is dropped later; `text.parse().map(read)`, whose error counts as that of the conversion; of an error that a `match` names in part (`Err(Gone) => .., _ => ..`), the
 //! rest. A file that does not parse or can't be read is a finding: it was not looked at. The four forms by type are seen only where some system
 //! builds the code with every feature: not under `cfg(not(feature = ..))` (3 items on 26 December 2026), not under
 //! `cfg(not(debug_assertions))` (none), and not in a file that no `mod` names (none).
@@ -271,51 +272,118 @@ fn maker_before(ts: &[TokenTree], dot: usize) -> (Maker, bool) {
     }
 }
 
-/// The results that a pattern takes apart.
-#[derive(Default)]
-struct Results {
-    /// Whether it holds an `Ok(..)`, and whether an `Err(..)`.
-    ok: bool,
-    err: bool,
-    /// The lines of those `Err(..)` that leave the error unread.
-    unread: Vec<usize>,
+/// The types whose own `Ok` is no result's. The list is closed: an `Ok` behind any other name counts as a result's, which may have a second name.
+const OWN_OK: [&str; 1] = ["ItemResult"];
+
+/// What a pattern says at one place of the value.
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    /// `Ok(..)`.
+    Ok,
+    /// `Err(..)`, and whether it leaves the error unread.
+    Err { unread: bool },
+    /// `_`, `..` or `_name`: whatever else stands here ends unread.
+    Rest,
+    /// A name: whatever else stands here can be read.
+    Name,
 }
 
-impl<'ast> Visit<'ast> for Results {
-    fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {
-        // `Ok(..)` or `Result::Ok(..)`; `Answer::Ok(..)` is a variant of another type.
-        let mut path = p.path.segments.iter().rev();
-        if let Some(name) = path.next()
-            && path.next().is_none_or(|of| of.ident == "Result")
-        {
-            let line = name.ident.span().start().line;
-            if name.ident == "Ok" {
-                self.ok = true;
-            } else if name.ident == "Err" {
-                self.err = true;
-                if p.elems.iter().all(nobody_reads) {
-                    self.unread.push(line);
+/// One such place, with the way to it from the outside: `Some.0`, `Ok.0`.
+struct Part {
+    at: Vec<String>,
+    says: Says,
+    line: usize,
+}
+
+fn below(at: &[String], step: String) -> Vec<String> {
+    at.iter().cloned().chain([step]).collect()
+}
+
+/// Every place of `pat` that says something of a result, or of all the rest.
+fn parts(pat: &syn::Pat, at: &[String], out: &mut Vec<Part>) {
+    let line = syn::spanned::Spanned::span(pat).start().line;
+    let mut say = |says| {
+        out.push(Part {
+            at: at.to_vec(),
+            says,
+            line,
+        })
+    };
+    match pat {
+        syn::Pat::Ident(i) if i.subpat.as_ref().is_some_and(|(_, inner)| !nobody_reads(inner)) => {
+            i.subpat.iter().for_each(|(_, inner)| parts(inner, at, out));
+        }
+        p if nobody_reads(p) => say(Says::Rest),
+        // One with a capital, such as `None`, is no name but a variant.
+        syn::Pat::Ident(i) if !i.ident.to_string().starts_with(char::is_uppercase) => say(Says::Name),
+        syn::Pat::TupleStruct(p) => {
+            let mut path = p.path.segments.iter().rev().map(|s| s.ident.to_string());
+            let name = path.next().unwrap_or_default();
+            if path.next().is_none_or(|of| !OWN_OK.contains(&of.as_str())) {
+                match name.as_str() {
+                    "Ok" => say(Says::Ok),
+                    "Err" => say(Says::Err {
+                        unread: p.elems.iter().all(nobody_reads),
+                    }),
+                    _ => {}
                 }
             }
+            each(&p.elems, &name, at, out);
         }
-        syn::visit::visit_pat_tuple_struct(self, p);
+        syn::Pat::Tuple(p) => each(&p.elems, "", at, out),
+        syn::Pat::Slice(p) => each(&p.elems, "[]", at, out),
+        syn::Pat::Struct(p) => {
+            if p.rest.is_some() {
+                say(Says::Rest);
+            }
+            for f in &p.fields {
+                parts(&f.pat, &below(at, f.member.to_token_stream().to_string()), out);
+            }
+        }
+        syn::Pat::Or(p) => p.cases.iter().for_each(|c| parts(c, at, out)),
+        syn::Pat::Paren(p) => parts(&p.pat, at, out),
+        syn::Pat::Reference(p) => parts(&p.pat, at, out),
+        syn::Pat::Type(p) => parts(&p.pat, at, out),
+        _ => {}
     }
 }
 
-fn results(p: &syn::Pat) -> Results {
-    let mut found = Results::default();
-    found.visit_pat(p);
-    found
+/// The elements of a tuple or a slice. A `..` among them is said of the whole: how many it stands for is not known.
+fn each(elems: &Punctuated<syn::Pat, syn::Token![,]>, name: &str, at: &[String], out: &mut Vec<Part>) {
+    for (n, p) in elems.iter().enumerate() {
+        match p {
+            syn::Pat::Rest(_) => parts(p, at, out),
+            _ => parts(p, &below(at, format!("{name}.{n}")), out),
+        }
+    }
 }
 
-/// What the results of a pattern come from; those of a tuple one by one, where the pattern is a tuple too.
-fn taken<'a>(pat: &'a syn::Pat, value: &'a syn::Expr, out: &mut Vec<(Results, &'a syn::Expr)>) {
-    match (pat, value) {
-        (syn::Pat::Tuple(p), syn::Expr::Tuple(v)) if p.elems.len() == v.elems.len() => {
-            p.elems.iter().zip(&v.elems).for_each(|(p, v)| taken(p, v, out));
+/// What the value at a place comes from: in a tuple that is written out, its element.
+fn made<'a>(value: &'a syn::Expr, at: &[String]) -> &'a syn::Expr {
+    let (syn::Expr::Tuple(t), Some((step, rest))) = (value, at.split_first()) else {
+        return value;
+    };
+    let same = t.elems.iter().enumerate().find(|(n, _)| *step == format!(".{n}"));
+    same.map_or(value, |(_, e)| made(e, rest))
+}
+
+/// The errors that the patterns beside `value` leave behind: a place has an `Ok` and no `Err`, and nobody names the rest of it. Each with the line
+/// where the error ends: that of the `_`, or `open`, when what does not fit goes on outside the patterns. The errors of one value are one.
+fn lost<'a>(found: &[Part], open: Option<usize>, value: &'a syn::Expr) -> Vec<(usize, &'a syn::Expr)> {
+    let mut out: Vec<(usize, &syn::Expr)> = Vec::new();
+    for ok in found.iter().filter(|p| p.says == Says::Ok) {
+        let around: Vec<&Part> = found.iter().filter(|p| ok.at.starts_with(&p.at)).collect();
+        let read = around
+            .iter()
+            .any(|p| p.says == Says::Name || matches!(p.says, Says::Err { .. }) && p.at == ok.at);
+        // Where nothing takes the rest, the type has no error: the compiler asks for every case.
+        let ends = open.or_else(|| around.iter().find(|p| p.says == Says::Rest).map(|p| p.line));
+        let value = made(value, &ok.at);
+        if let Some(line) = ends.filter(|_| !read && !out.iter().any(|(_, v)| std::ptr::eq(*v, value))) {
+            out.push((line, value));
         }
-        _ => out.push((results(pat), value)),
     }
+    out
 }
 
 /// `_`, `..`, or a name that says that nobody reads it.
@@ -435,43 +503,23 @@ impl Walk {
         !tests
     }
 
-    /// A pattern beside what it is matched with; two results in a tuple are two questions. `ok`: the form of a pattern that takes the value of
-    /// an `Ok` and leaves the error behind, with its line; in a `match` the arms decide that together ([`Walk::rest`]).
-    fn pattern(&mut self, ok: Option<(usize, Form)>, pat: &syn::Pat, value: &syn::Expr) {
-        let mut parts = Vec::new();
-        taken(pat, value, &mut parts);
-        for (found, value) in parts {
-            for line in found.unread {
-                self.site(line, Form::ErrUnread, maker(value));
-            }
-            if let Some((line, form)) = ok.filter(|_| found.ok) {
-                self.site(line, form, maker(value));
-            }
+    /// Patterns beside what they are matched with. `open`: the line, when what fits none of them goes on elsewhere; the arms of a `match` take it all.
+    fn patterns<'a>(&mut self, form: Form, open: Option<usize>, pats: impl IntoIterator<Item = &'a syn::Pat>, value: &syn::Expr) {
+        let mut found = Vec::new();
+        pats.into_iter().for_each(|p| parts(p, &[], &mut found));
+        for p in found.iter().filter(|p| p.says == Says::Err { unread: true }) {
+            self.site(p.line, Form::ErrUnread, maker(made(value, &p.at)));
         }
-    }
-
-    /// A `match` that has an arm for an `Ok` and none for an `Err`: its errors end in the arm that takes the rest without a name.
-    fn rest(&mut self, arms: &[&syn::Arm], value: &syn::Expr) {
-        let mut parts = Vec::new();
-        arms.iter().for_each(|a| taken(&a.pat, value, &mut parts));
-        let Some(rest) = arms.iter().find(|a| nobody_reads(&a.pat)) else {
-            return;
-        };
-        if parts.iter().any(|(found, _)| found.err) {
-            return;
+        for (line, value) in lost(&found, open, value) {
+            self.site(line, form, maker(value));
         }
-        let line = syn::spanned::Spanned::span(&rest.pat).start().line;
-        let lost = parts.iter().filter(|(found, _)| found.ok);
-        self.sites
-            .extend(lost.filter_map(|(_, value)| place(line, Form::Rest, maker(value))).next());
     }
 
     /// The arguments of the `matches!` in this line; what does not parse as such is read like those of any other macro.
     fn matches(&mut self, line: usize, ts: TokenStream) {
         match syn::parse2::<Matches>(ts.clone()) {
             Ok(m) => {
-                let form = (!results(&m.pattern).err).then_some((line, Form::MatchesOk));
-                self.pattern(form, &m.pattern, &m.value);
+                self.patterns(Form::MatchesOk, Some(line), [&m.pattern], &m.value);
                 self.visit_expr(&m.value);
                 m.guard.iter().for_each(|g| self.visit_expr(g));
             }
@@ -611,23 +659,20 @@ impl<'ast> Visit<'ast> for Walk {
             return;
         }
         if let Some(init) = &l.init {
-            let ok = init.diverge.as_ref().map(|_| (l.let_token.span.start().line, Form::LetElse));
-            self.pattern(ok, &l.pat, &init.expr);
+            let open = init.diverge.as_ref().map(|_| l.let_token.span.start().line);
+            self.patterns(Form::LetElse, open, [&l.pat], &init.expr);
         }
         syn::visit::visit_local(self, l);
     }
 
     fn visit_expr_let(&mut self, l: &'ast syn::ExprLet) {
-        self.pattern(Some((l.let_token.span.start().line, Form::IfLet)), &l.pat, &l.expr);
+        self.patterns(Form::IfLet, Some(l.let_token.span.start().line), [&*l.pat], &l.expr);
         syn::visit::visit_expr_let(self, l);
     }
 
     fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
-        let arms: Vec<&syn::Arm> = m.arms.iter().filter(|a| !only_tests(&a.attrs)).collect();
-        for arm in &arms {
-            self.pattern(None, &arm.pat, &m.expr);
-        }
-        self.rest(&arms, &m.expr);
+        let arms = m.arms.iter().filter(|a| !only_tests(&a.attrs));
+        self.patterns(Form::Rest, None, arms.map(|a| &a.pat), &m.expr);
         syn::visit::visit_expr_match(self, m);
     }
 

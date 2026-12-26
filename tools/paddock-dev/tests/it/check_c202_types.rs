@@ -305,9 +305,17 @@ fn the_command_reads_what_windows_builds_when_it_is_asked_to_and_waits_for_anoth
         (false, "clippy", std::env::consts::OS),
     ] {
         let runs = std::cell::Cell::new(0);
+        // As a person may give it; cargo starts in another folder than this test.
+        let here = std::env::current_dir().unwrap();
+        let up: PathBuf = here.ancestors().skip(1).map(|_| "..").collect();
+        let given = up
+            .join(root.strip_prefix(here.ancestors().last().unwrap()).unwrap_or(&root))
+            .join("target");
         let stand_in = |c: std::process::Command| {
             let args: Vec<String> = c.get_args().map(|a| a.to_str().unwrap().into()).collect();
             assert!(args.join(" ").starts_with(&format!("{words} --manifest-path ")), "{args:?}");
+            let (_, folder) = c.get_envs().find(|(name, _)| *name == "CLIPPY_CONF_DIR").unwrap();
+            assert!(Path::new(folder.unwrap()).is_absolute(), "{folder:?}");
             let lock = std::fs::File::open(root.join("target/look.lock")).unwrap();
             let free = paddock_env::held_lock::HeldLock::try_lock(lock, paddock_env::held_lock::Mode::Exclusive).unwrap();
             assert!(free.is_none(), "one lock over the control and the look");
@@ -317,7 +325,7 @@ fn the_command_reads_what_windows_builds_when_it_is_asked_to_and_waits_for_anoth
                 _ => format!("{}\n{ENDED}", built.join("\n")),
             })
         };
-        let out = command(Some(root.clone()), Some(root.join("target")), windows, &stand_in).unwrap();
+        let out = command(Some(root.clone()), Some(given), windows, &stand_in).unwrap();
         assert_eq!((out.exit, runs.get()), (Exit::Ok, 2));
         assert!(
             out.text.contains(&format!("what {reads} builds: Clippy read 2 files")),

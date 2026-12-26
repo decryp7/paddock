@@ -33,7 +33,7 @@ use std::time::Duration;
 /// The most that one answer of Clippy may hold; an answer that is cut there lacks its end, and [`said`] refuses it.
 const MAX_OUTPUT: usize = 256 << 20;
 
-/// How many of the last lines of a run that failed are shown.
+/// How many of the last lines of a run that failed are shown. A number of its own: a check does not use `crate::ci_tool` (C178, layers.toml).
 const TAIL_LINES: usize = 40;
 
 /// How long one look waits for another in the same folder. A cold one takes well under a minute here (docs/benchmarks.md).
