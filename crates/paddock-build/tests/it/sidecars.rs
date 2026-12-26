@@ -93,8 +93,8 @@ fn only_empty_files_are_stale_copies_and_removing_them_leaves_real_programs() {
         remove_files(&stale_copies(&all)).unwrap(),
         std::slice::from_ref(&empty)
     );
-    assert!(!empty.exists());
-    assert!(real.exists());
+    assert!(!empty.try_exists().unwrap());
+    assert!(real.try_exists().unwrap());
     assert!(
         remove_files(&[missing]).unwrap().is_empty(),
         "already gone is fine"
@@ -144,7 +144,7 @@ fn while_a_sidecar_is_a_placeholder_tauri_build_sees_no_external_bin_and_old_emp
     assert_eq!(config["bundle"]["externalBin"], serde_json::Value::Null);
     assert_eq!(config["build"]["x"], 1);
     assert_eq!(applied.removed, [profile.join("svc")]);
-    assert!(!profile.join("svc").exists());
+    assert!(!profile.join("svc").try_exists().unwrap());
     assert_eq!(
         std::fs::read(profile.join("other")).unwrap(),
         b"real program"
