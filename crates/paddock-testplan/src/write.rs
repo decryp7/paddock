@@ -1,8 +1,6 @@
 //! The canonical writers: fixed key order, entries in declared order, so a regenerated file diffs cleanly and
 //! `parse(write(x)) == x`.
 
-use std::fmt::Write;
-
 use crate::plan::{Cell, FORMAT_VERSION, Plan};
 use crate::result::{CaseResult, EvidenceRef, RunResult};
 use crate::secret::Redactor;
@@ -19,7 +17,7 @@ pub(crate) fn q(s: &str) -> String {
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(o, "\\u{:04X}", c as u32);
+                o.push_str(&format!("\\u{:04X}", c as u32));
             }
             c => o.push(c),
         }
@@ -56,13 +54,13 @@ fn target(t: &Target) -> String {
 }
 
 fn step(out: &mut String, s: &Step) {
-    let _ = writeln!(out, "\n[[cases.steps]]\naction = {}", q(s.action()));
+    line!(out, "\n[[cases.steps]]\naction = {}", q(s.action()));
     match s {
         Step::Click { target: t } => {
-            let _ = writeln!(out, "target = {}", target(t));
+            line!(out, "target = {}", target(t));
         }
         Step::Type { target: t, value } => {
-            let _ = writeln!(
+            line!(
                 out,
                 "target = {}\nvalue = {}",
                 target(t),
@@ -70,10 +68,10 @@ fn step(out: &mut String, s: &Step) {
             );
         }
         Step::Press { keys } => {
-            let _ = writeln!(out, "keys = {}", q(keys));
+            line!(out, "keys = {}", q(keys));
         }
         Step::Select { target: t, option } => {
-            let _ = writeln!(
+            line!(
                 out,
                 "target = {}\noption = {}",
                 target(t),
@@ -84,13 +82,13 @@ fn step(out: &mut String, s: &Step) {
             target: t,
             timeout_ms,
         } => {
-            let _ = writeln!(out, "target = {}\ntimeout_ms = {timeout_ms}", target(t));
+            line!(out, "target = {}\ntimeout_ms = {timeout_ms}", target(t));
         }
         Step::AssertScreen {
             expect_screen,
             timeout_ms,
         } => {
-            let _ = writeln!(
+            line!(
                 out,
                 "expect_screen = {}\ntimeout_ms = {timeout_ms}",
                 q(expect_screen.as_str())
@@ -98,12 +96,12 @@ fn step(out: &mut String, s: &Step) {
         }
         Step::AssertText { target: t, text } => {
             if let Some(t) = t {
-                let _ = writeln!(out, "target = {}", target(t));
+                line!(out, "target = {}", target(t));
             }
-            let _ = writeln!(out, "text = {}", q(&text.to_source()));
+            line!(out, "text = {}", q(&text.to_source()));
         }
         Step::Wait { ms } => {
-            let _ = writeln!(out, "ms = {ms}");
+            line!(out, "ms = {ms}");
         }
     }
 }
@@ -112,47 +110,47 @@ impl Plan {
     /// The canonical TOML text. Call [`Plan::validate`] first on a plan built in code: only a valid plan reads back equal.
     pub fn to_toml(&self) -> String {
         let mut o = String::new();
-        let _ = writeln!(
+        line!(
             o,
             "format = \"sighterplan\"\nversion = {FORMAT_VERSION}\nid = {}\ntitle = {}",
             q(self.id.as_str()),
             q(&self.title)
         );
-        let _ = writeln!(o, "\n[app]\nname = {}", q(&self.app.name));
+        line!(o, "\n[app]\nname = {}", q(&self.app.name));
         if let Some(v) = &self.app.version {
-            let _ = writeln!(o, "version = {}", q(v));
+            line!(o, "version = {}", q(v));
         }
         if let Some(g) = &self.generated_by {
-            let _ = writeln!(o, "\n[generated_by]\ntool = {}", q(&g.tool));
+            line!(o, "\n[generated_by]\ntool = {}", q(&g.tool));
             if let Some(v) = &g.version {
-                let _ = writeln!(o, "version = {}", q(v));
+                line!(o, "version = {}", q(v));
             }
         }
         for r in &self.requirements {
-            let _ = writeln!(
+            line!(
                 o,
                 "\n[[requirements]]\nid = {}\ntitle = {}",
                 q(r.id.as_str()),
                 q(&r.title)
             );
             if !r.acceptance.is_empty() {
-                let _ = writeln!(o, "acceptance = {}", list(&r.acceptance, |a| q(a)));
+                line!(o, "acceptance = {}", list(&r.acceptance, |a| q(a)));
             }
             if let Some(s) = &r.source {
-                let _ = writeln!(o, "source = {}", q(s.as_str()));
+                line!(o, "source = {}", q(s.as_str()));
             }
         }
         for s in &self.screens {
-            let _ = writeln!(o, "\n[[screens]]\nname = {}", q(s.name.as_str()));
+            line!(o, "\n[[screens]]\nname = {}", q(s.name.as_str()));
             if let Some(t) = &s.title {
-                let _ = writeln!(o, "title = {}", q(t));
+                line!(o, "title = {}", q(t));
             }
             if !s.contains.is_empty() {
-                let _ = writeln!(o, "contains = {}", list(&s.contains, |c| q(c)));
+                line!(o, "contains = {}", list(&s.contains, |c| q(c)));
             }
         }
         for t in &self.data {
-            let _ = writeln!(o, "\n[[data]]\nname = {}", q(t.name.as_str()));
+            line!(o, "\n[[data]]\nname = {}", q(t.name.as_str()));
             let cols = list(&t.columns, |c| {
                 if c.secret {
                     format!("{{ name = {}, secret = true }}", q(c.name.as_str()))
@@ -160,7 +158,7 @@ impl Plan {
                     format!("{{ name = {} }}", q(c.name.as_str()))
                 }
             });
-            let _ = writeln!(o, "columns = {cols}");
+            line!(o, "columns = {cols}");
             if !t.rows.is_empty() {
                 let rows = t
                     .rows
@@ -175,29 +173,29 @@ impl Plan {
                         )
                     })
                     .collect::<String>();
-                let _ = writeln!(o, "rows = [\n{rows}]");
+                line!(o, "rows = [\n{rows}]");
             }
         }
         for c in &self.cases {
-            let _ = writeln!(
+            line!(
                 o,
                 "\n[[cases]]\nid = {}\ntitle = {}",
                 q(c.id.as_str()),
                 q(&c.title)
             );
             if !c.requirements.is_empty() {
-                let _ = writeln!(
+                line!(
                     o,
                     "requirements = {}",
                     list(&c.requirements, |r| q(&r.to_string()))
                 );
             }
-            let _ = writeln!(o, "priority = {}", q(c.priority.as_str()));
+            line!(o, "priority = {}", q(c.priority.as_str()));
             if !c.tags.is_empty() {
-                let _ = writeln!(o, "tags = {}", list(&c.tags, |t| q(t.as_str())));
+                line!(o, "tags = {}", list(&c.tags, |t| q(t.as_str())));
             }
             if let Some(d) = &c.data {
-                let _ = writeln!(o, "data = {}", q(d.as_str()));
+                line!(o, "data = {}", q(d.as_str()));
             }
             for s in &c.steps {
                 step(&mut o, s);
@@ -219,40 +217,40 @@ fn evidence(list_: &[EvidenceRef]) -> String {
 }
 
 fn case_result(o: &mut String, c: &CaseResult, red: &dyn Redactor) {
-    let _ = writeln!(o, "\n[[cases]]\ncase = {}", q(c.case.as_str()));
+    line!(o, "\n[[cases]]\ncase = {}", q(c.case.as_str()));
     if !c.requirements.is_empty() {
-        let _ = writeln!(
+        line!(
             o,
             "requirements = {}",
             list(&c.requirements, |r| q(&r.to_string()))
         );
     }
-    let _ = writeln!(o, "status = {}", q(c.status.as_str()));
+    line!(o, "status = {}", q(c.status.as_str()));
     if let Some(i) = c.iteration {
-        let _ = writeln!(o, "iteration = {i}");
+        line!(o, "iteration = {i}");
     }
-    let _ = writeln!(o, "duration_ms = {}", c.duration_ms);
+    line!(o, "duration_ms = {}", c.duration_ms);
     if let Some(r) = &c.reason {
-        let _ = writeln!(o, "reason = {}", q(&red.redact(r)));
+        line!(o, "reason = {}", q(&red.redact(r)));
     }
     if !c.evidence.is_empty() {
-        let _ = writeln!(o, "evidence = {}", evidence(&c.evidence));
+        line!(o, "evidence = {}", evidence(&c.evidence));
     }
     for s in &c.steps {
-        let _ = writeln!(
+        line!(
             o,
             "\n[[cases.steps]]\nindex = {}\nstatus = {}",
             s.index,
             q(s.status.as_str())
         );
         if let Some(n) = &s.screen_seen {
-            let _ = writeln!(o, "screen_seen = {}", q(n.as_str()));
+            line!(o, "screen_seen = {}", q(n.as_str()));
         }
         if let Some(v) = s.score {
-            let _ = writeln!(o, "score = {v:?}");
+            line!(o, "score = {v:?}");
         }
         if !s.evidence.is_empty() {
-            let _ = writeln!(o, "evidence = {}", evidence(&s.evidence));
+            line!(o, "evidence = {}", evidence(&s.evidence));
         }
     }
 }
@@ -262,7 +260,7 @@ impl RunResult {
     /// resolved secret becomes `{{secret:NAME}}`. Call [`validate_result`](crate::validate_result) first on a result built in code.
     pub fn to_toml(&self, redactor: &dyn Redactor) -> String {
         let mut o = String::new();
-        let _ = writeln!(
+        line!(
             o,
             "format = \"sighterresult\"\nversion = {FORMAT_VERSION}\nplan = {}\nplan_hash = {}\nrun_id = {}\nstarted = {}",
             q(self.plan.as_str()),
@@ -271,9 +269,9 @@ impl RunResult {
             q(self.started.as_str())
         );
         let e = &self.env;
-        let _ = writeln!(o, "\n[env]\nos = {}", q(&redactor.redact(&e.os)));
+        line!(o, "\n[env]\nos = {}", q(&redactor.redact(&e.os)));
         if let Some(v) = e.dpi {
-            let _ = writeln!(o, "dpi = {v}");
+            line!(o, "dpi = {v}");
         }
         for (k, v) in [
             ("theme", &e.theme),
@@ -283,7 +281,7 @@ impl RunResult {
             ("sighter_version", &e.sighter_version),
         ] {
             if let Some(v) = v {
-                let _ = writeln!(o, "{k} = {}", q(&redactor.redact(v)));
+                line!(o, "{k} = {}", q(&redactor.redact(v)));
             }
         }
         for c in &self.cases {

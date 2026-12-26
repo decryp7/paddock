@@ -12,6 +12,15 @@
 //! - [`Coverage::from`]: the requirement x case x last-status matrix; [`diff()`]: what changed between two plans; [`junit::write`].
 //!
 //! Documents are never executed; nothing here resolves a secret, opens a file or touches the network.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+/// Adds a line to a text. Text in memory takes every line, so there is no error to look at.
+macro_rules! line {
+    ($to:expr, $($text:tt)+) => {{
+        $to.push_str(&format!($($text)+));
+        $to.push('\n');
+    }};
+}
 
 mod coverage;
 mod diff;
