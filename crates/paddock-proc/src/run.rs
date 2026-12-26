@@ -119,12 +119,11 @@ impl Outcome {
 pub struct Output {
     /// How it ended.
     pub outcome: Outcome,
+    // Private: only `Printed` gives what was printed, because it knows whether a part is missing.
     /// Standard output, at most [`Limits::max_output`] bytes.
-    pub stdout: Vec<u8>,
+    stdout: Vec<u8>,
     /// Standard error, at most [`Limits::max_output`] bytes.
-    pub stderr: Vec<u8>,
-    /// Some output is missing: it was beyond the cap, or it could not be read (the log says why).
-    pub truncated: bool,
+    stderr: Vec<u8>,
     /// Why a part of the standard output is missing.
     stdout_cut: Option<Cut>,
     /// Why a part of the error output is missing.
@@ -268,7 +267,6 @@ impl Output {
     pub fn fake(outcome: Outcome, stdout: &str, stderr: &str) -> Output {
         Output {
             outcome,
-            truncated: false,
             stdout: stdout.into(),
             stderr: stderr.into(),
             stdout_cut: None,
@@ -280,7 +278,6 @@ impl Output {
     #[cfg(any(test, feature = "test-support"))]
     pub fn cut_stdout(mut self) -> Output {
         self.stdout_cut = Some(Cut::fake("standard output", Missing::Over(4)));
-        self.truncated = true;
         self
     }
 
@@ -288,7 +285,6 @@ impl Output {
     #[cfg(any(test, feature = "test-support"))]
     pub fn cut_stderr(mut self) -> Output {
         self.stderr_cut = Some(Cut::fake("error output", Missing::Over(4)));
-        self.truncated = true;
         self
     }
 
@@ -339,16 +335,6 @@ impl Output {
             bytes: &self.stderr,
             cut: self.stderr_cut.as_ref(),
         }
-    }
-
-    /// Standard output as lossy UTF-8.
-    pub fn stdout_text(&self) -> String {
-        String::from_utf8_lossy(&self.stdout).into_owned()
-    }
-
-    /// Standard error as lossy UTF-8.
-    pub fn stderr_text(&self) -> String {
-        String::from_utf8_lossy(&self.stderr).into_owned()
     }
 }
 
@@ -763,7 +749,6 @@ fn run_bounded_inner(
     let (stdout_cut, stderr_cut) = (cut(&o, "standard output"), cut(&e, "error output"));
     let output = Output {
         outcome,
-        truncated: o.missing.is_some() || e.missing.is_some(),
         stdout: o.bytes,
         stderr: e.bytes,
         stdout_cut,
@@ -1102,7 +1087,7 @@ mod tests {
         )
         .unwrap();
         assert!(o.success(), "{o:?}");
-        let text = o.stdout_text();
+        let text = o.stdout().text().unwrap();
         assert_eq!(lines(&text), ["len 3", "len 7"], "{text:?}");
         let o = run_bounded_with_input(child(Mode::Exit3), vec![b'x'; 8 * 1024 * 1024], limits())
             .unwrap();
@@ -1321,9 +1306,8 @@ mod tests {
         let o = run_bounded(child(Mode::Exit3), limits()).unwrap();
         assert!(!o.success());
         assert!(matches!(o.outcome, Outcome::Exited(s) if s.code() == Some(3)));
-        assert_eq!(lines(&o.stdout_text()), ["bye"]);
-        assert!(!o.truncated);
-        assert!(o.stderr_text().len() < 1024 * 1024);
+        assert_eq!(lines(&o.stdout().text().unwrap()), ["bye"]);
+        assert!(o.stderr().text().unwrap().len() < 1024 * 1024);
     }
 
     #[test]
@@ -1382,7 +1366,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
-        let pid: u32 = lines(&o.stdout_text())
+        let pid: u32 = lines(&o.stdout().shown())
             .iter()
             .find_map(|l| l.strip_prefix("pid "))
             .and_then(|p| p.parse().ok())
@@ -1408,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn an_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout() {
+    fn an_endless_writer_without_stop_on_cap_is_cut_until_the_timeout() {
         // The timeout ends a child that has already written: the callback runs before the run's timer starts, and returns only
         // once the child (a re-run of this whole test binary, slow to start on a loaded Windows runner) has put output in the pipe.
         let dir = tempfile::tempdir().unwrap();
@@ -1427,7 +1411,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
-        assert!(o.truncated);
+        assert!(o.stdout().bytes().is_err());
         assert_eq!(o.stdout.len(), 1000, "never more than the cap is kept");
     }
 
@@ -1501,7 +1485,7 @@ mod tests {
             "the program itself exited cleanly: {:?}",
             o.outcome
         );
-        let pid: u32 = lines(&o.stdout_text())
+        let pid: u32 = lines(&o.stdout().shown())
             .iter()
             .find_map(|l| l.strip_prefix("pid "))
             .and_then(|p| p.parse().ok())

@@ -16,6 +16,12 @@ Conventional Commits; one semver tag for the whole repo.
 - Dyno, Debrief and Pitwall ask the same way for what a tool printed when it has ended. Dyno leaves its background service as it is when the system
   gives no whole answer about it; before, it registered it again and so ended an agent that ran. What Dyno reads line by line while a tool runs
   (`run_streaming`) still stops at its limit without a word.
+  When it can't tell whether an older Dyno left its start entry, it says so.
+- `paddock-proc`, breaking: the fields `Output::stdout`, `stderr` and `truncated` and the functions `stdout_text()` and `stderr_text()` are gone.
+  `printed()` is the standard output of a program that ended well, or why it is not whole; after a bad end it is what there is, to show.
+- Developer tool: git's lists and its "no", the audits, the gates' counts, the test cache, the trial readers and the health look count only when all
+  of it came; otherwise they say "not known" or "not measured", what was missing and the limit. A landing reads a step's text whole, no longer its
+  last 64 KiB. A list of processes with an error beside it keeps the folder. A program of a CI phase that was given up gives no answer.
 
 ### Developer tool: "could not look" is not "not there" (roadmap 1791)
 
