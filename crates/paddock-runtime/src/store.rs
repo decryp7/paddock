@@ -398,14 +398,17 @@ impl RuntimeStore {
             .and_then(|v| self.read_release(v))
             .or_else(|| s.previous.as_deref().and_then(|v| self.read_release(v)))
             .or_else(|| {
-                let quarantined: Vec<&str> =
-                    s.quarantined.iter().map(|q| q.version.as_str()).collect();
-                self.installed_versions()
-                    .into_iter()
-                    .rev()
-                    .find(|v| !quarantined.contains(&v.as_str()))
+                self.newest_complete(&s, None)
                     .and_then(|v| self.read_release(&v))
             })
+    }
+
+    /// The newest complete release that was not set aside and is not `except`.
+    fn newest_complete(&self, s: &State, except: Option<&str>) -> Option<String> {
+        self.installed_versions()
+            .into_iter()
+            .rev()
+            .find(|v| Some(v.as_str()) != except && !s.quarantined.iter().any(|q| q.version == *v))
     }
 
     /// The release kept for [`rollback`](Self::rollback), when it is complete.
@@ -589,17 +592,22 @@ impl RuntimeStore {
         Ok(())
     }
 
-    /// Makes `version` the one in use, keeps the one before it for a rollback and removes older releases.
+    /// Makes `version` the one in use, keeps the one before it for a rollback and removes older releases. The one before it is the newest
+    /// that can be read now; when none can, one that may be there keeps its name.
     fn activate_now(&self, version: &str) -> Result<()> {
+        // A state that can't be read is not saved over, so this ends before anything is removed.
         let mut s = self.load();
-        let old = s
-            .active
-            .take()
-            .filter(|a| a != version && self.may_be_there(a));
-        s.previous = old.or(s
-            .previous
-            .take()
-            .filter(|p| p != version && self.may_be_there(p)));
+        let mut before: Vec<String> = [s.active.take(), s.previous.take()]
+            .into_iter()
+            .flatten()
+            .filter(|v| v != version)
+            .collect();
+        // Last, any other: the state may have been lost, or name only releases that can't be read.
+        before.extend(self.newest_complete(&s, Some(version)));
+        let readable = before.iter().find(|v| self.read_release(v).is_some());
+        s.previous = readable
+            .or_else(|| before.iter().find(|v| self.may_be_there(v)))
+            .cloned();
         s.active = Some(version.to_string());
         self.save(&s)?;
         for v in self.installed_versions() {
@@ -756,7 +764,10 @@ impl RuntimeStore {
         for e in entries(&self.root)? {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
-            let stale_staging = name.starts_with(STAGING);
+            // With what the archive code left beside a staging folder (its names start with one more dot).
+            let stale_staging = name
+                .strip_prefix('.')
+                .is_some_and(|rest| name.starts_with(STAGING) || rest.starts_with(STAGING));
             let incomplete = is_folder_name(&name)
                 && name != DOWNLOADS
                 && s.active.as_deref() != Some(name.as_str())

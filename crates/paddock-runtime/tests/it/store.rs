@@ -589,7 +589,12 @@ fn sweep_removes_leftovers_but_keeps_a_resumable_download() {
     let store = w.store();
     let p = w.publish("1.0.0", "a");
     w.install(&store, &p, &Tool).unwrap();
-    for d in [".staging-2.0.0", "3.0.0", "downloads"] {
+    for d in [
+        ".staging-2.0.0",
+        "..staging-2.0.0.paddock-staging-1-0",
+        "3.0.0",
+        "downloads",
+    ] {
         std::fs::create_dir_all(w.root.join(d)).unwrap();
     }
     std::fs::write(w.root.join("downloads/old.zip.part"), b"x").unwrap();
@@ -601,7 +606,7 @@ fn sweep_removes_leftovers_but_keeps_a_resumable_download() {
         b"x",
     )
     .unwrap();
-    assert_eq!(store.sweep(Some(&next)).unwrap(), 3);
+    assert_eq!(store.sweep(Some(&next)).unwrap(), 4);
     assert!(
         paddock_testkit::path::is_dir(w.root.join("1.0.0"))
             && !w.root.join("3.0.0").try_exists().unwrap()
@@ -711,6 +716,48 @@ fn a_release_that_cannot_be_read_for_a_moment_stays_the_one_to_go_back_to() {
     );
     back();
     assert_eq!(store.active().unwrap().version, "2.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_never_deletes_the_only_release_that_can_be_read() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    let back = marker_that_cannot_be_read(&w, "2.0.0");
+    assert_eq!(store.active().unwrap().version, "1.0.0");
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.previous().unwrap().version, "1.0.0");
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
+    back();
+    assert!(store.installed_versions().contains(&"2.0.0".to_string()));
+}
+
+/// The one in use is gone for good, the one before it can't be read for a moment.
+#[cfg(unix)]
+#[test]
+fn an_update_keeps_the_name_of_an_unreadable_release_when_there_is_no_better_one() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    std::fs::remove_dir_all(w.root.join("2.0.0")).unwrap();
+    let back = marker_that_cannot_be_read(&w, "1.0.0");
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    back();
+    assert_eq!(store.previous().unwrap().version, "1.0.0");
+}
+
+#[test]
+fn an_update_after_a_damaged_state_keeps_the_release_that_was_used() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    assert_eq!(store.active().unwrap().version, "1.0.0");
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
 }
 
 #[test]
