@@ -1227,6 +1227,63 @@ fn a_run_value_with_no_program_in_it_stops_no_old_agent() {
 }
 
 #[test]
+fn an_old_agent_that_cannot_be_looked_at_is_asked_to_stop_too() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    sys.answer(
+        "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        Output::ok("    Dyno    REG_SZ    \"C:\\Old\\dyno-agent.exe\" run\r\n"),
+    );
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    // The read-back is the same canned answer: not as written, which is not the point here.
+    assert!(b.register().is_err());
+    let stop = "C:\\Old\\dyno-agent.exe stop";
+    assert!(
+        sys.commands().iter().any(|c| c == stop),
+        "{:?}",
+        sys.commands()
+    );
+}
+
+#[test]
+fn a_program_that_cannot_be_looked_at_is_neither_there_nor_missing() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("/srv/p");
+    let mut unit = systemd(&sys, "/srv/p");
+    sys.put_file(unit_path(), &unit.definition());
+    let i = unit.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let mut file = LaunchdFile::new(
+        pitwall(),
+        501,
+        "/agents/p.plist".into(),
+        Target::exe("/srv/p"),
+        Box::new(sys.clone()),
+    );
+    file.register().unwrap();
+    let i = file.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let sim = launchd(7, Some(7));
+    wire(&sim, &sys);
+    let mut bundled = LaunchdBundled::new(
+        pitwall(),
+        501,
+        Box::new(SimApp(sim, sys.clone())),
+        Box::new(sys.clone()),
+    );
+    bundled.know_copy(Some("/srv/p"), Some("/srv/p"));
+    assert_eq!(bundled.inspect().program_exists, None);
+}
+
+#[test]
 fn run_entry_failure_paths() {
     use crate::backend::{Backend, Registration};
     let sys = FakeSystem::new();

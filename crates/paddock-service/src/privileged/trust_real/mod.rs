@@ -66,19 +66,22 @@ fn rename_aside_free(path: &str) -> io::Result<String> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    for n in 0..100 {
-        let aside = format!("{path}.untrusted-{secs}-{n}");
-        // A name that can't be looked at counts as taken: a rename could replace what is there.
-        if !matches!(there(std::fs::symlink_metadata(&aside)), There::No) {
-            continue;
-        }
-        std::fs::rename(path, &aside)?;
-        return Ok(aside);
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no name to move the folder aside is known to be free",
-    ))
+    let aside = free_name(path, secs, |p| std::fs::symlink_metadata(p))?;
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// The first name that is known to be free. One that can't be looked at counts as taken: a rename could replace what is there.
+fn free_name<T>(path: &str, secs: u64, look: impl Fn(&str) -> io::Result<T>) -> io::Result<String> {
+    (0..100)
+        .map(|n| format!("{path}.untrusted-{secs}-{n}"))
+        .find(|name| matches!(there(look(name)), There::No))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no name to move the folder aside is known to be free",
+            )
+        })
 }
 
 /// Removes the oldest `<name>.untrusted-<secs>-<n>` entries in `parent` beyond the newest `keep` (see [`rename_aside_free`]),
@@ -200,6 +203,17 @@ impl HeldImage {
 pub(super) mod tests {
     use super::*;
     use crate::privileged::trust::Security;
+
+    #[test]
+    fn a_name_that_cannot_be_looked_at_is_not_a_free_one() {
+        let free = free_name("/x", 7, |name| match name {
+            "/x.untrusted-7-0" => Ok(()),
+            "/x.untrusted-7-1" => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        assert_eq!(free.unwrap(), "/x.untrusted-7-2");
+        assert!(free_name("/x", 7, |_| Ok(())).is_err());
+    }
 
     /// The real port, reporting every owner as the trusted one (the tests cannot make root-owned or Administrators-owned
     /// folders): for the tests of the sweep.
