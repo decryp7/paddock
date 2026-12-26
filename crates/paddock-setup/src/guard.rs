@@ -361,6 +361,7 @@ pub fn per_user_copy(
         .and_then(|e| e.uninstall_string)
         .and_then(|s| install_dir_of(&s))
         .filter(|d| LocalPath::parse(d).is_ok())
+        // conformance: dropped-error — `file` carries this error already, and it is asked for here only when the file is there
         .or_else(|| file_dir.ok().flatten().filter(|_| file == Ok(true)));
     Ok(PerUserCopy::Present { key, file, dir })
 }
