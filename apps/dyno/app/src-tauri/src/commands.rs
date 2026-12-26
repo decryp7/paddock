@@ -185,9 +185,10 @@ pub async fn metric_readings(shell: State<'_, Arc<Shell>>, queries: Vec<dyno_cor
 /// (it can take a moment, so off the UI thread). The menus show "Quit Dyno (keeps measuring)" for it.
 #[tauri::command]
 pub async fn quit_keeps_measuring() -> Result<bool, CommandError> {
-    tauri::async_runtime::spawn_blocking(|| crate::quit::keeps_measuring(crate::login::service_probe()()))
+    tauri::async_runtime::spawn_blocking(|| crate::login::service_state().map(crate::quit::keeps_measuring))
         .await
-        .map_err(|e| CommandError::internal(format!("The request was interrupted: {e}")))
+        .map_err(|e| CommandError::internal(format!("The request was interrupted: {e}")))?
+        .map_err(|why| CommandError::internal(format!("It is not known whether Dyno keeps measuring after Quit: {why}")))
 }
 
 /// "Quit and stop measuring": returns at once; a worker stops the agent, checks with the system that it is gone and quits.

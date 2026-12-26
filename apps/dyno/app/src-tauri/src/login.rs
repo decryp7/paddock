@@ -882,24 +882,29 @@ pub fn service_state() -> Result<ServiceState, String> {
     platform_service(crate::service_ops::OpCancel::default()).state()
 }
 
-/// The probe the agent link asks before it starts an agent of its own (see [`ServiceState`]). A service that cannot be asked about is
-/// taken as none, so Dyno measures with an agent of its own; the log says so, once per cause.
+/// The probe the agent link asks before it starts an agent of its own (see [`ServiceState`]). A service that cannot be asked about is not
+/// known; the log says why, once per cause.
 pub fn service_probe() -> crate::link::ServiceProbe {
     let failure = std::sync::Mutex::new(paddock_env::RepeatedFailure::default());
-    std::sync::Arc::new(move || or_none(service_state(), &mut failure.lock().unwrap_or_else(|e| e.into_inner())))
+    std::sync::Arc::new(move || known_or_said(service_state(), &mut failure.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
-fn or_none(state: Result<ServiceState, String>, failure: &mut paddock_env::RepeatedFailure) -> ServiceState {
+fn known_or_said(
+    state: Result<ServiceState, String>,
+    failure: &mut paddock_env::RepeatedFailure,
+) -> Result<ServiceState, crate::link::ServiceNotKnown> {
     match state {
         Ok(state) => {
             failure.over();
-            state
+            Ok(state)
         }
         Err(why) => {
             if failure.note(&why) {
-                log::warn!("It is not known whether a service runs the agent ({why}); Dyno goes on as if none did");
+                log::warn!(
+                    "It is not known whether a service runs the agent ({why}); Dyno goes on with what it knew before and asks again"
+                );
             }
-            ServiceState::default()
+            Err(crate::link::ServiceNotKnown)
         }
     }
 }

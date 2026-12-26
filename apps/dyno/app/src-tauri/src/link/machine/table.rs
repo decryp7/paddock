@@ -136,7 +136,7 @@ fn connected_other(service: ServiceState) -> Supervisor {
     let (mut s, cmds) = first(|l| Look {
         hint: Some(hint(9, 500, true)),
         lock: Some(LockSeen::Held),
-        service: Some(service),
+        service: Some(Ok(service)),
         ..l
     });
     let c = connect_seq(&cmds);
@@ -159,7 +159,7 @@ fn connected_other(service: ServiceState) -> Supervisor {
 fn service_now(s: &mut Supervisor, service: ServiceState) -> Vec<Command> {
     let seq = look_seq(&s.step(Event::ServiceChanged));
     s.step(Event::Looked(Look {
-        service: Some(service),
+        service: Some(Ok(service)),
         ..look(seq)
     }))
 }
@@ -475,7 +475,7 @@ fn retry_on_an_agent_asked_to_exit_asks_again() {
 #[test]
 fn a_supervising_service_is_waited_for_and_the_app_starts_nothing() {
     let (s, cmds) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..l
     });
     assert_eq!(launches(&cmds), 0);
@@ -488,7 +488,7 @@ fn a_supervising_service_is_waited_for_and_the_app_starts_nothing() {
 #[test]
 fn the_app_connects_to_the_services_agent_as_soon_as_its_file_appears_while_the_lock_is_held() {
     let (mut s, _) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         lock: Some(LockSeen::Held),
         ..l
     });
@@ -496,7 +496,7 @@ fn the_app_connects_to_the_services_agent_as_soon_as_its_file_appears_while_the_
     // Held lock, no file yet: it keeps waiting and starts nothing.
     let cmds = run_ticks(&mut s, 20, |seq, service| Look {
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_eq!(launches(&cmds), 0);
@@ -505,7 +505,7 @@ fn the_app_connects_to_the_services_agent_as_soon_as_its_file_appears_while_the_
     let cmds = run_ticks(&mut s, LOCK_EVERY, |seq, service| Look {
         hint: Some(hint(9, 1, true)),
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert!(
@@ -518,13 +518,13 @@ fn the_app_connects_to_the_services_agent_as_soon_as_its_file_appears_while_the_
 #[test]
 fn a_wait_for_the_service_shows_its_cause_then_retry_starts_the_apps_own() {
     let (mut s, _) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         lock: Some(LockSeen::Held),
         ..l
     });
     run_ticks(&mut s, NOTE_AFTER, |seq, service| Look {
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_eq!(s.snapshot().stall.map(|(_, k)| k), Some(Stall::WaitingForService));
@@ -534,7 +534,7 @@ fn a_wait_for_the_service_shows_its_cause_then_retry_starts_the_apps_own() {
     let seq = look_seq(&cmds);
     // Retry chose the app's own agent, although the service says it supervises, and the lock is free.
     let cmds = s.step(Event::Looked(Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..look(seq)
     }));
     assert_eq!(launches(&cmds), 1);
@@ -544,11 +544,11 @@ fn a_wait_for_the_service_shows_its_cause_then_retry_starts_the_apps_own() {
 fn a_service_that_starts_nothing_is_replaced_by_the_apps_own_without_retry() {
     // The lock stays free across SERVICE_IDLE_RECHECKS rechecks in a row: the service starts nothing.
     let (mut s, _) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..l
     });
     let cmds = run_ticks(&mut s, SERVICE_RECHECK * (SERVICE_IDLE_RECHECKS + 1), |seq, service| Look {
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_eq!(launches(&cmds), 1, "the app never started its own agent");
@@ -562,14 +562,14 @@ fn a_service_that_starts_nothing_is_replaced_by_the_apps_own_without_retry() {
 #[test]
 fn a_lock_held_resets_the_count_of_a_service_that_starts_nothing() {
     let (mut s, _) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..l
     });
     let mut launched = 0;
     for round in 0..(SERVICE_IDLE_RECHECKS * 3) {
         let held = round % 2 == 0; // held every other recheck: never four free ones in a row
         let cmds = run_ticks(&mut s, SERVICE_RECHECK, |seq, service| Look {
-            service: service.then_some(SUPERVISING),
+            service: service.then_some(Ok(SUPERVISING)),
             lock: if held { Some(LockSeen::Held) } else { Some(LockSeen::Free) },
             ..look(seq)
         });
@@ -602,7 +602,7 @@ const REFUSED_JOB: ServiceState = ServiceState {
 /// Ticks and answers the looks with `service` and a free lock (nobody holds the data folder).
 fn tick_with(s: &mut Supervisor, n: u32, service: ServiceState) -> Vec<Command> {
     run_ticks(s, n, |seq, asked| Look {
-        service: asked.then_some(service),
+        service: asked.then_some(Ok(service)),
         ..look(seq)
     })
 }
@@ -610,7 +610,7 @@ fn tick_with(s: &mut Supervisor, n: u32, service: ServiceState) -> Vec<Command> 
 #[test]
 fn a_pending_registration_is_waited_for_with_its_cause_at_once_and_the_app_starts_nothing() {
     let (s, cmds) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     assert_eq!(launches(&cmds), 0);
@@ -621,7 +621,7 @@ fn a_pending_registration_is_waited_for_with_its_cause_at_once_and_the_app_start
 #[test]
 fn a_pending_registration_that_then_answers_is_connected_to_without_a_launch_however_long_it_took() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     // Longer than the old fallback (SERVICE_IDLE_RECHECKS rechecks of SERVICE_RECHECK ticks) and than the repair's wait.
@@ -637,7 +637,7 @@ fn a_pending_registration_that_then_answers_is_connected_to_without_a_launch_how
     let cmds = run_ticks(&mut s, PENDING_RECHECK + LOCK_EVERY, |seq, service| Look {
         hint: Some(hint(9, 1, true)),
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_eq!(launches(&cmds), 0);
@@ -650,7 +650,7 @@ fn a_pending_registration_that_then_answers_is_connected_to_without_a_launch_how
 #[test]
 fn a_pending_registration_that_ends_with_no_service_falls_back_at_once_not_after_the_old_delay() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     tick_with(&mut s, SERVICE_RECHECK, PENDING_NO_JOB);
@@ -663,7 +663,7 @@ fn a_pending_registration_that_ends_with_no_service_falls_back_at_once_not_after
 #[test]
 fn a_job_the_os_refuses_after_a_pending_registration_falls_back_at_once() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_JOB_RUNS),
+        service: Some(Ok(PENDING_JOB_RUNS)),
         ..l
     });
     let cmds = tick_with(&mut s, PENDING_RECHECK, REFUSED_JOB);
@@ -673,7 +673,7 @@ fn a_job_the_os_refuses_after_a_pending_registration_falls_back_at_once() {
 #[test]
 fn a_refused_job_with_no_pending_registration_starts_the_apps_own_agent_at_the_first_look() {
     let (s, cmds) = first(|l| Look {
-        service: Some(REFUSED_JOB),
+        service: Some(Ok(REFUSED_JOB)),
         ..l
     });
     assert_eq!(launches(&cmds), 1);
@@ -683,7 +683,7 @@ fn a_refused_job_with_no_pending_registration_starts_the_apps_own_agent_at_the_f
 #[test]
 fn a_slow_service_whose_job_runs_but_has_not_answered_is_not_given_up_on_while_the_registration_is_pending() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_JOB_RUNS),
+        service: Some(Ok(PENDING_JOB_RUNS)),
         ..l
     });
     // Free lock on every recheck, SERVICE_IDLE_RECHECKS times over: the count of a service that starts nothing must not run.
@@ -699,14 +699,14 @@ fn a_slow_service_whose_job_runs_but_has_not_answered_is_not_given_up_on_while_t
 #[test]
 fn the_cause_of_a_pending_wait_gives_way_to_the_ordinary_one_when_the_registration_ends_and_the_wait_goes_on() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     assert_eq!(s.snapshot().stall.map(|(_, k)| k), Some(Stall::RegisteringService));
     // Ends with a supervising service that does not answer yet: the agent is awaited, said in the usual words.
     run_ticks(&mut s, PENDING_RECHECK + 1, |seq, service| Look {
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_ne!(
@@ -716,7 +716,7 @@ fn the_cause_of_a_pending_wait_gives_way_to_the_ordinary_one_when_the_registrati
     );
     run_ticks(&mut s, NOTE_AFTER, |seq, service| Look {
         lock: Some(LockSeen::Held),
-        service: service.then_some(SUPERVISING),
+        service: service.then_some(Ok(SUPERVISING)),
         ..look(seq)
     });
     assert_eq!(s.snapshot().stall.map(|(_, k)| k), Some(Stall::WaitingForService));
@@ -725,14 +725,14 @@ fn the_cause_of_a_pending_wait_gives_way_to_the_ordinary_one_when_the_registrati
 #[test]
 fn retry_in_a_pending_wait_looks_again_and_never_starts_an_agent_beside_the_registering_service() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     let id = s.snapshot().stall.map(|(i, _)| i);
     let cmds = s.step(Event::Retry { stall: id });
     let seq = look_seq(&cmds);
     let cmds = s.step(Event::Looked(Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..look(seq)
     }));
     assert_eq!(launches(&cmds), 0, "{cmds:?}");
@@ -748,7 +748,7 @@ fn a_pending_registration_that_never_ends_is_given_up_on_after_the_longest_wait_
     let mut s = Supervisor::with_tuning(tuning);
     let seq = look_seq(&s.step(Event::Begin));
     s.step(Event::Looked(Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..look(seq)
     }));
     let cmds = tick_with(&mut s, 39, PENDING_NO_JOB);
@@ -786,7 +786,7 @@ fn a_connected_link_asks_again_while_a_registration_is_pending_so_the_hand_over_
         if let Some((seq, true)) = find_look(&s.step(Event::Tick)) {
             asked += 1;
             s.step(Event::Looked(Look {
-                service: Some(PENDING_JOB_RUNS),
+                service: Some(Ok(PENDING_JOB_RUNS)),
                 ..look(seq)
             }));
         }
@@ -806,7 +806,7 @@ fn a_connected_link_asks_the_service_nothing_on_its_ticks_when_no_registration_i
 #[test]
 fn the_cause_of_a_pending_wait_stays_put_while_it_is_asked_about_again() {
     let (mut s, _) = first(|l| Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..l
     });
     let id = s.snapshot().stall.map(|(i, _)| i);
@@ -827,7 +827,7 @@ fn giving_up_on_a_pending_registration_lasts_while_it_stays_pending_and_ends_wit
     let mut s = Supervisor::with_tuning(tuning);
     let seq = look_seq(&s.step(Event::Begin));
     s.step(Event::Looked(Look {
-        service: Some(PENDING_NO_JOB),
+        service: Some(Ok(PENDING_NO_JOB)),
         ..look(seq)
     }));
     assert!(!s.gave_up_on_pending());
@@ -1099,7 +1099,7 @@ fn a_service_that_now_supervises_takes_over_from_the_agent_this_app_started() {
     // Only when the child is gone does the machine look; the service supervises, so it waits and launches nothing.
     let seq = look_seq(&s.step(Event::ChildEnded { child: 1, code: Some(0) }));
     let cmds = s.step(Event::Looked(Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..look(seq)
     }));
     assert_eq!(launches(&cmds), 0);
@@ -1319,7 +1319,7 @@ fn every_wait_shows_its_cause_after_the_note_and_retry_acts_on_it() {
         (
             "service",
             first(|l| Look {
-                service: Some(SUPERVISING),
+                service: Some(Ok(SUPERVISING)),
                 ..l
             })
             .0,
@@ -1385,7 +1385,7 @@ fn the_service_changing_asks_the_os_again_and_the_newest_answer_wins() {
 
 fn service_look_is_stale(s: &mut Supervisor, seq: Seq) -> bool {
     s.step(Event::Looked(Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..look(seq)
     }))
     .is_empty()
@@ -1625,11 +1625,75 @@ fn a_service_removed_before_its_first_answer_still_takes_the_agent_back_but_a_ba
     // The post-connect look's first answer, with no change behind it, is a baseline: nothing is taken back.
     let (mut s, seq) = connected_without_service();
     let cmds = s.step(Event::Looked(Look {
-        service: Some(NO_SERVICE),
+        service: Some(Ok(NO_SERVICE)),
         ..look(seq)
     }));
     assert!(cmds.iter().all(|c| !matches!(c, Command::AskToExit { .. })), "{cmds:?}");
     assert!(matches!(s.phase(), Phase::Connected { .. }));
+}
+
+/// One look that could not read the service is not "the service was removed": the healthy agent used to be asked to exit, and the link
+/// waited for its lock for 40 s. The machine keeps what it knew and asks again, and the change still counts when the answer comes.
+#[test]
+fn an_answer_that_is_not_known_takes_nothing_back_and_is_asked_for_again() {
+    // With an earlier answer, and connected without one.
+    let without_answer = || {
+        let (mut s, cmds) = first(|l| Look {
+            hint: Some(hint(9, 500, true)),
+            lock: Some(LockSeen::Held),
+            ..l
+        });
+        s.step(Event::Connected {
+            seq: connect_seq(&cmds),
+            peer: 8,
+            pid: Some(9),
+        });
+        s
+    };
+    for mut s in [connected_other(SUPERVISING), without_answer()] {
+        let before = (s.phase().clone(), s.service());
+        let mut seq = look_seq(&s.step(Event::ServiceChanged));
+        for _ in 0..3 {
+            let cmds = s.step(Event::Looked(Look {
+                service: Some(Err(ServiceNotKnown)),
+                ..look(seq)
+            }));
+            assert!(cmds.is_empty(), "{cmds:?}");
+            assert_eq!((s.phase().clone(), s.service()), before);
+            seq = look_seq(&ticks(&mut s, SERVICE_RECHECK));
+        }
+        let cmds = s.step(Event::Looked(Look {
+            service: Some(Ok(NO_SERVICE)),
+            ..look(seq)
+        }));
+        assert!(cmds.iter().any(|c| matches!(c, Command::AskToExit { .. })), "{cmds:?}");
+        assert!(matches!(s.phase(), Phase::TakingBack { .. }));
+    }
+}
+
+/// A known answer ends the asking: a connected link does not look at the service every few seconds for ever.
+#[test]
+fn a_known_answer_ends_the_asking() {
+    let mut s = connected_other(SUPERVISING);
+    service_now(&mut s, SUPERVISING);
+    assert_eq!(find_look(&ticks(&mut s, 200)), None);
+}
+
+/// The wait for a service that starts nothing ends as before when the service cannot be read any more: no wait without an end.
+#[test]
+fn a_service_that_starts_nothing_is_given_up_on_although_it_cannot_be_read_any_more() {
+    let (mut s, _) = first(|l| Look {
+        service: Some(Ok(SUPERVISING)),
+        ..l
+    });
+    assert_eq!(*s.phase(), Phase::WaitingForService);
+    let cmds = run_ticks(&mut s, SERVICE_RECHECK * (Tuning::default().idle_rechecks + 1), |seq, service| {
+        Look {
+            service: service.then_some(Err(ServiceNotKnown)),
+            ..look(seq)
+        }
+    });
+    assert!(cmds.iter().any(|c| matches!(c, Command::Launch { .. })), "{cmds:?}");
 }
 
 /// A look of the wait for the login service's agent that asks the service is a recheck look: the adapter may skip the service when
@@ -1646,7 +1710,7 @@ fn the_service_recheck_of_a_wait_is_marked_so_a_held_lock_can_skip_it() {
         })
     };
     let (mut s, _) = first(|l| Look {
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         ..l
     });
     assert_eq!(*s.phase(), Phase::WaitingForService);
@@ -1661,7 +1725,7 @@ fn the_service_recheck_of_a_wait_is_marked_so_a_held_lock_can_skip_it() {
             seen_recheck |= is_recheck;
             let seq = look_seq(&cmds);
             s.step(Event::Looked(Look {
-                service: asks.then_some(SUPERVISING),
+                service: asks.then_some(Ok(SUPERVISING)),
                 lock: Some(LockSeen::Held),
                 ..look(seq)
             }));
@@ -1945,7 +2009,7 @@ fn a_look_without_a_file_does_not_end_the_update_wait_when_the_login_service_sup
     let (mut s, cmds) = first(|l| Look {
         hint: disk_hint(880_012),
         lock: Some(LockSeen::Held),
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         app_updated: true,
         ..l
     });
@@ -1953,7 +2017,7 @@ fn a_look_without_a_file_does_not_end_the_update_wait_when_the_login_service_sup
     let cmds = run_ticks(&mut s, 60, |seq, _| Look {
         hint: if seq % 3 == 0 { None } else { disk_hint(880_012) },
         lock: Some(LockSeen::Held),
-        service: Some(SUPERVISING),
+        service: Some(Ok(SUPERVISING)),
         app_updated: true,
         ..look(seq)
     });

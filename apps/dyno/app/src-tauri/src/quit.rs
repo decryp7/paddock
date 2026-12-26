@@ -339,6 +339,16 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
     p == paddock_proc::Presence::Gone
 }
 
+/// The whole stop on request, around `stop` (the link's quit and [`stop_measuring`]): the marker is written before anything is stopped, so
+/// a crash in between still tells the truth, and it is still there afterwards. The answer is the message for the user, if there is one.
+fn stop_on_request(root: &Path, now_ms: i64, stop: impl FnOnce() -> Result<StopReport, String>) -> Option<String> {
+    let began = std::time::Instant::now();
+    if let Err(e) = write_marker(root, now_ms) {
+        log::warn!(Error = e.to_string().as_str(); "The stop marker could not be written, so the next start may not bring the service back");
+    }
+    after_the_stop(stop(), began.elapsed())
+}
+
 /// What is left to do after the stop: the log and, when the stop is not confirmed, the message for the user. The marker stays in every
 /// case: the agent may be gone (only the service could not be asked, or the look at the end failed), and then the next start has to bring
 /// the service back. When the agent did run on, the next start sees its service at work and clears the marker.
@@ -372,7 +382,6 @@ pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("dyno-quit-stop".into()).spawn(move || {
-        let began = std::time::Instant::now();
         let Some(link) = app.try_state::<std::sync::Arc<crate::link::AgentLink>>().map(|l| l.inner().clone()) else {
             paddock_window::tauri::quit(&app);
             return;
@@ -386,13 +395,12 @@ pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         if !ops.join_repair(Duration::from_secs(10)) {
             log::warn!("The start repair of the service did not stop within 10 s; the stop goes on");
         }
-        if let Err(e) = write_marker(&root, crate::link::ports::now_ms()) {
-            log::warn!(Error = e.to_string().as_str(); "The stop marker could not be written");
-        }
-        link.quit();
-        let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
-        let result = stop_measuring(&mut sys, mechanism, &mut LiveAgent::new(link.dirs.clone()), StopTimings::default());
-        if let Some(message) = after_the_stop(result, began.elapsed()) {
+        let message = stop_on_request(&root, crate::link::ports::now_ms(), || {
+            link.quit();
+            let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
+            stop_measuring(&mut sys, mechanism, &mut LiveAgent::new(link.dirs.clone()), StopTimings::default())
+        });
+        if let Some(message) = message {
             use tauri_plugin_dialog::DialogExt;
             app.dialog()
                 .message(message)
@@ -749,21 +757,24 @@ mod tests {
     #[test]
     fn a_stop_that_could_not_be_confirmed_keeps_the_marker_and_the_next_start_brings_the_service_back() {
         let dir = temp();
-        // The order of `quit_and_stop`: the marker, the stop, what is left. The agent is gone; only the service could not be asked.
-        write_marker(&dir, 5).unwrap();
+        // The agent is gone; only the service could not be asked.
         let mut gone = Direct {
             there: true,
             leaves: true,
             asked: 0,
             polls: 0,
         };
-        let result = stop_measuring(
-            &mut FakeSystem::new(),
-            Err("systemctl did not finish in time".into()),
-            &mut gone,
-            FAST,
-        );
-        let message = after_the_stop(result, Duration::ZERO).unwrap();
+        let message = stop_on_request(&dir, 5, || {
+            assert_eq!(peek_marker(&dir), Some(5), "written before anything is stopped");
+            stop_measuring(
+                &mut FakeSystem::new(),
+                Err("systemctl did not finish in time".into()),
+                &mut gone,
+                FAST,
+            )
+        })
+        .unwrap();
+        assert_eq!(peek_marker(&dir), Some(5));
         assert!(
             message.contains("could not confirm") && message.contains("did not finish in time"),
             "{message}"

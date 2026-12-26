@@ -21,7 +21,7 @@
     deny(clippy::let_underscore_must_use, clippy::let_underscore_future, clippy::let_underscore_untyped)
 )]
 
-use super::{backoff, state_after_failures, stop_agent_on_quit, Child, ServiceState, Stall, FAILED_AFTER};
+use super::{backoff, state_after_failures, stop_agent_on_quit, Child, ServiceNotKnown, ServiceState, Stall, FAILED_AFTER};
 use crate::dto::{AgentState, AgentStatus};
 use crate::supervise::Machine;
 use paddock_proc::{Cpu, ExitInfo, Liveness, Patience, Reading, StallCause, StartJudge, StartState};
@@ -145,8 +145,8 @@ pub struct Look {
     /// The agent lock; `None` when the look did not probe it (a probe takes the lock for an instant, which would refuse an
     /// agent that starts at that very moment, so the looks of a start in progress leave it alone).
     pub lock: Option<LockSeen>,
-    /// The login service, when asked (and a probe exists).
-    pub service: Option<ServiceState>,
+    /// The login service, when asked (and a probe exists); an answer that is not known is not "no service".
+    pub service: Option<Result<ServiceState, ServiceNotKnown>>,
     /// The launcher's child with the generation the launcher held when it looked.
     pub child: Option<(Generation, Child)>,
     /// The child's tree CPU time when it was asked for ([`Command::Look`] `cpu`), `Unavailable` when the OS did not say.
@@ -563,7 +563,10 @@ pub struct Supervisor {
     connected_ticks: u32,
     ever_connected: bool,
     looks: u64,
+    /// The look that is to answer the last `ServiceChanged`; `None` when it is answered.
     changed_seq: Option<Seq>,
+    /// The OS could not say anything about the service when it was asked last: `service` is what was known before.
+    service_unread: bool,
     /// A look has carried the login service's state at least once (the decision look skips the service when an agent is there).
     service_known: bool,
     changes_answered: u64,
@@ -602,6 +605,7 @@ impl Supervisor {
             ever_connected: false,
             looks: 0,
             changed_seq: None,
+            service_unread: false,
             service_known: false,
             changes_answered: 0,
             tuning: Tuning::default(),
@@ -872,9 +876,18 @@ impl Supervisor {
             if self.connected_ticks >= self.tuning.connected_for {
                 self.failures = 0;
             }
-            // A registration that is pending decides the hand-over when it ends, and nothing else asks again while connected.
-            if self.service.pending && self.look_out.is_none() && self.connected_ticks.is_multiple_of(self.tuning.pending_recheck.max(1)) {
-                self.issue_look(true, false, false, false, out);
+            // A registration that is pending decides the hand-over when it ends, an answer that is not known decides nothing, and nothing
+            // else asks again while connected.
+            let every = if self.service.pending {
+                Some(self.tuning.pending_recheck)
+            } else {
+                self.service_unread.then_some(self.tuning.service_recheck)
+            };
+            if every.is_some_and(|every| self.look_out.is_none() && self.connected_ticks.is_multiple_of(every.max(1))) {
+                let seq = self.issue_look(true, false, false, false, out);
+                if self.changed_seq.is_some() {
+                    self.changed_seq = Some(seq); // the change still waits for its answer
+                }
             }
             return;
         }
@@ -977,18 +990,22 @@ impl Supervisor {
         }
         self.look_out = None;
         self.looks += 1;
-        if self.changed_seq == Some(look.seq) {
+        self.service_unread = match look.service {
+            None => self.service_unread,
+            Some(answer) => answer.is_err(),
+        };
+        let answers_change = self.changed_seq == Some(look.seq) && !matches!(look.service, Some(Err(_)));
+        if answers_change {
+            self.changed_seq = None;
             self.changes_answered += 1;
         }
         // A pending registration counts as the service the app has been waiting for (its job is absent while it replaces the old one).
         let was_supervised = self.service.supervises || self.service.pending;
         // Answers a `ServiceChanged` (the person changed Start at login) while the service's state was still unknown: the change is the
         // evidence that stands in for the earlier answer there is none of.
-        let change_without_baseline = self.changed_seq == Some(look.seq) && !self.service_known;
-        if look.service.is_some() {
+        let change_without_baseline = answers_change && !self.service_known;
+        if let Some(Ok(s)) = look.service {
             self.service_known = true;
-        }
-        if let Some(s) = look.service {
             self.service = s;
             if !s.supervises {
                 self.fallback = false;
@@ -1007,6 +1024,7 @@ impl Supervisor {
                 if look.lock == Some(LockSeen::Held) {
                     self.wait.idle_rechecks = 0;
                 }
+                // An answer that is not known counts too: with what was known before, a service that starts nothing is still given up on.
                 if look.service.is_some() {
                     if !self.service.pending && matches!(self.stall, Some((_, Stall::RegisteringService))) {
                         // The registration is over; the wait goes on in the usual words.
@@ -1614,7 +1632,7 @@ impl std::hash::Hash for Supervisor {
             self.connected_ticks,
             self.ever_connected,
             self.looks,
-            self.changed_seq,
+            (self.changed_seq, self.service_unread),
             self.changes_answered,
             self.tuning,
             self.mutant,
