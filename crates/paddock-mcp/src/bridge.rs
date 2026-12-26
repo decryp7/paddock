@@ -187,7 +187,7 @@ pub fn run(
             p.host_error.take(),
         )
     };
-    if let Some(why) = host_error {
+    if let Some(why) = &host_error {
         log::warn!("The requests of the host could not be read any further: {why}");
         if unanswered.is_empty() {
             return Err(BridgeError(format!(
@@ -199,7 +199,12 @@ pub fn run(
         // The host closed its side and every request was answered: the normal end.
         return Ok(());
     }
-    let cause = ended.map(|e| format!(" ({e})")).unwrap_or_default();
+    // The bridge itself hung up after a request that it could not read, so that is why the app ended.
+    let cause = match (host_error, ended) {
+        (Some(why), _) => format!(" (a request of the host could not be read: {why})"),
+        (None, Some(why)) => format!(" ({why})"),
+        (None, None) => String::new(),
+    };
     for id in &unanswered {
         let reply = serde_json::json!({
             "jsonrpc": "2.0",

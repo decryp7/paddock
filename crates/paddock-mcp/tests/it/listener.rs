@@ -202,6 +202,29 @@ fn the_bridge_does_not_end_well_when_it_cannot_read_a_request() {
     assert!(String::from_utf8(out).unwrap().contains("\"id\":1"));
 }
 
+/// The same with a request that the app has not answered: its error names the line that could not be read, as the program's does.
+#[test]
+fn a_request_left_open_by_a_line_that_cannot_be_read_hears_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = peer_that_goes(dir.path(), PeerGoes::AnsweringOnly(&[1]), 2);
+    let mut input = (client::initialize(1, "host", "1") + "\n").into_bytes();
+    input.extend((client::list_tools(2, None) + "\n").into_bytes());
+    input.extend(b"\xff\xfe\n");
+    let mut out = Vec::new();
+    let path = discovery_path(dir.path());
+    let err = bridge::run(&path, "pmk_x", Cursor::new(input), &mut out).unwrap_err();
+    peer.join().unwrap();
+    let why = "a request of the host could not be read";
+    assert!(err.to_string().contains(why), "{err}");
+    let out = String::from_utf8(out).unwrap();
+    let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["id"], 2);
+    assert!(
+        last["error"]["message"].as_str().unwrap().contains(why),
+        "{last}"
+    );
+}
+
 #[test]
 fn the_bridge_says_so_when_the_app_is_not_open_or_the_key_is_wrong() {
     let dir = tempfile::tempdir().unwrap();
