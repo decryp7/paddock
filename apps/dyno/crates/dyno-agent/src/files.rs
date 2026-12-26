@@ -21,7 +21,9 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if path.exists() {
         let _ = std::fs::copy(path, backup_of(path));
     }
-    Ok(paddock_env::write_atomic(path, &text, false)?)
+    Ok(crate::probe::timed(&crate::probe::SAVE_MAX_US, || {
+        paddock_env::write_atomic(path, &text, false)
+    })?)
 }
 
 fn read_text(path: &Path) -> Option<String> {

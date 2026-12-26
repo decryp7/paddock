@@ -511,3 +511,29 @@ impl Running {
         );
     }
 }
+
+/// PROBE (measurement only): one step made slow on purpose, and how long the disk took.
+pub mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    /// The next commit of a tick takes this long, under the core lock.
+    pub static IN_COMMIT: AtomicU64 = AtomicU64::new(0);
+    /// The next tick waits this long before it takes the core lock.
+    pub static BEFORE_LOCK: AtomicU64 = AtomicU64::new(0);
+    /// 1 once the slow step has begun.
+    pub static BEGUN: AtomicU64 = AtomicU64::new(0);
+    pub static COMMIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub static SAVE_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub fn slow(step: &AtomicU64) {
+        let ms = step.swap(0, SeqCst);
+        if ms > 0 {
+            BEGUN.store(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+    pub fn timed<T>(max: &AtomicU64, f: impl FnOnce() -> T) -> T {
+        let at = std::time::Instant::now();
+        let r = f();
+        max.fetch_max(at.elapsed().as_micros() as u64, SeqCst);
+        r
+    }
+}

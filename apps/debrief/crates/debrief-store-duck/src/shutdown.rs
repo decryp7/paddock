@@ -298,6 +298,7 @@ pub(crate) fn begin_exit() {
 }
 
 extern "C" fn at_exit() {
+    probe::threads("exit begins");
     DOWN.store(true, Ordering::SeqCst);
     // Never wait for the lock at exit: a thread may hold it (it is only held to push a handle).
     if let Ok(all) = INTERRUPTS.try_lock() {
@@ -601,5 +602,63 @@ mod tests {
             stderr.contains("store threads outlived their test") && stderr.contains("debrief-stubborn-end"),
             "{stderr}"
         );
+    }
+}
+
+/// PROBE (measurement only): what runs at the exit, and who crashes.
+pub mod probe {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    /// 0: nothing; 1: a store that closes waits until the exit has begun; 2: the same, counted by the exit drain.
+    pub static HOLD: AtomicU8 = AtomicU8::new(0);
+
+    pub fn me() -> String {
+        std::thread::current().name().unwrap_or("(no name)").to_string()
+    }
+
+    pub fn threads(at: &str) {
+        let mut names = Vec::new();
+        if let Ok(all) = std::fs::read_dir("/proc/self/task") {
+            for t in all.flatten() {
+                names.push(
+                    std::fs::read_to_string(t.path().join("comm"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                );
+            }
+        }
+        eprintln!("PROBE {at}: threads {names:?}");
+    }
+
+    #[cfg(unix)]
+    extern "C" fn crashed(sig: libc::c_int) {
+        eprintln!(
+            "PROBE crash signal {sig} on thread {}\n{}",
+            me(),
+            std::backtrace::Backtrace::force_capture()
+        );
+        unsafe { libc::_exit(139) }
+    }
+
+    pub fn arm(hold: u8) {
+        HOLD.store(hold, Ordering::SeqCst);
+        #[cfg(unix)]
+        unsafe {
+            for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
+                libc::signal(sig, crashed as *const () as libc::sighandler_t);
+            }
+        }
+    }
+
+    /// Called first when a store closes.
+    pub(crate) fn closing() -> Option<super::Active> {
+        let hold = HOLD.load(Ordering::SeqCst);
+        eprintln!("PROBE store closes on thread {}, exit begun: {}", me(), super::down());
+        let active = (hold == 2).then(super::Active::enter).flatten();
+        let started = std::time::Instant::now();
+        while hold > 0 && !super::down() && started.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        active
     }
 }

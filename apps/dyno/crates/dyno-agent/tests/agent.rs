@@ -268,6 +268,52 @@ fn settings_round_trip_and_survive_a_restart() {
     assert!(saved.contains("\"launchAtLogin\": true"));
 }
 
+fn probe_delete(step: &std::sync::atomic::AtomicU64, ms: u64) {
+    use dyno_agent::probe as p;
+    use std::sync::atomic::Ordering::SeqCst;
+    let h = Harness::start();
+    let peer = h.client();
+    ask(&peer, Request::Settings).unwrap();
+    p::BEGUN.store(0, SeqCst);
+    step.store(ms, SeqCst);
+    let began = std::time::Instant::now();
+    while ms > 0 && p::BEGUN.load(SeqCst) == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "PROBE the slow step never began");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let asked = std::time::Instant::now();
+    let r = ask(&peer, Request::Settings).map(|_| ());
+    println!(
+        "PROBE slow={ms} answer={r:?} after {:?}; slowest commit {} us, slowest settings file {} us",
+        asked.elapsed(),
+        p::COMMIT_MAX_US.load(SeqCst),
+        p::SAVE_MAX_US.load(SeqCst)
+    );
+    r.unwrap();
+}
+#[test]
+fn probe_commit_takes_17_s() {
+    probe_delete(&dyno_agent::probe::IN_COMMIT, 17_000);
+}
+#[test]
+fn probe_commit_takes_5_s() {
+    probe_delete(&dyno_agent::probe::IN_COMMIT, 5_000);
+}
+#[test]
+fn probe_17_s_before_the_lock() {
+    probe_delete(&dyno_agent::probe::BEFORE_LOCK, 17_000);
+}
+#[test]
+fn probe_disk_natural() {
+    an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_settings();
+    use std::sync::atomic::Ordering::SeqCst;
+    println!(
+        "PROBE natural: slowest commit {} us, slowest settings file {} us",
+        dyno_agent::probe::COMMIT_MAX_US.load(SeqCst),
+        dyno_agent::probe::SAVE_MAX_US.load(SeqCst)
+    );
+}
+
 #[test]
 fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_settings() {
     use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};

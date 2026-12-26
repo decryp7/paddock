@@ -83,7 +83,8 @@ impl Batch<'_> {
         store.batch_open.store(false, std::sync::atomic::Ordering::SeqCst);
         let conn = &store.conn;
         // A refused COMMIT leaves the transaction for rusqlite's guard, which rolls it back as it is dropped here.
-        tx.commit().map_err(|e| {
+        crate::probe::slow(&crate::probe::IN_COMMIT);
+        crate::probe::timed(&crate::probe::COMMIT_MAX_US, || tx.commit()).map_err(|e| {
             if conn.is_autocommit() {
                 log::error!("dyno-agent: a batch of history writes was not committed and was rolled back: {e}");
             } else {
@@ -264,7 +265,7 @@ impl Store {
             Some(v) if v > SCHEMA => {
                 return Err(StoreError::Sql(rusqlite::Error::InvalidParameterName(format!(
                     "written by a newer Dyno (schema {v})"
-                ))))
+                ))));
             }
             Some(_) => {}
         }

@@ -583,7 +583,7 @@ impl SessionStore {
                                 &self.dir,
                                 &file,
                                 "it is damaged, or a newer Debrief saved it".into(),
-                            ))
+                            ));
                         }
                     },
                 }
@@ -1004,6 +1004,24 @@ mod tests {
         assert!(!ended, "the normal exit path owns the teardown");
     }
 
+    #[test]
+    fn probe_quit_natural() {
+        quit(0);
+    }
+    #[test]
+    fn probe_quit_store_closes_at_exit() {
+        quit(1);
+    }
+    #[test]
+    fn probe_quit_store_closes_at_exit_counted() {
+        quit(2);
+    }
+    fn quit(hold: u8) {
+        debrief_store_duck::probe::arm(hold);
+        quitting_finishes_with_live_tail_jobs_and_the_tray();
+        debrief_store_duck::probe::threads("the test's body is over");
+    }
+
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
     /// the workspace (an import holds it), a job whose stop never returns, and the tray present.
     #[test]
@@ -1034,7 +1052,9 @@ mod tests {
         block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
         // Where the platform cannot hold a tray (Linux without GTK initialised, as under the mock runtime) Debrief
         // runs without one; the teardown must be bounded either way.
-        crate::tray::create(app.handle());
+        if !cfg!(target_os = "macos") {
+            crate::tray::create(app.handle());
+        }
         let (entered, running) = std::sync::mpsc::channel();
         let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
         let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));

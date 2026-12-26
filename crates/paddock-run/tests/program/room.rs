@@ -17,12 +17,25 @@ const ROOM: [(&str, &str); 3] = [
 
 /// A program with the name of a test runner: it makes the file `at.<name>`, keeps its words, and works until the world is released.
 fn runner(w: &World) -> String {
+    runner_of(w, "")
+}
+
+static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AGAIN_AND_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn runner_of(w: &World, _name: &str) -> String {
     let tool = w.path("vitest");
     let script = format!(
         "#!/bin/sh\nname=$1; [ $# -gt 3 ] && name=$2\necho \"$DEVKIT_RUN_ROOM $*\" > \"${{0%/*}}/at.$name\"\n{}\n",
         crate::wait_flag_loop!("${0%/*}/flag", "${0%/*}")
     );
-    std::fs::write(&tool, script).unwrap();
+    // PROBE: how long the file is empty while it is written again, and whether it is written again at all.
+    let once = ONCE.load(std::sync::atomic::Ordering::SeqCst);
+    if !(once && std::fs::metadata(&tool).is_ok()) {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tool).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+    }
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     std::fs::set_permissions(&tool, mode).unwrap();
     tool.to_str().unwrap().into()
@@ -36,8 +49,22 @@ fn started(w: &World, name: &str) -> Option<SystemTime> {
 }
 
 fn start(w: &World, name: &str, env: &[(&str, &str)]) -> Guard {
-    let tool = runner(w);
+    let tool = runner_of(w, name);
     run_env(w, &["--name", name, "--", &tool, name, "b", "c"], env)
+}
+
+/// PROBE: the same steps while the script is written again and again, as the start of the next run writes it.
+#[test]
+fn probe_written_again() {
+    AGAIN_AND_AGAIN.store(true, std::sync::atomic::Ordering::SeqCst);
+    three_that_start_together_start_one_after_the_other();
+}
+
+/// PROBE, the control: the same loop, which finds the script there and leaves it.
+#[test]
+fn probe_written_once() {
+    ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+    probe_written_again();
 }
 
 #[test]
@@ -55,6 +82,29 @@ fn three_that_start_together_start_one_after_the_other() {
     let before = std::time::SystemTime::now();
     let mut all: Vec<Guard> = ["A", "B", "C"].map(|n| start(&w, n, &env)).into();
     let mut at = Vec::new();
+    // PROBE: a run that ends before the release has not started its command.
+    let begun = std::time::Instant::now();
+    while ["A", "B", "C"].iter().any(|n| started(&w, n).is_none()) {
+        for (n, g) in ["A", "B", "C"].iter().zip(&mut all) {
+            if let Some(status) = g.child.ended() {
+                panic!(
+                    "PROBE run {n} ended with {status:?} after {:?}, started: {:?}; it said: {}",
+                    begun.elapsed(),
+                    ["A", "B", "C"].map(|n| started(&w, n).is_some()),
+                    g.said()
+                );
+            }
+        }
+        if AGAIN_AND_AGAIN.load(std::sync::atomic::Ordering::SeqCst) {
+            runner_of(&w, "");
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "PROBE nobody ended and not all started"
+        );
+    }
     wait_until("all three have started", || {
         at = ["A", "B", "C"]
             .iter()

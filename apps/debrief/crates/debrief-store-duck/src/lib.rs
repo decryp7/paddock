@@ -46,6 +46,7 @@ pub use catalogue::RowStats;
 pub use compact::Compaction;
 pub use fts::WriterBudget;
 pub use schema::FORMAT_VERSION;
+pub use shutdown::probe;
 pub use shutdown::{
     live_store_threads, main_thread_drain_armed, stop_store_threads, stop_store_threads_when_this_thread_ends, StoreThreadsGuard,
 };
@@ -348,6 +349,26 @@ pub(crate) struct Inner {
     pub(crate) preaggregate_above: AtomicU64,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
+    /// PROBE: closed last, so a counted close is counted to its end.
+    closing: Closing,
+}
+
+/// PROBE
+#[derive(Default)]
+pub(crate) struct Closing(Mutex<Option<shutdown::Active>>);
+impl Drop for Closing {
+    fn drop(&mut self) {
+        eprintln!(
+            "PROBE store closed on thread {}, exit begun: {}",
+            shutdown::probe::me(),
+            shutdown::down()
+        );
+    }
+}
+impl Drop for Inner {
+    fn drop(&mut self) {
+        *lock(&self.closing.0) = shutdown::probe::closing();
+    }
 }
 
 /// The catalog tables that hold the imported data; a reload keeps their rows aside until it completes.
@@ -1036,6 +1057,7 @@ impl DuckStore {
             inner: Arc::new(Inner {
                 dir: dir.to_path_buf(),
                 db: Mutex::new(conn),
+                closing: Closing::default(),
                 pool: Mutex::new(Vec::new()),
                 registry,
                 schema: Arc::new(schema),

@@ -129,6 +129,7 @@ impl Sampler {
         };
         // Throttling is judged here (an external tool may be read, so never under the core lock).
         let (throttle_events, throttle_confidence) = shared.hardware.on_sample(&sample);
+        crate::probe::slow(&crate::probe::BEFORE_LOCK);
         self.record(shared, &sample, table, overhead, t);
         if !throttle_events.is_empty() {
             crate::hardware::handle_events(shared, throttle_events, throttle_confidence, t);
