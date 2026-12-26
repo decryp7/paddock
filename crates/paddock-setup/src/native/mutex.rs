@@ -284,8 +284,7 @@ pub fn wait_for_installer(identifier: &str, bound: Duration) -> InstallerState {
             handoff::after_wait(wait(&h, Some(bound)))
         }
         Ok(_) => InstallerState::Gone,
-        // conformance: dropped-error — an installer's signal lets every signed-in user open it, so one that can't be opened is a stranger's.
-        // A mistake here starts no second install: `apply-update` asks its own lock.
+        // conformance: dropped-error — every signed-in user may open an installer's signal, so this is a stranger's; and `apply-update` asks its own lock
         Err(_) => InstallerState::Gone,
     }
 }

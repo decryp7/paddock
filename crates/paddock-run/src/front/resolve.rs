@@ -126,7 +126,7 @@ pub(super) fn tool_in(dir: &Path, tool: &str) -> Option<PathBuf> {
         .into_iter()
         .map(|n| dir.join(n))
         // conformance: dropped-error — a file that nobody can look at is passed over, as the system passes it over when it starts a program by name
-        .find(|file| matches!(is_runnable(file), Ok(true)))
+        .find(|file| is_runnable(file).is_ok_and(|yes| yes))
 }
 
 /// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor a shim of this call.
