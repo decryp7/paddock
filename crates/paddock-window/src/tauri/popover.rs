@@ -315,7 +315,7 @@ fn open<R: Runtime>(
     log::info!(
         Label = label, X = x.round() as i32, Y = y.round() as i32, Below = below,
         Show = format!("{shown:?}").as_str(), SetFocus = format!("{focus:?}").as_str(),
-        Focused = w.is_focused().unwrap_or(false);
+        Focused = known("Whether a window has the focus is not known", w.is_focused()).unwrap_or(false);
         "Popover shown"
     );
     Ok(())
@@ -502,7 +502,11 @@ fn grace_ended<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if !pops.is_open(label) {
         return;
     }
-    let focused = w.is_focused().unwrap_or(false);
+    let focused = known(
+        "Whether a window has the focus is not known",
+        w.is_focused(),
+    )
+    .unwrap_or(false);
     let class = (pops.foreground)();
     let shell = class.as_deref().is_some_and(is_shell_class);
     let foreground = class.as_deref().unwrap_or("unknown");

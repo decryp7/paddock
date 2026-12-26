@@ -292,7 +292,10 @@ fn set<R: Runtime>(
     if !state.is_native() {
         return Ok(MenuApplied::InApp);
     }
-    let focused = window.is_focused().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or_else(|why| {
+        log::warn!("Whether a window has the focus is not known: {why}");
+        false
+    });
     if !applies(window.label(), focused, state.target().as_deref()) {
         return Ok(MenuApplied::NotFocused);
     }

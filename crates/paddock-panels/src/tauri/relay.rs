@@ -24,11 +24,9 @@ pub fn publish<R: Runtime>(
     let to = recipients(sender, publish.scope, windows.keys().map(String::as_str));
     let mut delivered = 0;
     for label in &to {
-        if app
-            .emit_to(label.as_str(), UI_SYNC_EVENT, &publish.message)
-            .is_ok()
-        {
-            delivered += 1;
+        match app.emit_to(label.as_str(), UI_SYNC_EVENT, &publish.message) {
+            Ok(()) => delivered += 1,
+            Err(why) => log::warn!("The window {label} does not hear of a change: {why}"),
         }
     }
     Ok(delivered)

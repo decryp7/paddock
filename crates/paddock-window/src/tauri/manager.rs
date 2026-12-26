@@ -576,11 +576,14 @@ fn disable_browser_accelerator_keys(
 
 /// The monitors a window can see (work areas and scales), for the bounds.
 fn monitors_of<R: Runtime>(w: &WebviewWindow<R>) -> Vec<Monitor> {
-    w.available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(paddock_dialogs::tauri::monitor_rect)
-        .collect()
+    known(
+        "The screens of a window are not known",
+        w.available_monitors(),
+    )
+    .unwrap_or_default()
+    .iter()
+    .map(paddock_dialogs::tauri::monitor_rect)
+    .collect()
 }
 
 /// A window's outer rectangle in physical px.
@@ -735,15 +738,22 @@ pub fn list<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowInfo> {
             let title = windows
                 .as_ref()
                 .and_then(|ws| ws.title_of(&label))
-                .unwrap_or_else(|| w.title().unwrap_or_default());
+                .unwrap_or_else(|| {
+                    known("The title of a window is not known", w.title()).unwrap_or_default()
+                });
             WindowInfo {
                 title: if title.is_empty() {
                     default.clone()
                 } else {
                     title
                 },
-                focused: w.is_focused().unwrap_or(false),
-                visible: w.is_visible().unwrap_or(false),
+                focused: known(
+                    "Whether a window has the focus is not known",
+                    w.is_focused(),
+                )
+                .unwrap_or(false),
+                visible: known("Whether a window is visible is not known", w.is_visible())
+                    .unwrap_or(false),
                 label,
             }
         })
@@ -918,7 +928,12 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>
     let other_visible = app
         .webview_windows()
         .iter()
-        .filter(|(l, w)| l.as_str() != label && top_level(l) && w.is_visible().unwrap_or(false))
+        .filter(|(l, w)| {
+            // Where nobody can tell, it counts: the last window that closes may end the app.
+            l.as_str() != label
+                && top_level(l)
+                && known("Whether a window is visible is not known", w.is_visible()).unwrap_or(true)
+        })
         .count();
     let decision = close::decide_close(
         windows.prefs.on_close(),
@@ -977,21 +992,29 @@ pub(crate) fn bounds_now(
     }
 }
 
-/// Remembers where a top-level window is (on move, resize and close).
+/// Remembers where a top-level window is (on move, resize and close). What cannot be read whole changes nothing that is remembered.
 fn record_bounds<R: Runtime>(windows: &Windows<R>, w: &WebviewWindow<R>) {
-    let scale = w.scale_factor().unwrap_or(1.0);
     if let Some(key) = bounds::key_of(w.label())
-        && let (Some(pos), Some(size)) = (
+        && let (Some(scale), Some(pos), Some(size), Some(maximized), Some(fullscreen)) = (
+            known("The scale of a window is not known", w.scale_factor()),
             known("The place of a window is not known", w.outer_position()),
             known("The size of a window is not known", w.inner_size()),
+            known(
+                "Whether a window is maximized is not known",
+                w.is_maximized(),
+            ),
+            known(
+                "Whether a window is full screen is not known",
+                w.is_fullscreen(),
+            ),
         )
     {
         let now = bounds_now(
             (f64::from(pos.x), f64::from(pos.y)),
             size.to_logical::<f64>(scale).into(),
             scale,
-            w.is_maximized().unwrap_or(false),
-            w.is_fullscreen().unwrap_or(false),
+            maximized,
+            fullscreen,
             windows.saved(key),
         );
         windows.remember(key, now);

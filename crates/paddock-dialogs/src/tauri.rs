@@ -197,7 +197,13 @@ fn pick_monitor(
 pub fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)> {
     pick_monitor(
         known("The screen of a window is not known", w.current_monitor()).flatten(),
-        || w.available_monitors().unwrap_or_default(),
+        || {
+            known(
+                "The screens of a window are not known",
+                w.available_monitors(),
+            )
+            .unwrap_or_default()
+        },
         outer_rect(w),
     )
 }
@@ -881,8 +887,8 @@ fn decor(outer: PhysicalSize<u32>, inner: PhysicalSize<u32>, scale: f64) -> Size
 /// The window's own decorations, read from the window itself (hidden or not).
 fn decor_of<R: Runtime>(w: &Window<R>, scale: f64) -> Size {
     decor(
-        w.outer_size().unwrap_or_default(),
-        w.inner_size().unwrap_or_default(),
+        known("The size of a window is not known", w.outer_size()).unwrap_or_default(),
+        known("The size of a window is not known", w.inner_size()).unwrap_or_default(),
         scale,
     )
 }

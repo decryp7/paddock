@@ -10,6 +10,7 @@ use crate::notify::os::{Click, DIGEST_CAUSE, OsNotifier, Route, WindowPresence, 
 use crate::notify::{ACTION_EVENT, NoticeActionEvent, OPEN_EVENT};
 use ::tauri::{AppHandle, Emitter, Manager, Runtime};
 use paddock_commands::labels::resolve;
+use paddock_env::known;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -66,8 +67,19 @@ pub(super) fn presence<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowPresence> {
             let w = windows.get(&label)?;
             Some(WindowPresence {
                 host: resolve(&label).to_string(),
-                focused: w.is_focused().unwrap_or(false),
-                visible: w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false),
+                // Not known counts as not seen: the message is shown once too often then, and not lost.
+                focused: known(
+                    "Whether a window has the focus is not known",
+                    w.is_focused(),
+                )
+                .unwrap_or(false),
+                visible: known("Whether a window is visible is not known", w.is_visible())
+                    .unwrap_or(false)
+                    && !known(
+                        "Whether a window is minimized is not known",
+                        w.is_minimized(),
+                    )
+                    .unwrap_or(true),
             })
         })
         .collect()
