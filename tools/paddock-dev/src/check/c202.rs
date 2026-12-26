@@ -33,6 +33,8 @@
 //!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
+pub mod types;
+
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
 use super::outcome::Outcome;
@@ -122,7 +124,26 @@ pub enum Form {
     IfLet,
     /// `Err(_)` in a pattern, also `Err(..)` and `Err(_name)`.
     ErrUnread,
+    /// `.unwrap_or(..)`.
+    UnwrapOr,
+    /// `.unwrap_or_default()`.
+    UnwrapOrDefault,
+    /// `.is_ok_and(..)`.
+    IsOkAnd,
+    /// `.map_or(..)`.
+    MapOr,
+    /// One of these methods, in code that a macro writes.
+    ByMacro,
 }
+
+/// The methods that `Option` or another type has too, so that only the compiler knows which of them throw an error away
+/// ([`types`]).
+pub const BY_TYPE: [(&str, Form); 4] = [
+    ("unwrap_or", Form::UnwrapOr),
+    ("unwrap_or_default", Form::UnwrapOrDefault),
+    ("is_ok_and", Form::IsOkAnd),
+    ("map_or", Form::MapOr),
+];
 
 impl Form {
     fn text(self) -> &'static str {
@@ -131,6 +152,11 @@ impl Form {
             Form::LetElse => "let Ok(..) = .. else",
             Form::IfLet => "if let Ok(..)",
             Form::ErrUnread => "Err(_)",
+            Form::UnwrapOr => ".unwrap_or(..)",
+            Form::UnwrapOrDefault => ".unwrap_or_default()",
+            Form::IsOkAnd => ".is_ok_and(..)",
+            Form::MapOr => ".map_or(..)",
+            Form::ByMacro => "a method in what this macro writes",
         }
     }
 }
@@ -144,6 +170,15 @@ pub struct Site {
     pub form: Form,
     /// The function whose result it is; `None` when the text does not show it.
     pub of: Option<String>,
+}
+
+/// One use of a method of [`BY_TYPE`]: a place if its receiver is a result, which the text can't tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Perhaps {
+    /// The 1-based line and column of the method.
+    at: (usize, usize),
+    /// The place; `None` when a result is a conversion or borrowed there, so nothing is lost either way.
+    site: Option<Site>,
 }
 
 /// What the text shows of where a result comes from.
@@ -264,21 +299,55 @@ fn leftmost(mut e: &syn::Expr) -> &syn::Expr {
 #[derive(Default)]
 struct Walk {
     sites: Vec<Site>,
+    perhaps: Vec<Perhaps>,
+    /// Where code stands that only tests see: the lines and columns of its beginning and its end.
+    tests: Vec<[(usize, usize); 2]>,
     /// Modules in files of their own that only tests see.
     test_modules: Vec<String>,
     /// The lines of the attributes that take [`LINT`] back without a reason.
     lifted: Vec<usize>,
 }
 
+/// The 1-based line and column of a place in the text.
+fn at(place: proc_macro2::LineColumn) -> (usize, usize) {
+    (place.line, place.column + 1)
+}
+
+/// The place of a form, unless the result is a conversion or only borrowed.
+fn place(line: usize, form: Form, of: Maker) -> Option<Site> {
+    let of = match of {
+        Maker::Borrowed => return None,
+        Maker::Call(name) if CONVERSIONS.iter().any(|(c, _)| *c == name) => return None,
+        Maker::Call(name) => Some(name),
+        Maker::NotShown => None,
+    };
+    Some(Site { line, form, of })
+}
+
 impl Walk {
     fn site(&mut self, line: usize, form: Form, of: Maker) {
-        let of = match of {
-            Maker::Borrowed => return,
-            Maker::Call(name) if CONVERSIONS.iter().any(|(c, _)| *c == name) => return,
-            Maker::Call(name) => Some(name),
-            Maker::NotShown => None,
-        };
-        self.sites.push(Site { line, form, of });
+        self.sites.extend(place(line, form, of));
+    }
+
+    /// A use of a method of [`BY_TYPE`].
+    fn perhaps(&mut self, method: &syn::Ident, start: proc_macro2::Span, of: Maker) {
+        if let Some((_, form)) = BY_TYPE.iter().find(|(name, _)| method == name) {
+            let at = at(start.start());
+            self.perhaps.push(Perhaps {
+                at,
+                site: place(at.0, *form, of),
+            });
+        }
+    }
+
+    /// Whether a shipped build can hold the node with these attributes; where one can't, its place is kept.
+    fn ships(&mut self, attrs: &[syn::Attribute], node: &impl syn::spanned::Spanned) -> bool {
+        let tests = only_tests(attrs);
+        if tests {
+            let span = node.span();
+            self.tests.push([at(span.start()), at(span.end())]);
+        }
+        !tests
     }
 
     /// A pattern beside what it is matched with; two results in a tuple are two questions. `ok`: the form of a pattern that takes the value of
@@ -313,7 +382,7 @@ impl Walk {
         }
     }
 
-    /// `.ok()` and `Err(_)` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result of `.ok()`.
+    /// `.ok()`, `Err(_)` and the methods of [`BY_TYPE`] in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result of `.ok()`.
     fn tokens(&mut self, ts: TokenStream) {
         let ts: Vec<TokenTree> = ts.into_iter().collect();
         let macro_named = |i: usize, name: &str| matches!((ts.get(i), ts.get(i + 1)), (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(p))) if id == name && p.as_char() == '!');
@@ -328,8 +397,8 @@ impl Walk {
                         self.site(id.span().start().line, Form::ErrUnread, Maker::NotShown);
                     }
                 }
-                TokenTree::Ident(id) if id == "ok" => {
-                    let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
+                TokenTree::Ident(id) if id == "ok" || BY_TYPE.iter().any(|(name, _)| id == name) => {
+                    let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && (id != "ok" || g.stream().is_empty()));
                     let before = |n: usize| i.checked_sub(n).and_then(|at| ts.get(at));
                     if !called || !matches!(before(1), Some(TokenTree::Punct(p)) if p.as_char() == '.') {
                         continue;
@@ -339,7 +408,11 @@ impl Walk {
                         (Some(TokenTree::Ident(name)), Some(TokenTree::Group(_))) => Maker::Call(name.to_string()),
                         _ => Maker::NotShown,
                     };
-                    self.site(id.span().start().line, Form::Ok, of);
+                    if id == "ok" {
+                        self.site(id.span().start().line, Form::Ok, of);
+                    } else {
+                        self.perhaps(id, id.span(), of);
+                    }
                 }
                 _ => {}
             }
@@ -361,7 +434,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_item(&mut self, i: &'ast syn::Item) {
-        if !only_tests(item_attrs(i)) {
+        if self.ships(item_attrs(i), i) {
             syn::visit::visit_item(self, i);
         } else if let syn::Item::Mod(m) = i
             && m.content.is_none()
@@ -371,13 +444,13 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_impl_item(&mut self, i: &'ast syn::ImplItem) {
-        if !only_tests(attrs_of!(i, syn::ImplItem: Const Fn Type Macro)) {
+        if self.ships(attrs_of!(i, syn::ImplItem: Const Fn Type Macro), i) {
             syn::visit::visit_impl_item(self, i);
         }
     }
 
     fn visit_trait_item(&mut self, i: &'ast syn::TraitItem) {
-        if !only_tests(attrs_of!(i, syn::TraitItem: Const Fn Type Macro)) {
+        if self.ships(attrs_of!(i, syn::TraitItem: Const Fn Type Macro), i) {
             syn::visit::visit_trait_item(self, i);
         }
     }
@@ -388,31 +461,31 @@ impl<'ast> Visit<'ast> for Walk {
             syn::Stmt::Expr(e, _) => expr_attrs(leftmost(e)),
             _ => &[],
         };
-        if !only_tests(of_the_statement) {
+        if self.ships(of_the_statement, s) {
             syn::visit::visit_stmt(self, s);
         }
     }
 
     fn visit_stmt_macro(&mut self, m: &'ast syn::StmtMacro) {
-        if !only_tests(&m.attrs) {
+        if self.ships(&m.attrs, m) {
             syn::visit::visit_stmt_macro(self, m);
         }
     }
 
     fn visit_expr(&mut self, e: &'ast syn::Expr) {
-        if !only_tests(expr_attrs(e)) {
+        if self.ships(expr_attrs(e), e) {
             syn::visit::visit_expr(self, e);
         }
     }
 
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
-        if !only_tests(&a.attrs) {
+        if self.ships(&a.attrs, a) {
             syn::visit::visit_arm(self, a);
         }
     }
 
     fn visit_field_value(&mut self, f: &'ast syn::FieldValue) {
-        if !only_tests(&f.attrs) {
+        if self.ships(&f.attrs, f) {
             syn::visit::visit_field_value(self, f);
         }
     }
@@ -421,22 +494,25 @@ impl<'ast> Visit<'ast> for Walk {
         if m.method == "ok" && m.args.is_empty() {
             self.site(m.method.span().start().line, Form::Ok, maker(&m.receiver));
         }
+        self.perhaps(&m.method, m.method.span(), maker(&m.receiver));
         syn::visit::visit_expr_method_call(self, m);
     }
 
     fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
         let mut last = p.path.segments.iter().rev();
-        if let (Some(ok), Some(of)) = (last.next(), last.next())
-            && ok.ident == "ok"
+        if let (Some(method), Some(of)) = (last.next(), last.next())
             && of.ident == "Result"
         {
-            self.site(ok.ident.span().start().line, Form::Ok, Maker::NotShown);
+            if method.ident == "ok" {
+                self.site(method.ident.span().start().line, Form::Ok, Maker::NotShown);
+            }
+            self.perhaps(&method.ident, syn::spanned::Spanned::span(&p.path), Maker::NotShown);
         }
         syn::visit::visit_expr_path(self, p);
     }
 
     fn visit_local(&mut self, l: &'ast syn::Local) {
-        if only_tests(&l.attrs) {
+        if !self.ships(&l.attrs, l) {
             return;
         }
         if let Some(init) = &l.init {
@@ -579,6 +655,8 @@ struct File {
 /// What one file holds.
 struct Scanned {
     sites: Vec<Site>,
+    perhaps: Vec<Perhaps>,
+    tests: Vec<[(usize, usize); 2]>,
     test_modules: Vec<String>,
     /// Whether the head of the file denies [`LINT`].
     denies: bool,
@@ -602,6 +680,8 @@ fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
         lifted: w.lifted,
         lifted_at_head: at_head.map(|a| a.pound_token.span.start().line).collect(),
         sites: w.sites,
+        perhaps: w.perhaps,
+        tests: if shipped { w.tests } else { vec![[(0, 0), (usize::MAX, 0)]] },
         test_modules: w.test_modules,
         denies,
     })
@@ -612,27 +692,28 @@ pub fn scan(text: &str) -> Result<Vec<Site>, syn::Error> {
     scan_file(text).map(|s| s.sites)
 }
 
-/// The findings of one file's sites: excused ones marked with their reason, and the comments that excuse nothing.
-fn judge(rel: &str, text: &str, sites: &[Site]) -> Vec<Finding> {
+/// The finding of one place, marked with its reason when one stands beside it.
+fn judge_site(rel: &str, view: &CommentView, s: &Site) -> Finding {
+    let of = match &s.of {
+        Some(f) => format!("the result of `{f}`"),
+        None => "a result".into(),
+    };
+    let message = format!(
+        "`{}` throws away why {of} failed: a failure then reads as \"nothing there\"",
+        s.form.text()
+    );
+    view.waiver(s.line, TAG).apply(finding(rel, s.line, message, FIX), || {
+        finding(rel, s.line, "the comment beside the dropped error gives no reason", FIX_REASON)
+    })
+}
+
+/// The findings of one file's sites, and the comments that excuse nothing. Whether a place of [`BY_TYPE`] needs its comment is not known here,
+/// so there every comment counts as used.
+fn judge(rel: &str, text: &str, scanned: &Scanned) -> Vec<Finding> {
     let view = CommentView::of(text, Kind::Rust);
-    let mut used = Vec::new();
-    let mut out: Vec<Finding> = sites
-        .iter()
-        .map(|s| {
-            used.extend(view.waiver_line(s.line, TAG));
-            let of = match &s.of {
-                Some(f) => format!("the result of `{f}`"),
-                None => "a result".into(),
-            };
-            let message = format!(
-                "`{}` throws away why {of} failed: a failure then reads as \"nothing there\"",
-                s.form.text()
-            );
-            view.waiver(s.line, TAG).apply(finding(rel, s.line, message, FIX), || {
-                finding(rel, s.line, "the comment beside the dropped error gives no reason", FIX_REASON)
-            })
-        })
-        .collect();
+    let mut out: Vec<Finding> = scanned.sites.iter().map(|s| judge_site(rel, &view, s)).collect();
+    let places = scanned.sites.iter().chain(scanned.perhaps.iter().filter_map(|p| p.site.as_ref()));
+    let used: Vec<usize> = places.filter_map(|s| view.waiver_line(s.line, TAG)).collect();
     for line in view.reasoned_lines(TAG).into_iter().filter(|l| !used.contains(l)) {
         out.push(finding(rel, line, "this comment excuses no dropped error", FIX_UNUSED));
     }
@@ -712,6 +793,58 @@ fn module_at(rel: &str, name: &str) -> String {
     }
 }
 
+fn not_read(f: &str, line: usize, why: &str) -> Finding {
+    let message = format!("the file was not looked at: {why}");
+    finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
+}
+
+/// The files of some crates.
+struct Crates {
+    files: Vec<File>,
+    /// Modules that only tests see, as [`module_at`] writes them.
+    helpers: BTreeSet<String>,
+    /// A finding for each file that could not be read.
+    not_read: Vec<Finding>,
+}
+
+impl Crates {
+    /// The files that a shipped build can hold.
+    fn product(&self) -> impl Iterator<Item = &File> {
+        let helper = |f: &str| {
+            f.strip_suffix(".rs").is_some_and(|own| self.helpers.contains(own))
+                || f.match_indices('/').any(|(at, _)| self.helpers.contains(&f[..at]))
+        };
+        self.files.iter().filter(move |f| !helper(&f.rel))
+    }
+}
+
+/// Reads the crates named in `reached`.
+fn read_crates(ctx: &Ctx, reached: &BTreeSet<&str>) -> Crates {
+    let mut out = Crates {
+        files: Vec::new(),
+        helpers: BTreeSet::new(),
+        not_read: Vec::new(),
+    };
+    for f in ctx.tree_files().iter().filter(|f| read(f) && reached.contains(crate_of(f))) {
+        let Some(text) = ctx.read(f) else {
+            out.not_read.push(not_read(f, 1, "it can't be read"));
+            continue;
+        };
+        match scan_file(&text) {
+            Ok(scanned) => {
+                out.helpers.extend(scanned.test_modules.iter().map(|name| module_at(f, name)));
+                out.files.push(File {
+                    rel: f.clone(),
+                    text,
+                    scanned,
+                });
+            }
+            Err(why) => out.not_read.push(not_read(f, why.span().start().line, &why.to_string())),
+        }
+    }
+    out
+}
+
 /// The check.
 pub struct C202;
 
@@ -763,46 +896,21 @@ impl Check for C202 {
     }
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
-        let mut findings = Vec::new();
-        let mut files = Vec::new();
-        let mut helpers = BTreeSet::new();
-        let not_read = |f: &str, line: usize, why: String| {
-            let message = format!("the file was not looked at: {why}");
-            finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
-        };
         // Some files only (`--files`): the rest of their crates is read too, for the roots and for the modules that only tests see.
         let asked = ctx.files();
         let asked: BTreeSet<&str> = asked.iter().map(String::as_str).filter(|f| read(f)).collect();
         let reached: BTreeSet<&str> = asked.iter().map(|f| crate_of(f)).collect();
-        for f in ctx.tree_files().iter().filter(|f| read(f) && reached.contains(crate_of(f))) {
-            let Some(text) = ctx.read(f) else {
-                findings.push(not_read(f, 1, "it can't be read".into()));
-                continue;
-            };
-            match scan_file(&text) {
-                Ok(scanned) => {
-                    helpers.extend(scanned.test_modules.iter().map(|name| module_at(f, name)));
-                    files.push(File {
-                        rel: f.clone(),
-                        text,
-                        scanned,
-                    });
-                }
-                Err(why) => findings.push(not_read(f, why.span().start().line, why.to_string())),
-            }
-        }
-        let helper = |f: &str| {
-            f.strip_suffix(".rs").is_some_and(|own| helpers.contains(own)) || f.match_indices('/').any(|(at, _)| helpers.contains(&f[..at]))
-        };
+        let read_in = read_crates(ctx, &reached);
+        let mut findings = read_in.not_read.clone();
         let mut crates: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
         let mut probes = 0;
-        for file in files.iter().filter(|f| !helper(&f.rel)) {
+        for file in read_in.product() {
             probes += usize::from(asked.contains(&*file.rel));
             crates.entry(crate_of(&file.rel)).or_default().push(file);
         }
         for (name, files) in crates {
             let found = files.iter().filter(|f| asked.contains(&*f.rel)).flat_map(|f| {
-                let mut all = judge(&f.rel, &f.text, &f.scanned.sites);
+                let mut all = judge(&f.rel, &f.text, &f.scanned);
                 all.extend(judge_lifted(&f.rel, &f.scanned));
                 all
             });
@@ -823,7 +931,7 @@ impl Check for C202 {
         for f in ctx.files().iter().filter(|f| f.starts_with("crates/") && f.ends_with(".rs")) {
             let Some(text) = ctx.read(f) else {
                 if !read(f) {
-                    findings.push(not_read(f, 1, "it can't be read".into()));
+                    findings.push(not_read(f, 1, "it can't be read"));
                 }
                 continue;
             };
@@ -832,7 +940,7 @@ impl Check for C202 {
                     let message = "this lets a banned function be called and gives no reason";
                     finding(f, line, message, FIX_BAN)
                 })),
-                Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, why.to_string())),
+                Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, &why.to_string())),
                 Err(_) => {}
             }
         }

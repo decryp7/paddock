@@ -1,0 +1,28 @@
+use crate::check::c202::types;
+use crate::cmd::{Flow, Io};
+use std::path::PathBuf;
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 65;
+
+/// C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared
+/// crates, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 7, "not measured", when
+/// Clippy could not look.
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for `crates/`).
+    /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`.
+    #[arg(long)]
+    target_dir: Option<PathBuf>,
+    /// Read what Windows builds, from another system (needs `cargo xwin`).
+    #[arg(long)]
+    windows: bool,
+    /// The repository root (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+}
+
+pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+    let Args { target_dir, windows, root } = args;
+    Flow::Report(types::command(root, target_dir, windows))
+}

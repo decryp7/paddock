@@ -148,6 +148,18 @@ fn a_reason_beside_the_place_excuses_that_place_and_no_other() {
     assert_eq!(next.iter().map(|f| f.1).collect::<Vec<_>>(), [5], "{next:?}");
     let left = of("fn f() {\n    // conformance: dropped-error — nobody waits any more\n    tell();\n}\n");
     assert!(left.len() == 1 && left[0].1 == 3 && left[0].2.contains("excuses no"), "{left:?}");
+    // Whether this is a result only the compiler knows; beside a conversion the comment is idle either way.
+    for (call, idle) in [
+        ("look().unwrap_or(1)", 0),
+        ("a.map_or(1, f)", 0),
+        ("text.parse().unwrap_or(1)", 1),
+        ("look().unwrap_or_else(f)", 1),
+    ] {
+        let got = of(&format!(
+            "fn f() {{\n    // conformance: dropped-error — nobody waits any more\n    {call};\n}}\n"
+        ));
+        assert_eq!(got.len(), idle, "{call}: {got:?}");
+    }
 }
 
 /// The findings, each of which fails the run.

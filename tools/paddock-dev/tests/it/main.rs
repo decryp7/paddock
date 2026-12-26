@@ -42,6 +42,7 @@ mod check_c195;
 mod check_c199;
 mod check_c201;
 mod check_c202;
+mod check_c202_types;
 mod check_c24;
 mod check_c31;
 mod check_c34;
