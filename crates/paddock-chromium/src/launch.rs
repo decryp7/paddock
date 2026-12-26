@@ -1224,6 +1224,7 @@ fn cleanup_with(dir: &Path, remove: &dyn Fn(&Path) -> std::io::Result<()>) -> bo
     for _ in 0..10 {
         match remove(dir) {
             Ok(()) => return true,
+            // conformance: dropped-error — it is gone, which is all that was wanted
             Err(_) if matches!(there(dir.metadata()), There::No) => return true,
             Err(e) => why = e.to_string(),
         }

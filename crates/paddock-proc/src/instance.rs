@@ -200,6 +200,7 @@ pub fn held_state(path: &Path) -> HeldState {
     match InstanceLock::claim(path) {
         Ok(Claim::Held) => HeldState::Held,
         Ok(Claim::Acquired(_)) => HeldState::Free,
+        // conformance: dropped-error — `Unknown` says that nobody can tell
         Ok(Claim::Unsupported) | Err(_) => HeldState::Unknown,
     }
 }

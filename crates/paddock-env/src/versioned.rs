@@ -341,6 +341,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             // Windows refuses to open a folder as a file ("access denied"); say what is wrong instead.
             Err(e) => {
                 return Err(Read::Io(
+                    // conformance: dropped-error — it only chooses the words: the first error is told where this look fails
                     if path.metadata().is_ok_and(|found| found.is_dir()) {
                         "it is not a file".into()
                     } else {

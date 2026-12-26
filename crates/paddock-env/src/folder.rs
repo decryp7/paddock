@@ -155,6 +155,7 @@ pub fn read_folder(folder: &Path, links: Links) -> Result<FolderFacts, Refusal> 
                 Some(libc::ELOOP | libc::ENOTDIR) => {
                     if links == Links::Refuse
                         && std::fs::symlink_metadata(folder)
+                            // conformance: dropped-error — it only chooses the words: the folder is refused either way, with the first error
                             .is_ok_and(|m| m.file_type().is_symlink())
                     {
                         Refusal::Symlink

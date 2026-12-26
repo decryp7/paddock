@@ -699,6 +699,7 @@ fn decide_and_run(
     };
     let mut output = match catch_unwind(AssertUnwindSafe(|| tool.call(&call.input, turn.cancel))) {
         Ok(o) => o,
+        // conformance: dropped-error — a panic: the hook logged it, and the model hears that the tool failed
         Err(_) => ToolOutput::failed(format!("the tool {} failed unexpectedly", call.name)),
     };
     output.text = cap(&output.text, budget.max_output_chars);

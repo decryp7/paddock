@@ -34,11 +34,13 @@ fn is_reparse_point(folder: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     std::fs::symlink_metadata(folder)
+        // conformance: dropped-error — this look only saves a Windows prompt; the elevated program looks again and refuses when it cannot
         .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
 #[cfg(not(windows))]
 fn is_reparse_point(folder: &str) -> bool {
+    // conformance: dropped-error — as above
     std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_symlink())
 }
 

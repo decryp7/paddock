@@ -232,6 +232,7 @@ pub fn status_error(
     had_key: bool,
     body: &[u8],
 ) -> PitwallError {
+    // conformance: dropped-error — an answer that is no JSON has no message: it reads "no details", and the status says which error it is
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let message: String = v
         .pointer("/error/message")

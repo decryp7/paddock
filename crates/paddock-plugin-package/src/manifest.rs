@@ -754,7 +754,7 @@ impl Manifest {
                 .map(RawPermission::from_permission)
                 .collect(),
         };
-        // Plain strings, numbers and arrays of tables always serialise.
+        // conformance: dropped-error — plain strings, 32-bit numbers and arrays of tables always become text
         toml::to_string(&raw).unwrap_or_default()
     }
 

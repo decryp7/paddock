@@ -1216,6 +1216,7 @@ impl Watch {
         match said {
             Ok(whole) => (whole.unwrap_or(Ok(())), false),
             Err(RecvTimeoutError::Timeout) => (Err(late("its end was not written", most)), true),
+            // conformance: dropped-error — the reader has gone, and the text says so
             Err(_) => (Err("the part that writes it has stopped".into()), false),
         }
     }
@@ -1335,6 +1336,7 @@ impl Watcher {
                     // nobody asks for the end, and the record stays without one.
                     match asked.recv() {
                         Ok(Ask::Finish(end, say)) => break (end, say),
+                        // conformance: dropped-error — the launcher is gone: nobody asks for the end, and the record stays without one
                         Ok(Ask::Last(_)) | Err(_) => return,
                     }
                 }

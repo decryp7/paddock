@@ -311,6 +311,7 @@ fn start(args: &[OsString], me: ProcessId) -> std::io::Result<Running> {
         Serving::Refused => {
             // REFUSED_EXIT is the guardian's own refusal (it checked and said no): that lasts for this process. Any other end (a
             // kill, a crash) is not a refusal, and the next start tries again (review round 2, P2-A).
+            // conformance: dropped-error — an end that nobody can read is not known to be a refusal, and only a known one lasts: the next start tries again
             let refused = child.wait().is_ok_and(|s| s.code() == Some(REFUSED_EXIT));
             let why = format!("its log, {}, says why", log_text(log.as_deref()));
             return Err(if refused {
@@ -1115,6 +1116,7 @@ pub(crate) fn serving(ready: std::io::PipeReader, bound: Duration) -> Serving {
     match rx.recv_timeout(bound) {
         Ok(true) => Serving::Yes,
         Ok(false) => Serving::Refused,
+        // conformance: dropped-error — too late, or a reader that has gone: both are "no answer", and the owner says so
         Err(_) => Serving::NoAnswer,
     }
 }

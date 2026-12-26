@@ -362,6 +362,7 @@ pub fn focus<R: Runtime>(app: &AppHandle<R>, caller: &str, panel: &str) -> bool 
             focus_window(app, &label);
             true
         }
+        // conformance: dropped-error — every cause means that there is no such window; the caller then shows the panel in its place
         Err(_) => false,
     }
 }

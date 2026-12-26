@@ -1159,7 +1159,7 @@ mod scm {
             // conformance: pid-kill — a process handle we opened at the start and still hold
             let ended = unsafe { TerminateProcess(self.process.0, 1) };
             match ended {
-                // One that has ended meanwhile refuses it.
+                // conformance: dropped-error — one that has ended meanwhile refuses it, and ended is what was asked for
                 Err(_) if self.life() == Life::Ended => Ok(()),
                 Err(e) => Err(win_err("Ending the hosted program", e)),
                 // Windows only begins the end here. The next program starts when this one is gone.

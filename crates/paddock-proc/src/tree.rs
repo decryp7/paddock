@@ -815,6 +815,7 @@ fn group_runs_among(
             Err(err)
                 if err.kind() == std::io::ErrorKind::NotFound
                     || err.raw_os_error() == Some(libc::ESRCH) => {}
+            // conformance: dropped-error — one that cannot be read counts as running, so nothing is taken for ended
             Err(_) => runs = true,
         }
     }

@@ -339,6 +339,7 @@ impl Link {
         let health = match self.client(port, None).health() {
             Ok(h) => h,
             // Something else on the port, or nothing: not Pitwall.
+            // conformance: dropped-error — what is there, if anything, does not answer as Pitwall: the view says that it is not running, and the next look asks again
             Err(_) => return nothing(v),
         };
         v.version = Some(health.version.chars().take(64).collect());
@@ -506,6 +507,7 @@ impl Link {
                         i.view.paired = false;
                     }
                 }
+                // conformance: dropped-error — the caller has the error and tells it; it says nothing about the link itself
                 Err(_) => {}
             }
             i.view != before
@@ -602,7 +604,7 @@ impl Link {
             Ok(PairPoll::Approved(None)) => Some(Err(PitwallError::NotReady("Pitwall says the key was already delivered; connect again".into()))),
             Ok(PairPoll::Denied) => Some(Err(PitwallError::PairingDenied)),
             Err(e) if e.is_gone() => Some(Err(e)),
-            // A hiccup of one poll is not the end of the pairing.
+            // conformance: dropped-error — a hiccup of one poll is not the end of the pairing: the next one asks again, until it expires
             Err(_) => None,
         }
     }

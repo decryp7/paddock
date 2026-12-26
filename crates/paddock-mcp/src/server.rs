@@ -729,6 +729,7 @@ fn wait(
             Some(done) => return done,
             None => Run::Cancelled,
         },
+        // conformance: dropped-error — both errors go to `abandon`, which tells a call past its limit from a tool that ended without an answer
         Err(_) => Run::TimedOut,
     };
     if abandoned.abandon(state) {
@@ -758,6 +759,7 @@ enum Run {
 fn settled(m: Msg) -> Option<Run> {
     match m {
         Msg::Done(Ok(r)) => Some(Run::Done(r)),
+        // conformance: dropped-error — a panic: the hook logged it, and `Panicked` says that it was one
         Msg::Done(Err(_)) => Some(Run::Panicked),
         Msg::Cancelled => None,
     }

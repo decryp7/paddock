@@ -78,6 +78,7 @@ pub fn run_waited_noting(
         match rx.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(status) => break status,
             Err(RecvTimeoutError::Timeout) if !cancelled && !left.is_zero() => {}
+            // conformance: dropped-error — the time is over, or it was cancelled: the waiter sends its word before it ends
             Err(_) => {
                 if let Some(r) = root {
                     kill_tree(r);

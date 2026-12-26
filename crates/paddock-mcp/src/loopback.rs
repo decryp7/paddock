@@ -197,6 +197,7 @@ impl Member {
         // The work has returned: the join waits only for the thread's own exit.
         match self.handle.join() {
             Ok(()) => Outcome::Ended,
+            // conformance: dropped-error — a panic: the hook logged it, and `Panicked` says that it was one
             Err(_) => Outcome::Panicked,
         }
     }
@@ -1140,6 +1141,7 @@ impl Accepting {
         }
         let accepted = Instant::now();
         let id = endlog::next_accept_number();
+        // conformance: dropped-error — a caller whose address nobody can tell is refused, and the line below says so
         if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
             log_end(
                 id,
@@ -1160,6 +1162,7 @@ impl Accepting {
         // Checked under the lock the stop takes the list with: a connection accepted while the listener stops gets no thread
         // the stop would not wait for; it is closed here.
         if self.stop.load(Ordering::SeqCst) {
+            // conformance: dropped-error — port 0 in the line says that it is not known
             let peer = stream.peer_addr().map_or(0, |p| p.port());
             log::info!(
                 "paddock_mcp: a connection from port {peer} closed: the listener is stopping"
@@ -1186,6 +1189,7 @@ impl Accepting {
                 m.handle.join().map_err(|_| "its thread panicked"),
             );
         }
+        // conformance: dropped-error — port 0 in the line says that it is not known
         let peer = stream.peer_addr().map_or(0, |p| p.port());
         let max_connections = self.max_connections;
         let Some(place) = Place::take(&self.taken, max_connections) else {

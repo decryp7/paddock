@@ -233,6 +233,7 @@ impl Schedule {
             }
             Schedule::Cron { expr, zone } => match calendar::parse_cron(expr) {
                 Ok(cron) => format!("{}{}", cron.describe(), zone_suffix(zone.as_deref())),
+                // conformance: dropped-error — the text as it was typed; the check of a schedule, above, says what is wrong with it
                 Err(_) => format!("Cron {}", expr.trim()),
             },
         }

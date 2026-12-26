@@ -118,6 +118,7 @@ pub fn stored(path: &Path) -> LogSettings {
                 .map_err(|e| e.to_string())
         })
         .map(LogSettings::clamped)
+        // conformance: dropped-error — only for a schema that does not fit `LogSettings`, which the tests below would show
         .unwrap_or_default()
 }
 

@@ -119,10 +119,11 @@ impl Breadcrumbs {
 
 /// `crumbs` as a JSON array, the oldest entries dropped until it fits [`MAX_BREADCRUMB_JSON`].
 pub fn bounded_json(mut crumbs: Vec<Breadcrumb>) -> String {
-    // Text and numbers always become JSON, here and below.
+    // conformance: dropped-error — text and numbers always become JSON, here and below
     let mut json = serde_json::to_string(&crumbs).unwrap_or_default();
     while json.len() > MAX_BREADCRUMB_JSON && !crumbs.is_empty() {
         crumbs.remove(0);
+        // conformance: dropped-error — as above
         json = serde_json::to_string(&crumbs).unwrap_or_default();
     }
     json

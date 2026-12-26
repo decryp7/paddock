@@ -84,6 +84,7 @@ impl Dir {
         match own(fd) {
             Ok(fd) => Ok(Dir(fd)),
             Err(e) => Err(classify(e, || {
+                // conformance: dropped-error — it only chooses the words: the folder is refused either way, with the first error
                 !follow && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
             })),
         }

@@ -271,6 +271,7 @@ mod imp {
                     ended(thread);
                     Err(e)
                 }
+                // conformance: dropped-error — the thread has gone without a word, and the reason below says so
                 Err(_) => Err(PowerError::Unavailable {
                     reason: "the power thread ended at once".into(),
                 }),

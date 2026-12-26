@@ -166,6 +166,7 @@ impl Guard {
                 format!("{what} did not finish within {budget:?}; the call was abandoned");
             self.quarantine.record(owner, Failure::Hang, &message);
         };
+        // conformance: dropped-error — the caller's thread has ended without a word, and `Gone` says so
         let first = rx.recv().unwrap_or(Msg::Gone);
         let result = resolve(first, &phase, &rx, abandon, &what, budget);
         cancel.cancel();

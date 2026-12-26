@@ -158,6 +158,7 @@ pub fn to_text(windows: &BTreeMap<String, SavedBounds>) -> String {
             })
             .collect(),
     };
+    // conformance: dropped-error — a map of JSON values always becomes text
     serde_json::to_string_pretty(&file).unwrap_or_default()
 }
 

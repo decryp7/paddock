@@ -86,7 +86,7 @@ pub fn valid_key(key: &str) -> bool {
 }
 
 fn size_of(value: &Map<String, Value>) -> usize {
-    // A map of JSON values always serializes; the fallback only bounds what cannot happen.
+    // conformance: dropped-error — a map of JSON values always becomes text; the largest size only bounds what cannot happen
     serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
 }
 

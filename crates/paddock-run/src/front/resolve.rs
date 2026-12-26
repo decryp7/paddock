@@ -44,7 +44,7 @@ impl Own {
 
     /// What the next front of this call is told in [`PASSED_VAR`].
     pub fn passed(&self) -> OsString {
-        // A folder whose name holds the separator cannot stand on PATH, so none was found there.
+        // conformance: dropped-error — a folder whose name holds the separator cannot stand on PATH, so none was found there
         std::env::join_paths(&self.exes).unwrap_or_default()
     }
 }

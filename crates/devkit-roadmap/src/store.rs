@@ -646,9 +646,9 @@ impl Store {
     fn judged(&self, texts: &Texts, status: &Status) -> Result<Loaded, Error> {
         let loaded = load(texts)?;
         if status.own.iter().any(|f| f == OPEN_FILE || f == DONE_FILE) {
-            // A committed version that is broken itself has no numbers to compare with.
             let before = load(&self.committed()?)
                 .map(|l| l.roadmap)
+                // conformance: dropped-error — a committed version that is broken itself has no numbers to compare with, and what is there now was read above
                 .unwrap_or_default();
             let now: BTreeSet<u32> = loaded.roadmap.all().map(|e| e.id).collect();
             let lost: Vec<String> = before
@@ -675,6 +675,7 @@ impl Store {
     fn hand_edit(&self, now: &Roadmap) -> Result<String, Error> {
         let before = match load(&self.committed()?) {
             Ok(before) => before.roadmap,
+            // conformance: dropped-error — the text says that it is not known; the commit it goes into puts the broken one right
             Err(_) => return Ok("the last commit was broken, so what changed is not known".into()),
         };
         let mut parts = Vec::new();

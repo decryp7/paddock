@@ -264,7 +264,7 @@ pub fn signal_probe(identifier: &str) -> SignalProbe {
     match open_signal(identifier) {
         Ok(None) => SignalProbe::Absent,
         Ok(Some(h)) => probe_handle(&h),
-        // An administrator's program can open what another one made, so a signal it can't open is a stranger's.
+        // conformance: dropped-error — an administrator's program can open what another one made, so a signal it can't open is a stranger's
         Err(_) => SignalProbe::Foreign,
     }
 }

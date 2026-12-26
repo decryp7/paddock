@@ -37,6 +37,7 @@ pub fn quarantine(policy: &QuarantinePolicy, failures: u32) -> LimitExceeded {
         Scope::Plugin,
     );
     base.reaching(Quantity::Count(u64::from(failures)))
+        // conformance: dropped-error — only for two units that differ; both are counts here
         .unwrap_or(base)
 }
 

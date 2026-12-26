@@ -41,6 +41,7 @@ pub const REGISTRY: Registry = Registry::new(&ROWS);
 pub fn files(limit: usize, wanted: usize) -> LimitExceeded {
     LimitExceeded::new(FILES.id, Quantity::Count(limit as u64), Scope::File)
         .reaching(Quantity::Count(wanted as u64))
+        // conformance: dropped-error — only for two units that differ; both are counts here
         .unwrap_or(LimitExceeded::new(
             FILES.id,
             Quantity::Count(limit as u64),
@@ -53,6 +54,7 @@ pub fn files(limit: usize, wanted: usize) -> LimitExceeded {
 pub fn file_bytes(limit: usize, len: usize) -> LimitExceeded {
     LimitExceeded::new(FILE_BYTES.id, Quantity::Bytes(limit as u64), Scope::File)
         .reaching(Quantity::Bytes(len as u64))
+        // conformance: dropped-error — only for two units that differ; both are bytes here
         .unwrap_or(LimitExceeded::new(
             FILE_BYTES.id,
             Quantity::Bytes(limit as u64),

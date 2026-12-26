@@ -53,6 +53,7 @@ pub fn place_with(src: &Path, dst: &Path, link: bool) -> io::Result<Placed> {
             Ok(()) => return Ok(Placed::Linked),
             // A name that is taken stays taken: a copy would replace another program.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(named(e, "link")),
+            // conformance: dropped-error — a copy does the same, its own error is told, and `Placed::Copied` says that it is one
             Err(_) => {}
         }
     }

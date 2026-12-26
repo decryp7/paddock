@@ -55,6 +55,7 @@ pub fn check_message(message: &Value) -> Result<(), PanelError> {
             "a UI state message is a JSON object",
         ));
     }
+    // conformance: dropped-error — a size that nobody can tell counts as too large, and the message is refused
     let size = serde_json::to_vec(message).map_or(usize::MAX, |b| b.len());
     if size > MAX_MESSAGE_BYTES {
         return Err(PanelError::new(

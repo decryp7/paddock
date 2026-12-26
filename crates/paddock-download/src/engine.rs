@@ -242,8 +242,8 @@ impl Downloader {
         let Ok(free) = (self.free_space)(dir) else {
             return Ok(());
         };
-        // Not known counts as nothing written yet: that asks for more room than needed, never for less.
         let written = std::fs::metadata(req.part_path())
+            // conformance: dropped-error — not known counts as nothing written yet: that asks for more room than needed, never for less
             .map_or(0, |m| m.len())
             .min(size);
         let needed = (size - written).saturating_add(self.net.config.disk_reserve);

@@ -185,6 +185,7 @@ fn probe(items: &[Item], columns: u8, id: &crate::PlacementId, room: bool) -> Mo
             id: item.id.clone(),
             dir,
         }),
+        // conformance: dropped-error — the gesture is refused, so its key is shown as off
         Err(_) => false,
     };
     let grows = |dir: Dir| match grow(item, dir, columns) {
@@ -193,6 +194,7 @@ fn probe(items: &[Item], columns: u8, id: &crate::PlacementId, room: bool) -> Mo
             id: item.id.clone(),
             dir,
         }),
+        // conformance: dropped-error — as above
         Err(_) => false,
     };
     let at_origin = item.rect.x == 0 && item.rect.y == 0;

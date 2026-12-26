@@ -342,7 +342,9 @@ pub fn check(
 pub fn subject_of(results: &Results, budgets: &Budgets) -> Subject {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
+    // conformance: dropped-error — names, finite numbers and lists, just read from such a file: they always become text, here and below
     h.update(serde_json::to_vec(results).unwrap_or_default());
+    // conformance: dropped-error — as above
     h.update(budgets.to_toml().unwrap_or_default());
     let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Subject::Files {

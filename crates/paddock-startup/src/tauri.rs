@@ -454,6 +454,7 @@ impl<R: Runtime> Startup<R> {
                 if queued.is_err() {
                     break;
                 }
+                // conformance: dropped-error — no answer in time is "not yet": it is asked again, a few times
                 if rx.recv_timeout(DISMISS_WAIT).unwrap_or(false) {
                     log::info!(Window = label.as_str(), Seq = seq; "Question {seq} about window {label}: dialog taken down");
                     if let Some(s) = app.try_state::<Startup<R>>() {

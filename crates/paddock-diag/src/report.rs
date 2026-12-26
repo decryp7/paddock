@@ -472,6 +472,7 @@ fn zip_time(t: &Timestamp) -> zip::DateTime {
         t.minute() as u8,
         t.second() as u8,
     )
+    // conformance: dropped-error — a time that a zip cannot hold gets the oldest one; the report's own text has the real one
     .unwrap_or_default()
 }
 

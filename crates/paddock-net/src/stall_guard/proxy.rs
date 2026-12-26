@@ -174,6 +174,7 @@ fn accept_until_idle(shared: &Arc<Shared>, mut accept: impl FnMut() -> std::io::
 pub fn stop(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+        // conformance: dropped-error — a missing guard is no error, and one that did not hear it ends by itself at [`Limits::idle_exit`]
         .is_ok_and(|mut c| c.write_all(STOP_MAGIC).is_ok())
 }
 
@@ -289,7 +290,7 @@ fn pump(
                     }
                 }
             }
-            // The connection broke; closing the other side is how that end hears of it.
+            // conformance: dropped-error — the connection broke; closing the other side is how that end hears of it
             Err(_) => break,
         }
     }

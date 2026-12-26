@@ -274,11 +274,12 @@ impl RecordFile {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         return (Recorded::default(), false);
                     }
-                    // The flag says that it can't be used; why is told by the writer's `load`, here and below.
+                    // conformance: dropped-error — the flag says that it can't be used; why is told by the writer's `load`, here and below
                     Err(_) => return (Recorded::default(), true),
                 };
                 let mut value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
                     Ok(v) => v,
+                    // conformance: dropped-error — as above
                     Err(_) => return (Recorded::default(), true),
                 };
                 let version = value
@@ -291,11 +292,13 @@ impl RecordFile {
                 if version == 1 {
                     match migrate_1(value) {
                         Ok(v) => value = v,
+                        // conformance: dropped-error — as above
                         Err(_) => return (Recorded::default(), true),
                     }
                 }
                 match serde_json::from_value::<Recorded>(value) {
                     Ok(r) => (r, false),
+                    // conformance: dropped-error — as above
                     Err(_) => (Recorded::default(), true),
                 }
             }
@@ -320,7 +323,7 @@ impl RecordFile {
                         .get("version")
                         .and_then(serde_json::Value::as_u64)
                         .is_some_and(|v| v > u64::from(FORMAT)),
-                    // A damaged file is kept aside by the writer's `load` and a new one is written.
+                    // conformance: dropped-error — a damaged file can be written: the writer's `load` keeps it aside, says why, and a new one is made
                     Err(_) => false,
                 },
             },

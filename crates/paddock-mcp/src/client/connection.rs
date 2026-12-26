@@ -461,6 +461,7 @@ impl PendingCall {
             None => self.rx.recv().unwrap_or_else(|_| Err(dropped())),
             Some(limit) => match self.rx.recv_timeout(limit) {
                 Ok(reply) => reply,
+                // conformance: dropped-error — both errors go to `after_limit`, which tells a call past its limit from one that was dropped
                 Err(_) => return self.after_limit(limit),
             },
         };
