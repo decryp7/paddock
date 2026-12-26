@@ -78,7 +78,7 @@ fn a_clean_run_leaves_no_marker_and_the_next_start_reports_nothing() {
     );
     assert!(on_disk.contains("\"version\": 1") && on_disk.contains("1.2.3"));
     run.end();
-    assert!(!t.path().join(MARKER_FILE).exists());
+    assert!(!t.path().join(MARKER_FILE).try_exists().unwrap());
     procs.gone(100);
     let next = begin(t.path(), procs.with_pid(101, 6000), 101);
     assert_eq!(next.previous_run(), PreviousRun::Clean);
@@ -103,7 +103,7 @@ fn killing_the_process_leaves_the_marker_and_the_next_start_offers_restore_and_s
     // Killed: no end(). The process is gone.
     std::mem::forget(run);
     procs.gone(100);
-    assert!(t.path().join(MARKER_FILE).exists());
+    assert!(t.path().join(MARKER_FILE).try_exists().unwrap());
 
     let next = begin(t.path(), procs.with_pid(200, 9000), 200);
     assert_eq!(next.previous_run(), PreviousRun::Crashed);
@@ -149,7 +149,7 @@ fn restore_gives_back_the_window_state_and_the_notice_does_not_return() {
     assert_eq!(next.decision(), Some(Decision::Restore));
     assert_eq!(next.report(true).unclean, None);
     assert!(
-        !CrashMarker::path_for(t.path(), "app").exists(),
+        !CrashMarker::path_for(t.path(), "app").try_exists().unwrap(),
         "decided: the evidence is cleared"
     );
 }
@@ -187,7 +187,7 @@ fn choosing_safe_mode_ends_the_notice() {
     next.chose_safe_mode();
     assert_eq!(next.decision(), Some(Decision::SafeMode));
     assert_eq!(next.report(true).unclean, None);
-    assert!(!CrashMarker::path_for(t.path(), "app").exists());
+    assert!(!CrashMarker::path_for(t.path(), "app").try_exists().unwrap());
 }
 
 #[test]
@@ -211,9 +211,9 @@ fn a_reused_pid_is_a_crash_and_a_live_process_is_taken_over() {
     assert_eq!(new.report(true).unclean, None);
     // The old process finishes exiting: it must not erase the new one's marker.
     old.end();
-    assert!(t2.path().join(MARKER_FILE).exists());
+    assert!(t2.path().join(MARKER_FILE).try_exists().unwrap());
     new.end();
-    assert!(!t2.path().join(MARKER_FILE).exists());
+    assert!(!t2.path().join(MARKER_FILE).try_exists().unwrap());
 }
 
 #[test]
@@ -262,7 +262,10 @@ fn a_damaged_or_future_marker_counts_as_a_crash_and_is_replaced() {
         assert_eq!(run.previous_run(), PreviousRun::Crashed, "{content:?}");
         // This run's own marker is in place, so its clean end is recognised.
         run.end();
-        assert!(!t.path().join(MARKER_FILE).exists(), "{content:?}");
+        assert!(
+            !t.path().join(MARKER_FILE).try_exists().unwrap(),
+            "{content:?}"
+        );
     }
 }
 
@@ -337,9 +340,15 @@ fn two_instances_keep_their_own_state() {
         json!({"main": true})
     );
     second.end();
-    assert!(!t.path().join(INSTANCES_DIR).join("101").exists());
     assert!(
-        t.path().join(MARKER_FILE).exists(),
+        !t.path()
+            .join(INSTANCES_DIR)
+            .join("101")
+            .try_exists()
+            .unwrap()
+    );
+    assert!(
+        t.path().join(MARKER_FILE).try_exists().unwrap(),
         "the main marker is still its own"
     );
     main.end();
@@ -357,10 +366,23 @@ fn a_separate_instance_that_died_is_pruned_and_never_reported_as_the_main_ones_c
         InstanceScope::Separate,
     ));
     procs.gone(101);
-    assert!(t.path().join(INSTANCES_DIR).join("101").exists());
+    assert!(
+        t.path()
+            .join(INSTANCES_DIR)
+            .join("101")
+            .try_exists()
+            .unwrap()
+    );
     let main = begin(t.path(), procs.with_pid(200, 9000), 200);
     assert_eq!(main.previous_run(), PreviousRun::Clean);
-    assert!(!t.path().join(INSTANCES_DIR).join("101").exists(), "pruned");
+    assert!(
+        !t.path()
+            .join(INSTANCES_DIR)
+            .join("101")
+            .try_exists()
+            .unwrap(),
+        "pruned"
+    );
 }
 
 #[test]
@@ -387,7 +409,7 @@ fn safe_mode_runs_in_its_own_folder_with_nothing_optional_and_no_notice() {
         "safe mode does not reopen the session"
     );
     // The crashed run's evidence and session are untouched for the next normal start.
-    assert!(CrashMarker::path_for(t.path(), "app").exists());
+    assert!(CrashMarker::path_for(t.path(), "app").try_exists().unwrap());
     safe.end();
     procs.gone(150);
     let normal = begin(t.path(), procs.with_pid(200, 9000), 200);
@@ -428,7 +450,11 @@ fn a_crash_during_safe_mode_does_not_offer_safe_mode_again_but_keeps_the_session
     );
     assert_eq!(next.restore("main").ui, Some(json!({"n": 7})));
     assert!(
-        !t.path().join(INSTANCES_DIR).join("150").exists(),
+        !t.path()
+            .join(INSTANCES_DIR)
+            .join("150")
+            .try_exists()
+            .unwrap(),
         "its folder is pruned"
     );
 }
@@ -515,13 +541,13 @@ fn pruning_removes_only_dead_pid_folders() {
     let removed = prune_instances(t.path(), 300, &procs.probe());
     assert_eq!(removed, 2);
     assert!(
-        inst.join("101").exists()
-            && inst.join("103").exists()
-            && inst.join("notapid").exists()
-            && inst.join("a-file").exists()
+        inst.join("101").try_exists().unwrap()
+            && inst.join("103").try_exists().unwrap()
+            && inst.join("notapid").try_exists().unwrap()
+            && inst.join("a-file").try_exists().unwrap()
     );
-    assert!(inst.join("104").is_file());
-    assert!(!inst.join("102").exists() && !inst.join("300").exists());
+    assert!(paddock_testkit::path::is_file(inst.join("104")));
+    assert!(!inst.join("102").try_exists().unwrap() && !inst.join("300").try_exists().unwrap());
     assert_eq!(
         prune_instances(&t.path().join("nowhere"), 1, &procs.probe()),
         0
@@ -546,13 +572,13 @@ fn a_start_time_that_moved_keeps_a_live_instance() {
     let procs = Procs::default().with(101, 1000 + 3600);
     assert_eq!(prune_instances(t.path(), 300, &procs.probe()), 0);
     assert!(
-        inst.join("101").exists(),
+        inst.join("101").try_exists().unwrap(),
         "a live pid keeps the folder, whatever its start time says"
     );
     // The pid itself gone: the folder goes.
     procs.gone(101);
     assert_eq!(prune_instances(t.path(), 300, &procs.probe()), 1);
-    assert!(!inst.join("101").exists());
+    assert!(!inst.join("101").try_exists().unwrap());
 }
 
 #[test]
@@ -615,7 +641,7 @@ fn pruning_keeps_every_folder_when_the_process_table_cannot_be_read() {
         .unwrap();
     let unreadable = |_: u32| Look::Unknown;
     assert_eq!(prune_instances(t.path(), 300, &unreadable), 0);
-    assert!(inst.join("101").exists() && inst.join("102").exists());
+    assert!(inst.join("101").try_exists().unwrap() && inst.join("102").try_exists().unwrap());
 }
 
 #[test]
@@ -657,7 +683,7 @@ fn a_start_time_of_zero_is_unknown_not_a_reused_pid() {
         })
         .unwrap();
     assert_eq!(prune_instances(t.path(), 300, &zero), 0);
-    assert!(inst.join("101").exists());
+    assert!(inst.join("101").try_exists().unwrap());
 }
 
 #[cfg(all(feature = "os-probe", unix))]
@@ -679,4 +705,22 @@ fn only_a_confirmed_absence_is_gone_and_a_unreadable_listing_is_unknown() {
     assert_eq!(look_from(Some((7, Unk(0))), never), Look::Unknown);
     assert_eq!(look_from(None, || Presence::Gone), Look::Gone);
     assert_eq!(look_from(None, || Presence::Unknown), Look::Unknown);
+}
+
+/// A link to itself: the system refuses every look at it, whoever asks.
+#[cfg(unix)]
+#[test]
+fn what_nobody_can_look_at_is_not_taken_for_a_clean_end() {
+    let procs = Procs::default().with(100, 5000);
+    let t = tempfile::tempdir().unwrap();
+    let crash = CrashMarker::path_for(t.path(), "app");
+    std::os::unix::fs::symlink(&crash, &crash).unwrap();
+    let run = begin(t.path(), &procs, 100);
+    assert_eq!(run.previous_run(), PreviousRun::Unknown);
+
+    let t = tempfile::tempdir().unwrap();
+    let marker = t.path().join(MARKER_FILE);
+    std::os::unix::fs::symlink(&marker, &marker).unwrap();
+    let run = begin(t.path(), &procs, 100);
+    assert_eq!(run.previous_run(), PreviousRun::Crashed);
 }

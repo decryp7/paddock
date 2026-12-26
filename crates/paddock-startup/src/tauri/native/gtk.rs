@@ -22,6 +22,7 @@ pub fn show<R: Runtime>(
 ) {
     let Some(parent) = app
         .get_webview_window(label)
+        // conformance: dropped-error — said in the warning below.
         .and_then(|w| w.gtk_window().ok())
     else {
         log::warn!(Window = label, Seq = seq; "Window {label} has no GTK window to ask through; it keeps waiting");

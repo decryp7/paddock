@@ -22,7 +22,7 @@
 
 use crate::safe_mode::Mode;
 use crate::session::{Autosaver, SessionError, SessionInfo, SessionStore};
-use paddock_env::VersionedFile;
+use paddock_env::{There, VersionedFile, there, warned};
 use paddock_log::CrashMarker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +81,7 @@ pub type Probe<'a> = &'a dyn Fn(u32) -> Look;
 pub fn os_probe(pid: u32) -> Look {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let id = Pid::from_u32(pid);
+    // conformance: dropped-error — said in the next line.
     let Ok(mut sys) = System::new()
         .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; the start time of pid {id} is unknown"))
     else {
@@ -233,7 +234,8 @@ fn marker_file(dir: &Path) -> VersionedFile<MarkerBody> {
 }
 
 fn read_marker(file: &VersionedFile<MarkerBody>) -> (MarkerState, bool) {
-    if !file.path().exists() {
+    // One that nobody can look at is there: loading it below says that it is of no use.
+    if matches!(there(file.path().metadata()), There::No) {
         return (MarkerState::Missing, false);
     }
     let loaded = file.load();
@@ -251,11 +253,24 @@ fn read_marker(file: &VersionedFile<MarkerBody>) -> (MarkerState, bool) {
 /// stale. A live PID keeps its folder whatever its start time says. An unreadable process table keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
 #[must_use = "the count of removed folders: a caller that expects stale ones can notice when none went"]
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
-    let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
-        return 0;
+    let left = "The state of earlier instances could not be read, so none of it is removed";
+    let entries = match there(std::fs::read_dir(data.join(INSTANCES_DIR))) {
+        There::Yes(entries) => entries,
+        There::No => return 0,
+        There::NotKnown(why) => {
+            log::warn!("{left}: {why}");
+            return 0;
+        }
     };
     let mut removed = 0;
-    for entry in entries.flatten().take(MAX_INSTANCE_DIRS) {
+    for entry in entries.take(MAX_INSTANCE_DIRS) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(why) => {
+                log::warn!("The rest of the state of earlier instances could not be read: {why}");
+                break;
+            }
+        };
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -271,8 +286,14 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
         let live = pid != own_pid && probe(pid) != Look::Gone;
-        if !live && std::fs::remove_dir_all(&path).is_ok() {
-            removed += 1;
+        if live {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(why) => {
+                log::warn!("The state of instance {pid}, which no longer runs, stays behind: {why}")
+            }
         }
     }
     removed
@@ -436,7 +457,12 @@ impl Lifecycle {
                 thread: m.thread,
                 location: m.location,
             });
-        let crash_file_exists = main && crash_marker.exists();
+        // A crash marker that nobody can look at says neither that the run crashed nor that it did not.
+        let crash_file = if main {
+            there(crash_marker.metadata())
+        } else {
+            There::No
+        };
         let pruned = prune_instances(start.data_dir, own_pid, probe);
         if pruned > 0 {
             log::info!(Folders = pruned as u64; "Removed the state of instances that are no longer running");
@@ -448,14 +474,22 @@ impl Lifecycle {
         let file = marker_file(&dir);
         let (state, _) = read_marker(&file);
         let mut previous = previous_run(state, own_pid, probe);
-        if previous == PreviousRun::Clean && (crash.is_some() || crash_file_exists) {
-            previous = PreviousRun::Crashed;
+        if previous == PreviousRun::Clean {
+            match crash_file {
+                There::Yes(_) => previous = PreviousRun::Crashed,
+                There::No if crash.is_some() => previous = PreviousRun::Crashed,
+                There::No => {}
+                There::NotKnown(why) => {
+                    log::warn!("The record of a crash cannot be looked at: {why}");
+                    previous = PreviousRun::Unknown;
+                }
+            }
         }
         match previous {
             PreviousRun::Clean => {}
             PreviousRun::Crashed => log::warn!("The previous run of the app did not end cleanly"),
             PreviousRun::Unknown => log::warn!(
-                "Whether the previous run of the app ended cleanly is not known: the process table could not be read"
+                "Whether the previous run of the app ended cleanly is not known: the process table or the record of a crash could not be read"
             ),
             PreviousRun::StillRunning => {
                 log::info!("Another process still holds the running marker; taking it over");
@@ -463,7 +497,10 @@ impl Lifecycle {
         }
         if state == MarkerState::Unreadable {
             // Damaged or from a newer version: gone, so this run can write its own.
-            let _ = std::fs::remove_file(file.path());
+            warned(
+                "The unusable running marker stays",
+                std::fs::remove_file(file.path()),
+            );
             let _ = file.load();
         }
         let body = MarkerBody {
@@ -561,8 +598,16 @@ impl Lifecycle {
     fn decided(&self, d: Decision) {
         *lock(&self.decision) = Some(d);
         if self.scope == InstanceScope::Main {
-            let _ = CrashMarker::clear(&self.crash_marker);
+            self.clear_crash();
         }
+    }
+
+    /// The next start would offer to recover from it again.
+    fn clear_crash(&self) {
+        warned(
+            "The record of the last crash stays",
+            CrashMarker::clear(&self.crash_marker),
+        );
     }
 
     /// Keeps window `label`'s UI state in the session (written on the autosave thread). A state that cannot be kept is
@@ -588,12 +633,18 @@ impl Lifecycle {
         self.saver.stop();
         match self.scope {
             InstanceScope::Separate => {
-                let _ = std::fs::remove_dir_all(&self.dir);
+                warned(
+                    "The state of this instance stays behind",
+                    std::fs::remove_dir_all(&self.dir),
+                );
             }
             InstanceScope::Main => {
                 if read_marker(&self.file).0 == MarkerState::Found(self.own) {
-                    let _ = std::fs::remove_file(self.file.path());
-                    let _ = CrashMarker::clear(&self.crash_marker);
+                    warned(
+                        "The running marker stays, so the next start will report a crash that was none",
+                        std::fs::remove_file(self.file.path()),
+                    );
+                    self.clear_crash();
                 }
             }
         }

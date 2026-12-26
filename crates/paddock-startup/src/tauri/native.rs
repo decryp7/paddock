@@ -114,9 +114,10 @@ impl<R: Runtime> Asker<R> for NativeAsker {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             #[cfg(windows)]
-            if let Ok(mut titles) = self.titles.lock() {
-                titles.insert(label.to_string(), (seq, prompt.title.clone()));
-            }
+            self.titles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(label.to_string(), (seq, prompt.title.clone()));
             let _ = seq;
             Self::ask_with_plugin(app, label, prompt, answer);
         }
@@ -132,11 +133,13 @@ impl<R: Runtime> Asker<R> for NativeAsker {
         };
         #[cfg(windows)]
         let found = {
-            let title = self.titles.lock().ok().and_then(|t| {
-                t.get(label)
-                    .filter(|(s, _)| *s == seq)
-                    .map(|(_, t)| t.clone())
-            });
+            let title = self
+                .titles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(label)
+                .filter(|(s, _)| *s == seq)
+                .map(|(_, t)| t.clone());
             title.is_some_and(|title| win::dismiss(app, label, &title))
         };
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
