@@ -1741,14 +1741,14 @@ fn kept_clone_makes_the_clone_again_when_it_is_unmarked() {
 fn kept_clone_keeps_a_clone_that_cannot_be_looked_at() {
     let step = kept_step("macOS", "lean", vec![]);
     let kept = "home/.paddock-ci/src/decryp7_paddock-crate-s1/.git/paddock-kept-clone";
-    let seen = kept_twice(
-        &step,
-        &|fx| {
-            std::fs::remove_file(fx.p(kept)).unwrap();
-            std::os::unix::fs::symlink(fx.p(kept), fx.p(kept)).unwrap();
-        },
-        &step,
-    );
+    let fx = kept_fixture_one();
+    run_kept(&fx, &step, true);
+    std::fs::remove_file(fx.p(kept)).unwrap();
+    std::os::unix::fs::symlink(fx.p(kept), fx.p(kept)).unwrap();
+    fresh_job(&fx);
+    // Not compared with a recorded run: each system words the cause in its own way.
+    let seen = run_one(&fx, &step, true);
+    assert!(fx.p(kept).symlink_metadata().unwrap().is_symlink(), "the clone was made again");
     assert!(
         seen.stdout.contains("is a clone of this step is not known") && !seen.stdout.contains("(created, profile lean"),
         "{}",

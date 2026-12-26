@@ -52,21 +52,29 @@ pub fn take(
     };
     let wanted = root.join(name);
     let git = wanted.join(".git");
-    if git.try_exists().map_err(|e| {
-        format!(
-            "whether {name} is a worktree is not known: {} cannot be looked at ({e}); give this user the right to look at it",
-            git.display()
-        )
-    })? {
-        return Ok(Taken::Ready {
-            lock,
-            path: wanted,
-            made: false,
-        });
+    // Nothing is below a file, so that answer is a plain no.
+    let below_a_file = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotADirectory;
+    match there(git.metadata()) {
+        There::Yes(_) => {
+            return Ok(Taken::Ready {
+                lock,
+                path: wanted,
+                made: false,
+            });
+        }
+        There::NotKnown(e) if !below_a_file(&e) => {
+            return Err(format!(
+                "whether {name} is a worktree is not known: {} cannot be looked at ({e}); give this user the right to look at it",
+                git.display()
+            ));
+        }
+        There::No | There::NotKnown(_) => {}
     }
-    // What is not proven absent is somebody's.
-    if !matches!(there(std::fs::symlink_metadata(&wanted)), There::No) {
-        return Ok(Taken::Foreign(format!("{} exists and is no worktree", wanted.display())));
+    match there(std::fs::symlink_metadata(&wanted)) {
+        There::No => {}
+        There::NotKnown(e) if below_a_file(&e) => {}
+        // What is not proven absent is somebody's.
+        There::Yes(_) | There::NotKnown(_) => return Ok(Taken::Foreign(format!("{} exists and is no worktree", wanted.display()))),
     }
     before_make()?;
     let owner = format!("{kind}:{name}");

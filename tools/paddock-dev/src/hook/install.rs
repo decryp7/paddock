@@ -303,8 +303,12 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     let fail = |what: &str, e: std::io::Error| {
         CliError::failure(format!("{what}: {e}.")).with_hint("Check that the folder is writable, then run ./dev hooks install again.")
     };
-    let is_file = exe.metadata().map(|m| m.is_file());
-    if !is_file.map_err(|e| fail(&format!("{} could not be looked at", exe.display()), e))? {
+    let is_file = match there(exe.metadata()) {
+        There::Yes(m) => m.is_file(),
+        There::No => false,
+        There::NotKnown(e) => return Err(fail(&format!("{} could not be looked at", exe.display()), e)),
+    };
+    if !is_file {
         return Err(CliError::failure(format!("{} is not a file.", exe.display())).with_hint("Run it as ./dev hooks install."));
     }
     let common = exec
