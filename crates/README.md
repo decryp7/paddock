@@ -1498,7 +1498,7 @@ settle.imported(&stamp);  settle.failed(&path, "locked", now);                  
   Tests move a `FakeClock`; the thread's 50 ms wake-up only bounds how late a due action runs.
 - `Settle` ignores temporary names and empty files, forgets vanished files, retries a locked file with back-off (4 attempts), reports
   a too-large file once, and bounds its pending list; `Batcher` groups ready files into one job. `scan_folder` skips symbolic links
-  and stops at 50 000 entries or 16 levels (`Scan::truncated`).
+  and stops at 50 000 entries or 16 levels (`Scan::truncated`); what it cannot read is named in `Scan::unread`.
 - Not here yet: Dyno's keep-for times (`dyno-core/src/watch.rs`) are app policy over `Settle`'s stamps and stay in Dyno.
 
 ## `paddock-log` (plan X1)
