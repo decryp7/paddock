@@ -5,6 +5,8 @@ use crate::error::{ArchiveError, Result, io};
 use crate::options::Options;
 use crate::readers::{Format, read_into};
 use crate::writer::Report;
+use paddock_env::{There, there};
+use paddock_proc::cleanup::remove_dir_all_warn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -31,7 +33,7 @@ fn parent_of(dest: &Path) -> PathBuf {
     }
 }
 
-/// Removes a folder or file when dropped, unless disarmed: a failure or a cancel leaves no staging behind.
+/// Removes a folder when dropped, unless disarmed: a failure or a cancel leaves no staging behind.
 struct Cleanup(Option<PathBuf>);
 
 impl Cleanup {
@@ -43,8 +45,7 @@ impl Cleanup {
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_dir_all(&p);
-            let _ = std::fs::remove_file(&p);
+            remove_dir_all_warn(&p);
         }
     }
 }
@@ -77,64 +78,109 @@ pub fn extract(archive: &Path, dest: &Path, opts: &Options, ctl: &dyn Control) -
 /// Replaces `dest` by `staging` (a rename); an existing `dest` is moved aside first and removed afterwards, and put back if the
 /// second rename fails.
 fn swap(staging: &Path, dest: &Path) -> Result<()> {
-    if !dest.exists() {
-        return std::fs::rename(staging, dest).map_err(io("move into place", dest));
-    }
-    if !dest.is_dir() {
-        return Err(ArchiveError::Io {
-            op: "replace",
-            path: dest.to_path_buf(),
-            source: std::io::Error::other("it is a file, not a folder"),
-        });
+    match there(dest.metadata()) {
+        There::Yes(found) if found.is_dir() => {}
+        There::Yes(_) => {
+            return Err(ArchiveError::Io {
+                op: "replace",
+                path: dest.to_path_buf(),
+                source: std::io::Error::other("it is a file, not a folder"),
+            });
+        }
+        There::No => {
+            return std::fs::rename(staging, dest).map_err(io("move into place", dest));
+        }
+        There::NotKnown(why) => return Err(io("replace", dest)(why)),
     }
     let old = sibling(dest, "old");
     std::fs::rename(dest, &old).map_err(io("move aside", dest))?;
     if let Err(e) = std::fs::rename(staging, dest) {
-        let _ = std::fs::rename(&old, dest);
         return Err(ArchiveError::Io {
             op: "move into place",
             path: dest.to_path_buf(),
-            source: e,
+            source: put_back(&old, dest, e),
         });
     }
-    let _ = std::fs::remove_dir_all(&old);
+    remove_dir_all_warn(&old);
     Ok(())
 }
 
+/// Puts the folder that was moved aside back after `why`. When that fails too, the error says where the folder is now.
+fn put_back(old: &Path, dest: &Path, why: std::io::Error) -> std::io::Error {
+    match std::fs::rename(old, dest) {
+        Ok(()) => why,
+        Err(back) => std::io::Error::other(format!(
+            "{why}; the folder that was there could not be put back ({back}): it is now at {}, move it back yourself",
+            old.display()
+        )),
+    }
+}
+
 /// Removes staging, expansion and moved-aside leftovers of `dest` that a crash left in its parent folder and that are older
-/// than `older_than` (so a run in another process is not touched). Returns how many were removed.
+/// than `older_than` (so a run in another process is not touched). Returns how many were removed. A folder that was moved aside stays while
+/// `dest` is not there: it is then the only copy. What can't be read or removed stays too, and the log says so.
 pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
     let name = dest
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    /// Where the prefix of a folder that was moved aside stands in the list.
+    const OLD: usize = 2;
     let prefixes = [
         format!(".{name}.paddock-staging-"),
         format!(".{name}.paddock-expand-"),
         format!(".{name}.paddock-old-"),
     ];
-    let Ok(read) = std::fs::read_dir(parent_of(dest)) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in read.flatten() {
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if !prefixes.iter().any(|p| file_name.starts_with(p)) {
-            continue;
+    let parent = parent_of(dest);
+    let read = match there(std::fs::read_dir(&parent)) {
+        There::Yes(read) => read,
+        There::No => return 0,
+        There::NotKnown(why) => {
+            log::warn!(
+                "leftovers in {} are not looked for: {why}",
+                parent.display()
+            );
+            return 0;
         }
-        let old_enough = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| SystemTime::now().duration_since(t).ok())
-            .is_some_and(|age| age >= older_than);
-        if old_enough {
-            let p = entry.path();
-            if std::fs::remove_dir_all(&p)
-                .or_else(|_| std::fs::remove_file(&p))
-                .is_ok()
-            {
-                removed += 1;
+    };
+    let replaced = matches!(there(dest.metadata()), There::Yes(_));
+    let mut removed = 0;
+    for entry in read {
+        let path = match &entry {
+            Ok(entry) => entry.path(),
+            Err(_) => parent.clone(),
+        };
+        let swept = entry.and_then(|entry| {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let Some(kind) = prefixes.iter().position(|p| file_name.starts_with(p)) else {
+                return Ok(false);
+            };
+            if kind == OLD && !replaced {
+                log::warn!(
+                    "{} stays: it is the only copy of {}",
+                    path.display(),
+                    dest.display()
+                );
+                return Ok(false);
             }
+            let found = entry.metadata()?;
+            // One from the future (the clock was set back) is not old.
+            if SystemTime::now()
+                .duration_since(found.modified()?)
+                .is_ok_and(|age| age >= older_than)
+            {
+                if found.is_dir() {
+                    std::fs::remove_dir_all(&path)?;
+                } else {
+                    std::fs::remove_file(&path)?;
+                }
+                return Ok(true);
+            }
+            Ok(false)
+        });
+        match swept {
+            Ok(true) => removed += 1,
+            Ok(false) => {}
+            Err(why) => log::warn!("the leftover {} stays: {why}", path.display()),
         }
     }
     removed
@@ -170,6 +216,50 @@ mod tests {
             std::fs::read_dir(d.path()).unwrap().count(),
             1,
             "no moved-aside folder is left"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_put_back_is_named_with_its_new_place() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, dest) = (d.path().join("old"), d.path().join("rt"));
+        std::fs::create_dir(&old).unwrap();
+        // Something else took the place meanwhile, so the folder can't go back.
+        std::fs::create_dir_all(dest.join("other")).unwrap();
+        let e = put_back(&old, &dest, std::io::Error::other("the first cause")).to_string();
+        assert!(
+            e.contains("the first cause") && e.contains(&old.display().to_string()),
+            "{e}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_destination_that_cannot_be_looked_at_is_not_a_free_place() {
+        let d = tempfile::tempdir().unwrap();
+        // A link to itself: the look fails for an administrator too.
+        let dest = d.path().join("rt");
+        std::os::unix::fs::symlink(&dest, &dest).unwrap();
+        let staging = d.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        let e = swap(&staging, &dest).unwrap_err();
+        assert!(matches!(e, ArchiveError::Io { op: "replace", .. }), "{e}");
+    }
+
+    #[test]
+    fn a_folder_that_was_moved_aside_stays_while_it_is_the_only_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("rt");
+        let old = sibling(&dest, "old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("precious"), "p").unwrap();
+        assert_eq!(sweep_stale(&dest, Duration::ZERO), 0);
+        assert_eq!(std::fs::read_to_string(old.join("precious")).unwrap(), "p");
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(
+            sweep_stale(&dest, Duration::ZERO),
+            1,
+            "it is not needed any more"
         );
     }
 }

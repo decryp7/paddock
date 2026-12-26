@@ -4021,9 +4021,12 @@ name = "paddock-archive"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "log",
  "lzma-rs",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",
  "tar",

@@ -995,9 +995,12 @@ name = "paddock-archive"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "log",
  "lzma-rs",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-workspace-hack",
  "tar",
  "zip",
@@ -1045,6 +1048,19 @@ dependencies = [
  "log",
  "paddock-workspace-hack",
  "serde",
+]
+
+[[package]]
+name = "paddock-proc"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "log",
+ "paddock-env",
+ "paddock-workspace-hack",
+ "sysinfo",
+ "thiserror",
+ "windows-sys",
 ]
 
 [[package]]

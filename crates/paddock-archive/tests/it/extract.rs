@@ -973,6 +973,7 @@ fn error_messages_say_what_to_do() {
 fn sweep_removes_only_old_leftovers_of_that_destination() {
     let d = tempfile::tempdir().unwrap();
     let dest = d.path().join("rt");
+    std::fs::create_dir(&dest).unwrap();
     let old = [
         "rt.paddock-staging-1-0",
         "rt.paddock-old-1-1",
@@ -1006,7 +1007,8 @@ fn sweep_removes_only_old_leftovers_of_that_destination() {
         [
             ".other.paddock-staging-1-0",
             ".rt.paddock-staging-9-9",
-            "other"
+            "other",
+            "rt"
         ]
     );
     assert_eq!(

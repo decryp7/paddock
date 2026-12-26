@@ -220,7 +220,7 @@ impl<'a> Writer<'a> {
         f.flush().map_err(io("write", &path))?;
         drop(f);
         self.bytes += n;
-        set_mode(&path, exec || self.opts.modes == Modes::AllExecutable);
+        set_mode(&path, exec || self.opts.modes == Modes::AllExecutable)?;
         self.files.insert(rel_text, path);
         Ok(())
     }
@@ -328,16 +328,33 @@ impl<'a> Writer<'a> {
 }
 
 #[cfg(unix)]
-fn set_mode(path: &Path, exec: bool) {
+fn set_mode(path: &Path, exec: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(
+    let Err(why) = std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
-    );
+    ) else {
+        return Ok(());
+    };
+    // Some disks (FAT) keep no rights and give every file the same ones: a program is only useless when it can't be run.
+    let runs = path
+        .metadata()
+        .map_err(io("read", path))?
+        .permissions()
+        .mode()
+        & 0o111
+        != 0;
+    if exec && !runs {
+        return Err(io("make executable", path)(why));
+    }
+    log::warn!("the rights of {} stay as they are: {why}", path.display());
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn set_mode(_: &Path, _: bool) {}
+fn set_mode(_: &Path, _: bool) -> Result<()> {
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
