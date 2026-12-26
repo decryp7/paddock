@@ -26,7 +26,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-siblings`: `FileProbe::is_file` returns `io::Result<bool>`; an import says when nobody can look at a file. `paddock-metrics`: new
   `EntryKind::Unreadable` (counted as skipped), and `existing_ancestor` is `None` when a folder can't be looked at, because one above it may be on
   another disk. `paddock-plugin-host`: a plugins folder that can't be read is one failed entry of `list`, and a damaged record no longer hides without
-  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`. `paddock-mcp`: a key
+  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`, and one that can't be read stays for the next start; before, the clean end or the user's answer deleted it unread. `paddock-mcp`: a key
   list or its folder that can't be looked at is a problem on the AI access page.
 - `paddock-env::known` is `warned` for a value: `None` and the reason in the log. The window crates (`paddock-window`, `paddock-dialogs`,
   `paddock-panels`, `paddock-shell`) log what the window system refuses. `paddock-dialogs`: when the answer of a dialog can't be handed on, the

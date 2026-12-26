@@ -730,3 +730,67 @@ fn what_nobody_can_look_at_is_not_taken_for_a_clean_end() {
     let run = begin(t.path(), &procs, 100);
     assert_eq!(run.previous_run(), PreviousRun::Crashed);
 }
+
+/// Seen in the review of roadmap 1719: the start only logged that the crash marker was unreadable, and the clean end or the user's answer
+/// deleted it, so nobody ever learned of the crash.
+#[cfg(unix)]
+#[test]
+fn a_crash_marker_that_could_not_be_read_at_the_start_is_left_for_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+    type Step = fn(&Path, &Path);
+    // The file is there and may not be read.
+    let locked: (Step, Step) = (
+        |_, crash| std::fs::set_permissions(crash, std::fs::Permissions::from_mode(0o000)).unwrap(),
+        |_, crash| std::fs::set_permissions(crash, std::fs::Permissions::from_mode(0o600)).unwrap(),
+    );
+    // Not even a look works: a link to itself stands in its place.
+    let hidden: (Step, Step) = (
+        |dir, crash| {
+            std::fs::rename(crash, dir.join("kept")).unwrap();
+            std::os::unix::fs::symlink(crash, crash).unwrap();
+        },
+        |dir, crash| std::fs::rename(dir.join("kept"), crash).unwrap(),
+    );
+    let ends: [fn(&Lifecycle); 3] = [
+        |run| run.end(),
+        |run| {
+            run.start_fresh();
+            run.end();
+        },
+        |run| {
+            run.restore("main");
+        },
+    ];
+    for (n, (hide, show)) in [locked, hidden].into_iter().enumerate() {
+        for (m, end) in ends.iter().enumerate() {
+            let t = tempfile::tempdir().unwrap();
+            let procs = Procs::default().with(200, 9000);
+            write_crash(t.path(), 100);
+            let crash = CrashMarker::path_for(t.path(), "app");
+            hide(t.path(), &crash);
+            if std::fs::read(&crash).is_ok() {
+                paddock_testkit::not_measured!(
+                    "this user may read every file",
+                    "run it as another user than root"
+                );
+                return;
+            }
+            let run = begin(t.path(), &procs, 200);
+            assert_ne!(run.previous_run(), PreviousRun::Clean, "{n} {m}");
+            show(t.path(), &crash);
+            end(&run);
+            drop(run);
+            procs.gone(200);
+            let next = begin(t.path(), procs.with_pid(300, 9100), 300);
+            let told = next.report(true).unclean.and_then(|u| u.crash);
+            assert_eq!(
+                told.map(|c| c.location).as_deref(),
+                Some("x.rs:9"),
+                "{n} {m}"
+            );
+            // Read and told: now the answer clears it.
+            next.start_fresh();
+            assert!(!crash.try_exists().unwrap(), "{n} {m}");
+        }
+    }
+}

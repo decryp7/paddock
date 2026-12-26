@@ -12,7 +12,8 @@
 //!   time counts as running while its PID is alive. An unreadable marker counts as a crash.
 //! - **Crash marker.** A panic left `crash-<process>.json` in the data folder ([`paddock_log`]'s hook). It makes the start
 //!   a crash even when the process ended some other way, and says which thread and where, and whether it was in safe
-//!   mode. It is cleared when the user decides or the run ends cleanly.
+//!   mode. It is cleared when the user decides or the run ends cleanly. One that could not be read or looked at at the start stays: nobody was
+//!   told what it says, so the next start reads it again.
 //! - **Instances.** The single (main) instance keeps its marker and session in the data folder. A separate process
 //!   (`--new-instance`, and always safe mode) uses `instances/<pid>/`, so it never rotates the main instance's session or
 //!   reports a crash of it; its folder is removed on a clean exit and pruned at every start when the process is gone.
@@ -23,7 +24,7 @@
 use crate::safe_mode::Mode;
 use crate::session::{Autosaver, SessionError, SessionInfo, SessionStore};
 use paddock_env::{There, VersionedFile, known, there, warned};
-use paddock_log::CrashMarker;
+use paddock_log::{CrashMarker, MarkerError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -423,6 +424,8 @@ pub struct Lifecycle {
     file: VersionedFile<MarkerBody>,
     previous: PreviousRun,
     crash: Option<CrashInfo>,
+    /// The crash marker could not be read at the start.
+    crash_unread: bool,
     store: Arc<SessionStore>,
     saver: Autosaver,
     decision: Mutex<Option<Decision>>,
@@ -454,14 +457,13 @@ impl Lifecycle {
         // them, must not report or erase the main instance's crash. It is read before pruning because the crash may have
         // been a separate instance's, whose folder is about to be removed.
         let main = scope == InstanceScope::Main;
-        let crash = main
-            .then(|| {
-                known(
-                    "How the last run crashed is not known",
-                    CrashMarker::read(&crash_marker),
-                )
-            })
-            .flatten()
+        let found = if main {
+            CrashMarker::read(&crash_marker)
+        } else {
+            Ok(None)
+        };
+        let not_read = matches!(found, Err(MarkerError::NotRead(_)));
+        let crash = known("How the last run crashed is not known", found)
             .flatten()
             .map(|m| CrashInfo {
                 in_safe_mode: read_marker(&marker_file(&instance_dir(start.data_dir, m.pid))).1,
@@ -475,6 +477,7 @@ impl Lifecycle {
         } else {
             There::No
         };
+        let crash_unread = not_read || matches!(crash_file, There::NotKnown(_));
         let pruned = prune_instances(start.data_dir, own_pid, probe);
         if pruned > 0 {
             log::info!(Folders = pruned as u64; "Removed the state of instances that are no longer running");
@@ -535,6 +538,7 @@ impl Lifecycle {
             file,
             previous,
             crash,
+            crash_unread,
             store,
             saver,
             decision: Mutex::new(None),
@@ -613,8 +617,15 @@ impl Lifecycle {
         }
     }
 
-    /// The next start would offer to recover from it again.
+    /// The next start would offer to recover from it again. A marker that this start could not read stays: nobody was told what it says.
     fn clear_crash(&self) {
+        if self.crash_unread {
+            log::warn!(
+                "The record of a crash stays, because it could not be read when the app started: {}. The next start reads it again. Delete the file when this comes back at every start.",
+                self.crash_marker.display()
+            );
+            return;
+        }
         warned(
             "The record of the last crash stays",
             CrashMarker::clear(&self.crash_marker),
