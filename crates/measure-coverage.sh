@@ -47,6 +47,13 @@ for i in range(n):
         p.kill()
     p.wait()
 P
+rustc -C instrument-coverage -C opt-level=0 -C llvm-args=--runtime-counter-relocation "$T/s/main.rs" -o "$T/s/main-c" || exit 1
+for arm in none early exit; do
+  sed 's|/s-{i}|/%cs-{i}|' "$T/kill.py" > "$T/kill-c.py"
+  python3 "$T/kill-c.py" "$T/s/main-c" "$T/c-$arm" $arm 300
+  find "$T/c-$arm" -name '*.profraw' | while read -r f; do judge "$f"; done | sort | uniq -c > "$T/$arm.sum"
+  say "stand-in, continuous mode, $arm: 300 starts, $(find "$T/c-$arm" -name '*.profraw' | wc -l) files: $(tr '\n' ';' < "$T/$arm.sum")"
+done
 for arm in none early exit; do
   python3 "$T/kill.py" "$T/s/main" "$T/$arm" $arm 300
   find "$T/$arm" -name '*.profraw' | while read -r f; do judge "$f"; done | sort | uniq -c > "$T/$arm.sum"
@@ -57,43 +64,54 @@ find "$T/exit" -name '*.profraw' | while read -r f; do echo "$(judge "$f") at $(
 find "$T/exit" -name '*.profraw' > "$T/list"
 for m in any all; do "$tool" merge -sparse --failure-mode=$m -f "$T/list" -o "$T/m.$m" > "$T/m.log" 2>&1; say "merge --failure-mode=$m: exit $?, $(grep -c '^warning' "$T/m.log") warnings, $(stat -c %s "$T/m.$m" 2>/dev/null || echo no) bytes; last: $(tail -1 "$T/m.log" | cut -c1-160)"; done
 
-say "=== 2. the real test programs"
-want=16712472478787033568
-export CARGO_TERM_COLOR=never
-cargo llvm-cov nextest --profile ci --workspace --all-features --no-report --no-tests=pass -E 'none()' > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
-say "the build with the nightly's own command, without running"
+say "=== 2. the chain test"
+export CARGO_TERM_COLOR=never PADDOCK_REQUIRE_TEST_BROWSER=1
+cov() { cargo llvm-cov nextest --profile ci --workspace --all-features --no-report "$@"; }
+cov --no-tests=pass -E 'none()' > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
 target=$PWD/target/llvm-cov-target
-[ -d "$target" ] || { say "no $target"; find target -maxdepth 1; exit 1; }
 find "$target" -type f -perm -u+x ! -name '*.so' ! -name '*.d' ! -path '*/build/*build-script*' -size +100k > "$T/bins"
-say "$(wc -l < "$T/bins") programs"
 mkdir -p "$T/sig"
 while read -r b; do
-  LLVM_PROFILE_FILE="$T/sig/$(basename "$b")@%30m.profraw" timeout 20 "$b" --list > /dev/null 2>&1 < /dev/null
+  LLVM_PROFILE_FILE="$T/sig/$(basename "$(dirname "$(dirname "$(dirname "$b")")")").$(basename "$b")@%30m.profraw" timeout 20 "$b" --list > /dev/null 2>&1 < /dev/null
 done < "$T/bins"
-say "$(find "$T/sig" -name '*.profraw' | wc -l) profiles for their signatures"
-find "$T/sig" -name "*@${want}_*" | sed 's/^/COV THE PROGRAM: /'
-find "$T/sig" -name '*.profraw' | sed 's/.*\///' | sort | sed 's/^/SIG /' | grep -E 'proc|run|stand|ipc|chromium|slots|testkit|^SIG it|^SIG program' | sed -n '1,60p'
-
-# Every test of a program alone in its own folder, as nextest starts it, many at once: whose profile is missing, empty or damaged.
-one() {
-  local b=$1 t=$2 r=$3 d; d="$T/t/$(basename "$b")/${t//::/.}"; mkdir -p "$d"
-  ( cd "$4" && NEXTEST=1 NEXTEST_EXECUTION_MODE=process-per-test LLVM_PROFILE_FILE="$d/$r-%p-%30m.profraw" timeout 120 "$b" --exact "$t" --nocapture ) > "$d/$r.log" 2>&1 < /dev/null
-  echo "$?" >> "$d/exits"
+b=$(grep -E '/paddock_proc-[0-9a-f]+$' "$T/bins" | sed -n 1p); export b
+chain() {
+  local d="$T/$1/$2"; mkdir -p "$d"
+  ( cd paddock-proc && NEXTEST=1 NEXTEST_EXECUTION_MODE=process-per-test LLVM_PROFILE_FILE="$d/%p-%30m.profraw" timeout 200 "$b" --exact supervised::tests::a_chain_of_programs_ends_with_the_step_that_started_it --nocapture ) > "$d.log" 2>&1 < /dev/null
+  echo $? > "$d.exit"
 }
-export -f one
-rounds=${ROUNDS:-10}
-while read -r name; do
-  b=$(grep -E "/${name}" "$T/bins" | sed -n '1,1p')
-  [ -n "$b" ] || { say "no program for $name"; continue; }
-  "$b" --list 2>/dev/null | sed -n 's/: test$//p' > "$T/tests"
-  # Cargo's build folder names the package: .../build/<package>/<hash>/out/<program>.
-  crate=$PWD/$(basename "$(dirname "$(dirname "$(dirname "$b")")")"); [ -d "$crate" ] || crate=$PWD/paddock-proc
-  for r in $(seq "$rounds"); do sed "s|$| $r|" "$T/tests"; done | while read -r t r; do printf '%s\0%s\0%s\0%s\0' "$b" "$t" "$r" "$crate"; done | xargs -0 -n 4 -P "$(( $(nproc) * 2 ))" bash -c 'one "$@"' _
-  say "$name in $crate: $(wc -l < "$T/tests") tests x $rounds"
-done < <(find "$T/sig" -name "*@${want}_*" | sed 's/.*\///; s/@.*//' | sort -u)
-find "$T/t" -name '*.profraw' > "$T/all" 2>/dev/null
-say "$(wc -l < "$T/all") files of real tests"
-while read -r f; do j=$(judge "$f"); [ "$j" = good ] || echo "$j | $(basename "$(dirname "$f")")"; done < "$T/all" > "$T/bad"
-say "not good: $(wc -l < "$T/bad")"
-sort "$T/bad" | uniq -c | sort -rn | sed -n '1,60p' | sed 's/^/COV /'
+export -f chain
+sum() {
+  local runs=0 hit=0 bad=0 empty=0 all=0 n d
+  for d in "$T/$1"/*/; do
+    runs=$((runs+1)); find "$d" -name '*.profraw' > "$T/l"; all=$((all+$(wc -l < "$T/l")))
+    empty=$((empty+$(find "$d" -name '*.profraw' -size 0 | wc -l)))
+    "$tool" merge -sparse --failure-mode=all -f "$T/l" -o "$T/o" > "$T/o.log" 2>&1
+    n=$(grep -c 'invalid instrumentation' "$T/o.log"); bad=$((bad+n)); [ "$n" = 0 ] || hit=$((hit+1))
+  done
+  say "$1: $runs runs, exits $(cat "$T/$1"/*.exit | sort | uniq -c | tr '\n' ';') $hit runs with a damaged file; files $all, damaged $bad, empty $empty"
+}
+seq 60 | xargs -P 30 -I{} bash -c 'chain chain-as-it-is {}'; sum chain-as-it-is
+export PADDOCK_PROBE_NO_PROFILE=1
+seq 60 | xargs -P 30 -I{} bash -c 'chain chain-without-profiles {}'; sum chain-without-profiles
+unset PADDOCK_PROBE_NO_PROFILE
+
+say "=== 3. the nightly's own run"
+who() { local s; s=$(sed -n 's/.*-\([0-9]*\)_[0-9]*\.profraw.*/\1/p' <<< "$1"); basename "$(find "$T/sig" -name "*@${s}_*" | sed -n 1p)" | sed 's/@.*//'; }
+for r in 1 2 3 4; do
+  [ $r -le 3 ] || export PADDOCK_PROBE_NO_PROFILE=1
+  find "$target" -maxdepth 1 -name '*.profraw' -delete
+  cov --no-fail-fast > "$T/suite.log" 2>&1; e=$?
+  find "$target" -maxdepth 1 -name '*.profraw' > "$T/l"
+  "$tool" merge -sparse --failure-mode=all -f "$T/l" -o "$T/o" > "$T/o.log" 2>&1; m=$?
+  say "suite $r (test children without a profile: ${PADDOCK_PROBE_NO_PROFILE:-0}): exit $e, $(grep Summary "$T/suite.log" | tail -1 | tr -s ' ')"
+  say "suite $r: files $(wc -l < "$T/l"), damaged $(grep -c 'invalid instrumentation' "$T/o.log"), empty $(find "$target" -maxdepth 1 -name '*.profraw' -size 0 | wc -l); merge all: exit $m"
+  grep 'invalid instrumentation' "$T/o.log" | while read -r l; do echo "damaged: $(who "$l")"; done | sort | uniq -c | sed 's/^/COV /'
+  find "$target" -maxdepth 1 -name '*.profraw' -size 0 | while read -r l; do echo "empty: $(who "$l")"; done | sort | uniq -c | sed 's/^/COV /'
+  grep -E '^ *(FAIL|TIMEOUT|SIGNAL) ' "$T/suite.log" | sort -u | sed -n '1,6p' | sed 's/^/COV /'
+  for mode in any all; do
+    rm -f lcov.info
+    cargo llvm-cov report --failure-mode $mode --lcov --output-path lcov.info > "$T/rep.log" 2>&1; say "suite $r: report --failure-mode $mode: exit $?; $(../dev coverage-gate lcov.info 90 2>&1 | grep -E '^lines|error' | sed -n 1p)"
+  done
+done
 exit 0

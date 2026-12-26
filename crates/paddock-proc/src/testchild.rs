@@ -118,6 +118,10 @@ pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
         "--test-threads=1",
     ]);
     c.env(MODE, mode.name());
+    // PROBE: the same child without a profile of its own.
+    if std::env::var_os("PADDOCK_PROBE_NO_PROFILE").is_some() {
+        c.env("LLVM_PROFILE_FILE", "/dev/null");
+    }
     c
 }
 
