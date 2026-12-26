@@ -271,7 +271,7 @@ sleep 600 & echo $! > {ready}; wait"#,
     });
     let id = ProcessId::of(g.pid()).expect("it runs");
     assert!(ask(id));
-    wait_until("the clean-up to start", || started.exists());
+    wait_until("the clean-up to start", || started.try_exists().unwrap());
     for _ in 1..signals {
         assert!(ask(id));
     }
@@ -291,7 +291,7 @@ sleep 600 & echo $! > {ready}; wait"#,
     );
     fs::write(&go, "").unwrap();
     assert_eq!(g.finish().code(), Some(143));
-    assert!(done.exists(), "the clean-up was cut off");
+    assert!(done.try_exists().unwrap(), "the clean-up was cut off");
 }
 
 /// A parent that passes on a signal the terminal has also sent makes two of one stop.
@@ -484,6 +484,35 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     assert_eq!(code, 0, "{e}");
 }
 
+/// Whether a build folder is configured can't be read: the command is not started, and the way out is named.
+#[test]
+fn the_home_guard_refuses_when_it_cannot_tell() {
+    let w = World::new();
+    let proj = w.path("proj");
+    fs::create_dir_all(proj.join(".cargo/config.toml")).unwrap();
+    let ask = |env: &[(&str, &str)]| {
+        let out = w.path("out");
+        let args = [
+            "G",
+            "--",
+            "sh",
+            "-c",
+            "echo ran >> \"$0\"",
+            out.to_str().unwrap(),
+        ];
+        run_out_in(&w, Some(proj.as_path()), &args, env)
+    };
+    let (code, _, e) = ask(&[]);
+    assert_eq!(code, 78, "{e}");
+    assert!(
+        e.contains("is not known") && e.contains("DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
+        "{e}"
+    );
+    assert!(w.out().is_empty());
+    let (code, _, e) = ask(&[("DEVKIT_RUN_ALLOW_HOME_TARGET", "1")]);
+    assert_eq!(code, 0, "{e}");
+}
+
 /// `run` of `cat; echo eof-seen` with the caller's standard input an open pipe nobody writes to or closes.
 fn run_with_open_stdin(
     w: &World,
@@ -566,7 +595,12 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let w2 = World::new();
     let (code, _o, _e) = run_out(&w2, &["R", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0);
-    assert!(!w2.root().join(paddock_run::history::FILE).exists());
+    assert!(
+        !w2.root()
+            .join(paddock_run::history::FILE)
+            .try_exists()
+            .unwrap()
+    );
 }
 
 #[test]
@@ -609,7 +643,7 @@ fn a_stop_in_ci_is_annotated() {
         started.to_str().unwrap(),
     ];
     let mut g = run_env(&w, &args, &[("CI", "1")]);
-    wait_until("the command has started", || started.exists());
+    wait_until("the command has started", || started.try_exists().unwrap());
     assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     assert_eq!(g.finish().code(), Some(143));
     let mut e = String::new();
@@ -643,7 +677,7 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
     let logs: Vec<_> = of_inner
         .flatten()
         .map(|f| f.path())
-        .filter(|p| p.is_file())
+        .filter(|p| paddock_testkit::path::is_file(p))
         .collect();
     let end = paddock_run::capture::read_end(&w.read(&logs[0]), &logs[0]);
     assert_eq!(end.map(|e| e.exit), Some(7), "{logs:?}");
@@ -773,7 +807,7 @@ fn a_known_value_is_in_no_file_of_a_run() {
                 "{}",
                 path.display()
             );
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 folders.push(path);
             } else {
                 files += 1;

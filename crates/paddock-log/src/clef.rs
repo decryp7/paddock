@@ -90,10 +90,15 @@ fn clef_level(level: log::Level) -> Option<&'static str> {
     }
 }
 
-/// A `log` record's key/values as JSON (booleans and numbers keep their type).
+/// A `log` record's key/values as JSON (booleans and numbers keep their type). When some can't be read, `PropertiesMissing` says so.
 pub fn key_values(source: &dyn log::kv::Source) -> Map<String, Value> {
     let mut props = Props(Map::new());
-    let _ = source.visit(&mut props);
+    if let Err(why) = source.visit(&mut props) {
+        props.0.insert(
+            "PropertiesMissing".into(),
+            Value::from(format!("some values could not be read: {why}")),
+        );
+    }
     props.0
 }
 
@@ -160,6 +165,28 @@ mod tests {
         };
         assert_eq!(line(Some("land-1"))["RunId"], "land-1");
         assert!(!line(None).contains_key("RunId"));
+    }
+
+    #[test]
+    fn values_that_cannot_be_read_are_said_beside_the_others() {
+        struct Broken;
+        impl log::kv::Source for Broken {
+            fn visit<'kvs>(
+                &'kvs self,
+                visitor: &mut dyn VisitSource<'kvs>,
+            ) -> Result<(), log::kv::Error> {
+                visitor.visit_pair(Key::from("Id"), KvValue::from(7))?;
+                Err(log::kv::Error::msg("the rest is gone"))
+            }
+        }
+        let props = key_values(&Broken);
+        assert_eq!(props["Id"], 7);
+        assert!(
+            props["PropertiesMissing"]
+                .as_str()
+                .unwrap()
+                .contains("the rest is gone")
+        );
     }
 
     #[test]

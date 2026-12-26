@@ -215,6 +215,24 @@ fn a_line_without_its_end_or_with_its_folder_cut_short_is_dropped() {
     assert!(s.ended.is_empty() && s.removed.is_empty(), "{:?}", s.lines);
 }
 
+/// The pipe fails while the owner may still live: the log says that the end of the owner is only assumed.
+#[test]
+fn an_owner_that_cannot_be_heard_is_said() {
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the pipe failed"))
+        }
+    }
+    use std::io::Read as _;
+    for start in [add(10, None), "y".repeat(MAX_LINE)] {
+        let mut s = Script::default();
+        guard(BufReader::new(start.as_bytes().chain(Broken)), &mut s, 5);
+        let said = s.lines.iter().any(|l| l.contains("the pipe failed"));
+        assert!(said, "{:?}", s.lines);
+    }
+}
+
 /// The owner sends each line as one buffer with a single write.
 #[test]
 fn the_owner_sends_a_whole_line_in_one_write() {
@@ -259,7 +277,8 @@ fn only_its_parent_running_the_same_executable_is_served() {
         )
         .is_err()
     );
-    assert!(check_owner(owner, owner.pid(), true, None, Some(exe)).is_err());
+    let why = check_owner(owner, owner.pid(), true, None, Some(exe)).unwrap_err();
+    assert!(why.contains("not known"), "{why}");
     // The pid names another process now (rule 53).
     assert!(check_owner(owner, owner.pid(), false, Some(exe), Some(exe)).is_err());
 }
@@ -267,7 +286,7 @@ fn only_its_parent_running_the_same_executable_is_served() {
 fn marked(dir: &Path, name: &str, owner: ProcessId) -> PathBuf {
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let f = std::fs::canonicalize(dir).unwrap().join(name);
     std::fs::create_dir_all(&f).unwrap();
@@ -284,11 +303,14 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     // A folder of the user's without the owner's marker: a forged line cannot name it.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let plain = std::fs::canonicalize(d.path()).unwrap().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
-    assert!(removable(&plain, owner, None).is_err());
+    let why = removable(&plain, owner, None).unwrap_err();
+    assert!(why.contains("its marker cannot be read"), "{why}");
+    let why = removable(&plain.join("x\0y"), owner, None).unwrap_err();
+    assert!(why.contains("cannot be looked at"), "{why}");
     // The marker of another owner.
     let other = marked(
         d.path(),
@@ -302,7 +324,7 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     assert!(removable(&link, owner, None).is_err());
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let canonical_link = std::fs::canonicalize(d.path()).unwrap().join("link");
     assert!(removable(&canonical_link, owner, None).is_err());
@@ -313,7 +335,7 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     // A marker that is a link to a file naming the owner.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let linked = std::fs::canonicalize(d.path())
         .unwrap()
@@ -343,12 +365,13 @@ fn the_log_is_never_opened_through_a_link_or_in_a_shared_folder() {
     std::fs::write(&target, "").unwrap();
     let linked = dir.join("linked.log");
     std::os::unix::fs::symlink(&target, &linked).unwrap();
-    assert!(open_log(&linked).is_none());
+    assert!(open_log(&linked).is_err());
     // A folder others can write to (as /tmp).
     let shared = d.path().join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
-    assert!(open_log(&shared.join("guardian.log")).is_none());
+    let why = open_log(&shared.join("guardian.log")).unwrap_err();
+    assert!(why.to_string().contains("others can write to it"), "{why}");
 }
 
 /// A guardian started by someone who is not its owner (a forged environment naming another process, any input) does
@@ -396,7 +419,7 @@ fn forged_owner(act_as_user: bool) {
     let folder = marked(d.path(), "profile", victim_id);
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let log = std::fs::canonicalize(d.path())
         .unwrap()
@@ -424,7 +447,7 @@ fn forged_owner(act_as_user: bool) {
     let alive =
         crate::statewait::still_running_after(victim_id, || ended = Some(g.wait().unwrap()));
     let status = ended.unwrap();
-    let kept = folder.exists();
+    let kept = folder.try_exists().unwrap();
     // Ended through the handles of this test's own children before any assert can fail (ER-14).
     let _ = keeper.kill();
     let _ = keeper.wait();
@@ -585,7 +608,7 @@ fn what_is_left(ids: &[ProcessId], folders: &[PathBuf], log: &Path) -> String {
     lines.extend(
         folders
             .iter()
-            .map(|f| format!("{}: exists {}", f.display(), f.exists())),
+            .map(|f| format!("{}: {:?}", f.display(), f.try_exists())),
     );
     let text = std::fs::read_to_string(log).unwrap_or_default();
     format!("{}\nthe guardian's log:\n{text}", lines.join("\n"))
@@ -716,7 +739,7 @@ fn owner_killed(act_as_user: bool) {
         .iter()
         .all(|id| crate::statewait::wait_exited(*id, paddock_testkit::wait::HANG_GUARD))
         && paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     if !gone {
         fail(
@@ -766,7 +789,7 @@ fn an_owner_killed_the_moment_its_guarded_spawn_returns_leaves_no_child() {
     // is the only order, so the report has to carry the child's identity, which no look-up of the pid can give any more.
     let guarded =
         paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     let mut ids = Vec::new();
     for line in BufReader::new(owner.stdout.take().unwrap()).lines() {
@@ -842,7 +865,7 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
         "the keeper is ended and reaped with the registration"
     );
     assert!(
-        folder.exists(),
+        folder.try_exists().unwrap(),
         "a child its owner ended keeps its folder for the owner"
     );
 }
@@ -1067,7 +1090,7 @@ fn a_file_is_not_a_folder_to_remove() {
     let d = tempfile::tempdir().unwrap();
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let file = std::fs::canonicalize(d.path()).unwrap().join("file");
     std::fs::write(&file, "").unwrap();
@@ -1108,13 +1131,39 @@ fn a_folder_whose_marker_cannot_be_written_is_not_guarded() {
     let d = tempfile::tempdir().unwrap();
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let folder = std::fs::canonicalize(d.path()).unwrap();
     // The marker's place is taken by a link: it is never written through (O_NOFOLLOW).
     std::os::unix::fs::symlink(folder.join("elsewhere"), folder.join(MARKER)).unwrap();
     assert_eq!(mark(&folder, me()), None);
+    crate::testchild::log_lines();
     assert_eq!(mark(&folder.join("missing"), me()), None);
+    let said = crate::testchild::log_lines().join("\n");
+    assert!(said.contains("cannot be marked"), "{said}");
+}
+
+/// That the guard is off is said once, and also when the logger starts a child itself, which wants the guard too.
+#[test]
+fn a_logger_may_ask_for_the_guard_while_it_is_said_that_it_is_off() {
+    fn both() {
+        assert!(!off_now("a test says so") && !off_as_decided());
+    }
+    let (say, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::testchild::log_lines();
+        crate::testchild::ON_LINE.set(Some(both));
+        both();
+        say.send(crate::testchild::log_lines())
+    });
+    let said = done
+        .recv_timeout(paddock_testkit::wait::HANG_GUARD)
+        .expect("a warning about the guard never ends");
+    let said: Vec<_> = said
+        .iter()
+        .filter(|l| l.contains("The orphan guard is off"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
 }
 
 /// A guardian that is refused starts (this binary on [`ENTRY`], acting as the user) and ends with code 2 and a log line.
@@ -1127,7 +1176,7 @@ fn refused_guardian(owner_env: Option<String>, stdin: Stdio) -> (Option<i32>, St
     .unwrap();
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let log = std::fs::canonicalize(d.path())
         .unwrap()
@@ -1166,7 +1215,17 @@ fn a_guardian_whose_input_is_not_a_pipe_refuses_and_says_so() {
     assert!(text.contains("standard input is not a pipe"), "{text}");
 }
 
-/// A guardian that ended is started again for the next child. The test kills the process-wide guardian, so it needs a process of
+/// What a logger does that starts a program itself: it needs the guardian. Under its lock the line would never end.
+fn the_guardian_is_free() {
+    let (free, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(lock());
+        let _ = free.send(());
+    });
+    paddock_testkit::wait::recv("the guardian's lock, free while a line is logged", &seen);
+}
+
+/// A guardian that ended is started again for the next child, and nothing of it is logged under the lock. The test kills the process-wide guardian, so it needs a process of
 /// its own: nextest runs every test in one (the guardian-as-user step and the crates job do), and plain libtest would let this
 /// kill take the keepers of other tests' children with it (CI run 9011).
 #[test]
@@ -1176,7 +1235,7 @@ fn a_guardian_that_ended_is_started_again_for_the_next_child() {
     let mut first = crate::command("/bin/sh");
     first.args(["-c", "sleep 60"]);
     let mut first = Supervised::spawn(first).unwrap();
-    let guardian = {
+    let end_guardian = || {
         let mut running = lock();
         let r = running.as_mut().expect("a guardian is running");
         let id = r.child.id();
@@ -1184,13 +1243,26 @@ fn a_guardian_that_ended_is_started_again_for_the_next_child() {
         r.child.wait().unwrap();
         id
     };
+    let guardian = end_guardian();
+    crate::testchild::log_lines();
+    crate::testchild::ON_LINE.set(Some(the_guardian_is_free));
     let mut second = crate::command("/bin/sh");
     second.args(["-c", "sleep 60"]);
     let mut second = Supervised::spawn(second).unwrap();
     let again = lock().as_ref().map(|r| r.child.id());
     assert!(second.guard.is_some(), "the second child is guarded");
     assert_ne!(again, Some(guardian), "a new guardian serves it");
+    end_guardian();
     drop(second.kill());
+    drop(second);
+    crate::testchild::ON_LINE.set(None);
+    let said = crate::testchild::log_lines().join("\n");
+    for line in [
+        format!("The orphan guardian (pid {guardian}) had ended"),
+        "unregistering a child from the orphan guardian".into(),
+    ] {
+        assert!(said.contains(&line), "{line}: {said}");
+    }
     drop(first.kill());
 }
 
@@ -1250,7 +1322,7 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("gate.waiting");
     let held = paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     });
     if !held {
         fail(&[owner_id], "the owner's guardian never reached the gate");
@@ -1346,7 +1418,7 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("hold.waiting");
     if !paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     }) {
         fail(
             &[owner_id],

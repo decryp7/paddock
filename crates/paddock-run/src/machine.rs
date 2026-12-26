@@ -1,7 +1,8 @@
 //! What this machine has now: load averages, idle processor time and memory. One reader for everything that asks, so a number shown is the
 //! number judged. Windows has no load average (sysinfo reports zeros), so it is not known there.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The 1-minute load, or None when this platform has none.
 pub trait LoadSource: Send + Sync {
@@ -102,15 +103,27 @@ struct Cpu {
     idle: Option<f64>,
 }
 
+/// What the machine is asked through; `None`, with one warning in this process, when the system gives no way: then nothing of it is known.
+pub(crate) fn system() -> Option<sysinfo::System> {
+    match sysinfo::System::new() {
+        Ok(system) => Some(system),
+        Err(why) => {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            // No `Once`: a logger that asks for the machine itself would wait for its own warning.
+            if !SAID.swap(true, Ordering::SeqCst) {
+                log::warn!("The state of this machine cannot be read: {why}");
+            }
+            None
+        }
+    }
+}
+
 impl Default for SysLoad {
     fn default() -> SysLoad {
-        let sys = (!cfg!(windows))
-            .then(|| sysinfo::System::new().ok())
-            .flatten()
-            .map(|mut s| {
-                s.refresh_cpu_usage();
-                s
-            });
+        let sys = (!cfg!(windows)).then(system).flatten().map(|mut s| {
+            s.refresh_cpu_usage();
+            s
+        });
         SysLoad {
             cpu: Mutex::new(Cpu {
                 sys,
@@ -128,12 +141,13 @@ impl LoadSource for SysLoad {
             return None;
         }
         // Since sysinfo 0.40 the read can fail; an unknown load is `None`, like on Windows.
+        // conformance: dropped-error — `None` says "not known", and every reader of the load shows it so
         let l = sysinfo::System::load_average().ok()?;
         Some([l.one, l.five, l.fifteen])
     }
 
     fn idle_percent(&self) -> Option<f64> {
-        let mut guard = self.cpu.lock().ok()?;
+        let mut guard = self.cpu.lock().unwrap_or_else(PoisonError::into_inner);
         let Cpu {
             sys,
             last,
@@ -158,7 +172,7 @@ impl LoadSource for SysLoad {
     }
 
     fn available_memory_mb(&self) -> Option<u64> {
-        let mut sys = sysinfo::System::new().ok()?;
+        let mut sys = system()?;
         sys.refresh_memory();
         let bytes = sys.available_memory();
         // sysinfo answers 0 when it cannot read the figure: that is "unknown", not "no memory left".
@@ -166,7 +180,7 @@ impl LoadSource for SysLoad {
     }
 
     fn memory_totals_mb(&self) -> Option<MemoryTotals> {
-        let mut sys = sysinfo::System::new().ok()?;
+        let mut sys = system()?;
         sys.refresh_memory();
         let mb = |b: u64| b / (1024 * 1024);
         // sysinfo answers 0 when it cannot read the total: unknown, never "no memory".
@@ -206,23 +220,17 @@ impl FakeLoad {
     }
     /// Changes the memory available, in MiB (None: unknown).
     pub fn set_memory_mb(&self, mb: Option<u64>) {
-        if let Ok(mut m) = self.2.lock() {
-            *m = mb;
-        }
+        *self.2.lock().unwrap() = mb;
     }
     /// Changes the idle share (None: unknown).
     pub fn set_idle(&self, idle: Option<f64>) {
-        if let Ok(mut m) = self.1.lock() {
-            *m = idle;
-        }
+        *self.1.lock().unwrap() = idle;
     }
     /// Changes the load, and the idle share with it as a machine would show it: a load of [`FakeLoad::BUSY_LOAD`] or more is a machine with
     /// 30 % of the CPU idle (4 of 14 cores, under the 7 a second step needs), under it a machine 100 % idle. A test that wants them apart
     /// calls [`FakeLoad::set_idle`] after.
     pub fn set(&self, one: f64) {
-        if let Ok(mut m) = self.0.lock() {
-            *m = Some([one, one, one]);
-        }
+        *self.0.lock().unwrap() = Some([one, one, one]);
         self.set_idle(Some(Self::idle_of(one)));
     }
     /// The load at and above which the fake shows a busy CPU.
@@ -239,13 +247,13 @@ impl FakeLoad {
 #[cfg(any(test, feature = "test-support"))]
 impl LoadSource for FakeLoad {
     fn load(&self) -> Option<[f64; 3]> {
-        self.0.lock().ok().and_then(|m| *m)
+        *self.0.lock().unwrap()
     }
     fn idle_percent(&self) -> Option<f64> {
-        self.1.lock().ok().and_then(|m| *m)
+        *self.1.lock().unwrap()
     }
     fn available_memory_mb(&self) -> Option<u64> {
-        self.2.lock().ok().and_then(|m| *m)
+        *self.2.lock().unwrap()
     }
 }
 

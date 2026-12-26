@@ -2,7 +2,9 @@
 //! file were written and hashed. Only that prefix is resumed; ranges written beyond it are fetched again (at most
 //! [`Config::max_buffer`](crate::Config::max_buffer) bytes), because their hash was never taken.
 
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
+use std::io::Read as _;
 use std::path::Path;
 
 const VERSION: u32 = 1;
@@ -33,14 +35,25 @@ impl ResumeState {
         }
     }
 
-    /// The saved state, or `None` when it is missing, too big, corrupt or of another version.
-    pub fn load(path: &Path) -> Option<ResumeState> {
-        let meta = std::fs::metadata(path).ok()?;
-        if meta.len() > MAX_FILE {
-            return None;
+    /// The saved state, or `None` when it is missing, too big, damaged or of another version. The download then starts over, which is
+    /// always right and costs only time.
+    ///
+    /// # Errors
+    /// It is there and can't be read: nothing may be thrown away because of that.
+    pub fn load(path: &Path) -> std::io::Result<Option<ResumeState>> {
+        let file = match there(std::fs::File::open(path)) {
+            There::Yes(file) => file,
+            There::No => return Ok(None),
+            There::NotKnown(why) => return Err(why),
+        };
+        let mut json = Vec::new();
+        file.take(MAX_FILE + 1).read_to_end(&mut json)?;
+        if json.len() as u64 > MAX_FILE {
+            return Ok(None);
         }
-        let s: ResumeState = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (s.version == VERSION && s.hashed <= s.size).then_some(s)
+        // conformance: dropped-error — a damaged state is no state, and nothing can be read from it
+        let state = serde_json::from_slice::<ResumeState>(&json).ok();
+        Ok(state.filter(|s| s.version == VERSION && s.hashed <= s.size))
     }
 
     /// True when `self` (saved) describes the file `now` describes: the same size and pinned checksum, and either the same

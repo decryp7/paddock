@@ -23,6 +23,8 @@ sha2.workspace = true
 toml.workspace = true
 url = "2.5"
 ego-tree = "0.11"
+# How an address is shown in a message, without its login.
+paddock-env = { path = "../../../../crates/paddock-env" }
 scraper = { version = "0.29", default-features = false }
 
 [lints]

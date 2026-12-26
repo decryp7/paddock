@@ -18,6 +18,7 @@
 //!
 //! The core has no Tauri dependency; `paddock_live::tauri` (feature `tauri`) emits `paddock://live/<channel>` and answers
 //! `live_snapshot`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod channel;
 mod frame;

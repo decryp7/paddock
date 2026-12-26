@@ -422,7 +422,7 @@ fn register_refused_during_a_repair_points_at_login_items() {
     sys.on("/bin/launchctl bootout", move |_, _| {
         let mut l = s.lock().unwrap();
         l.job = None;
-        l.register_error = Some(RegisterError::Other("busy".into()));
+        l.register_error = Some(RegisterError::Refused("busy".into()));
         Ok(Output::code(0))
     });
     let Started::Repaired(_, RepairOutcome::Failed(why)) = m.on_start(&no_cancel()) else {
@@ -555,7 +555,7 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
     );
     assert_eq!(d.register(), Err(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(d.register(), Err(RegisterError::Other(_))));
+    assert!(matches!(d.register(), Err(RegisterError::Refused(_))));
     sys.fail_writes(None);
     sys.answer(
         "/bin/launchctl bootstrap system",
@@ -574,11 +574,11 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
             stderr: "Bootstrap failed: 5: Input/output error".into(),
         },
     );
-    assert!(matches!(d.register(), Err(RegisterError::Other(e)) if e.contains("Input/output")));
+    assert!(matches!(d.register(), Err(RegisterError::Refused(e)) if e.contains("Input/output")));
     sys.on("/bin/launchctl bootstrap system", |_, _| {
         Err(RunError::TimedOut("launchctl".into()))
     });
-    assert!(matches!(d.register(), Err(RegisterError::Other(e)) if e.contains("in time")));
+    assert!(matches!(d.register(), Err(RegisterError::NoAnswer(e)) if e.contains("in time")));
     sys.fail_removes(Some(std::io::ErrorKind::PermissionDenied));
     assert!(d.unregister().is_err());
 }
@@ -756,7 +756,7 @@ fn systemd_failure_paths_say_what_to_do() {
             ..Output::default()
         },
     );
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("bad setting")));
+    assert!(matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("bad setting")));
     sys.answer(
         "systemctl --user enable",
         Output {
@@ -775,7 +775,7 @@ fn systemd_failure_paths_say_what_to_do() {
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
     assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(b.register(), Err(RegisterError::Other(_))));
+    assert!(matches!(b.register(), Err(RegisterError::Refused(_))));
     sys.fail_writes(None);
     // Inspect: unreachable manager, switched off, failed, unknown.
     sys.put_file(unit_path(), &b.definition());
@@ -1227,6 +1227,63 @@ fn a_run_value_with_no_program_in_it_stops_no_old_agent() {
 }
 
 #[test]
+fn an_old_agent_that_cannot_be_looked_at_is_asked_to_stop_too() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    sys.answer(
+        "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        Output::ok("    Dyno    REG_SZ    \"C:\\Old\\dyno-agent.exe\" run\r\n"),
+    );
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    // The read-back is the same canned answer: not as written, which is not the point here.
+    assert!(b.register().is_err());
+    let stop = "C:\\Old\\dyno-agent.exe stop";
+    assert!(
+        sys.commands().iter().any(|c| c == stop),
+        "{:?}",
+        sys.commands()
+    );
+}
+
+#[test]
+fn a_program_that_cannot_be_looked_at_is_neither_there_nor_missing() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("/srv/p");
+    let mut unit = systemd(&sys, "/srv/p");
+    sys.put_file(unit_path(), &unit.definition());
+    let i = unit.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let mut file = LaunchdFile::new(
+        pitwall(),
+        501,
+        "/agents/p.plist".into(),
+        Target::exe("/srv/p"),
+        Box::new(sys.clone()),
+    );
+    file.register().unwrap();
+    let i = file.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let sim = launchd(7, Some(7));
+    wire(&sim, &sys);
+    let mut bundled = LaunchdBundled::new(
+        pitwall(),
+        501,
+        Box::new(SimApp(sim, sys.clone())),
+        Box::new(sys.clone()),
+    );
+    bundled.know_copy(Some("/srv/p"), Some("/srv/p"));
+    assert_eq!(bundled.inspect().program_exists, None);
+}
+
+#[test]
 fn run_entry_failure_paths() {
     use crate::backend::{Backend, Registration};
     let sys = FakeSystem::new();
@@ -1246,14 +1303,16 @@ fn run_entry_failure_paths() {
             ..Output::default()
         },
     );
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("Access is denied")));
+    assert!(
+        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Access is denied"))
+    );
     sys.on("reg add", |_, _| Err(RunError::TimedOut("reg".into())));
     assert!(b.register().is_err());
     sys.answer("reg add", Output::code(0));
     sys.fail_spawns(Some("not a program"));
     assert_eq!(
         b.register(),
-        Err(RegisterError::Other("not a program".into()))
+        Err(RegisterError::Refused("not a program".into()))
     );
     sys.answer(
         "reg delete",
@@ -1295,7 +1354,45 @@ fn run_entry_failure_paths() {
     assert!(b.evict().is_err());
     let i = b.inspect();
     assert_eq!((i.points_here, i.program_exists), (Some(false), Some(true)));
+    // A program that can't be looked at is neither gone nor stopped.
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    assert!(b.evict().is_err(), "it may still run");
+    assert_eq!(b.inspect().program_exists, None);
     assert!(b.job_gone() && b.capabilities().automatic);
+}
+
+#[test]
+fn a_registry_that_does_not_answer_is_never_read_as_nothing_registered_or_switched_on() {
+    use crate::backend::{Backend, Registration};
+    const APPROVED: &str = "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    let sys = FakeSystem::new();
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    let not_known = |b: &mut WindowsRun| matches!(b.inspect().registration, Registration::Unavailable(why) if !why.is_empty());
+    // Exit 1 is "not there"; every other refusal is not known.
+    sys.answer("reg query", Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Absent);
+    sys.answer("reg query", Output::code(5));
+    assert!(not_known(&mut b));
+    // Which agent runs is not known: another copy's is not stopped in its place, and the caller hears it.
+    sys.put_program(DYNO_EXE);
+    let e = b.evict().unwrap_err();
+    assert!(e.contains("not known"), "{e}");
+    assert!(!sys.commands().iter().any(|c| c.ends_with("stop")));
+    // The value is there, and whether the user switched it off cannot be read.
+    sys.answer(
+        "reg query",
+        Output::ok(&format!("    Dyno    REG_SZ    {}\r\n", b.definition())),
+    );
+    sys.answer(APPROVED, Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Registered);
+    sys.answer(APPROVED, Output::code(5));
+    assert!(not_known(&mut b));
+    sys.on(APPROVED, |_, _| Err(RunError::TimedOut("reg".into())));
+    assert!(not_known(&mut b));
+    // The manager passes it on: not known is not "not installed".
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Manager::new("Dyno", Box::new(b), d.path(), "net.x", "1.0.0", || true);
+    assert!(m.installed().unwrap_err().contains("Startup apps"));
 }
 
 #[test]
@@ -1338,16 +1435,32 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     sys.answer("sc create", Output::code(5));
     assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
     sys.answer("sc create", Output::code(1072));
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("Services window")));
+    assert!(
+        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Services window"))
+    );
     sys.on("sc create", |_, _| Err(RunError::TimedOut("sc".into())));
-    assert!(b.register().is_err());
-    sys.answer("sc create", Output::code(0));
+    assert!(matches!(
+        b.register(),
+        Err(RegisterError::UncheckedBeforeStart(e)) if e.contains("Install it again")
+    ));
+    // The service that nobody could check was deleted; this one is made anew.
+    sys.emulate_scm();
     sys.answer("sc start", Output::code(1056));
     assert!(b.register().is_ok(), "already running");
     sys.answer("sc start", Output::code(1053));
+    // Each time a new machine: a service that exists can't be made again.
+    sys.emulate_scm();
     assert!(b.register().is_err());
+    sys.on("sc start", |_, _| Err(RunError::NotStarted("sc".into())));
+    sys.emulate_scm();
+    assert!(b.register().is_err());
+    // No answer in time says nothing: what the service manager holds decides.
     sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
-    assert!(b.register().is_err());
+    sys.emulate_scm();
+    assert!(matches!(b.register(), Err(RegisterError::NoAnswer(_))));
+    sys.emulate_scm();
+    sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
+    assert!(b.register().is_ok());
     // Inspect.
     sys.answer("sc query", Output::code(1060));
     assert_eq!(b.inspect(), crate::backend::Inspection::absent());
@@ -1672,7 +1785,7 @@ fn backend_contract_details() {
     );
     assert!(bundled.replace_in_one_step().is_none());
     assert_eq!(bundled.definition(), None);
-    // launchd's disabled list that cannot be read is "not switched off".
+    // launchd's disabled list that cannot be read changes nothing here: SMAppService says itself whether the item is allowed.
     sys.answer("/bin/launchctl print-disabled", Output::code(1));
     assert_eq!(bundled.inspect().registration, Registration::Absent);
     // A plist or unit that cannot be read.
@@ -1700,6 +1813,11 @@ fn backend_contract_details() {
         Output::ok(&format!("\"{LABEL}\" => disabled\n")),
     );
     assert_eq!(file.inspect().registration, Registration::SwitchedOff);
+    // The list of switches cannot be read: the user may have switched it off.
+    sys.answer("/bin/launchctl print-disabled", Output::code(1));
+    assert!(
+        matches!(file.inspect().registration, Registration::Unavailable(w) if w.contains("switched off"))
+    );
     // Through the trait: the file-based definitions.
     let as_dyn: [&dyn Backend; 2] = [&file, &unit];
     assert!(as_dyn.iter().all(|b| b.definition().is_some()));
@@ -1718,11 +1836,23 @@ fn backend_contract_details() {
     assert!(ws.capabilities().automatic);
     sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     sys.answer("sc qc", Output::code(5));
+    // Whose program is registered is not known: no copy may take it over, and it is not "no program named".
     let i = ws.inspect();
-    assert_eq!(
-        (i.registration, i.job, i.program),
-        (Registration::Registered, Job::Running, None)
+    assert!(matches!(&i.registration, Registration::Unavailable(why) if why.contains("sc qc")));
+    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // The question itself could not be asked. The words name the way out: Repair and Install show them.
+    sys.on("sc qc", |_, _| Err(RunError::TimedOut("sc".into())));
+    let i = ws.inspect();
+    let refused = crate::plan::request(&i).unwrap_err();
+    assert!(
+        matches!(&refused, crate::plan::Refusal::Unavailable(why) if why.contains("remove the background service and install it again")),
+        "{refused:?}"
     );
+    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // It went away between the two questions.
+    sys.answer("sc qc", Output::code(1060));
+    assert_eq!(ws.inspect().registration, Registration::Absent);
+    sys.answer("sc qc", Output::ok(""));
     // From the app: registering directly is one elevated install too; mechanism and evict.
     let mut el = ElevatedWindowsService::new(
         svc,
@@ -1924,7 +2054,7 @@ fn a_failed_register_is_recorded_as_such_the_moment_it_fails() {
     for allowed_writes in 1..10 {
         let d = tempfile::tempdir().unwrap();
         let sim = launchd(2, Some(1));
-        sim.lock().unwrap().register_error = Some(RegisterError::Other("denied".into()));
+        sim.lock().unwrap().register_error = Some(RegisterError::Refused("denied".into()));
         let sys = FakeSystem::new();
         let record = RecordFile::memory();
         let mut m = mac_manager(&sim, &sys, d.path(), "1.0.4").with_record(record.reopen());

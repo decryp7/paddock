@@ -95,6 +95,23 @@ pub struct SetupLog<F: LogFs, C: Clock> {
     dropped: u32,
 }
 
+/// A log that may have no place: `None` counts every line as one that could not be written. For a folder that could not be made safe.
+impl<F: LogFs> LogFs for Option<F> {
+    fn len(&self) -> u64 {
+        self.as_ref().map_or(0, LogFs::len)
+    }
+    fn append(&mut self, text: &str) -> io::Result<()> {
+        self.as_mut().ok_or_else(no_place)?.append(text)
+    }
+    fn rotate(&mut self) -> io::Result<()> {
+        self.as_mut().ok_or_else(no_place)?.rotate()
+    }
+}
+
+fn no_place() -> io::Error {
+    io::Error::other("the log has no safe folder")
+}
+
 impl<F: LogFs, C: Clock> SetupLog<F, C> {
     /// Opens the log for a folder that passed `check-dir`.
     pub fn open(_proof: &CheckedDir, fs: F, clock: C) -> Self {
@@ -250,6 +267,17 @@ mod tests {
 
     fn log(start: u64) -> SetupLog<MemFs, Tick> {
         SetupLog::open(&proof(), MemFs::default(), Tick(Cell::new(start)))
+    }
+
+    #[test]
+    fn a_log_without_a_place_writes_nothing_and_counts_its_lines() {
+        let mut l = SetupLog::open(&proof(), None::<MemFs>, Tick(Cell::new(0)));
+        l.line("stop-all", "start");
+        assert_eq!(l.dropped(), 1);
+        assert!(l.into_fs().is_none());
+        let mut l = SetupLog::open(&proof(), Some(MemFs::default()), Tick(Cell::new(0)));
+        l.line("stop-all", "start");
+        assert_eq!(l.dropped(), 0);
     }
 
     #[test]

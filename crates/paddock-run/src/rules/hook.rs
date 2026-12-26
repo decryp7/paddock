@@ -89,8 +89,10 @@ pub fn pre_tool_use<S: See>(
     let Some(denial) = denial else {
         return 0;
     };
-    // Where the error output is closed there is nobody left to tell; the refusal stands, by the JSON or by the exit code.
-    let _ = writeln!(err, "command rules: refused by {}", denial.rule);
+    say(
+        err,
+        format_args!("command rules: refused by {}", denial.rule),
+    );
     // Rust opens a closed standard output to nowhere before `main`, and writing there is no error.
     #[cfg(unix)]
     let nowhere = crate::front::as_left::was_closed(1);
@@ -103,12 +105,23 @@ pub fn pre_tool_use<S: See>(
         false => writeln!(out, "{}", denial.json()).and_then(|()| out.flush()),
     };
     let Err(why) = told else { return 0 };
-    let _ = writeln!(
+    say(
         err,
-        "{}\n(The refusal could not be written to standard output: {why}.)",
-        denial.reason
+        format_args!(
+            "{}\n(The refusal could not be written to standard output: {why}.)",
+            denial.reason
+        ),
     );
     REFUSED
+}
+
+/// Says `what` on the error output.
+fn say(err: &mut dyn Write, what: std::fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "where the error output is closed there is nobody left to tell; the refusal stands, by the JSON or by the exit code"
+    )]
+    let _ = writeln!(err, "{what}");
 }
 
 /// The call on `stdin`, or why there is none; the cause never holds the input.

@@ -221,23 +221,41 @@ static AT_ENTRY: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
 /// descriptor under it makes std abort on its drop: "IO Safety violation: owned file descriptor already closed"). Only the first
 /// call records. A descriptor the listing itself opened is closed again by the time the check below runs, so it is not recorded.
 #[cfg(unix)]
-#[allow(unsafe_code)] // fcntl(F_GETFD) asks whether a number is an open descriptor; it changes nothing
 pub fn note_inherited() {
-    AT_ENTRY.get_or_init(|| {
-        let listed = std::fs::read_dir("/dev/fd")
-            .map(|d| {
-                parse_fd_listing(
-                    d.flatten()
-                        .map(|e| e.file_name().to_string_lossy().into_owned()),
-                )
-            })
-            .unwrap_or_default();
-        // SAFETY: F_GETFD takes a plain integer and only reads the descriptor's flags.
-        listed
-            .into_iter()
-            .filter(|fd| unsafe { libc::fcntl(*fd as libc::c_int, libc::F_GETFD) } != -1)
-            .collect()
-    });
+    AT_ENTRY.get_or_init(|| open_among(listed_now()));
+}
+
+/// The open descriptors among the listed ones; without a listing each number up to the limit is asked, since "nothing was inherited" would
+/// leave the caller's pipes open.
+#[cfg(unix)]
+#[allow(unsafe_code)] // fcntl(F_GETFD) asks whether a number is an open descriptor; it changes nothing
+fn open_among(listed: std::io::Result<Vec<i32>>) -> Vec<i32> {
+    // SAFETY: F_GETFD takes a plain integer and only reads the descriptor's flags.
+    let open = |fd: &i32| unsafe { libc::fcntl(*fd as libc::c_int, libc::F_GETFD) } != -1;
+    match listed {
+        Ok(fds) => fds.into_iter().filter(open).collect(),
+        Err(why) => {
+            log::warn!("The open descriptors cannot be listed, so each number is asked: {why}");
+            (3..limit_here()).filter(open).collect()
+        }
+    }
+}
+
+/// The descriptors above 2 that the system lists now, all or an error.
+#[cfg(unix)]
+fn listed_now() -> std::io::Result<Vec<i32>> {
+    std::fs::read_dir("/dev/fd").and_then(listed_among)
+}
+
+/// [`listed_now`] over the entries: one that can't be read may be a descriptor, so it is the error of the whole.
+#[cfg(unix)]
+fn listed_among(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> std::io::Result<Vec<i32>> {
+    let names = entries
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ok(parse_fd_listing(names))
 }
 
 /// Nothing to record.
@@ -261,13 +279,7 @@ pub fn close_inherited() {
             return;
         }
     }
-    let listed = std::fs::read_dir("/dev/fd").map(|d| {
-        parse_fd_listing(
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned()),
-        )
-    });
-    close_from_listing(listed);
+    close_from_listing(listed_now());
 }
 
 /// Closes the listed descriptors, or counts up to the limit when there is no listing.
@@ -275,17 +287,25 @@ pub fn close_inherited() {
 fn close_from_listing(listed: std::io::Result<Vec<i32>>) {
     match listed {
         Ok(fds) => fds.into_iter().for_each(close),
-        Err(_) => close_up_to_the_limit(),
+        Err(why) => {
+            log::warn!("The open descriptors cannot be listed, so each number is closed: {why}");
+            close_up_to_the_limit();
+        }
     }
 }
 
 /// The last resort when no listing of the open descriptors exists: every number up to the descriptor limit.
 #[cfg(unix)]
-#[allow(unsafe_code)] // see close_inherited
 fn close_up_to_the_limit() {
+    (3..limit_here()).for_each(close);
+}
+
+/// [`descriptor_limit`] of this process.
+#[cfg(unix)]
+#[allow(unsafe_code)] // sysconf(3) only answers
+fn limit_here() -> i32 {
     // SAFETY: sysconf has no preconditions.
-    let limit = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
-    (3..descriptor_limit(limit)).for_each(close);
+    descriptor_limit(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) })
 }
 
 /// How far to count: the system's limit, 1024 when it cannot say, never more than a million.
@@ -398,6 +418,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_listing_that_breaks_off_is_no_shorter_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("7"), "").unwrap();
+        let all = || std::fs::read_dir(dir.path()).unwrap();
+        assert_eq!(listed_among(all()).unwrap(), [7]);
+        let broken = all().chain([Err(std::io::Error::other("the disk"))]);
+        assert!(listed_among(broken).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_listing_gives_the_open_descriptors_above_the_standard_three() {
         assert_eq!(
             parse_fd_listing(["0", "1", "2", "3", "17", "4", "x", "-1", "17", ""]),
@@ -424,13 +455,17 @@ mod tests {
     #[test]
     fn last_resort_child() {
         use std::os::fd::AsRawFd;
-        if std::env::var_os("PADDOCK_PROC_DETACH_CHILD").is_none() {
+        let Ok(how) = std::env::var("PADDOCK_PROC_DETACH_CHILD") else {
             return;
-        }
+        };
         let file = std::fs::File::open("/dev/null").unwrap();
         let fd = file.as_raw_fd();
         assert!(fd >= 3);
-        close_from_listing(Err(std::io::Error::other("no listing")));
+        if how == "no listing" {
+            close_from_listing(Err(std::io::Error::other("no listing")));
+        } else {
+            close_inherited(); // nothing was noted at the start of this process
+        }
         std::mem::forget(file); // already closed under it
         // SAFETY: fcntl(F_GETFD) only reads the descriptor's flags.
         #[allow(unsafe_code)]
@@ -442,23 +477,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_last_resort_closes_inherited_descriptors() {
-        // A test child of this very test binary.
-        let out = crate::command(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "detach::tests::last_resort_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("PADDOCK_PROC_DETACH_CHILD", "1")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(said.contains("CHILD-OK"), "{said}");
+        for how in ["no listing", "nothing noted"] {
+            // A test child of this very test binary.
+            let out = crate::command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "detach::tests::last_resort_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("PADDOCK_PROC_DETACH_CHILD", how)
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(said.contains("CHILD-OK"), "{how}: {said}");
+        }
     }
 
     #[cfg(unix)]
@@ -729,6 +766,17 @@ mod tests {
         assert!(said.contains("DETACHED-OK"), "{said}");
     }
 
+    /// "Nothing was inherited" would leave the caller's pipe open for as long as this process lives.
+    #[cfg(unix)]
+    #[test]
+    fn without_a_listing_the_open_descriptors_are_found_one_by_one() {
+        use std::os::fd::AsRawFd;
+        let own = std::fs::File::open("/dev/null").unwrap();
+        let found = open_among(Err(std::io::Error::other("no /dev/fd")));
+        assert!(found.contains(&own.as_raw_fd()), "{found:?}");
+        assert!(!found.contains(&(limit_here() - 1)), "only open ones");
+    }
+
     /// A descriptor the process opened itself, before `close_inherited`, must stay open: closing it under its owner makes std abort the
     /// process on the drop ("IO Safety violation: owned file descriptor already closed"; the slot holder, 18 of 200 stress iterations once
     /// its start check opened one). The probe runs in a child of this test binary, because closing every descriptor above 2 would also
@@ -736,11 +784,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_descriptor_the_process_opened_itself_survives_close_inherited() {
+        use std::os::fd::IntoRawFd;
         const PROBE: &str = "PADDOCK_CLOSE_INHERITED_PROBE";
         if std::env::var_os(PROBE).is_some() {
+            // Open when the process notes what it was given, so it is one of those, and nobody here owns it.
+            let given = std::fs::File::open("/dev/null")
+                .expect("open")
+                .into_raw_fd();
             probe_prelude();
             let own = std::fs::File::open("/dev/null").expect("open");
             close_inherited();
+            assert!(open_among(Ok(vec![given])).is_empty(), "given and kept");
             own.metadata()
                 .expect("the process's own descriptor is still open");
             drop(own);

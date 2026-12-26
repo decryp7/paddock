@@ -12,8 +12,9 @@
 )]
 
 use super::{
-    Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration, Target, UnitFile,
-    UnitFileState, UnitOrigin, UnregisterError, as_written, with_failure,
+    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
+    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, as_written,
+    ask_again, no_answer, with_failure,
 };
 use crate::parse::{
     SC_DEMAND_START, SC_DISABLED, SC_RUNNING, SC_SERVICE_SPECIFIC, SC_STOPPED, has_last_exit,
@@ -21,7 +22,7 @@ use crate::parse::{
     startup_switched_off,
 };
 use crate::paths::{REG, SC, WINDOWS_RUN_KEY, WINDOWS_STARTUP_APPROVED_KEY};
-use crate::port::{Elevator, RegisterError, System};
+use crate::port::{Elevator, Output, RegisterError, RunError, System};
 use crate::render::{
     ScmConfig, event_source_commands, event_source_remove_command, sc_commands, scm_config,
     windows_command_line,
@@ -35,6 +36,30 @@ use std::time::Duration;
 /// waited for, and said to be still working in the log, until it ends or this ceiling comes; a program still running then
 /// is reported as such, not as failed (ER-19).
 pub const ELEVATED_CEILING: Duration = Duration::from_secs(15 * 60);
+
+/// What `reg query <key> /v <name>` prints, or `None` when the value is not there: exit 1. reg.exe documents 1 only as "failure", so a
+/// refusal that it reports with 1 looks the same here; every other exit code, and a reg.exe that did not answer, is an error.
+pub(crate) fn reg_query(
+    sys: &mut dyn System,
+    key: &str,
+    name: &str,
+) -> Result<Option<String>, String> {
+    match sys.run(REG, &["query", key, "/v", name]) {
+        Ok(o) if o.success() => Ok(Some(o.stdout)),
+        Ok(o) if o.code == Some(1) => Ok(None),
+        Ok(o) => Err(format!("reg query: {}", o.reason())),
+        Err(e) => Err(format!("reg.exe {e}")),
+    }
+}
+
+/// Whether the user switched the entry off in Task Manager > Startup apps or in Settings (`StartupApproved\Run`). An answer that could
+/// not be read is an error: the entry may be switched off.
+pub(crate) fn switched_off_by_user(sys: &mut dyn System, name: &str) -> Result<bool, String> {
+    let entry = reg_query(sys, WINDOWS_STARTUP_APPROVED_KEY, name).map_err(|why| {
+        format!("It could not be read whether {name} is switched off in Task Manager > Startup apps ({why}). Try again.")
+    })?;
+    Ok(entry.is_some_and(|text| startup_switched_off(&text, name)))
+}
 
 /// The per-user `Run` value: Windows starts the agent at log-in in the user's session.
 pub struct WindowsRun {
@@ -56,18 +81,11 @@ impl WindowsRun {
 
     fn registered_program(&mut self) -> Result<Option<(String, String)>, String> {
         let name = self.spec.name().to_string();
-        match self.sys.run(REG, &["query", WINDOWS_RUN_KEY, "/v", &name]) {
-            Ok(o) if o.success() => {
-                Ok(crate::parse::reg_value(&o.stdout, &name).map(|(_, data)| {
-                    (
-                        run_value_program(&o.stdout, &name).unwrap_or_default(),
-                        data,
-                    )
-                }))
-            }
-            Ok(_) => Ok(None),
-            Err(e) => Err(format!("reg.exe {e}")),
-        }
+        let found = reg_query(self.sys.as_mut(), WINDOWS_RUN_KEY, &name)?;
+        Ok(found.and_then(|text| {
+            crate::parse::reg_value(&text, &name)
+                .map(|(_, data)| (run_value_program(&text, &name).unwrap_or_default(), data))
+        }))
     }
 }
 
@@ -85,24 +103,25 @@ impl Backend for WindowsRun {
     }
 
     fn inspect(&mut self) -> Inspection {
+        let not_known = |why| Inspection {
+            registration: Registration::Unavailable(why),
+            job: Job::Unknown,
+            ..Inspection::absent()
+        };
         let (program, data) = match self.registered_program() {
             Ok(Some(found)) => found,
             Ok(None) => return Inspection::absent(),
-            Err(why) => {
-                return Inspection {
-                    registration: Registration::Unavailable(why),
-                    job: Job::Unknown,
-                    ..Inspection::absent()
-                };
-            }
+            Err(why) => return not_known(why),
         };
         let name = self.spec.name().to_string();
-        let off = self
-            .sys
-            .run(REG, &["query", WINDOWS_STARTUP_APPROVED_KEY, "/v", &name])
-            .is_ok_and(|o| o.success() && startup_switched_off(&o.stdout, &name));
+        let off = match switched_off_by_user(self.sys.as_mut(), &name) {
+            Ok(off) => off,
+            Err(why) => return not_known(why),
+        };
         let program = (!program.is_empty()).then_some(program);
-        let program_exists = program.as_ref().map(|p| self.sys.is_program(Path::new(p)));
+        let program_exists = program
+            .as_ref()
+            .and_then(|p| self.sys.is_program(Path::new(p)));
         Inspection {
             registration: if off {
                 Registration::SwitchedOff
@@ -129,7 +148,11 @@ impl Backend for WindowsRun {
         // The agent the old value started (if any): it is stopped once the new value is written, so the new one replaces it.
         let old_program = match self.registered_program() {
             Ok(Some((p, _))) if !p.is_empty() => Some(PathBuf::from(p)),
-            _ => None,
+            Ok(_) => None,
+            Err(why) => {
+                log::warn!(error:% = why; "windows: which agent was registered before is not known, so an older one may go on running until the next log-in");
+                None
+            }
         };
         match self.sys.run(
             REG,
@@ -146,10 +169,10 @@ impl Backend for WindowsRun {
             ],
         ) {
             Ok(o) if o.success() => {}
-            Ok(o) => return Err(RegisterError::Other(format!("reg add: {}", o.reason()))),
-            Err(e) => return Err(RegisterError::Other(format!("reg.exe {e}"))),
+            Ok(o) => return Err(RegisterError::Refused(format!("reg add: {}", o.reason()))),
+            Err(e) => return Err(no_answer(REG, &e)),
         }
-        if let Some(old) = old_program.filter(|p| self.sys.is_program(p))
+        if let Some(old) = old_program.filter(|p| self.sys.is_program(p) != Some(false))
             && let Err(e) = self.sys.run(&old.to_string_lossy(), &[Verb::Stop.word()])
         {
             log::warn!(error:% = e, program = old.display().to_string().as_str(); "windows: the old agent could not be asked to stop");
@@ -157,7 +180,9 @@ impl Backend for WindowsRun {
         // Windows starts it at the next log-in; start it now too.
         let exe = self.target.exe.clone();
         let args = self.spec.args().to_vec();
-        self.sys.spawn(&exe, &args).map_err(RegisterError::Other)?;
+        self.sys
+            .spawn(&exe, &args)
+            .map_err(RegisterError::Refused)?;
         let after = self.inspect();
         log::info!(registration:? = after.registration; "windows: Run value written, read back");
         as_written(after, true)
@@ -183,9 +208,13 @@ impl Backend for WindowsRun {
         // The running agent is asked to stop; the registered program may be another copy's.
         let program = match self.registered_program() {
             Ok(Some((p, _))) if !p.is_empty() => PathBuf::from(p),
-            _ => self.target.exe.clone(),
+            Ok(_) => self.target.exe.clone(),
+            Err(why) => {
+                return Err(format!("which agent to stop is not known ({why})"));
+            }
         };
-        if !self.sys.is_program(&program) {
+        // Not known: the stop is tried, and its error says that the agent may still run.
+        if self.sys.is_program(&program) == Some(false) {
             return Ok(());
         }
         let exe = program.to_string_lossy().into_owned();
@@ -222,10 +251,10 @@ pub struct WindowsService {
 fn sc_failure(what: &str, o: &crate::port::Output) -> RegisterError {
     match o.code {
         Some(sc_exit::ACCESS_DENIED) => RegisterError::NeedsElevation,
-        Some(sc_exit::MARKED_FOR_DELETE) => RegisterError::Other(format!(
+        Some(sc_exit::MARKED_FOR_DELETE) => RegisterError::Refused(format!(
             "{what}: the old service is marked for deletion; close the Services window and try again"
         )),
-        _ => RegisterError::Other(format!("{what}: {}", o.reason())),
+        _ => RegisterError::Refused(format!("{what}: {}", o.reason())),
     }
 }
 
@@ -315,15 +344,57 @@ impl WindowsService {
     }
 }
 
+/// Why nothing can be done with a service whose setup Windows does not tell, and the way out.
+fn no_setup(why: &str) -> String {
+    format!(
+        "Windows did not say how the background service is set up ({why}). Try again in a moment. If that goes on, remove the background service and install it again."
+    )
+}
+
 impl WindowsService {
+    /// Runs `sc` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
+    /// system itself: an app's audit of the elevated step reads them here.
+    fn answered(&mut self, args: &[&str]) -> Result<(Output, u32), RunError> {
+        let mut tries = 1;
+        loop {
+            let got = self.sys.run(SC, args);
+            if !ask_again(SC, args, &got, tries) {
+                return got.map(|out| (out, tries));
+            }
+            tries += 1;
+            self.sys.pause(ANSWER_PAUSE);
+        }
+    }
+
+    /// Everything before the first start: the service is made, set up, and read back.
+    ///
+    /// # Errors
+    /// What went wrong. [`RegisterError::NoAnswer`] means that nobody could check the service, also after several tries.
+    fn make(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
+        for call in sc_commands(config) {
+            let args: Vec<&str> = call.iter().map(String::as_str).collect();
+            match self.answered(&args).map_err(|e| no_answer(SC, &e))? {
+                (o, _) if o.success() => {}
+                // The try that gave no answer has made it.
+                (o, tries)
+                    if tries > 1 && args[0] == "create" && o.code == Some(sc_exit::EXISTS) => {}
+                (o, _) => return Err(sc_failure(&format!("sc {}", args[0]), &o)),
+            }
+        }
+        self.check_privileges(&config.name, &config.privileges)?;
+        self.verify_before_start(config)
+    }
+
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
-    /// command line that was written, the checked program with its arguments. A registration that does not, or that cannot be
-    /// read, is deleted and never started: the service runs as the system, so a program nobody checked must not run once.
+    /// command line that was written, the checked program with its arguments.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
-        let held = match self.sys.run(SC, &["qc", &config.name]) {
-            Ok(o) if o.success() => crate::parse::sc_image_path(&o.stdout),
-            _ => None,
-        };
+        let (out, _) = self
+            .answered(&["qc", &config.name])
+            .map_err(|e| no_answer(SC, &e))?;
+        let held = out
+            .success()
+            .then(|| crate::parse::sc_image_path(&out.stdout))
+            .flatten();
         if held
             .as_deref()
             .is_some_and(|h| h.trim().eq_ignore_ascii_case(config.command_line.trim()))
@@ -331,26 +402,32 @@ impl WindowsService {
             log::info!(service = config.name.as_str(); "windows: the registration read back as written, before the start");
             return Ok(());
         }
-        let held = held.unwrap_or_else(|| "nothing readable".to_string());
-        let removed = match self.sys.run(SC, &["delete", &config.name]) {
-            Ok(o)
+        let held = held.unwrap_or_else(|| format!("nothing readable ({})", out.reason()));
+        let removed = self.take_back(&config.name);
+        log::error!(service = config.name.as_str(), held = held.as_str(), written = config.command_line.as_str(), removed = removed.as_str(); "windows: the registration read back is not what was written");
+        Err(RegisterError::Refused(format!(
+            "the service {} reads back as {held}, not as the command line written ({}); {removed}",
+            config.name, config.command_line
+        )))
+    }
+
+    /// Deletes a service that was made and never started, because it is not what was written or because nobody could check it: Windows would
+    /// start it with the computer, and it runs as the system, so a service nobody checked must not run once. The answer says what became of it.
+    fn take_back(&mut self, name: &str) -> String {
+        match self.answered(&["delete", name]) {
+            Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
                     || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
             {
                 "it was deleted and not started".to_string()
             }
-            Ok(o) => format!(
+            Ok((o, _)) => format!(
                 "it could not be deleted ({}) and was not started",
                 o.reason()
             ),
             Err(e) => format!("it could not be deleted (sc.exe {e}) and was not started"),
-        };
-        log::error!(service = config.name.as_str(), held = held.as_str(), written = config.command_line.as_str(), removed = removed.as_str(); "windows: the registration read back is not what was written");
-        Err(RegisterError::Other(format!(
-            "the service {} reads back as {held}, not as the command line written ({}); {removed}",
-            config.name, config.command_line
-        )))
+        }
     }
 
     /// Reads the privileges the SCM now keeps (`sc qprivs`) and refuses to start a service that holds any other than the
@@ -359,11 +436,12 @@ impl WindowsService {
         if declared.is_empty() {
             return Ok(());
         }
-        let out = match self.sys.run(SC, &["qprivs", name]) {
-            Ok(o) if o.success() => o,
-            Ok(o) => return Err(sc_failure("sc qprivs", &o)),
-            Err(e) => return Err(RegisterError::Other(format!("sc.exe {e}"))),
-        };
+        let (out, _) = self
+            .answered(&["qprivs", name])
+            .map_err(|e| no_answer(SC, &e))?;
+        if !out.success() {
+            return Err(sc_failure("sc qprivs", &out));
+        }
         let mut want = declared.to_vec();
         want.sort();
         want.dedup();
@@ -371,7 +449,7 @@ impl WindowsService {
         if held == want {
             return Ok(());
         }
-        Err(RegisterError::Other(format!(
+        Err(RegisterError::Refused(format!(
             "the service {name} holds the privileges [{}] and must hold exactly [{}]; it was not started (remove it and install again)",
             held.join(", "),
             want.join(", ")
@@ -410,24 +488,29 @@ impl Backend for WindowsService {
     }
 
     fn inspect(&mut self) -> Inspection {
+        let not_known = |why| Inspection {
+            registration: Registration::Unavailable(why),
+            job: Job::Unknown,
+            ..Inspection::absent()
+        };
         let (state, last_exit) = match self.status() {
             Ok(None) => return Inspection::absent(),
             Ok(Some(s)) => s,
-            Err(why) => {
-                return Inspection {
-                    registration: Registration::Unavailable(why),
-                    job: Job::Unknown,
-                    ..Inspection::absent()
-                };
-            }
+            Err(why) => return not_known(why),
         };
         let name = self.spec.name().to_string();
         let (program, start) = match self.sys.run(SC, &["qc", &name]) {
             Ok(o) if o.success() => sc_config(&o.stdout),
-            _ => (None, None),
+            // It went away since `sc query`.
+            Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => return Inspection::absent(),
+            // Whose program it starts, and whether it is switched off, is not known: nothing may be decided from that.
+            Ok(o) => return not_known(no_setup(&format!("sc qc: {}", o.reason()))),
+            Err(e) => return not_known(no_setup(&format!("sc.exe {e}"))),
         };
         let program_exists = if self.look_at_program {
-            program.as_ref().map(|p| self.sys.is_program(Path::new(p)))
+            program
+                .as_ref()
+                .and_then(|p| self.sys.is_program(Path::new(p)))
         } else {
             None
         };
@@ -468,26 +551,31 @@ impl Backend for WindowsService {
     fn register(&mut self) -> Result<Inspection, RegisterError> {
         let config = scm_config(&self.spec, &self.target.exe_text());
         self.register_event_source();
-        for call in sc_commands(&config) {
-            let args: Vec<&str> = call.iter().map(String::as_str).collect();
-            match self.sys.run(SC, &args) {
-                Ok(o) if o.success() => {}
-                Ok(o) => return Err(sc_failure(&format!("sc {}", args[0]), &o)),
-                Err(e) => return Err(RegisterError::Other(format!("sc.exe {e}"))),
-            }
+        if let Err(e) = self.make(&config) {
+            let RegisterError::NoAnswer(why) = e else {
+                return Err(e);
+            };
+            let removed = self.take_back(&config.name);
+            log::error!(service = config.name.as_str(), error = why.as_str(), removed = removed.as_str(); "windows: a new service that nobody could check does not stay");
+            return Err(RegisterError::UncheckedBeforeStart(format!(
+                "Windows did not answer while the service {} was set up ({why}), so nobody knows whether it is right; {removed}. Install it again",
+                config.name
+            )));
         }
-        self.check_privileges(&config.name, &config.privileges)?;
-        // Created and configured; read back before the start, so a registration that is not what was written never runs.
-        self.verify_before_start(&config)?;
-        match self.sys.run(SC, &["start", &config.name]) {
+        let late = match self.sys.run(SC, &["start", &config.name]) {
             // 1056: already running.
-            Ok(o) if o.success() || o.code == Some(1056) => {}
+            Ok(o) if o.success() || o.code == Some(1056) => None,
             Ok(o) => return Err(sc_failure("sc start", &o)),
-            Err(e) => return Err(RegisterError::Other(format!("sc.exe {e}"))),
-        }
+            // Whether it started is not known; the look below and the caller's wait for the start say it.
+            Err(e) if e.was_started() => {
+                log::warn!(service = config.name.as_str(), error:% = e; "windows: sc start gave no answer; the service is looked at");
+                Some(no_answer("sc start", &e))
+            }
+            Err(e) => return Err(no_answer(SC, &e)),
+        };
         let after = self.inspect();
         log::info!(service = config.name.as_str(), registration:? = after.registration, job:? = after.job; "windows: service registered, read back");
-        as_written(after, false)
+        as_started(after, false, late)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {
@@ -591,7 +679,7 @@ impl ElevatedWindowsService {
         {
             0 => Ok(self.inner.inspect()),
             // The elevated step writes no log file; its lines are in the Application event log under the service's source.
-            code => Err(RegisterError::Other(format!(
+            code => Err(RegisterError::Refused(format!(
                 "{} {} failed (exit code {code}); Event Viewer > Windows Logs > Application, source {}, has the details",
                 self.program.display(),
                 verb.word(),

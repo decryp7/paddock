@@ -44,6 +44,7 @@ impl FileIdentity {
             device: meta.dev(),
             inode: meta.ino(),
             len: meta.len(),
+            // conformance: dropped-error — it fails only where the system keeps no such time; the field then says so, and `changed` still tells a changed file apart
             modified: meta.modified().ok(),
             changed: Some(i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())),
         }

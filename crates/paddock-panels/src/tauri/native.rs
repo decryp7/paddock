@@ -62,25 +62,36 @@ impl super::Pointer for OsPointer {
 /// Shows the ghost without activating it (it must never take the focus from the window being dragged from).
 pub(super) fn show_without_focus<R: Runtime>(w: &Window<R>) {
     #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
+    if let Some(hwnd) = paddock_env::known("The drag ghost has no window handle", w.hwnd()) {
         use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
         // SAFETY: the handle is the live ghost window's; ShowWindow only changes its visibility.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it says whether the window was visible before, not whether it worked"
+        )]
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         return;
     }
-    let _ = w.show();
+    paddock_env::warned("The preview of a dragged panel is not shown", w.show());
 }
 
 /// Hides the ghost.
 pub(super) fn hide<R: Runtime>(w: &Window<R>) {
     #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
+    if let Some(hwnd) = paddock_env::known("The drag ghost has no window handle", w.hwnd()) {
         use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
         // SAFETY: as in `show_without_focus`.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it says whether the window was visible before, not whether it worked"
+        )]
         let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         return;
     }
-    let _ = w.hide();
+    paddock_env::warned(
+        "The preview of a dragged panel stays on the screen",
+        w.hide(),
+    );
 }
 
 /// Pop-outs draw the app's own compact title bar (like tool windows of an IDE). macOS keeps the native traffic lights
@@ -127,9 +138,10 @@ pub(super) fn spawn_tracker<R: Runtime>(
 /// Lets mouse events pass through the ghost window (it only shows where the pop-out will open). A platform that cannot
 /// leaves the ghost clickable; it is harmless.
 pub(super) fn make_click_through<R: Runtime>(w: &Window<R>) {
-    let _ = w
-        .set_ignore_cursor_events(true)
-        .inspect_err(|e| warn("The drag ghost cannot be made click-through", e));
+    paddock_env::warned(
+        "The drag ghost cannot be made click-through",
+        w.set_ignore_cursor_events(true),
+    );
 }
 
 fn warn(what: &str, e: &dyn std::fmt::Display) {

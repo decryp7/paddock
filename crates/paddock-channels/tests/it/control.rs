@@ -4,7 +4,7 @@ use crate::common;
 use common::*;
 use paddock_channels::*;
 use paddock_download::TransportError;
-use paddock_secrets::{MemorySecrets, Secrets};
+use paddock_secrets::{MemorySecrets, Name, Secret, Secrets, SecretsError};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -408,5 +408,39 @@ fn a_running_test_reports_each_attempt_and_wait_and_the_numbers_only_go_up() {
             json["of"].as_u64()
         ),
         (Some("testProgress"), Some("waiting"), Some(4), Some(3))
+    );
+}
+
+/// A store that saves the value and cannot delete an older copy of it.
+struct LeavesACopy;
+
+impl Secrets for LeavesACopy {
+    fn get(&self, _: &Name) -> Result<Option<Secret>, SecretsError> {
+        Ok(None)
+    }
+    fn set(&self, _: &Name, _: &Secret) -> Result<(), SecretsError> {
+        Err(SecretsError::OldCopyLeft("in use".into()))
+    }
+    fn delete(&self, _: &Name) -> Result<(), SecretsError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_secret_that_is_saved_with_an_old_copy_left_is_not_called_unsaved() {
+    let control = ChannelsControl::new(
+        "Pitcrew",
+        Arc::new(MemorySettings::default()),
+        Arc::new(LeavesACopy),
+        Arc::new(FakePoster::new()),
+        Arc::new(FakeMail::new()),
+        Arc::new(RecordingClock::default()),
+        Arc::new(|_| {}),
+    );
+    let e = control.set_secret("w", "tok").unwrap_err();
+    assert!(
+        e.message.contains("is saved") && !e.message.contains("could not be saved"),
+        "{}",
+        e.message
     );
 }

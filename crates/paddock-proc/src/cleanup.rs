@@ -129,7 +129,7 @@ mod tests {
         assert!(!remove_file(&file), "not there is fine");
         std::fs::write(&file, b"x").unwrap();
         assert!(!remove_file(&file));
-        assert!(!file.exists());
+        assert!(!file.try_exists().unwrap());
         // A folder is not a file: the OS refuses, and that is reported.
         assert!(remove_file(dir.path()));
     }
@@ -142,7 +142,7 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         std::fs::write(sub.join("f"), b"x").unwrap();
         assert!(!remove_dir_all(&sub));
-        assert!(!sub.exists());
+        assert!(!sub.try_exists().unwrap());
         let file = dir.path().join("plain");
         std::fs::write(&file, b"x").unwrap();
         assert!(remove_dir_all(&file), "a file is not a folder");

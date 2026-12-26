@@ -8,9 +8,9 @@ fn the_path_is_canonical_and_the_folder_is_removed_on_drop() {
         paddock_env::winpath::real(&path).expect("canonicalize"),
         path
     );
-    assert!(path.is_dir());
+    assert!(paddock_testkit::path::is_dir(&path));
     drop(d);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
 }
 
 /// The macOS drift (`/var` is a link to `/private/var`) on any Unix: the temp folder is named through a link.

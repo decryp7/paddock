@@ -1,0 +1,790 @@
+//! C202: the shared crates do not throw the reason of a failure away (PRINCIPLES.md, "Handle every error" and "Unknown is not an answer";
+//! ER-21, ER-33, ER-41). The class: **a look that failed is read as "nothing there"**. `Checkout::of(tree).ok()` and
+//! `let Ok(entries) = read_dir(dir) else { return 0 }` turn an unreadable disk into an empty answer, and nobody learns why.
+//!
+//! **Why a check beside Clippy.** `clippy::let_underscore_must_use` sees `let _ =` and nothing else, and one lint alone moves the fault to
+//! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
+//! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root denies it. The ban in `crates/clippy.toml` holds
+//! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
+//! This check holds `.ok()` and the `let Ok(..)` forms.
+//!
+//! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
+//! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
+//! arguments), `let Ok(..) = .. else`, `if let Ok(..)` or `while let Ok(..)`. It passes when
+//!
+//! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
+//!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
+//! 2. the result is only borrowed (`x.as_ref().ok()`): its owner still has the error; or
+//! 3. the reason stands beside it: `// conformance: dropped-error — <why the failure does not matter here>` on the line of the site or the line
+//!    above. The report lists every such place. A comment that excuses nothing is a finding of its own.
+//!
+//! An exception to the lint needs a reason too: `#[allow(clippy::let_underscore_must_use)]`, or `expect` or `warn`, without `reason = ".."` is a
+//! finding, and at the head of a root it is one with a reason as well, because it takes the `deny` back for the whole crate. Clippy's own
+//! `allow_attributes_without_reason` asks this of every lint (102 places in the product code of `crates/` on 26 December 2026, 5 of them this
+//! lint's) and lets a root take its `deny` back. An exception to the bans of `crates/clippy.toml` (`clippy::disallowed_methods`) needs a reason
+//! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
+//!
+//! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
+//! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
+//! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
+//!
+//! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
+//! not held is one finding with the number of its places, so a new crate can't forget the line.
+//!
+//! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
+
+use super::finding::Finding;
+use super::inline_waiver::{CommentView, Kind};
+use super::outcome::Outcome;
+use super::record::Precondition;
+use super::{Check, CheckOutput, CheckScope, Control, Ctx};
+use paddock_repo_graph::model::os::is_test_file;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::ToTokens;
+use std::collections::{BTreeMap, BTreeSet};
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+
+/// No numbered rule of docs/rules.md holds this: it is a principle of the playbook.
+const RULE: u32 = 0;
+
+fn finding(file: &str, line: usize, message: impl Into<String>, fix: &str) -> Finding {
+    Finding::error("C202", RULE, file, line, message, fix)
+}
+
+/// The tag of the comment that gives a reason.
+const TAG: &str = "dropped-error";
+
+/// The lint that every crate root denies.
+const LINT: &str = "let_underscore_must_use";
+
+/// The lint behind the bans of `crates/clippy.toml`.
+const BAN: &str = "disallowed_methods";
+
+/// Code that only tests run and whose `cfg` does not say so: a crate (`crates/<name>/`) or a file, each with the reason.
+pub const HELPERS: [(&str, &str); 6] = [
+    ("crates/paddock-testkit/", "the test kit, a dev-dependency"),
+    (
+        "crates/paddock-testkit-start/",
+        "the test kit's wait for a program, a dev-dependency",
+    ),
+    ("crates/paddock-plugin-test/", "the fake host that plugin tests run against"),
+    (
+        "crates/paddock-ipc/src/bin/test_child.rs",
+        "the child program of the crate's own tests",
+    ),
+    (
+        "crates/paddock-dialogs/src/probe.rs",
+        "the window probe of the crate's own tests (feature `probe`)",
+    ),
+    ("crates/paddock-env/src/test_fixture.rs", "marks the repositories that tests make"),
+];
+
+/// Functions whose error says no more than `None` does, each with the reason. By name: the last segment of a call, or the method.
+pub const CONVERSIONS: [(&str, &str); 6] = [
+    ("parse", "the text is in hand, and the error says only that it has not the form"),
+    (
+        "from_str_radix",
+        "the text is in hand, and the error says only that it is no such number",
+    ),
+    ("try_from", "the number is in hand, and the error says only that it does not fit"),
+    ("from_utf8", "the bytes are in hand, and the error says only that they are no text"),
+    ("into_string", "the name is in hand, and the error gives it back: it is no Unicode"),
+    (
+        "strip_prefix",
+        "the path is in hand, and the error says only that it does not begin so",
+    ),
+];
+
+/// Methods that only borrow the result.
+const BORROWS: [&str; 3] = ["as_ref", "as_deref", "as_mut"];
+
+const FIX: &str = "Pass the error on, or answer with something that can say \"not known\" and why (`paddock_env::there` for a file or folder). Only where the failure really doesn't matter, say why on the line above: `// conformance: dropped-error — <why>`.";
+const FIX_REASON: &str = "Write after the dash why the failure does not matter at this place, not that it is ignored.";
+const FIX_UNUSED: &str =
+    "Remove the comment, or put it on the line above the place it is for: left alone it would excuse the next one written under it.";
+const FIX_LIFTED: &str =
+    "Say why the failure does not matter at this place: `#[expect(clippy::let_underscore_must_use, reason = \"..\")]`.";
+const FIX_BAN: &str = "Say why this place may: `#[expect(clippy::disallowed_methods, reason = \"..\")]`, on the smallest statement, because it hides every other banned call in it.";
+const FIX_LIFTED_ROOT: &str =
+    "Remove it: the crate would drop errors without a word again. A single place that may says so with `#[expect(.., reason = \"..\")]`.";
+const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
+
+/// Which form threw the error away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Form {
+    /// `.ok()`, or `Result::ok` handed on.
+    Ok,
+    /// `let Ok(..) = .. else`.
+    LetElse,
+    /// `if let Ok(..)`, `while let Ok(..)` or the same in a chain of conditions.
+    IfLet,
+}
+
+impl Form {
+    fn text(self) -> &'static str {
+        match self {
+            Form::Ok => ".ok()",
+            Form::LetElse => "let Ok(..) = .. else",
+            Form::IfLet => "if let Ok(..)",
+        }
+    }
+}
+
+/// One place that drops an error.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Site {
+    /// The 1-based line of `ok` or of the `let`.
+    pub line: usize,
+    /// The form.
+    pub form: Form,
+    /// The function whose result it is; `None` when the text does not show it.
+    pub of: Option<String>,
+}
+
+/// What the text shows of where a result comes from.
+enum Maker {
+    /// This function made it.
+    Call(String),
+    /// It is only borrowed.
+    Borrowed,
+    /// Not shown.
+    NotShown,
+}
+
+fn maker(e: &syn::Expr) -> Maker {
+    match e {
+        syn::Expr::MethodCall(m) if BORROWS.iter().any(|b| m.method == b) => Maker::Borrowed,
+        // `map` changes the value and leaves the error as it is.
+        syn::Expr::MethodCall(m) if m.method == "map" => maker(&m.receiver),
+        syn::Expr::MethodCall(m) => Maker::Call(m.method.to_string()),
+        syn::Expr::Call(c) => match &*c.func {
+            syn::Expr::Path(p) => p.path.segments.last().map_or(Maker::NotShown, |s| Maker::Call(s.ident.to_string())),
+            _ => Maker::NotShown,
+        },
+        syn::Expr::Reference(_) => Maker::Borrowed,
+        syn::Expr::Paren(p) => maker(&p.expr),
+        syn::Expr::Group(g) => maker(&g.expr),
+        _ => Maker::NotShown,
+    }
+}
+
+/// Whether a pattern takes the value of an `Ok`.
+fn takes_ok(p: &syn::Pat) -> bool {
+    struct Find(bool);
+    impl<'ast> Visit<'ast> for Find {
+        fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {
+            self.0 |= p.path.segments.last().is_some_and(|s| s.ident == "Ok");
+            syn::visit::visit_pat_tuple_struct(self, p);
+        }
+    }
+    let mut f = Find(false);
+    f.visit_pat(p);
+    f.0
+}
+
+/// The attributes of a node, by the names of its kinds; one that `syn` does not take apart has none.
+macro_rules! attrs_of {
+    ($node:expr, $of:ty: $($kind:ident)*) => {{
+        type Of = $of;
+        match $node {
+            $(Of::$kind(x) => &x.attrs,)*
+            _ => &[],
+        }
+    }};
+}
+
+fn item_attrs(i: &syn::Item) -> &[syn::Attribute] {
+    attrs_of!(i, syn::Item: Const Enum ExternCrate Fn ForeignMod Impl Macro Mod Static Struct Trait TraitAlias Type Union Use)
+}
+
+fn expr_attrs(e: &syn::Expr) -> &[syn::Attribute] {
+    attrs_of!(e, syn::Expr:
+        Array Assign Async Await Binary Block Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop Macro
+        Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try TryBlock Tuple Unary Unsafe While Yield)
+}
+
+/// The part of a statement that syn gives the statement's attributes to.
+fn leftmost(mut e: &syn::Expr) -> &syn::Expr {
+    loop {
+        e = match e {
+            syn::Expr::Assign(x) => &x.left,
+            syn::Expr::Binary(x) => &x.left,
+            syn::Expr::Cast(x) => &x.expr,
+            _ => return e,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Walk {
+    sites: Vec<Site>,
+    /// Modules in files of their own that only tests see.
+    test_modules: Vec<String>,
+    /// The lines of the attributes that take [`LINT`] back without a reason.
+    lifted: Vec<usize>,
+}
+
+impl Walk {
+    fn site(&mut self, line: usize, form: Form, of: Maker) {
+        let of = match of {
+            Maker::Borrowed => return,
+            Maker::Call(name) if CONVERSIONS.iter().any(|(c, _)| *c == name) => return,
+            Maker::Call(name) => Some(name),
+            Maker::NotShown => None,
+        };
+        self.sites.push(Site { line, form, of });
+    }
+
+    /// A pattern beside what it is matched with; two results in a tuple are two questions.
+    fn pattern(&mut self, line: usize, form: Form, pat: &syn::Pat, value: &syn::Expr) {
+        if let (syn::Pat::Tuple(p), syn::Expr::Tuple(v)) = (pat, value)
+            && p.elems.len() == v.elems.len()
+        {
+            for (p, v) in p.elems.iter().zip(&v.elems) {
+                self.pattern(line, form, p, v);
+            }
+        } else if takes_ok(pat) {
+            self.site(line, form, maker(value));
+        }
+    }
+
+    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result.
+    fn tokens(&mut self, ts: TokenStream) {
+        let ts: Vec<TokenTree> = ts.into_iter().collect();
+        for (i, t) in ts.iter().enumerate() {
+            match t {
+                TokenTree::Group(g) => self.tokens(g.stream()),
+                TokenTree::Ident(id) if id == "ok" => {
+                    let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
+                    let before = |n: usize| i.checked_sub(n).and_then(|at| ts.get(at));
+                    if !called || !matches!(before(1), Some(TokenTree::Punct(p)) if p.as_char() == '.') {
+                        continue;
+                    }
+                    let of = match (before(3), before(2)) {
+                        (Some(TokenTree::Ident(name)), Some(TokenTree::Group(_))) if BORROWS.iter().any(|b| name == b) => Maker::Borrowed,
+                        (Some(TokenTree::Ident(name)), Some(TokenTree::Group(_))) => Maker::Call(name.to_string()),
+                        _ => Maker::NotShown,
+                    };
+                    self.site(id.span().start().line, Form::Ok, of);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Walk {
+    fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+        if lifts(&a.meta) == Some(Reason::Missing) {
+            self.lifted.push(a.pound_token.span.start().line);
+        }
+    }
+
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        if !only_tests(item_attrs(i)) {
+            syn::visit::visit_item(self, i);
+        } else if let syn::Item::Mod(m) = i
+            && m.content.is_none()
+        {
+            self.test_modules.push(m.ident.to_string());
+        }
+    }
+
+    fn visit_impl_item(&mut self, i: &'ast syn::ImplItem) {
+        if !only_tests(attrs_of!(i, syn::ImplItem: Const Fn Type Macro)) {
+            syn::visit::visit_impl_item(self, i);
+        }
+    }
+
+    fn visit_trait_item(&mut self, i: &'ast syn::TraitItem) {
+        if !only_tests(attrs_of!(i, syn::TraitItem: Const Fn Type Macro)) {
+            syn::visit::visit_trait_item(self, i);
+        }
+    }
+
+    fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
+        // syn hangs the attributes of a statement on its leftmost part: in `#[cfg(test)] x = look().ok();` on `x`.
+        let of_the_statement = match s {
+            syn::Stmt::Expr(e, _) => expr_attrs(leftmost(e)),
+            _ => &[],
+        };
+        if !only_tests(of_the_statement) {
+            syn::visit::visit_stmt(self, s);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, m: &'ast syn::StmtMacro) {
+        if !only_tests(&m.attrs) {
+            syn::visit::visit_stmt_macro(self, m);
+        }
+    }
+
+    fn visit_expr(&mut self, e: &'ast syn::Expr) {
+        if !only_tests(expr_attrs(e)) {
+            syn::visit::visit_expr(self, e);
+        }
+    }
+
+    fn visit_arm(&mut self, a: &'ast syn::Arm) {
+        if !only_tests(&a.attrs) {
+            syn::visit::visit_arm(self, a);
+        }
+    }
+
+    fn visit_field_value(&mut self, f: &'ast syn::FieldValue) {
+        if !only_tests(&f.attrs) {
+            syn::visit::visit_field_value(self, f);
+        }
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if m.method == "ok" && m.args.is_empty() {
+            self.site(m.method.span().start().line, Form::Ok, maker(&m.receiver));
+        }
+        syn::visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
+        let mut last = p.path.segments.iter().rev();
+        if let (Some(ok), Some(of)) = (last.next(), last.next())
+            && ok.ident == "ok"
+            && of.ident == "Result"
+        {
+            self.site(ok.ident.span().start().line, Form::Ok, Maker::NotShown);
+        }
+        syn::visit::visit_expr_path(self, p);
+    }
+
+    fn visit_local(&mut self, l: &'ast syn::Local) {
+        if only_tests(&l.attrs) {
+            return;
+        }
+        if let Some(init) = &l.init
+            && init.diverge.is_some()
+        {
+            self.pattern(l.let_token.span.start().line, Form::LetElse, &l.pat, &init.expr);
+        }
+        syn::visit::visit_local(self, l);
+    }
+
+    fn visit_expr_let(&mut self, l: &'ast syn::ExprLet) {
+        self.pattern(l.let_token.span.start().line, Form::IfLet, &l.pat, &l.expr);
+        syn::visit::visit_expr_let(self, l);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        attributes(m.tokens.clone(), &|a| lifts(a) == Some(Reason::Missing), &mut self.lifted);
+        self.tokens(m.tokens.clone());
+    }
+}
+
+/// Whether an attribute list marks code that only tests see: `#[test]`, or a `cfg` that can't hold without them. `any(windows, test)` can.
+fn only_tests(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("test") || a.path().is_ident("cfg") && a.parse_args::<syn::Meta>().is_ok_and(|cfg| !can_be(true, &cfg)))
+}
+
+/// Whether a condition of a `cfg` can be `value` where nothing is built for a test. Of every other name both is taken to be possible.
+fn can_be(value: bool, cfg: &syn::Meta) -> bool {
+    let all_of_them = |list: &syn::MetaList, value: bool, every: bool| {
+        // What does not parse stops the compiler; here it hides nothing.
+        let Ok(parts) = list.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated) else {
+            return true;
+        };
+        if every {
+            parts.iter().all(|p| can_be(value, p))
+        } else {
+            parts.iter().any(|p| can_be(value, p))
+        }
+    };
+    match cfg {
+        syn::Meta::Path(name) if name.is_ident("test") => !value,
+        syn::Meta::NameValue(v) if v.path.is_ident("feature") && v.value.to_token_stream().to_string() == "\"test-support\"" => !value,
+        syn::Meta::List(l) if l.path.is_ident("all") => all_of_them(l, value, value),
+        syn::Meta::List(l) if l.path.is_ident("any") => all_of_them(l, value, !value),
+        syn::Meta::List(l) if l.path.is_ident("not") => all_of_them(l, !value, true),
+        _ => true,
+    }
+}
+
+/// Whether an attribute at the head of a root denies [`LINT`] in every build: `deny(..)`, alone or behind `not(test)`.
+fn denies(attr: &syn::Meta) -> bool {
+    let syn::Meta::List(l) = attr else { return false };
+    let Ok(parts) = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if l.path.is_ident("deny") {
+        return parts.iter().any(|p| p.path().segments.last().is_some_and(|s| s.ident == LINT));
+    }
+    let mut parts = parts.iter();
+    l.path.is_ident("cfg_attr")
+        && parts
+            .next()
+            .is_some_and(|cfg| cfg.to_token_stream().to_string().replace(' ', "") == "not(test)")
+        && parts.any(denies)
+}
+
+/// Whether an exception to [`LINT`] says why; the missing reason is the smaller one, so it wins among several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    Missing,
+    Given,
+}
+
+/// Whether an attribute takes [`LINT`] back (or its whole group), alone or behind a condition that a shipped build can meet.
+fn lifts(attr: &syn::Meta) -> Option<Reason> {
+    takes_back(attr, &[LINT, "restriction"], &|cfg| can_be(true, cfg))
+}
+
+/// The same for [`BAN`], which holds in tests too, so every condition counts.
+fn lifts_ban(attr: &syn::Meta) -> Option<Reason> {
+    takes_back(attr, &[BAN, "style", "all"], &|_| true)
+}
+
+/// Whether an attribute takes back one of the lints `names`, alone or behind a condition that `can_hold`, and whether it says why.
+fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) -> bool) -> Option<Reason> {
+    let syn::Meta::List(l) = attr else { return None };
+    let level = ["allow", "expect", "warn"].iter().any(|level| l.path.is_ident(level));
+    if l.path.is_ident("cfg_attr") {
+        // `cfg_attr(true, ..)` holds and is no `Meta`: of a condition that can't be read, nobody knows that it never holds.
+        let split = |input: syn::parse::ParseStream| {
+            let mut condition = TokenStream::new();
+            while !input.is_empty() && !input.peek(syn::Token![,]) {
+                condition.extend([input.parse::<TokenTree>()?]);
+            }
+            input.parse::<Option<syn::Token![,]>>()?;
+            Ok((condition, Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated(input)?))
+        };
+        // conformance: dropped-error — what does not parse stops the compiler, so it lifts nothing
+        let (condition, then) = l.parse_args_with(split).ok()?;
+        let holds = syn::parse2(condition).map_or(true, |cfg| can_hold(&cfg));
+        return then.iter().filter(|_| holds).filter_map(|m| takes_back(m, names, can_hold)).min();
+    }
+    if !level {
+        return None;
+    }
+    // conformance: dropped-error — as above
+    let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
+    let named = |p: &syn::Meta| p.path().segments.last().is_some_and(|s| names.iter().any(|n| s.ident == n));
+    let said = |p: &syn::Meta| match p {
+        syn::Meta::NameValue(v) if v.path.is_ident("reason") => match &v.value {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(why), ..
+            }) => !why.value().trim().is_empty(),
+            _ => false,
+        },
+        _ => false,
+    };
+    let reason = if parts.iter().any(said) { Reason::Given } else { Reason::Missing };
+    parts.iter().any(named).then_some(reason)
+}
+
+/// The attributes in `ts`, at any depth and in a macro's arguments too, for which `is` holds: the line of each.
+fn attributes(ts: TokenStream, is: &dyn Fn(&syn::Meta) -> bool, out: &mut Vec<usize>) {
+    let ts: Vec<TokenTree> = ts.into_iter().collect();
+    for (i, t) in ts.iter().enumerate() {
+        match t {
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                let inner = matches!(ts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                if let Some(TokenTree::Group(g)) = ts.get(i + 1 + usize::from(inner))
+                    && syn::parse2(g.stream()).is_ok_and(|attr| is(&attr))
+                {
+                    out.push(p.span().start().line);
+                }
+            }
+            TokenTree::Group(g) => attributes(g.stream(), is, out),
+            _ => {}
+        }
+    }
+}
+
+/// The lines of the exceptions to the bans of `crates/clippy.toml` that give no reason, in every part of a file.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn bare_ban_exceptions(text: &str) -> Result<Vec<usize>, syn::Error> {
+    let mut out = Vec::new();
+    attributes(syn::parse_str(text)?, &|a| lifts_ban(a) == Some(Reason::Missing), &mut out);
+    Ok(out)
+}
+
+/// One file that was read, with what [`scan_file`] found in it.
+struct File {
+    rel: String,
+    text: std::rc::Rc<String>,
+    scanned: Scanned,
+}
+
+/// What one file holds.
+struct Scanned {
+    sites: Vec<Site>,
+    test_modules: Vec<String>,
+    /// Whether the head of the file denies [`LINT`].
+    denies: bool,
+    /// The lines of the attributes that take [`LINT`] back without a reason, and of those at the head of the file with or without one.
+    lifted: Vec<usize>,
+    lifted_at_head: Vec<usize>,
+}
+
+fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
+    let file = syn::parse_file(text)?;
+    let mut w = Walk::default();
+    if !only_tests(&file.attrs) {
+        w.visit_file(&file);
+    }
+    w.sites.sort();
+    // An empty file has nothing for the lint to look at.
+    let denies = file.items.is_empty() || file.attrs.iter().any(|a| denies(&a.meta));
+    let shipped = !only_tests(&file.attrs);
+    let at_head = file.attrs.iter().filter(|a| shipped && lifts(&a.meta).is_some());
+    Ok(Scanned {
+        lifted: w.lifted,
+        lifted_at_head: at_head.map(|a| a.pound_token.span.start().line).collect(),
+        sites: w.sites,
+        test_modules: w.test_modules,
+        denies,
+    })
+}
+
+/// The places of one file's production code that drop an error, in source order; why the file could not be read otherwise.
+pub fn scan(text: &str) -> Result<Vec<Site>, syn::Error> {
+    scan_file(text).map(|s| s.sites)
+}
+
+/// The findings of one file's sites: excused ones marked with their reason, and the comments that excuse nothing.
+fn judge(rel: &str, text: &str, sites: &[Site]) -> Vec<Finding> {
+    let view = CommentView::of(text, Kind::Rust);
+    let mut used = Vec::new();
+    let mut out: Vec<Finding> = sites
+        .iter()
+        .map(|s| {
+            used.extend(view.waiver_line(s.line, TAG));
+            let of = match &s.of {
+                Some(f) => format!("the result of `{f}`"),
+                None => "a result".into(),
+            };
+            let message = format!(
+                "`{}` throws away why {of} failed: a failure then reads as \"nothing there\"",
+                s.form.text()
+            );
+            view.waiver(s.line, TAG).apply(finding(rel, s.line, message, FIX), || {
+                finding(rel, s.line, "the comment beside the dropped error gives no reason", FIX_REASON)
+            })
+        })
+        .collect();
+    for line in view.reasoned_lines(TAG).into_iter().filter(|l| !used.contains(l)) {
+        out.push(finding(rel, line, "this comment excuses no dropped error", FIX_UNUSED));
+    }
+    out
+}
+
+/// The findings of the attributes that take [`LINT`] back.
+fn judge_lifted(rel: &str, scanned: &Scanned) -> Vec<Finding> {
+    let head: &[usize] = if root(rel) { &scanned.lifted_at_head } else { &[] };
+    let whole = head.iter().map(|line| {
+        let message = "this takes the `deny` of `let_underscore_must_use` back for the whole crate";
+        finding(rel, *line, message, FIX_LIFTED_ROOT)
+    });
+    let place = scanned.lifted.iter().filter(|line| !head.contains(line)).map(|line| {
+        let message = "this lets `let _ =` throw an error away and gives no reason";
+        finding(rel, *line, message, FIX_LIFTED)
+    });
+    whole.chain(place).collect()
+}
+
+/// Whether the check reads the file: production code of a shared crate, as far as the path says.
+fn read(rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    rel.ends_with(".rs")
+        && parts.next() == Some("crates")
+        && parts.nth(1) == Some("src")
+        && !is_test_file(rel)
+        && !HELPERS.iter().any(|(h, _)| rel.starts_with(h))
+}
+
+/// Whether the file is the root of a crate: a library or a program.
+fn root(rel: &str) -> bool {
+    let Some((_, below)) = rel.split_once("/src/") else { return false };
+    let own = |b: &str| match b.split_once('/') {
+        None => true,
+        Some((_, file)) => file == "main.rs",
+    };
+    below == "lib.rs" || below == "main.rs" || below.strip_prefix("bin/").is_some_and(own)
+}
+
+/// The crate a file of `crates/` belongs to.
+fn crate_of(rel: &str) -> &str {
+    rel.split('/').nth(1).unwrap_or(rel)
+}
+
+/// Whether a crate says that it drops no error: every root of it denies [`LINT`].
+enum Held<'a> {
+    Yes,
+    /// This root doesn't say it.
+    No(&'a str),
+    /// No root was read.
+    NotKnown,
+}
+
+fn held<'a>(files: &[&'a File]) -> Held<'a> {
+    let mut roots = files.iter().filter(|f| root(&f.rel)).peekable();
+    if roots.peek().is_none() {
+        return Held::NotKnown;
+    }
+    roots.find(|f| !f.scanned.denies).map_or(Held::Yes, |f| Held::No(&f.rel))
+}
+
+/// The one finding of a crate that is not held.
+fn not_held(root: &str, name: &str, places: usize) -> Finding {
+    let message = format!(
+        "{name} is not held: this root lets `let _ =` throw an error away without a word, and {places} place(s) of the crate drop one in another form"
+    );
+    finding(root, 1, message, FIX_ROOT)
+}
+
+/// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.
+fn module_at(rel: &str, name: &str) -> String {
+    let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    match file.strip_suffix(".rs") {
+        Some("lib" | "main" | "mod") | None => format!("{dir}/{name}"),
+        Some(own) => format!("{dir}/{own}/{name}"),
+    }
+}
+
+/// The check.
+pub struct C202;
+
+impl Check for C202 {
+    fn id(&self) -> &'static str {
+        "C202"
+    }
+
+    fn rule(&self) -> u32 {
+        RULE
+    }
+
+    fn title(&self) -> &'static str {
+        "the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else` or `if let Ok(..)`, and every crate root denies it for `let _ =`"
+    }
+
+    fn scope(&self) -> CheckScope {
+        CheckScope::Root
+    }
+
+    fn origin(&self) -> super::Origin {
+        super::Origin::BornInRust
+    }
+
+    fn control(&self) -> Control {
+        let red = "crates/paddock-a/src/red.rs";
+        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11].into_iter().map(|line| (red, line)).collect();
+        expect.push(("crates/paddock-b/src/lib.rs", 1));
+        expect.push(("crates/paddock-b/tests/it/main.rs", 1));
+        Control {
+            files: vec![
+                (
+                    red,
+                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\n",
+                ),
+                (
+                    "crates/paddock-a/src/lib.rs",
+                    "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\nmod red;\n#[cfg(any(test, feature = \"test-support\"))]\nmod fake;\nfn a() -> Option<u32> {\n    text.parse().ok()\n}\nfn b() {\n    let Ok(n) = u32::try_from(x) else { return };\n    let seen = held.as_ref().ok();\n    // conformance: dropped-error — nobody waits for the answer any more\n    let x = tell().ok();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        look().ok();\n    }\n}\n",
+                ),
+                ("crates/paddock-a/src/fake.rs", "fn a() {\n    look().ok();\n}\n"),
+                ("crates/paddock-b/src/lib.rs", "fn no_lint_at_the_head() {}\n"),
+                (
+                    "crates/paddock-b/tests/it/main.rs",
+                    "#[allow(clippy::disallowed_methods)]\nfn a() {}\n#[expect(clippy::disallowed_methods, reason = \"measured\")]\nfn b() {}\n",
+                ),
+            ],
+            expect,
+        }
+    }
+
+    fn run(&self, ctx: &Ctx) -> CheckOutput {
+        let mut findings = Vec::new();
+        let mut files = Vec::new();
+        let mut helpers = BTreeSet::new();
+        let not_read = |f: &str, line: usize, why: String| {
+            let message = format!("the file was not looked at: {why}");
+            finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
+        };
+        // Some files only (`--files`): the rest of their crates is read too, for the roots and for the modules that only tests see.
+        let asked = ctx.files();
+        let asked: BTreeSet<&str> = asked.iter().map(String::as_str).filter(|f| read(f)).collect();
+        let reached: BTreeSet<&str> = asked.iter().map(|f| crate_of(f)).collect();
+        for f in ctx.tree_files().iter().filter(|f| read(f) && reached.contains(crate_of(f))) {
+            let Some(text) = ctx.read(f) else {
+                findings.push(not_read(f, 1, "it can't be read".into()));
+                continue;
+            };
+            match scan_file(&text) {
+                Ok(scanned) => {
+                    helpers.extend(scanned.test_modules.iter().map(|name| module_at(f, name)));
+                    files.push(File {
+                        rel: f.clone(),
+                        text,
+                        scanned,
+                    });
+                }
+                Err(why) => findings.push(not_read(f, why.span().start().line, why.to_string())),
+            }
+        }
+        let helper = |f: &str| {
+            f.strip_suffix(".rs").is_some_and(|own| helpers.contains(own)) || f.match_indices('/').any(|(at, _)| helpers.contains(&f[..at]))
+        };
+        let mut crates: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
+        let mut probes = 0;
+        for file in files.iter().filter(|f| !helper(&f.rel)) {
+            probes += usize::from(asked.contains(&*file.rel));
+            crates.entry(crate_of(&file.rel)).or_default().push(file);
+        }
+        for (name, files) in crates {
+            let found = files.iter().filter(|f| asked.contains(&*f.rel)).flat_map(|f| {
+                let mut all = judge(&f.rel, &f.text, &f.scanned.sites);
+                all.extend(judge_lifted(&f.rel, &f.scanned));
+                all
+            });
+            match held(&files) {
+                Held::Yes => findings.extend(found),
+                Held::No(at) => {
+                    let places = found.filter(|f| f.inline_waiver.is_none()).count();
+                    findings.push(not_held(at, name, places));
+                }
+                Held::NotKnown => {
+                    let message = "whether this crate is held is not known: none of its roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`) could be read";
+                    findings.push(finding(&files[0].rel, 1, message, "Repair or add the root of the crate."));
+                    findings.extend(found);
+                }
+            }
+        }
+        // The bans hold in tests, examples and helpers too, and so does the reason.
+        for f in ctx.files().iter().filter(|f| f.starts_with("crates/") && f.ends_with(".rs")) {
+            let Some(text) = ctx.read(f) else {
+                if !read(f) {
+                    findings.push(not_read(f, 1, "it can't be read".into()));
+                }
+                continue;
+            };
+            match bare_ban_exceptions(&text) {
+                Ok(lines) => findings.extend(lines.into_iter().map(|line| {
+                    let message = "this lets a banned function be called and gives no reason";
+                    finding(f, line, message, FIX_BAN)
+                })),
+                Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, why.to_string())),
+                Err(_) => {}
+            }
+        }
+        CheckOutput {
+            findings,
+            probes,
+            completed: true,
+            precondition: Precondition {
+                met: probes > 0 || ctx.is_in_memory(),
+                detail: format!("{probes} Rust files of the shared crates read"),
+            },
+        }
+    }
+}

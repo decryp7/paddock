@@ -17,6 +17,7 @@ pub fn apply() -> Result<(), String> {
 
 /// S2: with `PADDOCK_SETUP_TEST_ACCOUNT=1` the invoking user plays Administrators for this process (`crate::principals`).
 fn account() -> Result<(), String> {
+    // Any other value leaves this off: no program gets the mapping by accident.
     if std::env::var(seams::ENV_ACCOUNT).as_deref() != Ok("1") {
         return Ok(());
     }
@@ -32,7 +33,11 @@ fn account() -> Result<(), String> {
 
 /// S1: the machine registry root.
 fn hklm() -> Result<(), String> {
-    let value = std::env::var(seams::ENV).ok();
+    let value = match std::env::var(seams::ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(why) => return Err(format!("{} can't be used: {why}", seams::ENV)),
+    };
     let Some(path) = seams::machine_hive(value.as_deref())? else {
         return Ok(());
     };

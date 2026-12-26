@@ -19,6 +19,7 @@
 //!   <version>/                 an installed release, with its `runtime.json` marker
 //!   .quarantine/<version>-<n>/ releases that failed, newest few kept for a diagnostics report
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod catalogue;
 mod error;
@@ -34,7 +35,7 @@ pub use paddock_archive::Options as ArchiveOptions;
 pub use platform::{Arch, OsKind, Platform};
 pub use store::{
     DEFAULT_KEEP_QUARANTINED, Installed, MARKER, QuarantineRecord, RuntimeKind, RuntimeStore,
-    STATE_FILE, Status,
+    STATE_FILE, SelfTestError, Status,
 };
 
 /// Result of this crate.

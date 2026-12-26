@@ -20,6 +20,7 @@
 //! It is refused with a message that says to update it ([`paddock_plugin_api::Refusal::Legacy`], status
 //! [`Status::Refused`]).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 pub mod config;
@@ -39,7 +40,7 @@ pub use error::{FaultKind, HostError};
 pub use files::{FileError, HostFiles};
 pub use grants::{Grants, SandboxSpec, sandbox_for};
 pub use host::{PluginHost, PluginInfo};
-pub use installed::{Inspection, InstallRecord, Installed, PluginsDir};
+pub use installed::{Inspection, InstallRecord, Installed, Listed, PluginsDir};
 pub use output::OutputSink;
 pub use services::{ElevatedRunner, HostServices, NoTasks, RunningTask, TaskObserver};
 pub use status::Status;

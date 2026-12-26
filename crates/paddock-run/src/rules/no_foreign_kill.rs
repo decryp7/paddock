@@ -239,13 +239,14 @@ fn ps_stop_by_name(t: &str) -> bool {
     static RE: OnceLock<Option<(Regex, Regex)>> = OnceLock::new();
     let Some((named, fed)) = RE
         .get_or_init(|| {
-            // Both patterns are fixed text; the test of this function sees both work.
             Some((
                 Regex::new(r"(?i)\b(?:stop-process|spps|kill)\b[^;|\n]*\s-n(?:a(?:me?)?)?\b")
+                    // conformance: dropped-error — both patterns are fixed text, and the test of this function sees both work
                     .ok()?,
                 Regex::new(
                     r"(?i)\b(?:get-process|gps)\b([^;|\n]*)\|\s*(?:stop-process|spps|kill)\b",
                 )
+                // conformance: dropped-error — as above
                 .ok()?,
             ))
         })

@@ -842,14 +842,20 @@ fn a_slow_history_is_there_after_the_end_of_a_run_that_a_test_started() {
         history.to_str().unwrap(),
     ];
     let mut g = run_env(&r.w, &args, &[("DEVKIT_RUN_ROW", "tests x")]);
-    wait_until("the command has made the file", || history.exists());
+    wait_until("the command has made the file", || {
+        history.try_exists().unwrap()
+    });
     // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits outside a test
     let ended = g.wait(Duration::from_secs(3));
     assert!(ended.is_none(), "it waited no longer: {}", g.said());
     let_go_on(&r, &history);
     assert!(g.finish().success());
     // Reading what is still the pipe would never end.
-    assert!(history.is_file(), "not written: {}", g.said());
+    assert!(
+        paddock_testkit::path::is_file(&history),
+        "not written: {}",
+        g.said()
+    );
     let kept = r.w.read(&history);
     assert!(
         kept.contains("tests x"),
@@ -964,7 +970,7 @@ fn what_a_failed_tool_leaves_running_goes_on() {
     let mut g = r.start(&["build"], &env);
     assert_eq!(g.finish().code(), Some(3));
     r.w.release();
-    wait_until("the helper goes on", || after.exists());
+    wait_until("the helper goes on", || after.try_exists().unwrap());
 }
 
 /// A front that cannot record (here: its log folder is a file) still runs the tool, and what is missing stands in the troubleshooting log.
@@ -1129,7 +1135,7 @@ fn a_remove_takes_the_front_out_again() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !r.shims.exists(),
+        !r.shims.try_exists().unwrap(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
@@ -1278,11 +1284,13 @@ fn a_typed_command_removes_the_logs_that_are_too_old() {
         ("DEVKIT_RECORD", "1"),
     ];
     let g = r.start(&["build"], &on);
-    wait_until("the old log goes, beside the command", || !old.exists());
+    wait_until("the old log goes, beside the command", || {
+        !old.try_exists().unwrap()
+    });
     r.w.release();
     let (code, _, err) = Rig::ended(g);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(young.exists());
+    assert!(young.try_exists().unwrap());
 }
 
 /// The copy of the command rules in force in the project of `r`.

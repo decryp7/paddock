@@ -117,7 +117,7 @@ pub fn tree(root: &Path) -> Vec<String> {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             let rel = paddock_testkit::path::text(p.strip_prefix(base).unwrap());
-            if p.is_dir() && !p.is_symlink() {
+            if p.symlink_metadata().unwrap().is_dir() {
                 walk(base, &p, out);
             } else {
                 out.push(rel);

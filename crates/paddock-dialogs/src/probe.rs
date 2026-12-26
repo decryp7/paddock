@@ -248,8 +248,11 @@ fn die<E: std::fmt::Debug>(what: &str, e: E) -> ! {
 fn dist() -> Result<PathBuf, String> {
     let dist = std::env::var_os("PADDOCK_PROBE_DIST").map(PathBuf::from);
     match dist {
-        Some(d) if d.join("index.html").is_file() => Ok(d),
-        Some(d) => Err(format!("PADDOCK_PROBE_DIST={} has no index.html; build the shell-demo first", d.display())),
+        Some(d) => match paddock_env::there(d.join("index.html").metadata()) {
+            paddock_env::There::Yes(_) => Ok(d),
+            paddock_env::There::NotKnown(why) => Err(format!("PADDOCK_PROBE_DIST={} cannot be looked at: {why}", d.display())),
+            paddock_env::There::No => Err(format!("PADDOCK_PROBE_DIST={} has no index.html; build the shell-demo first", d.display())),
+        },
         None => Err("PADDOCK_PROBE_DIST is not set; point it at the built shell-demo (ui/dist/shell-demo/browser)".into()),
     }
 }
@@ -515,7 +518,9 @@ pub fn run(config: Probe) -> ! {
             // A run that takes screenshots names a file; the window stays up until it exists (or 30 s pass).
             if let Ok(file) = std::env::var("PADDOCK_PROBE_HOLD") {
                 let end = std::time::Instant::now() + Duration::from_secs(30);
-                while !std::path::Path::new(&file).exists() && std::time::Instant::now() < end {
+                while !std::path::Path::new(&file).try_exists().unwrap()
+                    && std::time::Instant::now() < end
+                {
                     std::thread::yield_now();
                     std::thread::sleep(Duration::from_millis(50));
                 }

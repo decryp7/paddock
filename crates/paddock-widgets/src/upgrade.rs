@@ -20,6 +20,7 @@ struct Entry {
 fn entry<C: Catalogue>(value: &Value) -> Option<Entry> {
     let object = value.as_object()?;
     let widget_value = object.get("widget")?;
+    // conformance: dropped-error — an entry that cannot be upgraded is left out, as `cells` says.
     let widget = C::Widget::deserialize(widget_value).ok()?;
     let rule = <C::Place as Place>::size_rule(&spec_of::<C>(widget.kind())?.size)?;
     let span = u8::try_from(object.get("span")?.as_u64()?).ok()?;

@@ -61,6 +61,7 @@ impl SystemProbe {
                 "the machine sampler is unavailable (sysinfo): {why}; CPU and memory read as zero"
             )
         })
+        // conformance: dropped-error — said just above.
         .ok()
         .map(|mut sys| {
             sys.refresh_cpu_usage();
@@ -101,6 +102,7 @@ impl MachineProbe for SystemProbe {
 #[cfg(unix)]
 pub(crate) fn volume_id(path: &std::path::Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
+    // conformance: dropped-error — `None` is "not known", and the walk then enters the folder.
     std::fs::metadata(path).ok().map(|m| m.dev())
 }
 
@@ -116,6 +118,7 @@ pub(crate) fn volume_id(path: &std::path::Path) -> Option<u64> {
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
+        // conformance: dropped-error — `None` is "not known", and the walk then enters the folder.
         .ok()?;
     // SAFETY: `info` is plain data the call fills in; the handle stays open until `file` drops at the end of the function.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

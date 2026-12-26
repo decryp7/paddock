@@ -122,7 +122,7 @@ fn cargo_of_toolchain(path: Option<&OsStr>) -> Option<PathBuf> {
     let cargo = Path::new(sysroot.trim())
         .join("bin")
         .join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
-    cargo.is_file().then_some(cargo)
+    crate::path::finds_file(&cargo).then_some(cargo)
 }
 
 /// How long `rustc --print sysroot` may take: a hang guard, not a budget (the toolchain is installed; rustup is told not to
@@ -150,9 +150,10 @@ fn link_root_and_note(exe: &Path) -> (Option<PathBuf>, Option<String>) {
     let Some(parent) = profile.parent() else {
         return (None, None);
     };
-    let tagged = std::iter::once(parent)
-        .chain(parent.parent())
-        .find(|dir| paddock_env::cachedir::is_tag(dir));
+    let tagged = std::iter::once(parent).chain(parent.parent()).find(|dir| {
+        paddock_env::cachedir::is_tag(dir)
+            .unwrap_or_else(|e| panic!("the tag of {} can't be read: {e}", dir.display()))
+    });
     match tagged {
         Some(target) => (Some(target.join("paddock-test-toolchain")), None),
         None => (None, Some(untagged_note(parent))),
@@ -300,7 +301,7 @@ mod tests {
             );
             return;
         };
-        assert!(cargo.is_file(), "{}", cargo.display());
+        assert!(crate::path::is_file(&cargo), "{}", cargo.display());
         let rustc = PathBuf::from(crate::process::resolve(
             OsStr::new("rustc"),
             path.as_deref(),
@@ -308,10 +309,7 @@ mod tests {
         ));
         let proxy_dir = rustc.parent().unwrap();
         // Under rustup `rustc` on PATH is a proxy in `$CARGO_HOME/bin`; the toolchain's cargo is elsewhere.
-        if proxy_dir
-            .join(format!("rustup{}", std::env::consts::EXE_SUFFIX))
-            .is_file()
-        {
+        if crate::path::is_file(proxy_dir.join(format!("rustup{}", std::env::consts::EXE_SUFFIX))) {
             assert_ne!(
                 cargo.parent(),
                 Some(proxy_dir),

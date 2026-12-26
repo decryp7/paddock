@@ -2,6 +2,7 @@
 //! folder it chose, `<root>/<plugin id>/<name>`, as `.<name>.part` and renames it into place only at the end, so a plugin
 //! never writes at a path and a file that was not finished leaves nothing at its name.
 
+use paddock_env::{There, there};
 use paddock_plugin_api::protocol::{
     MAX_OUTPUT_BYTES, MAX_OUTPUTS, OUTPUT_CHUNK, SavedOutput, check_output_name,
 };
@@ -24,7 +25,25 @@ struct Part {
 
 impl Drop for Part {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.part);
+        // A finished file was renamed and left no part.
+        if let There::NotKnown(why) = there(std::fs::remove_file(&self.part)) {
+            log::warn!("{} stays behind: {why}", self.part.display());
+        }
+    }
+}
+
+/// Nothing is replaced: neither what is there nor what nobody can look at.
+fn refuse_existing(path: &Path) -> Result<(), String> {
+    match there(path.symlink_metadata()) {
+        There::No => Ok(()),
+        There::Yes(_) => Err(format!(
+            "{} already exists; it is not replaced",
+            path.display()
+        )),
+        There::NotKnown(why) => Err(format!(
+            "whether {} exists is not known ({why}); it is not replaced",
+            path.display()
+        )),
     }
 }
 
@@ -109,12 +128,7 @@ impl OutputSink {
         done.file
             .sync_all()
             .map_err(|e| format!("cannot write the output file to disk: {e}"))?;
-        if done.path.symlink_metadata().is_ok() {
-            return Err(format!(
-                "{} already exists; it is not replaced",
-                done.path.display()
-            ));
-        }
+        refuse_existing(&done.path)?;
         std::fs::rename(&done.part, &done.path)
             .map_err(|e| format!("cannot save {}: {e}", done.path.display()))?;
         Ok(Some(SavedOutput {
@@ -129,12 +143,7 @@ impl OutputSink {
         let dir = paddock_env::winpath::real_verbatim(&self.dir)
             .map_err(|e| format!("cannot use {}: {e}", self.dir.display()))?;
         let path = dir.join(name);
-        if path.symlink_metadata().is_ok() {
-            return Err(format!(
-                "{} already exists; it is not replaced",
-                path.display()
-            ));
-        }
+        refuse_existing(&path)?;
         let part = dir.join(format!(".{name}.part"));
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -172,8 +181,11 @@ mod tests {
         assert_eq!(sink.piece("cap.bin", b"abc", false).unwrap(), None);
         assert_eq!(sink.open_count(), 1);
         assert!(
-            dir.path().join("plugin/.cap.bin.part").exists()
-                && !dir.path().join("plugin/cap.bin").exists()
+            dir.path()
+                .join("plugin/.cap.bin.part")
+                .try_exists()
+                .unwrap()
+                && !dir.path().join("plugin/cap.bin").try_exists().unwrap()
         );
         let saved = sink.piece("cap.bin", b"def", true).unwrap().unwrap();
         assert_eq!((saved.name.as_str(), saved.bytes), ("cap.bin", 6));
@@ -181,7 +193,12 @@ mod tests {
             std::fs::read(dir.path().join("plugin/cap.bin")).unwrap(),
             b"abcdef"
         );
-        assert!(!dir.path().join("plugin/.cap.bin.part").exists());
+        assert!(
+            !dir.path()
+                .join("plugin/.cap.bin.part")
+                .try_exists()
+                .unwrap()
+        );
         assert_eq!(sink.open_count(), 0);
         // It is never replaced.
         assert!(
@@ -204,7 +221,7 @@ mod tests {
             std::fs::read_to_string(dir.path().join("cap.bin")).unwrap(),
             "somebody else"
         );
-        assert!(!dir.path().join(".cap.bin.part").exists());
+        assert!(!dir.path().join(".cap.bin.part").try_exists().unwrap());
     }
 
     #[test]
@@ -226,7 +243,7 @@ mod tests {
         assert!(over.contains("exceeds its limit of 10"));
         // A failure discards what there was: no part file is left.
         assert_eq!(sink.open_count(), 0);
-        assert!(!dir.path().join(".b.bin.part").exists());
+        assert!(!dir.path().join(".b.bin.part").try_exists().unwrap());
         // The limit never exceeds the platform's.
         assert_eq!(
             OutputSink::new(dir.path()).with_limit(u64::MAX).max_bytes,
@@ -243,7 +260,15 @@ mod tests {
         );
         sink.discard_open();
         assert_eq!(sink.open_count(), 0);
-        assert!(!dir.path().join(".f0.bin.part").exists());
+        assert!(!dir.path().join(".f0.bin.part").try_exists().unwrap());
+    }
+
+    #[test]
+    fn a_name_that_nobody_can_look_at_is_not_free() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(refuse_existing(&dir.path().join("a")), Ok(()));
+        let why = refuse_existing(&dir.path().join("a\0b")).unwrap_err();
+        assert!(why.contains("not known"), "{why}");
     }
 
     #[test]

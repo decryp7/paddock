@@ -12,6 +12,7 @@
 //!
 //! Interaction is request/response: the host sends a [`ViewAction`], the plugin answers a [`ViewPatch`]. Anything long
 //! runs as a job, not inside a view call.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod codec;
 mod error;

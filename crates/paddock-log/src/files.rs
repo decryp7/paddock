@@ -6,6 +6,7 @@ use crate::clock::{Clock, now_utc};
 use crate::error::lock;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use paddock_env::{There, there};
 use serde_json::Map;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -25,6 +26,10 @@ pub struct StdoutSink;
 
 impl LineSink for StdoutSink {
     fn write_line(&self, _: log::Level, line: &str) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a window program has no standard output, and a log that can't write has nowhere to say so"
+        )]
         let _ = writeln!(std::io::stdout().lock(), "{line}");
     }
 }
@@ -44,6 +49,8 @@ struct State {
     failed_at: Option<Timestamp>,
     problem: Option<String>,
     dropped: u64,
+    /// What went wrong around the file and does not stop it: written into it with the next line.
+    notices: Vec<String>,
 }
 
 /// The daily files of one process: today's file, at most `max_bytes` a day (errors always pass, a one-time notice says
@@ -85,6 +92,7 @@ impl DailyFiles {
                 failed_at: None,
                 problem: None,
                 dropped: 0,
+                notices: Vec::new(),
             }),
         }
     }
@@ -120,13 +128,22 @@ impl DailyFiles {
             .and_then(|()| OpenOptions::new().create(true).append(true).open(&path));
         match opened {
             Ok(f) => {
-                st.written = f.metadata().map(|m| m.len()).unwrap_or(0);
+                st.notices.clear();
+                st.written = match f.metadata() {
+                    Ok(m) => m.len(),
+                    Err(why) => {
+                        st.notices.push(format!(
+                            "How much was written today is not known ({why}), so the daily limit counts from now"
+                        ));
+                        0
+                    }
+                };
                 st.file = Some(f);
                 st.day = Some(today);
                 st.warned = false;
                 st.failed_at = None;
                 st.problem = None;
-                self.prune(today);
+                self.prune(today, &mut st.notices);
             }
             Err(e) => {
                 st.failed_at = Some(now_utc(&*self.clock));
@@ -138,33 +155,89 @@ impl DailyFiles {
         }
     }
 
-    /// Removes the days beyond the newest `keep_files` older ones. Only this process's files are touched.
-    fn prune(&self, today: Date) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        let mut days: Vec<(Date, PathBuf)> = entries
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                parse_day(&self.prefix, &e.file_name().to_string_lossy()).map(|d| (d, e.path()))
-            })
-            .filter(|(d, _)| *d != today)
-            .collect();
+    /// Removes the days beyond the newest `keep_files` older ones. Only this process's files are touched. What could not be done goes into
+    /// `notices`: this runs inside the log, so it cannot log.
+    fn prune(&self, today: Date, notices: &mut Vec<String>) {
+        let mut left = Failures::default();
+        let mut days: Vec<(Date, PathBuf)> = Vec::new();
+        match std::fs::read_dir(&self.dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(e) => days.extend(
+                            parse_day(&self.prefix, &e.file_name().to_string_lossy())
+                                .filter(|d| *d != today)
+                                .map(|d| (d, e.path())),
+                        ),
+                        Err(why) => left.add("an entry of the log folder", &why),
+                    }
+                }
+            }
+            Err(why) => left.add("the log folder", &why),
+        }
         days.sort_by_key(|d| std::cmp::Reverse(d.0));
         let (kept, old) = days.split_at(self.keep_files.min(days.len()));
         for (_, path) in old {
-            let _ = std::fs::remove_file(path);
+            left.remove(path);
         }
         // The total cap: today's file counts, then the newest older days while they fit; the rest go, oldest first. One
         // busy day (Debug) can take at most its daily budget, so it can never push out more than that.
-        let mut total =
-            std::fs::metadata(self.dir.join(file_name(&self.prefix, today))).map_or(0, |m| m.len());
+        let mut total = left.size(&self.dir.join(file_name(&self.prefix, today)));
         for (_, path) in kept {
-            total += std::fs::metadata(path).map_or(0, |m| m.len());
+            total += left.size(path);
             if total > self.total_cap {
-                let _ = std::fs::remove_file(path);
+                left.remove(path);
             }
         }
+        notices.extend(left.notice());
+    }
+}
+
+/// What the clean-up of old days could not do: the first cause and how many there were.
+#[derive(Default)]
+struct Failures {
+    first: Option<String>,
+    count: usize,
+}
+
+impl Failures {
+    fn add(&mut self, what: &str, why: &std::io::Error) {
+        self.count += 1;
+        self.first.get_or_insert_with(|| format!("{what}: {why}"));
+    }
+
+    fn add_file(&mut self, path: &Path, why: &std::io::Error) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.add(&name, why);
+    }
+
+    fn remove(&mut self, path: &Path) {
+        if let There::NotKnown(why) = there(std::fs::remove_file(path)) {
+            self.add_file(path, &why);
+        }
+    }
+
+    /// The size of a file; one that went meanwhile takes no room, and one that can't be looked at is counted as none and said.
+    fn size(&mut self, path: &Path) -> u64 {
+        match there(path.metadata()) {
+            There::Yes(m) => m.len(),
+            There::No => 0,
+            There::NotKnown(why) => {
+                self.add_file(path, &why);
+                0
+            }
+        }
+    }
+
+    fn notice(self) -> Option<String> {
+        let first = self.first?;
+        let more = match self.count {
+            1 => String::new(),
+            n => format!(" (and {} more)", n - 1),
+        };
+        Some(format!(
+            "Old log files may stay longer than set, because they could not be read or removed: {first}{more}"
+        ))
     }
 }
 
@@ -197,22 +270,27 @@ impl LineSink for DailyFiles {
         let full_ok = !st.warned && st.written + len <= self.max_bytes;
         let admitted = level == log::Level::Error || (full_ok && st.written + len <= budget);
         let mut out = String::new();
-        // The one-time notice is for the day's whole budget; a Debug line over its half is dropped without ending the day for the rest.
-        if !admitted && !full_ok && !st.warned {
-            st.warned = true;
-            let notice = format!(
-                "The log reached its daily limit of {} MB; only errors are written until tomorrow",
-                self.max_bytes / (1024 * 1024)
-            );
+        let mut say = |notice: &str| {
             out.push_str(&format_event(
                 now,
                 log::Level::Warn,
                 "paddock_log",
-                &notice,
+                notice,
                 Map::new(),
                 &self.enrich,
             ));
             out.push('\n');
+        };
+        for notice in std::mem::take(&mut st.notices) {
+            say(&notice);
+        }
+        // The one-time notice is for the day's whole budget; a Debug line over its half is dropped without ending the day for the rest.
+        if !admitted && !full_ok && !st.warned {
+            st.warned = true;
+            say(&format!(
+                "The log reached its daily limit of {} MB; only errors are written until tomorrow",
+                self.max_bytes / (1024 * 1024)
+            ));
         }
         if admitted {
             out.push_str(line);
@@ -221,22 +299,21 @@ impl LineSink for DailyFiles {
         if out.is_empty() {
             return;
         }
-        let written = st
-            .file
-            .as_mut()
-            .map(|f| f.write_all(out.as_bytes()).is_ok())
-            .unwrap_or(false);
-        if written {
-            st.written += out.len() as u64;
-        } else {
+        let written = match st.file.as_mut() {
+            Some(file) => file.write_all(out.as_bytes()),
+            None => Err(std::io::Error::other("no file is open")),
+        };
+        if let Err(why) = written {
             // A full disk or a vanished folder: drop the line, and reopen on the next one.
             st.dropped += 1;
             st.day = None;
             st.failed_at = Some(now);
             st.problem = Some(format!(
-                "writing to the log file in {} failed; check free space",
+                "writing to the log file in {} failed ({why}); check free space and the folder's rights",
                 self.dir.display()
             ));
+        } else {
+            st.written += out.len() as u64;
         }
     }
 }
@@ -256,6 +333,7 @@ fn parse_day(prefix: &str, name: &str) -> Option<Date> {
         .strip_prefix(prefix)?
         .strip_prefix('.')?
         .strip_suffix(".log")?;
+    // conformance: dropped-error — a name with no day in it is somebody else's file, which is what `None` says
     Date::strptime("%Y-%m-%d", rest).ok()
 }
 
@@ -448,6 +526,43 @@ mod tests {
         assert_eq!(std::fs::read_to_string(f.active_file()).unwrap(), "third\n");
     }
 
+    /// Old days that can't be removed are said once a day, in the file itself: the folder used to grow without a word.
+    #[test]
+    fn an_old_day_that_cannot_be_removed_is_said_in_the_file_once() {
+        let t = tempfile::tempdir().unwrap();
+        let c = clock();
+        for day in ["2026-10-01", "2026-10-02"] {
+            // A folder can't be removed as a file, for an administrator either.
+            std::fs::create_dir(t.path().join(format!("demo.{day}.log"))).unwrap();
+        }
+        let f = files(t.path(), 0, 1 << 20, &c);
+        f.write_line(log::Level::Info, "one");
+        f.write_line(log::Level::Info, "two");
+        let text = std::fs::read_to_string(f.active_file()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(
+            lines[0].contains("demo.2026-10-02.log: ") && lines[0].contains("(and 1 more)"),
+            "{text}"
+        );
+        assert_eq!(lines[1..], ["one", "two"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_whose_size_is_not_known_is_said_and_removes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let c = clock();
+        let looping = t.path().join("demo.2026-10-02.log");
+        std::os::unix::fs::symlink(&looping, &looping).unwrap();
+        std::fs::write(t.path().join("demo.2026-10-01.log"), "x").unwrap();
+        let f = files(t.path(), 5, 1 << 20, &c);
+        f.write_line(log::Level::Info, "one");
+        let text = std::fs::read_to_string(f.active_file()).unwrap();
+        assert!(text.contains("demo.2026-10-02.log: "), "{text}");
+        assert!(t.path().join("demo.2026-10-01.log").try_exists().unwrap());
+    }
+
     #[test]
     fn parses_only_its_own_files() {
         assert!(parse_day("app", "app.2026-10-20.log").is_some());
@@ -467,7 +582,16 @@ mod tests {
         lock(&f.state).file = Some(File::open(f.active_file()).unwrap());
         f.write_line(log::Level::Info, "lost");
         assert_eq!(f.dropped(), 1);
-        assert!(f.problem().unwrap().contains("check free space"));
+        let problem = f.problem().unwrap();
+        let cause = File::open(f.active_file())
+            .unwrap()
+            .write_all(b"x")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            problem.contains(&cause) && problem.contains("check free space"),
+            "the real cause is in it: {problem}"
+        );
         // The failure is retried after the back-off, and the file is reopened.
         c.advance(Duration::from_secs(31));
         f.write_line(log::Level::Info, "again");

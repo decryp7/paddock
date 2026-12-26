@@ -234,18 +234,9 @@ static LAST_REASON: std::sync::Mutex<Vec<(String, &'static str)>> =
 
 fn note_result(what: &str, r: &Result<(), Refusal>) {
     let now = r.as_ref().err().map(Refusal::reason);
-    let mut seen = LAST_REASON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let at = seen.iter().position(|(w, _)| w == what);
-    let before = at.map(|i| seen[i].1);
-    if before == now {
+    // The lock is free again when it is said: a logger may look at its own folder.
+    if !is_news(what, now) {
         return;
-    }
-    match (now, at) {
-        (Some(reason), Some(i)) => seen[i].1 = reason,
-        (Some(reason), None) => seen.push((what.to_owned(), reason)),
-        (None, _) => seen.retain(|(w, _)| w != what),
     }
     match now {
         Some(reason) => {
@@ -253,6 +244,24 @@ fn note_result(what: &str, r: &Result<(), Refusal>) {
         }
         None => log::info!("The data folder is trusted again for {what}"),
     }
+}
+
+/// Keeps `now` for `what`; whether that is a change.
+fn is_news(what: &str, now: Option<&'static str>) -> bool {
+    let mut seen = LAST_REASON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = seen.iter().position(|(w, _)| w == what);
+    let before = at.map(|i| seen[i].1);
+    if before == now {
+        return false;
+    }
+    match (now, at) {
+        (Some(reason), Some(i)) => seen[i].1 = reason,
+        (Some(reason), None) => seen.push((what.to_owned(), reason)),
+        (None, _) => seen.retain(|(w, _)| w != what),
+    }
+    true
 }
 
 /// Makes `path` and its parents with mode 0700 where the OS has modes, whatever the umask: a data folder is private from the
@@ -343,6 +352,17 @@ mod tests {
         assert_eq!(check_data_folder(t.path(), "note-c"), Ok(()));
         assert!(check_data_folder(&t.path().join("none"), "note-c").is_err());
         assert!(noted("note-c").is_some());
+    }
+
+    /// The warning is made without the lock: here the logger looks at a folder itself.
+    #[test]
+    fn a_logger_may_look_at_a_folder_while_one_is_warned_about() {
+        use crate::test_log::{ASKS_BACK, capture, lines};
+        capture();
+        // With the lock held this call never ends, and the guard of the test run ends it.
+        note_result(ASKS_BACK, &Err(Refusal::Symlink));
+        assert_eq!(lines(ASKS_BACK).len(), 1);
+        assert!(noted("the logger").is_some(), "the logger was answered");
     }
 
     #[cfg(unix)]

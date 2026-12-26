@@ -123,6 +123,7 @@ fn cores() -> Option<u32> {
 /// See the Unix version.
 #[cfg(not(unix))]
 fn cores() -> Option<u32> {
+    // conformance: dropped-error — `None` says that the system does not tell, and the line then has no number of processors
     u32::try_from(std::thread::available_parallelism().ok()?.get()).ok()
 }
 

@@ -207,6 +207,7 @@ impl Transport for HttpTransport {
         let h = resp.headers();
         let get = |name: &str| {
             h.get(name)
+                // conformance: dropped-error — a value that is no text is as good as none; the download is then not resumed or split
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         };

@@ -63,7 +63,7 @@ fn build_pack_sign_and_verify_with_the_real_cargo() {
     let r = cli(dir.path(), &["build", "--dir", project, "--json", "-q"]);
     assert_eq!(r.exit, Exit::Ok, "{}", r.err);
     let program = std::path::PathBuf::from(r.json()["programs"][0]["path"].as_str().unwrap());
-    assert!(program.is_file() && program.starts_with(root.join("target")));
+    assert!(paddock_testkit::path::is_file(&program) && program.starts_with(root.join("target")));
 
     // Deterministic and unsigned.
     let out_a = dir.path().join("a.paddockplugin");

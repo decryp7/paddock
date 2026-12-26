@@ -658,8 +658,7 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     {
         let (root, keep, config) = (shared.store_root.clone(), life.session_stores(), ctx.config.clone());
         std::thread::spawn(move || {
-            engine::sweep_scratch(&root, &keep);
-            storage::auto_clean_stores(config, &root, &keep);
+            storage::clean_stores_at_start(config, &root, keep);
         });
     }
     step("plugins warm-up and sweep");

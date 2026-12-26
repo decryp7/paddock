@@ -124,7 +124,14 @@ pub async fn tray_fit_height<R: Runtime>(
     window: WebviewWindow<R>,
     height: f64,
 ) -> Result<f64, WindowError> {
-    fit_popover(&app, window.label(), height)
+    // The page can only keep its size, and says nothing.
+    fit_popover(&app, window.label(), height).inspect_err(|why| {
+        let label = window.label();
+        log::warn!(
+            "The popover \"{label}\" was not fitted to its content: {}",
+            why.message
+        );
+    })
 }
 
 /// Closes the calling tray popover.

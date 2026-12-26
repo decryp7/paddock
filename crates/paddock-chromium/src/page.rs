@@ -181,6 +181,7 @@ impl Page {
         // uses the target id, the fallback).
         let main = p
             .first_call(ask, "Page.getFrameTree", json!({}))
+            // conformance: dropped-error — without it the target id is used, which Chrome gives the main frame of a page.
             .ok()
             .and_then(|r| {
                 r.pointer("/frameTree/frame/id")
@@ -192,10 +193,14 @@ impl Page {
             .map(|i| (i, enabling));
         // For a load that fails, what the browser reported about it (see `trace`): a handful of lifecycle events per
         // document, and the document request's network events (the connection keeps only documents' network events).
-        let _ = p.first_call(
-            ask,
-            "Page.setLifecycleEventsEnabled",
-            json!({"enabled": true}),
+        paddock_env::warned(
+            "A load that fails will be reported with fewer details",
+            p.first_call(
+                ask,
+                "Page.setLifecycleEventsEnabled",
+                json!({"enabled": true}),
+            )
+            .map(drop),
         );
         p.first_call(ask, "Network.enable", json!({}))?;
         // Downloads are never wanted from a page that is only read. Chrome still starts a download it denies and cancels it a
@@ -363,6 +368,7 @@ impl Page {
         // idle on this load (ADR 0030). A failed lookup is unknown.
         let network = self
             .network_service_within(Wait::Within(left()))
+            // conformance: dropped-error — `None` is "not known", and the report of a failed load then blames no restart.
             .ok()
             .flatten();
         let since = self.conn.mark();
@@ -378,6 +384,10 @@ impl Page {
         }
         // Chrome cancels this navigation in the same step that starts the one replacing it, and sends that start just
         // after this reply. Any later reply comes after it, so one more (browser-side) call is the barrier.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only its place in the order counts, not its answer"
+        )]
         let _ = self.call("Page.getNavigationHistory", json!({}));
         let newer = self
             .conn
@@ -617,6 +627,10 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
                 return Ok(Outcome::TimedOut(last));
             }
             // A fresh token: nothing cancels a poll, the page's own state ends the loop.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only a cancel ends a wait early, and this token has none"
+            )]
             let _ = self.clock.wait(POLL, &CancelToken::new());
         }
     }
@@ -857,21 +871,16 @@ fn trace(events: &[(u64, Event)], navigate: u64, session: &str) -> String {
 /// messages and logs). An address that is not hierarchical (no `//` right after the scheme: `data:`, `javascript:`,
 /// `blob:`) keeps only its scheme, except `about:` pages; text without a scheme is left out.
 fn brief_url(url: &str) -> String {
-    let url = url.find(['?', '#']).map_or(url, |i| &url[..i]);
     let Some((scheme, rest)) = url.split_once(':') else {
         return String::new();
     };
     if scheme == "about" {
-        return url.to_string();
+        return url.split(['?', '#']).next().unwrap_or("").to_string();
     }
-    match rest.strip_prefix("//") {
-        Some(rest) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = authority.rsplit('@').next().unwrap_or(authority);
-            format!("{scheme}://{host}{path}")
-        }
-        None => format!("{scheme}:"),
+    if rest.starts_with("//") {
+        return paddock_env::shown_address(url);
     }
+    format!("{scheme}:")
 }
 
 /// One trace entry, or `None` for an event that says nothing about why a load stopped.
@@ -1213,6 +1222,7 @@ mod tests {
             brief_url("https://user:secret@a.test:8443/p/q?token=abc#frag"),
             "https://a.test:8443/p/q"
         );
+        assert_eq!(brief_url("https://user:sec/ret@a.test/p"), "https://…");
         assert_eq!(brief_url("http://a.test"), "http://a.test");
         assert_eq!(brief_url("http://a.test#x"), "http://a.test");
         assert_eq!(brief_url("about:blank"), "about:blank");

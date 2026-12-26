@@ -55,15 +55,15 @@ pub fn user_removals(values: &[RunValue], dir: &str, product: &str) -> Vec<Strin
 
 /// The registry behind [`clean`].
 pub trait RunPort {
-    /// The values of `HKLM\...\Run` in the 64-bit and the 32-bit view, each with the view's label.
-    fn machine_values(&mut self) -> Vec<(&'static str, Vec<RunValue>)>;
+    /// The values of `HKLM\...\Run` in the 64-bit and the 32-bit view, each with the view's label, or why they could not be read.
+    fn machine_values(&mut self) -> Vec<(&'static str, Result<Vec<RunValue>, String>)>;
     /// Deletes a machine value in a view.
     #[must_use = "false means the value is still in the registry"]
     fn delete_machine(&mut self, view: &str, name: &str) -> bool;
     /// The subkeys of `HKU`.
-    fn hives(&mut self) -> Vec<String>;
+    fn hives(&mut self) -> Result<Vec<String>, String>;
     /// The `Run` values of one hive.
-    fn user_values(&mut self, hive: &str) -> Vec<RunValue>;
+    fn user_values(&mut self, hive: &str) -> Result<Vec<RunValue>, String>;
     /// Deletes a value in one hive.
     #[must_use = "false means the value is still in the registry"]
     fn delete_user(&mut self, hive: &str, name: &str) -> bool;
@@ -74,7 +74,7 @@ pub trait RunPort {
 pub struct Cleaned {
     /// Values removed.
     pub removed: u32,
-    /// Values that should have gone but could not be deleted.
+    /// Values that should have gone but could not be deleted, and lists of values that could not be read.
     pub failed: u32,
 }
 
@@ -87,7 +87,21 @@ pub fn clean(
     log: &mut dyn Sink,
 ) -> Cleaned {
     let mut out = Cleaned::default();
+    let unread = |log: &mut dyn Sink, out: &mut Cleaned, why: &str| {
+        out.failed += 1;
+        log.line(
+            "clean-run",
+            &format!("some values were not looked at: {why}"),
+        );
+    };
     for (view, values) in port.machine_values() {
+        let values = match values {
+            Ok(values) => values,
+            Err(why) => {
+                unread(log, &mut out, &why);
+                continue;
+            }
+        };
         for name in machine_removals(&values, dir) {
             if port.delete_machine(view, &name) {
                 out.removed += 1
@@ -97,8 +111,18 @@ pub fn clean(
         }
     }
     if scope == RunScope::MachineAndUsers {
-        for hive in crate::guard::scan_accounts(&port.hives()) {
-            let values = port.user_values(&hive);
+        let hives = port.hives().unwrap_or_else(|why| {
+            unread(log, &mut out, &why);
+            Vec::new()
+        });
+        for hive in crate::guard::scan_accounts(&hives) {
+            let values = match port.user_values(&hive) {
+                Ok(values) => values,
+                Err(why) => {
+                    unread(log, &mut out, &why);
+                    continue;
+                }
+            };
             for name in user_removals(&values, dir, product) {
                 if port.delete_user(&hive, &name) {
                     out.removed += 1
@@ -215,27 +239,43 @@ mod tests {
         users: Vec<(String, Vec<RunValue>)>,
         deleted: Vec<String>,
         refuse: Vec<&'static str>,
+        /// What cannot be read: a view's label, `hives` or a hive.
+        unreadable: Vec<&'static str>,
+    }
+    impl Fake {
+        fn readable(&self, what: &str) -> Result<(), String> {
+            if self.unreadable.contains(&what) {
+                return Err("error 5".into());
+            }
+            Ok(())
+        }
     }
     impl RunPort for Fake {
-        fn machine_values(&mut self) -> Vec<(&'static str, Vec<RunValue>)> {
-            self.machine.clone()
+        fn machine_values(&mut self) -> Vec<(&'static str, Result<Vec<RunValue>, String>)> {
+            self.machine
+                .iter()
+                .map(|(view, v)| (*view, self.readable(view).map(|()| v.clone())))
+                .collect()
         }
         fn delete_machine(&mut self, view: &str, name: &str) -> bool {
             self.deleted.push(format!("machine/{view}/{name}"));
             !self.refuse.contains(&name)
         }
-        fn hives(&mut self) -> Vec<String> {
+        fn hives(&mut self) -> Result<Vec<String>, String> {
+            self.readable("hives")?;
             let mut h: Vec<String> = self.users.iter().map(|(s, _)| s.clone()).collect();
             h.push("S-1-5-21-9-9-9-1001_Classes".into());
             h.push(".DEFAULT".into());
-            h
+            Ok(h)
         }
-        fn user_values(&mut self, hive: &str) -> Vec<RunValue> {
-            self.users
+        fn user_values(&mut self, hive: &str) -> Result<Vec<RunValue>, String> {
+            self.readable(hive)?;
+            Ok(self
+                .users
                 .iter()
                 .find(|(s, _)| s == hive)
                 .map(|(_, v)| v.clone())
-                .unwrap_or_default()
+                .unwrap_or_default())
         }
         fn delete_user(&mut self, hive: &str, name: &str) -> bool {
             self.deleted.push(format!("{hive}/{name}"));
@@ -308,6 +348,18 @@ mod tests {
                 .iter()
                 .any(|d| d.contains("1002") || d.contains("_Classes"))
         );
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_a_failure_and_the_others_are_still_cleaned() {
+        for (what, removed) in [("64", 2), ("hives", 2), ("S-1-5-21-1-1-1-1001", 2)] {
+            let mut f = fake();
+            f.unreadable = vec![what];
+            let mut log = Lines::default();
+            let done = clean(&mut f, RunScope::MachineAndUsers, DIR, "Dyno", &mut log);
+            assert_eq!(done, Cleaned { removed, failed: 1 }, "{what}");
+            assert!(log.0[0].contains("error 5"), "{what}: {:?}", log.0);
+        }
     }
 
     #[test]

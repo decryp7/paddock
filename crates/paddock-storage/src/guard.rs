@@ -15,6 +15,22 @@ pub struct Seen {
     pub folder: bool,
     /// The newest modification time inside it.
     pub newest: Option<SystemTime>,
+    /// Why it was not measured whole, in words. The user then never saw what a clear would delete.
+    pub not_whole: Option<&'static str>,
+}
+
+/// Why something of this size was not measured whole, or `None` when it was.
+pub fn not_whole(size: &Size) -> Option<&'static str> {
+    if size.unread > 0 {
+        return Some(
+            "A part of it could not be read when it was measured, so what a clear would delete is not known. Allow this app to read it, then \
+             measure again.",
+        );
+    }
+    size.capped.then_some(
+        "It is too large to be measured whole, so what a clear would delete is not known. Clear the rest and measure again, or open its \
+         folder and delete it there.",
+    )
 }
 
 /// What the live file system shows now.
@@ -50,17 +66,25 @@ pub fn recheck(
     let Some(seen) = seen else {
         return Err("It appeared after the preview; measure again to see it.".into());
     };
+    if let Some(why) = seen.not_whole {
+        return Err(why.into());
+    }
     if meta.file_type().is_symlink() {
         return Err("It is now a link; links are never followed or deleted.".into());
     }
     if meta.is_dir() != seen.folder {
         return Err("It changed from a file to a folder (or back) since the preview.".into());
     }
-    let real = confined(root, path)
-        .map_err(|_| "It is outside the folder this category is limited to.".to_string())?;
+    let real = confined(root, path).map_err(|why| {
+        format!("It can't be shown to be inside the folder this category is limited to: {why}")
+    })?;
     let size = size_of(&real, budget, &());
     if size.capped {
-        return Err("It is too large to check again safely; clear fewer things at once.".into());
+        return Err("It is too large to be checked once more before the clear. Open its folder and delete it there.".into());
+    }
+    if size.unread > 0 {
+        return Err("A part of it can't be read, so whether it changed after the preview is not known. Allow this app to read it, then measure \
+                    again.".into());
     }
     if size.newest > seen.newest {
         return Err("It changed after the preview; measure again to see it.".into());
@@ -77,8 +101,9 @@ mod tests {
     fn seen_of(path: &Path) -> Seen {
         let size = size_of(path, &mut standard(), &());
         Seen {
-            folder: path.is_dir(),
+            folder: paddock_testkit::path::is_dir(path),
             newest: size.newest,
+            not_whole: not_whole(&size),
         }
     }
 
@@ -118,6 +143,12 @@ mod tests {
         let check = |p: &Path, s: Option<&Seen>| recheck(p, &root, s, &mut standard()).unwrap_err();
         // Not listed by the preview.
         assert!(check(&root.join("x"), None).contains("appeared after the preview"));
+        // A part of it was not counted in the preview.
+        let part = Seen {
+            not_whole: Some("not known"),
+            ..seen
+        };
+        assert!(check(&root.join("x"), Some(&part)).contains("not known"));
         // Newer content.
         let old = Seen {
             newest: seen.newest.map(|t| t - Duration::from_secs(60)),
@@ -183,9 +214,25 @@ mod tests {
         let victim_seen = Seen {
             folder: true,
             newest: None,
+            not_whole: None,
         };
         let e = recheck(&victim, &root, Some(&victim_seen), &mut standard()).unwrap_err();
         assert!(e.contains("limited to"), "{e}");
-        assert!(outside.path().join("victim/v").exists());
+        assert!(outside.path().join("victim/v").try_exists().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_item_with_a_part_that_cannot_be_read_stays() {
+        let (_d, root) = root();
+        write(&root.join("x/closed/a"), 1);
+        write(&root.join("x/b"), 1);
+        let seen = seen_of(&root.join("x"));
+        let _shut = paddock_testkit::shut_folder(&root.join("x/closed"), 0o300);
+        if std::fs::read_dir(root.join("x/closed")).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let why = recheck(&root.join("x"), &root, Some(&seen), &mut standard()).unwrap_err();
+        assert!(why.contains("not known"), "{why}");
     }
 }

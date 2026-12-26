@@ -207,10 +207,17 @@ impl Catalogue {
             if e.size == 0 || e.size > MAX_ARCHIVE_BYTES {
                 return Err(bad(format!("the size for {} is out of range", e.key)));
             }
-            let sha256 = (e.sha256.len() == 64)
-                .then(|| Sha256Digest::from_hex(&e.sha256).ok())
-                .flatten()
-                .ok_or_else(|| bad(format!("the SHA-256 for {} is not 64 hex digits", e.key)))?;
+            let sum = |why: &str| {
+                bad(format!(
+                    "the SHA-256 for {} is not 64 hex digits{why}",
+                    e.key
+                ))
+            };
+            if e.sha256.len() != 64 {
+                return Err(sum(""));
+            }
+            let sha256 =
+                Sha256Digest::from_hex(&e.sha256).map_err(|why| sum(&format!(": {why}")))?;
             entries.push(Pinned {
                 name: raw.name.clone(),
                 version: raw.version.clone(),

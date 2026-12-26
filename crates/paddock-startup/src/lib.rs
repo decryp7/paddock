@@ -30,6 +30,8 @@
 //! assert_eq!(dog.due(t0 + Duration::from_secs(10)), vec![Action::Reload("main".into())]);
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod ask;
 pub mod boot_error;
 pub mod checkpoint;
@@ -84,3 +86,5 @@ pub mod tauri;
 
 #[cfg(test)]
 mod generated;
+#[cfg(test)]
+mod test_log;

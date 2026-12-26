@@ -232,8 +232,10 @@ impl PrivateDir {
             });
         drop(file);
         if result.is_err() {
-            // Best effort: the failure being reported is the first one.
-            let _ = self.dir.unlink(tmp_os);
+            // The failure to report is the first one; a file that stays is said in the log.
+            if let Err(e) = self.dir.unlink(tmp_os) {
+                log::warn!("{} is left behind: {e}", self.path.join(tmp_os).display());
+            }
         }
         result
     }
@@ -1565,6 +1567,6 @@ mod windows_tests {
         d.dir.rename_plain(&file, OsStr::new("f")).unwrap();
         drop(file);
         assert_eq!(d.read("f", 10).unwrap(), b"new");
-        assert!(!d.path().join(tmp).exists());
+        assert!(!d.path().join(tmp).try_exists().unwrap());
     }
 }

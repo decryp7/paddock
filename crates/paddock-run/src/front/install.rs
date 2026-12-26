@@ -11,6 +11,7 @@
 
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_env::{There, there};
+use paddock_proc::cleanup;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -181,7 +182,9 @@ fn target(dir: &Path, link: &Path) -> std::io::Result<Option<PathBuf>> {
 /// Makes the name `link` in `dir` run `copy`. Beside its place and renamed onto it: the name is never missing.
 fn point(dir: &Path, copy: &Path, link: &Path) -> std::io::Result<()> {
     let new = dir.join(file_name(&format!("{NEW}name-{}", std::process::id())));
-    let _ = std::fs::remove_file(&new);
+    if let There::NotKnown(why) = there(std::fs::remove_file(&new)) {
+        return Err(why);
+    }
     #[cfg(unix)]
     let made = {
         // By its bare name, so that the folder can be moved.
@@ -193,7 +196,7 @@ fn point(dir: &Path, copy: &Path, link: &Path) -> std::io::Result<()> {
     let made = paddock_env::program_file::place(copy, &new).map(drop);
     let done = made.and_then(|()| std::fs::rename(&new, link));
     if done.is_err() {
-        let _ = std::fs::remove_file(&new);
+        cleanup::remove_file_warn(&new);
     }
     done
 }
@@ -296,7 +299,8 @@ fn copy_into(
     let done = works(&new)
         .map_err(|why| format!("the new program does not work: {why}"))
         .and_then(|()| std::fs::rename(&new, &copy).map_err(|e| said("rename in", e)));
-    let _ = std::fs::remove_file(&new);
+    // Under its new name it is not there any more.
+    cleanup::remove_file_warn(&new);
     done.map(|()| copy)
 }
 
@@ -361,7 +365,7 @@ pub fn install<T>(
     let last = steps.and_then(|()| last()).map_err(|why| {
         let left = put_back(dir, &before);
         if matches!(used(dir, &copy, &runs), Ok(false)) {
-            let _ = std::fs::remove_file(&copy);
+            cleanup::remove_file_warn(&copy);
         }
         why + &left
     })?;
@@ -384,9 +388,12 @@ fn clear(dir: &Path) -> Vec<String> {
         Err(e) => return vec![said(dir, e)],
     };
     let stays = left.iter().filter_map(|left| {
-        let gone = match left.is_dir() {
-            true => std::fs::remove_dir_all(left),
-            false => std::fs::remove_file(left),
+        // Of a link, the link itself.
+        let gone = match there(left.symlink_metadata()) {
+            There::Yes(of) if of.is_dir() => std::fs::remove_dir_all(left),
+            There::Yes(_) => std::fs::remove_file(left),
+            There::No => Ok(()),
+            There::NotKnown(why) => Err(why),
         };
         Some(said(left, gone.err()?))
     });
@@ -474,8 +481,15 @@ pub fn remove(dir: &Path, names: &[&str]) -> Result<Vec<PathBuf>, String> {
             stays.join("; ")
         ));
     }
-    // It stays when it holds a file of somebody else.
-    let _ = std::fs::remove_dir(dir);
+    match there(std::fs::remove_dir(dir)) {
+        There::Yes(()) | There::No => {}
+        // It holds a file of somebody else.
+        There::NotKnown(why) if why.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        There::NotKnown(why) => log::warn!(
+            "The front is removed, and its empty folder {} stays: {why}",
+            dir.display()
+        ),
+    }
     Ok(gone)
 }
 
@@ -591,7 +605,7 @@ mod tests {
         f.install("one", &["cargo"]).unwrap();
         f.install("two", &["cargo"]).unwrap();
         remove(&f.dir, &["cargo"]).unwrap();
-        assert!(own.iter().all(|o| o.exists()));
+        assert!(own.iter().all(|o| o.try_exists().unwrap()));
     }
 
     #[test]

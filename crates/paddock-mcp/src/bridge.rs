@@ -40,6 +40,8 @@ impl std::error::Error for BridgeError {}
 struct Pending {
     ids: Vec<Id>,
     host_closed: bool,
+    /// Why the host's input ended, if it did not simply close.
+    host_error: Option<std::io::Error>,
 }
 
 impl Pending {
@@ -73,6 +75,7 @@ fn cancelled_id(line: &str) -> Option<Id> {
         Ok(Incoming::Notification { method, params }) if method == "notifications/cancelled" => {
             params
                 .get("requestId")
+                // conformance: dropped-error — a cancel without a usable id names no request, and a notification gets no answer.
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
         }
         _ => None,
@@ -90,6 +93,7 @@ struct Probe {
 /// The id of `line` when it is a reply (a result or an error) with an id.
 fn reply_id(line: &str) -> Option<Id> {
     serde_json::from_str::<Probe>(line)
+        // conformance: dropped-error — a line that is no JSON-RPC answers nothing; it goes to the host as it is.
         .ok()
         .filter(|p| p.method.is_none())
         .and_then(|p| p.id)
@@ -119,8 +123,14 @@ pub fn run(
             loop {
                 line.clear();
                 match input.read_line(&mut line) {
-                    Ok(0) | Err(_) => {
+                    Ok(0) => {
                         pending_lock(&pending).host_closed = true;
+                        break;
+                    }
+                    Err(why) => {
+                        let mut pending = pending_lock(&pending);
+                        pending.host_closed = true;
+                        pending.host_error = Some(why);
                         break;
                     }
                     Ok(_) => {
@@ -169,15 +179,32 @@ pub fn run(
         }
     };
     stream.shutdown(Shutdown::Both);
-    let (unanswered, host_closed) = {
+    let (unanswered, host_closed, host_error) = {
         let mut p = pending_lock(&pending);
-        (std::mem::take(&mut p.ids), p.host_closed)
+        (
+            std::mem::take(&mut p.ids),
+            p.host_closed,
+            p.host_error.take(),
+        )
     };
+    if let Some(why) = &host_error {
+        log::warn!("The requests of the host could not be read any further: {why}");
+        if unanswered.is_empty() {
+            return Err(BridgeError(format!(
+                "A request could not be read ({why}), so the connection was closed. {AGAIN}"
+            )));
+        }
+    }
     if unanswered.is_empty() && host_closed {
         // The host closed its side and every request was answered: the normal end.
         return Ok(());
     }
-    let cause = ended.map(|e| format!(" ({e})")).unwrap_or_default();
+    // The bridge itself hung up after a request that it could not read, so that is why the app ended.
+    let cause = match (host_error, ended) {
+        (Some(why), _) => format!(" (a request of the host could not be read: {why})"),
+        (None, Some(why)) => format!(" ({why})"),
+        (None, None) => String::new(),
+    };
     for id in &unanswered {
         let reply = serde_json::json!({
             "jsonrpc": "2.0",

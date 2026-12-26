@@ -18,34 +18,45 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThrea
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
-/// The shell process of the installer's session, opened for its token.
-fn shell_process_token(access: u32) -> Option<Owned> {
+/// The shell process of the installer's session, opened for its token; `None` when no shell runs there.
+fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
+    let failed = |what: &str| {
+        format!(
+            "the user of the desktop could not be read: {what} (error {})",
+            handle::last_error()
+        )
+    };
     // SAFETY: plain calls with valid out pointers.
     unsafe {
         let hwnd = GetShellWindow();
         if hwnd.is_null() {
-            return None;
+            return Ok(None);
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == 0 {
-            return None;
+            return Err(failed("the shell's window names no process"));
         }
         let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
         if process.0.is_null() {
-            return None;
+            return Err(failed("the shell could not be opened"));
         }
         let mut token: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(process.0, access, &mut token) == 0 {
-            return None;
+            return Err(failed("the shell's token could not be opened"));
         }
-        Some(Owned(token))
+        Ok(Some(Owned(token)))
     }
 }
 
-/// The desktop user's SID: the owner of the installer session's shell process.
-pub fn desktop_user() -> Option<String> {
-    handle::token_user_sid(&shell_process_token(TOKEN_QUERY)?)
+/// The desktop user's SID: the owner of the installer session's shell process; `None` when no shell runs there.
+pub fn desktop_user() -> Result<Option<String>, String> {
+    let Some(token) = shell_process_token(TOKEN_QUERY)? else {
+        return Ok(None);
+    };
+    handle::token_user_sid(&token)
+        .map(Some)
+        .ok_or_else(|| "the user of the desktop could not be read from the shell's token".into())
 }
 
 /// Registry and file facts of this machine.
@@ -54,55 +65,66 @@ pub struct Machine {
 }
 
 impl InstallFacts for Machine {
-    fn machine_key_exists(&self) -> bool {
-        registry::exists(
+    fn machine_key_exists(&self) -> Result<bool, String> {
+        let key = registry::look(
             Root::Machine,
             &format!(r"{UNINSTALL}\{}", self.product),
             View::Wide,
-        )
+        )?;
+        Ok(key.is_some())
     }
     fn installer_account(&self) -> Option<String> {
         handle::current_account()
     }
-    fn desktop_user(&self) -> Option<String> {
+    fn desktop_user(&self) -> Result<Option<String>, String> {
         desktop_user()
     }
-    fn hku_subkeys(&self) -> Vec<String> {
-        registry::open_read(Root::Users, "", View::Wide)
-            .map(|k| k.subkeys())
-            .unwrap_or_default()
+    fn hku_subkeys(&self) -> Result<Vec<String>, String> {
+        registry::user_hives()
     }
-    fn uninstall_key(&self, sid: &str) -> Option<UninstallEntry> {
-        let key = registry::open_read(
+    fn uninstall_key(&self, sid: &str) -> Result<Option<UninstallEntry>, String> {
+        let key = registry::look(
             Root::Users,
             &format!(r"{sid}\{UNINSTALL}\{}", self.product),
             View::Wide,
         )?;
-        Some(UninstallEntry {
-            uninstall_string: key.string("UninstallString"),
+        key.map(|k| {
+            Ok(UninstallEntry {
+                uninstall_string: k.string("UninstallString")?,
+            })
         })
+        .transpose()
     }
-    fn local_app_data(&self, sid: &str) -> Option<String> {
-        let shell = registry::open_read(
+    fn local_app_data(&self, sid: &str) -> Result<Option<String>, String> {
+        let text =
+            |root: Root, path: String, name: &str| match registry::look(root, &path, View::Wide)? {
+                Some(key) => key.string(name),
+                None => Ok(None),
+            };
+        let raw = text(
             Root::Users,
-            &format!(
-                r"{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-            ),
-            View::Wide,
+            format!(r"{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"),
+            "Local AppData",
         )?;
-        let raw = shell.string("Local AppData")?;
-        let profile = registry::open_read(
+        let profile = text(
             Root::Machine,
-            &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"),
-            View::Wide,
-        )?
-        .string("ProfileImagePath")?;
-        expand_local_app_data(&raw, &profile)
+            format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"),
+            "ProfileImagePath",
+        )?;
+        Ok(raw
+            .zip(profile)
+            .and_then(|(raw, profile)| expand_local_app_data(&raw, &profile)))
     }
-    fn file_exists(&self, path: &str) -> bool {
+    fn file_exists(&self, path: &str) -> Result<bool, String> {
         let wide = to_wide(path);
         // SAFETY: NUL-terminated path.
-        unsafe { GetFileAttributesW(wide.as_ptr()) != INVALID_FILE_ATTRIBUTES }
+        if unsafe { GetFileAttributesW(wide.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
+            return Ok(true);
+        }
+        match handle::last_error() {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+            e => Err(format!("a file could not be looked at (error {e})")),
+        }
     }
     fn account_name(&self, sid: &str) -> Option<String> {
         handle::account_name(sid)
@@ -126,9 +148,11 @@ fn program_files_roots() -> Vec<String> {
     };
     names
         .iter()
-        .filter_map(|n| key.string(n))
+        // conformance: dropped-error — a root that cannot be read is left out, and then the folders in it are refused
+        .filter_map(|n| key.string(n).ok().flatten())
         .filter_map(|p| {
             handle::open_for_query(&p)
+                // conformance: dropped-error — a root that cannot be opened is left out, and then the folders in it are refused
                 .ok()
                 .and_then(|h| handle::final_path(&h))
         })
@@ -257,23 +281,17 @@ impl DirFacts for RealDirs {
     }
 }
 
-/// What is at `path` for the `updates\` rule.
-pub fn inspect_updates(path: &str) -> UpdatesInspect {
-    match handle::open_for_query(path) {
-        Ok(h) => {
-            let attrs = attributes(&h).unwrap_or(0);
-            UpdatesInspect {
-                exists: true,
-                is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
-                reparse: attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0,
-                owner_sid: handle::owner_sid(&h),
-            }
-        }
-        Err(_) => UpdatesInspect {
-            exists: false,
-            is_dir: false,
-            reparse: false,
-            owner_sid: None,
-        },
-    }
+/// What is at `path` for the `updates\` rule, `None` when nothing is; `Err` when that is not known.
+pub fn inspect_updates(path: &str) -> Result<Option<UpdatesInspect>, String> {
+    let h = match handle::open_for_query(path) {
+        Ok(h) => h,
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => return Ok(None),
+        Err(e) => return Err(format!("the folder could not be opened (error {e})")),
+    };
+    let attrs = attributes(&h).ok_or("the attributes of the folder could not be read")?;
+    Ok(Some(UpdatesInspect {
+        is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
+        reparse: attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        owner_sid: handle::owner_sid(&h).ok_or("the owner of the folder could not be read")?,
+    }))
 }

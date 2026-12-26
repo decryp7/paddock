@@ -17,18 +17,31 @@ use crate::port::System;
 pub const NOT_FOUND: i32 = 113;
 
 /// launchd's report of the job: `Some(default)` when launchd does not know it, `None` when it could not be asked (a
-/// timeout, a permission error): unknown is never "absent".
+/// timeout, a permission error; the log says why): unknown is never "absent".
 pub fn job_report(sys: &mut dyn System, target: &str) -> Option<JobReport> {
-    let out = sys.run(LAUNCHCTL, &["print", target]).ok()?;
+    match ask_job(sys, target) {
+        Ok(report) => Some(report),
+        Err(why) => {
+            log::debug!(job:% = target, why = why.as_str(); "launchd: the job could not be asked about");
+            None
+        }
+    }
+}
+
+/// [`job_report`] for a caller that says why launchd could not be asked.
+pub(crate) fn ask_job(sys: &mut dyn System, target: &str) -> Result<JobReport, String> {
+    let out = sys
+        .run(LAUNCHCTL, &["print", target])
+        .map_err(|e| format!("launchctl print {e}"))?;
     if out.success() {
         if let Some(program) = crate::parse::print_program(&out.stdout) {
             log::debug!(job:% = target, program:% = program; "launchd: the job's program as launchctl prints it");
         }
-        Some(parse_job(&out.stdout))
+        Ok(parse_job(&out.stdout))
     } else if out.code == Some(NOT_FOUND) || out.stderr.contains("Could not find service") {
-        Some(JobReport::default())
+        Ok(JobReport::default())
     } else {
-        None
+        Err(format!("launchctl print: {}", out.reason()))
     }
 }
 

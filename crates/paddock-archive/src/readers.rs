@@ -149,7 +149,7 @@ struct RemoveOnDrop(PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        paddock_proc::cleanup::remove_file_warn(&self.0);
     }
 }
 
@@ -164,6 +164,7 @@ struct Limited<'a> {
 
 impl Write for Limited<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // `unxz` asks `ctl` again and gives its answer.
         if self.ctl.check().is_err() {
             return Err(std::io::Error::other("cancelled"));
         }
@@ -247,11 +248,17 @@ fn tar_into(
         let mut entry = entry.map_err(corrupt)?;
         let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let t = entry.header().entry_type();
-        let exec = entry
-            .header()
-            .mode()
-            .map(|m| m & 0o111 != 0)
-            .unwrap_or(false);
+        let exec = match entry.header().mode() {
+            Ok(mode) => mode & 0o111 != 0,
+            Err(why) => {
+                w.modes.add(|| {
+                    format!(
+                        "whether {raw:?} is a program is not known ({why}): it is unpacked as a plain file"
+                    )
+                });
+                false
+            }
+        };
         let link = |e: &mut tar::Entry<'_, _>| {
             e.link_name_bytes()
                 .map(|b| String::from_utf8_lossy(&b).into_owned())

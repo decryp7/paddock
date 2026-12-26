@@ -623,6 +623,31 @@ fn a_system_component_that_only_maps_the_files_does_not_block() {
     assert_eq!(f.count("terminate:50"), 0);
 }
 
+/// Neither the process table nor Restart Manager answered: "nothing runs" is then not known, and never said.
+#[test]
+fn when_no_look_at_the_machine_answered_the_report_says_so_and_is_no_success() {
+    for (table_fails, rm_fails) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut f = Fake::new(vec![]);
+        (f.table_fails, f.rm_fails) = (table_fails, rm_fails);
+        let r = run(&mut f);
+        assert_eq!(r.table_error, table_fails.then_some(StopError::Table(5)));
+        assert_eq!(r.restart_manager_error.is_some(), rm_fails);
+        assert!(r.still_running.is_empty());
+        assert_eq!(r.exit_code() == 0, !(table_fails && rm_fails), "{r:?}");
+    }
+}
+
+/// The last look runs without the privilege when it can't be had, and the report says why.
+#[test]
+fn a_last_look_without_the_privilege_is_in_the_report() {
+    let mut f = Fake::new(vec![]);
+    f.privilege_fails = true;
+    assert_eq!(
+        run(&mut f).privilege_error,
+        Some(StopError::Privilege(1300))
+    );
+}
+
 #[test]
 fn the_check_runs_with_the_privilege_and_drops_it() {
     let mut f = Fake::new(vec![]);

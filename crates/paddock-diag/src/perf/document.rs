@@ -43,8 +43,10 @@ impl Document {
         startup: Vec<Phase>,
         slowest: Vec<Slow>,
     ) -> Self {
+        // a clock that gives no date leaves the time empty, which the document shows
         let captured_at = i64::try_from(captured_at_ms)
             .ok()
+            // conformance: dropped-error — as above
             .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
             .map(|t| paddock_jobs::stamp::rfc3339(t, paddock_jobs::stamp::Precision::Secs))
             .unwrap_or_default();
@@ -67,7 +69,7 @@ impl Document {
 
     /// The document as pretty-printed JSON text, ending in a newline.
     pub fn to_json_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let mut text = String::from_utf8_lossy(&crate::json::pretty(self)).into_owned();
         text.push('\n');
         text
     }
@@ -81,16 +83,20 @@ impl Document {
         } else {
             m.cpu_model.as_str()
         };
+        let threads = m
+            .cpu_logical_cores
+            .map_or("threads not known".into(), |n| format!("{n} threads"));
         let cores = match m.cpu_physical_cores {
-            Some(p) => format!("{} cores, {} threads", p, m.cpu_logical_cores),
-            None => format!("{} threads", m.cpu_logical_cores),
+            Some(p) => format!("{p} cores, {threads}"),
+            None => threads,
         };
+        let memory = |mib: Option<u64>| mib.map_or("not known".into(), mib_text);
         s.push_str(&format!("Captured: {}\n", self.captured_at));
         s.push_str(&format!("Machine: {cpu}, {cores}\n"));
         s.push_str(&format!(
             "Memory:  {} total, {} available\n",
-            mib_text(m.memory_total_mib),
-            mib_text(m.memory_free_mib)
+            memory(m.memory_total_mib),
+            memory(m.memory_free_mib)
         ));
         match &m.data_disk {
             Some(d) => s.push_str(&format!(
@@ -109,7 +115,7 @@ impl Document {
             Some([a, b, c]) => s.push_str(&format!(
                 "Load:    {a:.2} (1 min), {b:.2} (5 min), {c:.2} (15 min)\n"
             )),
-            None => s.push_str("Load:    not available on this system\n"),
+            None => s.push_str("Load:    not known, or this system has no such number\n"),
         }
         s.push_str("\nStartup\n");
         if self.startup.is_empty() {
@@ -185,10 +191,10 @@ mod tests {
     fn machine() -> MachineFacts {
         MachineFacts {
             cpu_model: "Test CPU 9000".into(),
-            cpu_logical_cores: 16,
+            cpu_logical_cores: Some(16),
             cpu_physical_cores: Some(8),
-            memory_total_mib: 32 * 1024,
-            memory_free_mib: 2560,
+            memory_total_mib: Some(32 * 1024),
+            memory_free_mib: Some(2560),
             data_disk: Some(DataDisk {
                 kind: DiskKind::Ssd,
                 total_mib: 512 * 1024,
@@ -268,8 +274,8 @@ mod tests {
         for _ in 0..3000 {
             let at = 1_700_000_000_000 + next() % 400_000_000_000;
             let mut m = machine();
-            m.memory_total_mib = (next() % (64 << 40)) >> 20;
-            m.memory_free_mib = (next() % (64 << 40)) >> 20;
+            m.memory_total_mib = Some((next() % (64 << 40)) >> 20);
+            m.memory_free_mib = Some((next() % (64 << 40)) >> 20);
             m.data_disk = Some(DataDisk {
                 kind: DiskKind::Hdd,
                 total_mib: (next() % (64 << 40)) >> 20,
@@ -323,16 +329,20 @@ mod tests {
     fn the_summary_says_what_is_missing() {
         let mut m = machine();
         m.cpu_model.clear();
+        m.cpu_logical_cores = None;
         m.cpu_physical_cores = None;
+        m.memory_total_mib = None;
+        m.memory_free_mib = None;
         m.data_disk = None;
         m.os.clear();
         m.load_average = None;
         let s = Document::new(1, m, vec![], vec![]).summary();
         for want in [
-            "processor not named, 16 threads",
+            "processor not named, threads not known",
+            "Memory:  not known total, not known available",
             "could not be found",
             "not named",
-            "not available on this system",
+            "this system has no such number",
             "no phases were recorded",
             "none recorded",
         ] {

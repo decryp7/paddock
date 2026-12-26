@@ -60,6 +60,10 @@ pub fn say(what: &str) {
 
 /// [`say`], beside a step's output.
 pub(super) fn say_to(target: &dyn Target, what: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the errors are the only place for a line of the launcher; where they are closed, nobody listens any more"
+    )]
     let _ = target.err(format!("launcher: {what}\n").as_bytes());
 }
 
@@ -147,8 +151,13 @@ impl Ends {
     pub fn give(self, command: &mut Command) {
         match self.err.map(Ok).unwrap_or_else(|| self.out.try_clone()) {
             Ok(err) => command.stderr(err),
-            // No second handle: the errors go where this process's own go.
-            Err(_) => command.stderr(std::process::Stdio::inherit()),
+            Err(why) => {
+                say_to(
+                    &Own,
+                    &format!("the errors of this step are not in its log, only here: {why}"),
+                );
+                command.stderr(std::process::Stdio::inherit())
+            }
         };
         command.stdout(self.out);
     }
@@ -160,7 +169,9 @@ fn one_place() -> bool {
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     let of = |fd: std::os::fd::BorrowedFd<'_>| {
+        // conformance: dropped-error — not known counts as two places: the step's output and errors then go two ways, as they do by default
         let file = std::fs::File::from(fd.try_clone_to_owned().ok()?);
+        // conformance: dropped-error — as above
         let m = file.metadata().ok()?;
         Some((m.dev(), m.ino()))
     };
@@ -210,7 +221,9 @@ impl Stream {
                 Ok(n) => &buf[..n],
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    let _ = cut_by(&e).map(|why| self.cut.set(why));
+                    if let Some(why) = cut_by(&e) {
+                        self.cut.get_or_init(|| why);
+                    }
                     break;
                 }
             };
@@ -220,7 +233,9 @@ impl Stream {
             self.bytes.fetch_add(piece.len() as u64, Ordering::SeqCst);
             self.writing.store(false, Ordering::SeqCst);
             if let Err(e) = written {
-                let _ = cut_by(&e).map(|why| self.cut.set(why));
+                if let Some(why) = cut_by(&e) {
+                    self.cut.get_or_init(|| why);
+                }
                 break;
             }
         }

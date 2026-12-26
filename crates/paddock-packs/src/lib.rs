@@ -24,6 +24,7 @@
 //! - [`Snapshot::health`]: the one-line summary for a `packs` health or notification entry.
 //!
 //! The core has no Tauri dependency. Tests use temporary folders only.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod error;
 #[cfg(test)]

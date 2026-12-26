@@ -148,7 +148,10 @@ fn endpoints_are_random_private_and_carry_bytes_both_ways() {
             0o700
         );
         drop(a);
-        assert!(!dir.exists(), "the private folder goes with the listener");
+        assert!(
+            !dir.try_exists().unwrap(),
+            "the private folder goes with the listener"
+        );
     }
     let (mut s, mut c, pid) = pair_with_pid();
     if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
@@ -266,7 +269,7 @@ fn a_fixed_endpoint_replaces_a_stale_socket_but_nothing_else() {
         std::mem::forget(l);
         let l = Listener::bind_fixed(&path, &access).unwrap();
         drop(l);
-        assert!(!std::path::Path::new(&path).exists());
+        assert!(!std::path::Path::new(&path).try_exists().unwrap());
         let file = dir.path().join("f").to_string_lossy().into_owned();
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(

@@ -19,7 +19,9 @@ fn workspace_crates() -> Vec<PathBuf> {
     let mut crates: Vec<PathBuf> = std::fs::read_dir(workspace)
         .expect("the workspace folder is readable")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join("Cargo.toml").is_file())
+        .filter(|p| {
+            paddock_testkit::path::is_dir(p) && paddock_testkit::path::is_file(p.join("Cargo.toml"))
+        })
         .collect();
     crates.sort();
     crates

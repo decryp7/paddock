@@ -1,6 +1,7 @@
 //! The thin adapter of the stall guard: sockets and threads around the pure rules of [`super::rules`].
 
 use super::rules::{Breaker, Limits, MAX_CONNECTIONS, STOP_MAGIC, Verdict, Watch, is_stop};
+use paddock_env::RepeatedFailure;
 use paddock_env::clock::{Clock, SystemClock};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -37,6 +38,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// A guard listening on a free loopback port, in front of `upstream`.
 pub struct Guard {
     listener: TcpListener,
+    port: u16,
     upstream: String,
     limits: Limits,
     clock: Arc<dyn Clock>,
@@ -91,8 +93,13 @@ impl Guard {
         listener
             .set_nonblocking(true)
             .map_err(StallGuardError::Listener)?;
+        let port = listener
+            .local_addr()
+            .map_err(StallGuardError::Listener)?
+            .port();
         Ok(Guard {
             listener,
+            port,
             upstream: upstream.into(),
             limits,
             clock,
@@ -101,7 +108,7 @@ impl Guard {
 
     /// The port clients connect to.
     pub fn port(&self) -> u16 {
-        self.listener.local_addr().map_or(0, |a| a.port())
+        self.port
     }
 
     /// Serves until a stop request ([`stop`]) or [`Limits::idle_exit`] without a connection. Blocks.
@@ -115,84 +122,105 @@ impl Guard {
             log,
             clock: self.clock,
         });
-        let mut last_connection = shared.clock.instant();
-        while !shared.stop.load(Ordering::SeqCst) {
-            match self.listener.accept() {
-                Ok((client, _)) => {
-                    last_connection = shared.clock.instant();
-                    if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                        shared.active.fetch_sub(1, Ordering::SeqCst);
-                        continue;
-                    }
-                    let shared = shared.clone();
-                    std::thread::spawn(move || {
-                        handle(client, &shared);
-                        shared.active.fetch_sub(1, Ordering::SeqCst);
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if shared
-                        .clock
-                        .instant()
-                        .saturating_duration_since(last_connection)
-                        > shared.limits.idle_exit
-                    {
-                        (shared.log)("no connection for a long time: the guard ends");
-                        return;
-                    }
-                    std::thread::sleep(TICK);
-                }
-                Err(_) => std::thread::sleep(TICK),
-            }
-        }
+        accept_until_idle(&shared, || self.listener.accept().map(|(client, _)| client));
     }
 }
 
-/// Sends the stop request to the guard on `port`. Returns whether the request was delivered; a missing guard is not an error.
+/// Takes connections until a stop request or [`Limits::idle_exit`] without one. A port that gives no connection because it fails (too many
+/// open files) counts as without one, too: the guard says so once per cause, tries on and ends at the same limit.
+fn accept_until_idle(shared: &Arc<Shared>, mut accept: impl FnMut() -> std::io::Result<TcpStream>) {
+    let mut last_connection = shared.clock.instant();
+    let mut failure = RepeatedFailure::default();
+    while !shared.stop.load(Ordering::SeqCst) {
+        let why = match accept() {
+            Ok(client) => {
+                last_connection = shared.clock.instant();
+                failure.over();
+                if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    shared.active.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    // The client sees its connection closed, which is what the guard is for; the log says why.
+                    if let Err(e) = handle(client, &shared) {
+                        (shared.log)(&format!("a connection was closed unserved: {e}"));
+                    }
+                    shared.active.fetch_sub(1, Ordering::SeqCst);
+                });
+                continue;
+            }
+            Err(why) => why,
+        };
+        if why.kind() != std::io::ErrorKind::WouldBlock && failure.note(&why) {
+            (shared.log)(&format!(
+                "no connection can be taken ({why}): the guard tries on"
+            ));
+        }
+        let quiet = shared
+            .clock
+            .instant()
+            .saturating_duration_since(last_connection);
+        if quiet > shared.limits.idle_exit {
+            (shared.log)("no connection for a long time: the guard ends");
+            return;
+        }
+        std::thread::sleep(TICK);
+    }
+}
+
+/// Sends the stop request to the guard on `port`. Returns whether the request was delivered; a missing guard is not an error, and
+/// one that is there ends by itself at [`Limits::idle_exit`].
 pub fn stop(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1))
         .is_ok_and(|mut c| c.write_all(STOP_MAGIC).is_ok())
 }
 
-fn handle(client: TcpStream, shared: &Shared) {
+/// Serves one client. An error is one of its sockets or of the system: without the time limits set here a quiet connection would
+/// be kept for ever, so it is closed instead.
+fn handle(client: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let limits = shared.limits;
     // An accepted socket may inherit the listener's non-blocking mode (BSD, macOS).
-    let _ = client.set_nonblocking(false);
+    client.set_nonblocking(false)?;
     // The first bytes tell a stop request from traffic; a client sends its request at once, so a quiet connection is dropped.
-    let _ = client.set_read_timeout(Some(limits.stall));
+    client.set_read_timeout(Some(limits.stall))?;
     let mut head = [0u8; 32];
-    let Ok(n) = client.peek(&mut head) else {
-        return;
-    };
+    let n = client.peek(&mut head)?;
     if is_stop(&head[..n]) {
         shared.stop.store(true, Ordering::SeqCst);
-        return;
+        return Ok(());
     }
     let now = shared.clock.instant();
     if lock(&shared.breaker).is_open(now) {
         // Fast failure: the request errors at once and the caller goes on without the store.
-        return;
+        return Ok(());
     }
-    let Some(upstream) = connect(&shared.upstream, limits.connect) else {
-        lock(&shared.breaker).trip(now, limits.cooldown);
-        (shared.log)(&format!(
-            "the store {} did not accept a connection within {} s: refusing connections for {} s",
-            shared.upstream,
-            limits.connect.as_secs(),
-            limits.cooldown.as_secs()
-        ));
-        return;
+    let upstream = match connect(&shared.upstream, limits.connect) {
+        Ok(upstream) => upstream,
+        Err(why) => {
+            lock(&shared.breaker).trip(now, limits.cooldown);
+            (shared.log)(&format!(
+                "the store {} did not accept a connection within {} s ({why}): refusing connections for {} s",
+                shared.upstream,
+                limits.connect.as_secs(),
+                limits.cooldown.as_secs()
+            ));
+            return Ok(());
+        }
     };
     let watch = Mutex::new(Watch::new(shared.clock.instant()));
     let done = AtomicBool::new(false);
-    let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
-        return;
-    };
+    for socket in [&client, &upstream] {
+        socket.set_read_timeout(Some(TICK))?;
+        socket.set_write_timeout(Some(limits.stall))?;
+    }
+    let (client2, upstream2) = (client.try_clone()?, upstream.try_clone()?);
     std::thread::scope(|s| {
         s.spawn(|| pump(client, upstream2, &watch, &done, shared, true));
         s.spawn(|| pump(upstream, client2, &watch, &done, shared, false));
     });
+    Ok(())
 }
 
 /// Copies `from` to `to` until either ends or the watch says to cut; then closes both sockets.
@@ -205,8 +233,6 @@ fn pump(
     from_client: bool,
 ) {
     let limits = shared.limits;
-    let _ = from.set_read_timeout(Some(TICK));
-    let _ = to.set_write_timeout(Some(limits.stall));
     let mut buf = [0u8; 16 * 1024];
     while !done.load(Ordering::SeqCst) {
         match from.read(&mut buf) {
@@ -263,18 +289,77 @@ fn pump(
                     }
                 }
             }
+            // The connection broke; closing the other side is how that end hears of it.
             Err(_) => break,
         }
     }
     done.store(true, Ordering::SeqCst);
-    let _ = from.shutdown(Shutdown::Both);
-    let _ = to.shutdown(Shutdown::Both);
+    for socket in [&from, &to] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails only for a socket that is closed already, which is the goal"
+        )]
+        let _ = socket.shutdown(Shutdown::Both);
+    }
 }
 
-/// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to.
-fn connect(endpoint: &str, limit: Duration) -> Option<TcpStream> {
-    let addrs: Vec<SocketAddr> = endpoint.to_socket_addrs().ok()?.collect();
-    addrs
-        .iter()
-        .find_map(|a| TcpStream::connect_timeout(a, limit).ok())
+/// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to; else why the last one
+/// failed.
+fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
+    let mut why = std::io::Error::other("the name has no address");
+    for address in endpoint.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, limit) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_env::clock::ManualClock;
+
+    #[test]
+    fn a_port_that_only_fails_is_said_once_per_cause_and_the_guard_ends_at_the_idle_limit() {
+        let clock = Arc::new(ManualClock::at_unix(0));
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let limits = Limits {
+            idle_exit: Duration::from_secs(100),
+            ..Limits::default()
+        };
+        let shared = Arc::new(Shared {
+            upstream: String::new(),
+            limits,
+            breaker: Mutex::new(Breaker::default()),
+            stop: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            log: {
+                let said = said.clone();
+                Arc::new(move |line: &str| lock(&said).push(line.to_string()))
+            },
+            clock: clock.clone(),
+        });
+        let mut looks = 0;
+        accept_until_idle(&shared, || {
+            looks += 1;
+            assert!(looks < 10, "the guard goes on for ever");
+            clock.advance(Duration::from_secs(30));
+            Err(std::io::Error::other(if looks < 3 {
+                "too many open files"
+            } else {
+                "out of memory"
+            }))
+        });
+        assert_eq!(looks, 4, "30 s each: past 100 s");
+        assert_eq!(
+            *lock(&said),
+            [
+                "no connection can be taken (too many open files): the guard tries on",
+                "no connection can be taken (out of memory): the guard tries on",
+                "no connection for a long time: the guard ends"
+            ]
+        );
+    }
 }

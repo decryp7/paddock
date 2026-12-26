@@ -383,6 +383,10 @@ fn connect_checked(
             ConnectError::NotOpen { app: app.clone() }
         }
     })?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only the speed of small lines depends on it"
+    )]
     let _ = tcp.set_nodelay(true);
     let stream = SharedStream(Arc::new(tcp));
     let mut reader = BufReader::new(stream.clone());

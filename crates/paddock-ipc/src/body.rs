@@ -156,6 +156,7 @@ where
             let skipped = undecodable.clone();
             peer_opts = peer_opts.on_push(move |bytes| match crate::wire::decode::<B>(&bytes) {
                 Ok(body) => f(body),
+                // What it holds belongs to the user, so only the number is told ([`BodyPeer::undecodable_pushes`]).
                 Err(_) => {
                     skipped.fetch_add(1, Ordering::Relaxed);
                 }

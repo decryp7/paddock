@@ -1049,9 +1049,111 @@ fn the_tracker_follows_the_cursor_and_gives_up_when_the_drag_is_over() {
         .0;
     state_of()
         .ghost()
-        .set_visible("main", true, Some((500.0, 500.0)));
+        .set_visible("main", true, Ok((500.0, 500.0)));
     assert!(ghost::step(&h, id, 0, Duration::ZERO));
     end_for(&h, "main");
+}
+
+/// The warnings of this test binary.
+static WARNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if record.level() == log::Level::Warn {
+            WARNED.lock().unwrap().push(record.args().to_string());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn capture() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::set_logger(&Capture).expect("this test binary has no other logger");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+}
+
+/// How many warnings hold `text`.
+fn warned(text: &str) -> usize {
+    let all = WARNED.lock().unwrap();
+    all.iter().filter(|w| w.contains(text)).count()
+}
+
+/// The id of a new drag of `main` whose steps only the test makes: no tracker runs beside it.
+fn untracked(app: &::tauri::App<MockRuntime>) -> u64 {
+    let ghost: crate::ghost::request::Ghost = ghost_request().parse().unwrap();
+    ghost::ensure_window(app.handle(), ghost.size).unwrap();
+    let panels = state(app);
+    let mut drag = panels.ghost();
+    drag.begin("main", ghost.content, ghost.size, screens()).0
+}
+
+/// A pointer that the system does not find.
+struct Lost;
+
+impl Pointer for Lost {
+    fn primary_button_down(&self) -> Option<bool> {
+        None
+    }
+
+    fn position(&self) -> Option<Result<(f64, f64), String>> {
+        Some(Err("no pointer here".into()))
+    }
+}
+
+/// `work` on a thread of its own, so that a lock it never gets ends this test and does not hang it.
+fn ends<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (say, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || say.send(work()));
+    done.recv_timeout(paddock_testkit::wait::HANG_GUARD)
+        .expect("a step of a drag never ends")
+}
+
+#[test]
+fn a_step_whose_pointer_cannot_be_read_ends_and_the_drag_goes_on() {
+    capture();
+    let said = || warned("no pointer here");
+    let app = app_with(Some(Panels::builder().pointer(Lost).build()));
+    let h = app.handle().clone();
+    let id = untracked(&app);
+    state(&app)
+        .ghost()
+        .set_visible("main", true, Ok((500.0, 500.0)));
+    for _ in 0..2 {
+        let h = h.clone();
+        assert!(ends(move || ghost::step(&h, id, 0, Duration::ZERO)));
+        assert_eq!(said(), 1, "once a drag");
+    }
+    untracked(&app);
+    ends(move || ghost::show_for(&h, "main", true));
+    assert_eq!(said(), 2, "the next drag");
+    assert!(live(&app));
+}
+
+#[test]
+fn a_ghost_that_cannot_be_moved_is_said_once_a_drag_by_both_that_move_it() {
+    capture();
+    let stays = "The preview of a dragged panel stays where it is";
+    ghost::FAILS.set(stays);
+    let app = app();
+    let h = app.handle().clone();
+    untracked(&app);
+    ghost::show_for(&h, "main", true);
+    ghost::show_for(&h, "main", true);
+    assert_eq!(warned(stays), 1);
+    let id = untracked(&app);
+    let away = state(&app)
+        .ghost()
+        .set_visible("main", true, Ok((500.0, 500.0)));
+    assert!(matches!(away, (crate::ghost::Visibility::Show(_), None)));
+    assert!(ghost::step(&h, id, 0, Duration::ZERO));
+    assert_eq!(warned(stays), 2, "the next drag, by its tracker");
 }
 
 #[test]

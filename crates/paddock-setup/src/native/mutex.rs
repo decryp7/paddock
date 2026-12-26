@@ -138,28 +138,41 @@ pub fn create_handoff(_ns: &Namespace, identifier: &str) -> Result<Owned, Create
         return Err(CreateError::Os(handle::last_error()));
     }
     let event = Owned(h);
-    reset(&event);
+    reset(&event)?;
     Ok(event)
 }
 
 /// Whether a hand-over event exists in the namespace and is not set: `apply-update` has started an installer that has not
-/// yet taken the lock.
-pub fn handoff_pending(_ns: &Namespace, identifier: &str) -> bool {
+/// yet taken the lock. `Err` (the Windows error) when it could not be looked at.
+pub fn handoff_pending(_ns: &Namespace, identifier: &str) -> Result<bool, u32> {
     let name = to_wide(&handoff_name(identifier));
     // SAFETY: NUL-terminated name.
     let h = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
     if h.is_null() {
-        return false;
+        return match handle::last_error() {
+            ERROR_FILE_NOT_FOUND => Ok(false),
+            e => Err(e),
+        };
     }
-    wait(&Owned(h), Some(Duration::ZERO)) == WaitOutcome::TimedOut
+    match wait(&Owned(h), Some(Duration::ZERO)) {
+        WaitOutcome::TimedOut => Ok(true),
+        WaitOutcome::Released | WaitOutcome::Abandoned => Ok(false),
+        WaitOutcome::Failed => Err(handle::last_error()),
+    }
 }
 
-/// Opens an existing hand-over event for setting it (`None` when there is none: an install started by hand).
-pub fn open_handoff(_ns: &Namespace, identifier: &str) -> Option<Owned> {
+/// Opens an existing hand-over event for setting it (`None` when there is none: an install started by hand). `Err`: the Windows error.
+pub fn open_handoff(_ns: &Namespace, identifier: &str) -> Result<Option<Owned>, u32> {
     let name = to_wide(&handoff_name(identifier));
     // SAFETY: NUL-terminated name.
     let h = unsafe { OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, 0, name.as_ptr()) };
-    (!h.is_null()).then(|| Owned(h))
+    if !h.is_null() {
+        return Ok(Some(Owned(h)));
+    }
+    match handle::last_error() {
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        e => Err(e),
+    }
 }
 
 /// Creates or opens the app-facing signal, then resets it (not signalled = an install is running). A name taken by anyone
@@ -182,7 +195,7 @@ pub fn create_signal(identifier: &str) -> Result<Owned, CreateError> {
     if err == ERROR_ALREADY_EXISTS && !trusted_owner(&owned) {
         return Err(CreateError::Squatted);
     }
-    reset(&owned);
+    reset(&owned)?;
     Ok(owned)
 }
 
@@ -193,15 +206,22 @@ fn trusted_owner(h: &Owned) -> bool {
     )
 }
 
-fn reset(event: &Owned) {
+/// An event that stays set would say that an install is over while it runs.
+fn reset(event: &Owned) -> Result<(), CreateError> {
     // SAFETY: a valid event handle opened with modify access.
-    unsafe { ResetEvent(event.0) };
+    if unsafe { ResetEvent(event.0) } == 0 {
+        return Err(CreateError::Os(handle::last_error()));
+    }
+    Ok(())
 }
 
-/// Sets an event (the install is over, or the hand-over happened).
-pub fn set(event: &Owned) {
+/// Sets an event (the install is over, or the hand-over happened). `Err`: the Windows error; whoever waits then waits to its bound.
+pub fn set(event: &Owned) -> Result<(), u32> {
     // SAFETY: a valid event handle opened with modify access.
-    unsafe { SetEvent(event.0) };
+    if unsafe { SetEvent(event.0) } == 0 {
+        return Err(handle::last_error());
+    }
+    Ok(())
 }
 
 /// Waits for a handle; `None` waits without a bound (only the installer-side processes do that, never the app).
@@ -244,6 +264,7 @@ pub fn signal_probe(identifier: &str) -> SignalProbe {
     match open_signal(identifier) {
         Ok(None) => SignalProbe::Absent,
         Ok(Some(h)) => probe_handle(&h),
+        // An administrator's program can open what another one made, so a signal it can't open is a stranger's.
         Err(_) => SignalProbe::Foreign,
     }
 }

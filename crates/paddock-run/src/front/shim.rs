@@ -65,6 +65,7 @@ pub fn called_as(argv0: Option<&OsStr>) -> Option<&'static str> {
 fn explicit_dir(argv0: &OsStr) -> Option<PathBuf> {
     let p = Path::new(argv0);
     let parent = p.parent().filter(|d| !d.as_os_str().is_empty())?;
+    // conformance: dropped-error — not known is the answer for a bare name too, and the shim is then found by its own file
     std::path::absolute(parent).ok()
 }
 
@@ -124,24 +125,32 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         println!("{CHECK_SAID}");
         return 0;
     }
-    let own = Own::new(
-        &std::env::current_exe().unwrap_or_default(),
-        explicit_dir(argv0),
-        std::env::var_os(PASSED_VAR).as_deref(),
-    );
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some(real) = find_real(tool, &path, &own) else {
-        let looked: Vec<String> = std::env::split_paths(&path)
-            .map(|d| d.display().to_string())
-            .collect();
-        let why = format!(
-            "front: no real `{tool}` found on PATH, only fronts of it or nothing in: {}. Next: install {tool}, or put its folder on PATH after the shims folder",
-            looked.join(", ")
-        );
-        to_errors(&hidden(&why));
-        return exit::NOT_FOUND;
+    let passed = std::env::var_os(PASSED_VAR);
+    let me = std::env::current_exe();
+    let own = match Own::new(me, explicit_dir(argv0), passed.as_deref()) {
+        Ok(own) => own,
+        Err(why) => {
+            to_errors(&hidden(&format!("front: `{tool}` was not started: {why}")));
+            return exit::NOT_RUNNABLE;
+        }
     };
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let real = match find_real(tool, &path, &own) {
+        Ok(real) => real,
+        Err(unsure) => {
+            let looked: Vec<String> = std::env::split_paths(&path)
+                .map(|d| d.display().to_string())
+                .collect();
+            let unsure: String = unsure.iter().map(|why| format!("; {why}")).collect();
+            let why = format!(
+                "front: no real `{tool}` found on PATH, only fronts of it or nothing in: {}{unsure}. Next: install {tool}, or put its folder on PATH after the shims folder",
+                looked.join(", ")
+            );
+            to_errors(&hidden(&why));
+            return exit::NOT_FOUND;
+        }
+    };
+    let cwd = boot::here();
     // Before the switches below: they are about the record.
     let judged = judge::judge(tool, args, &cwd, &env_get);
     match judged {
@@ -258,11 +267,18 @@ fn is_step(tool: &str) -> bool {
 
 /// The session of a record: what the program that installed this folder told the front of itself, and the machine's settings.
 fn session_of(run_id: &str) -> Session {
-    let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
-    let (around, wrong) = here
-        .ok()
-        .and_then(|e| e.parent().map(settings::read))
-        .unwrap_or_default();
+    let (around, wrong) = match std::env::current_exe() {
+        Ok(exe) => {
+            let exe = paddock_env::winpath::real_or_given(&exe);
+            exe.parent().map(settings::read).unwrap_or_default()
+        }
+        Err(why) => (
+            crate::program::Around::default(),
+            Some(format!(
+                "what the install wrote beside this program is not read, because its own place is not known: {why}"
+            )),
+        ),
+    };
     let (cfg, mut warnings) = boot::config(&around);
     warnings.extend(wrong);
     // The front is silent: the tool's own output is all there is to see.
@@ -304,7 +320,10 @@ fn aside(work: impl FnOnce() + Clone + Send + 'static) {
 
 /// Does `work` on a thread, and waits a moment at most: a disk that does not answer must not hold a typed command.
 fn waited_for(work: impl FnOnce() + Send + 'static) {
-    // The work writes a line into a log. When it is late or fails there is no other place to say it: the output belongs to the tool.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the work writes a line into a log; when it is late or fails there is no other place to say it, because the output belongs to the tool"
+    )]
     let _ = crate::front::record::on_its_thread(work).recv_timeout(LAST_LINES);
 }
 

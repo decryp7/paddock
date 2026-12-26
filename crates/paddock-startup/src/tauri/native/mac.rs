@@ -18,6 +18,7 @@ thread_local! {
 
 /// The window's `NSWindow`, retained; `None` when it has gone.
 fn parent_of<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Retained<NSWindow>> {
+    // conformance: dropped-error — the only error is a window that has gone, and `None` says that.
     let ptr = app.get_webview_window(label)?.ns_window().ok()?;
     // SAFETY: Tauri hands out the window's own NSWindow, which is alive here; this runs on the main thread.
     unsafe { Retained::retain(ptr.cast::<NSWindow>()) }
@@ -52,7 +53,11 @@ pub fn show<R: Runtime>(
         let choice = index
             .and_then(|i| prompt.buttons.get(i))
             .map_or(Choice::Wait, |l| prompt.choice(l));
-        if let Some(answer) = answer.lock().ok().and_then(|mut a| a.take()) {
+        let answer = answer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(answer) = answer {
             answer(choice);
         }
     });

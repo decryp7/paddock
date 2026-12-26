@@ -10,9 +10,11 @@ pub const SETUP_VERSION: &str = "1";
 /// the text is not a minisign public key.
 pub fn key_fingerprint(key_text: &str) -> Option<String> {
     let b64 = base64::engine::general_purpose::STANDARD;
+    // conformance: dropped-error — the text is no key, which is what `None` says; the release gate then stops
     let outer = b64.decode(key_text.trim()).ok()?;
     let outer = String::from_utf8(outer).ok()?;
     let inner = outer.lines().nth(1)?;
+    // conformance: dropped-error — as above
     let raw = b64.decode(inner.trim()).ok()?;
     if raw.len() < 10 || &raw[..2] != b"Ed" {
         return None;

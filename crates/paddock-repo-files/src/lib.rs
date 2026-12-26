@@ -7,6 +7,7 @@
 //!   capped; [`hash_files`] reads on a bounded number of threads and returns the same order whatever the thread count.
 //!
 //! Pure apart from reading the folder it is given; nothing is written.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod error;
 mod hash;

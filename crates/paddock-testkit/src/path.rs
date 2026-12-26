@@ -7,9 +7,55 @@
 //!
 //! A `PATH`-like list is not covered: build it with `std::env::join_paths`, never by hand with `:` (Windows uses `;`).
 
-use paddock_env::Os;
 use paddock_env::winpath;
+use paddock_env::{Os, There, there};
 use std::path::{Path, PathBuf};
+
+/// Whether a file is at `path` (a link is followed). A look that fails is no answer: it panics with its cause, so that a test which
+/// expects "no file" does not pass because nobody could look. For any kind: `path.try_exists().unwrap()`.
+#[track_caller]
+pub fn is_file(path: impl AsRef<Path>) -> bool {
+    kind_at(path.as_ref()).is_some_and(|k| k.is_file())
+}
+
+/// Whether a folder is at `path` (a link is followed); a look that fails panics, as in [`is_file`].
+#[track_caller]
+pub fn is_dir(path: impl AsRef<Path>) -> bool {
+    kind_at(path.as_ref()).is_some_and(|k| k.is_dir())
+}
+
+/// Whether a file is at `path`, for a search through folders that the kit did not choose (`PATH`): a place that cannot be looked at is no
+/// hit, as for a shell, and is said on the errors.
+pub(crate) fn finds_file(path: &Path) -> bool {
+    found(path).is_some_and(|k| k.is_file())
+}
+
+/// [`finds_file`] for a folder.
+pub(crate) fn finds_dir(path: &Path) -> bool {
+    found(path).is_some_and(|k| k.is_dir())
+}
+
+fn found(path: &Path) -> Option<std::fs::FileType> {
+    match there(path.metadata()) {
+        There::Yes(found) => Some(found.file_type()),
+        There::No => None,
+        // A part of the way is a file: then nothing is below it.
+        There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => None,
+        There::NotKnown(why) => {
+            eprintln!("{} could not be looked at: {why}", path.display());
+            None
+        }
+    }
+}
+
+#[track_caller]
+fn kind_at(path: &Path) -> Option<std::fs::FileType> {
+    match there(path.metadata()) {
+        There::Yes(found) => Some(found.file_type()),
+        There::No => None,
+        There::NotKnown(why) => panic!("{} could not be looked at: {why}", path.display()),
+    }
+}
 
 /// A Git bash spelling (`/c/x`) read as `C:/x` on Windows, a path read as it is elsewhere.
 fn read_bash(p: &Path, os: Os) -> PathBuf {

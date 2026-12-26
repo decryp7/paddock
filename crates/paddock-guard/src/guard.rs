@@ -145,17 +145,22 @@ impl Guard {
             }
             *p = Phase::Finished;
             // Sent under the lock, so a caller that sees `Finished` finds the result queued.
-            let _ = done.send(Msg::Done(outcome));
+            // It fails only when the caller gave the call up, which it has recorded and told already.
+            paddock_env::nobody_waits(done.send(Msg::Done(outcome)));
         })
         .map_err(|e| CallError::Unavailable(unavailable(&what, &e)))?;
         let cancel = CancelToken::new();
         let (clock, token) = (self.clock.clone(), cancel.clone());
-        // Without a timer thread (it could not start) the call simply runs unbudgeted.
-        let _timer = spawn("paddock-guard-timer", move || {
+        let timer = spawn("paddock-guard-timer", move || {
             if clock.wait(budget, &token).is_ok() {
-                let _ = tx.send(Msg::Timeout);
+                // It fails only when the call has ended in this moment, and then there is no time-out.
+                paddock_env::nobody_waits(tx.send(Msg::Timeout));
             }
         });
+        // The call has begun, so it goes on; only the limit of its time is missing, and the log says so.
+        if let Err(e) = timer {
+            log::warn!("{what} runs without a time limit: its timer thread could not start: {e}");
+        }
         let abandon = || {
             let message =
                 format!("{what} did not finish within {budget:?}; the call was abandoned");
@@ -210,6 +215,10 @@ fn resolve<T, E>(
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::NO_THREAD.get() == Some(name) {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
     std::thread::Builder::new()
         .name(name.into())
         .spawn(f)

@@ -176,8 +176,11 @@ impl Child {
             if deadline.passed() {
                 return None;
             }
-            // silent: Err(Cancelled) is the wake-up; the loop re-reads the process and the deadline right after
-            #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+            #[expect(
+                clippy::let_underscore_must_use,
+                clippy::let_underscore_untyped,
+                reason = "Err(Cancelled) is the wake-up; the loop re-reads the process and the deadline right after"
+            )]
             let _ = self
                 .clock
                 .wait(Duration::from_millis(10), &CancelToken::new());

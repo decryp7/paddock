@@ -101,7 +101,11 @@ fn work_that_goes_first_starts_before_those_who_wait() {
     let first = [&env[..], &[("DEVKIT_RUN_FIRST", "1")]].concat();
     let mut all = vec![start(&w, "A", &env), start(&w, "B", &env)];
     // Both wait before the third one comes.
-    let log = |n: &str| w.path(&format!("dev-targets/runs/{n}")).exists();
+    let log = |n: &str| {
+        w.path(&format!("dev-targets/runs/{n}"))
+            .try_exists()
+            .unwrap()
+    };
     wait_until("both are there", || log("A") && log("B"));
     all.push(start(&w, "L", &first));
     wait_until("the third one waits too", || line.first_waits());
@@ -217,7 +221,7 @@ fn a_late_step_without_a_thread_count_is_in_the_record() {
     let mut record = String::new();
     while let Some(dir) = left.pop() {
         for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 left.push(path);
             } else if path.extension().is_some_and(|x| x == "clef") {
                 record.push_str(&std::fs::read_to_string(path).unwrap());

@@ -23,6 +23,7 @@ pub mod request;
 pub use request::GhostContent;
 
 use geometry::{GhostSize, Placement, Screen, place};
+use paddock_env::known;
 use std::time::Duration;
 
 /// The ghost window's label (no capability pattern matches it, and no command accepts it).
@@ -59,6 +60,8 @@ pub struct Session {
     released: bool,
     /// Where the ghost was put last.
     last: Option<Placement>,
+    /// What went wrong and was said: a drag has a step every few milliseconds.
+    said: Vec<&'static str>,
 }
 
 /// What the tracker does on one tick.
@@ -81,6 +84,34 @@ pub enum Visibility {
     Hide,
     /// Not this window's session, or nowhere to show it.
     Ignore,
+}
+
+/// Where the pointer is (desktop, physical px), or why that is not known.
+pub type Cursor = Result<(f64, f64), Fault>;
+
+/// What a step of a drag could not find out or do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+    pub what: &'static str,
+    pub why: String,
+}
+
+impl Session {
+    /// The fault when this drag has not said it yet; from now on it has.
+    fn unsaid(&mut self, fault: Fault) -> Option<Fault> {
+        if self.said.contains(&fault.what) {
+            return None;
+        }
+        self.said.push(fault.what);
+        Some(fault)
+    }
+
+    fn place(&mut self, cursor: Cursor) -> (Option<Placement>, Option<Fault>) {
+        match cursor {
+            Ok(c) => (place(c, self.size, &self.screens), None),
+            Err(fault) => (None, self.unsaid(fault)),
+        }
+    }
 }
 
 impl State {
@@ -132,6 +163,7 @@ impl State {
             visible: false,
             released: false,
             last: None,
+            said: Vec::new(),
         });
         self.content = Some(content);
         (self.next, self.loaded)
@@ -141,20 +173,31 @@ impl State {
         self.session.as_mut().filter(|s| s.host == host)
     }
 
+    /// Those of `faults` that this drag has not said yet; from now on it has. Without a drag there is nothing to repeat.
+    pub fn unsaid(&mut self, faults: Vec<Fault>) -> Vec<Fault> {
+        let Some(s) = &mut self.session else {
+            return faults;
+        };
+        faults.into_iter().filter_map(|f| s.unsaid(f)).collect()
+    }
+
+    /// Shows or hides `host`'s ghost. A pointer that is not known leaves it at its last place, and the answer has the fault when it is to be
+    /// said.
     pub fn set_visible(
         &mut self,
         host: &str,
         visible: bool,
-        cursor: Option<(f64, f64)>,
-    ) -> Visibility {
+        cursor: Cursor,
+    ) -> (Visibility, Option<Fault>) {
         let Some(s) = self.session_of(host) else {
-            return Visibility::Ignore;
+            return (Visibility::Ignore, None);
         };
         if !visible {
             s.visible = false;
-            return Visibility::Hide;
+            return (Visibility::Hide, None);
         }
-        match cursor.and_then(|c| place(c, s.size, &s.screens)).or(s.last) {
+        let (at, fault) = s.place(cursor);
+        let step = match at.or(s.last) {
             Some(p) => {
                 s.visible = true;
                 s.released = false;
@@ -162,7 +205,8 @@ impl State {
                 Visibility::Show(p)
             }
             None => Visibility::Ignore,
-        }
+        };
+        (step, fault)
     }
 
     /// Ends `host`'s session: where the ghost was if it was showing (or was hidden by a lost release).
@@ -175,36 +219,38 @@ impl State {
         }
     }
 
-    /// One step of the tracker of session `id`.
+    /// One step of the tracker of session `id`, and what is to be said of the pointer.
     pub fn tick(
         &mut self,
         id: u64,
-        cursor: Option<(f64, f64)>,
+        cursor: Cursor,
         released: bool,
         expired: bool,
-    ) -> Tick {
+    ) -> (Tick, Option<Fault>) {
         let Some(s) = self.session.as_mut().filter(|s| s.id == id) else {
-            return Tick::Stop;
+            return (Tick::Stop, None);
         };
         if expired {
             self.session = None;
-            return Tick::Hide;
+            return (Tick::Hide, None);
         }
         if released {
             s.released = s.visible;
             s.visible = false;
-            return Tick::Hide;
+            return (Tick::Hide, None);
         }
         if !s.visible {
-            return Tick::Idle;
+            return (Tick::Idle, None);
         }
-        match cursor.and_then(|c| place(c, s.size, &s.screens)) {
+        let (at, fault) = s.place(cursor);
+        let step = match at {
             Some(p) if s.last != Some(p) => {
                 s.last = Some(p);
                 Tick::Move(p)
             }
             _ => Tick::Idle,
-        }
+        };
+        (step, fault)
     }
 }
 
@@ -228,7 +274,10 @@ pub fn positioning_supported(
 
 /// The script that hands the page its content: a JSON literal, never markup.
 pub fn content_script(content: &GhostContent) -> Option<String> {
-    let json = serde_json::to_string(content).ok()?;
+    let json = known(
+        "The preview of a dragged panel stays empty",
+        serde_json::to_string(content),
+    )?;
     Some(format!(
         "window.paddockGhost && window.paddockGhost({json});"
     ))
@@ -282,11 +331,74 @@ mod tests {
         (s, id)
     }
 
+    fn lost(what: &'static str) -> Fault {
+        Fault {
+            what,
+            why: "the system says no".into(),
+        }
+    }
+
+    /// Each step of one drag with a pointer that is not known: what the ghost does, and whether the fault is said.
+    #[test]
+    fn a_pointer_that_is_not_known_is_said_once_a_drag_and_only_where_it_matters() {
+        let none = || Err(lost("no pointer"));
+        let (mut s, id) = started();
+        assert_eq!(
+            s.tick(id, none(), false, false),
+            (Tick::Idle, None),
+            "hidden"
+        );
+        assert_eq!(
+            s.set_visible(MAIN, false, none()),
+            (Visibility::Hide, None),
+            "nowhere to go"
+        );
+        assert_eq!(
+            s.set_visible("other", true, none()),
+            (Visibility::Ignore, None)
+        );
+        assert_eq!(
+            s.set_visible(MAIN, true, none()),
+            (Visibility::Ignore, Some(lost("no pointer"))),
+            "no place yet"
+        );
+        let (shown, said) = s.set_visible(MAIN, true, Ok((500.0, 500.0)));
+        assert!(matches!(shown, Visibility::Show(_)) && said.is_none());
+        assert_eq!(s.tick(id, none(), false, false), (Tick::Idle, None), "said");
+        assert_eq!(
+            s.set_visible(MAIN, true, none()),
+            (shown, None),
+            "its last place"
+        );
+        assert_eq!(s.tick(id + 1, none(), false, false), (Tick::Stop, None));
+        assert_eq!(s.tick(id, none(), true, false), (Tick::Hide, None));
+
+        let (next, _) = s.begin(MAIN, content(), SIZE, screens());
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
+        assert_eq!(
+            s.tick(next, none(), false, false),
+            (Tick::Idle, Some(lost("no pointer"))),
+            "the next drag"
+        );
+    }
+
+    #[test]
+    fn one_drag_says_each_fault_once() {
+        let (mut s, _) = started();
+        let both = || vec![lost("no size"), lost("no place")];
+        assert_eq!(s.unsaid(both()), both());
+        assert_eq!(s.unsaid(both()), []);
+        s.begin(MAIN, content(), SIZE, screens());
+        assert_eq!(s.unsaid(both()), both(), "the next drag");
+        s.reset();
+        assert_eq!((s.unsaid(both()), s.unsaid(both())), (both(), both()));
+    }
+
     #[test]
     fn the_ghost_follows_the_cursor_only_while_shown() {
         let (mut s, id) = started();
         assert_eq!(
-            s.tick(id, Some((500.0, 500.0)), false, false),
+            s.tick(id, Ok((500.0, 500.0)), false, false).0,
             Tick::Idle,
             "hidden: not moved"
         );
@@ -300,11 +412,11 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(
-            s.set_visible(MAIN, true, Some((500.0, 500.0))),
+            s.set_visible(MAIN, true, Ok((500.0, 500.0))).0,
             Visibility::Show(shown)
         );
         assert_eq!(
-            s.tick(id, Some((500.0, 500.0)), false, false),
+            s.tick(id, Ok((500.0, 500.0)), false, false).0,
             Tick::Idle,
             "unchanged: not moved"
         );
@@ -318,29 +430,32 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(
-            s.tick(id, Some((800.0, 600.0)), false, false),
+            s.tick(id, Ok((800.0, 600.0)), false, false).0,
             Tick::Move(moved)
         );
         assert_eq!(
-            s.tick(id, None, false, false),
+            s.tick(id, Err(lost("no pointer")), false, false).0,
             Tick::Idle,
             "no cursor: stays"
         );
-        assert_eq!(s.set_visible(MAIN, false, None), Visibility::Hide);
-        assert_eq!(s.tick(id, Some((10.0, 10.0)), false, false), Tick::Idle);
+        assert_eq!(
+            s.set_visible(MAIN, false, Err(lost("no pointer"))).0,
+            Visibility::Hide
+        );
+        assert_eq!(s.tick(id, Ok((10.0, 10.0)), false, false).0, Tick::Idle);
     }
 
     #[test]
     fn the_end_reports_where_the_ghost_was_only_when_it_was_showing() {
         let (mut s, _) = started();
-        s.set_visible(MAIN, true, Some((500.0, 500.0)));
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
         let b = s.finish(MAIN).unwrap().logical();
         assert_eq!((b.x, b.y, b.width, b.height), (400.0, 490.0, 400.0, 300.0));
         assert!(s.session.is_none());
         assert_eq!(s.finish(MAIN), None, "ended once");
         let (mut s, _) = started();
-        s.set_visible(MAIN, true, Some((500.0, 500.0)));
-        s.set_visible(MAIN, false, None);
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
+        s.set_visible(MAIN, false, Err(lost("no pointer")));
         assert_eq!(
             s.finish(MAIN),
             None,
@@ -352,36 +467,42 @@ mod tests {
     fn a_session_belongs_to_its_window() {
         let (mut s, id) = started();
         assert_eq!(
-            s.set_visible("w-2", true, Some((1.0, 1.0))),
+            s.set_visible("w-2", true, Ok((1.0, 1.0))).0,
             Visibility::Ignore
         );
         assert_eq!(s.finish("w-2"), None);
         assert!(s.session.is_some(), "another window cannot end it");
         // A new drag replaces the old one, whose tracker stops.
         let (next, _) = s.begin("w-2", content(), SIZE, screens());
-        assert_eq!(s.tick(id, Some((1.0, 1.0)), false, false), Tick::Stop);
-        assert_ne!(s.tick(next, Some((1.0, 1.0)), false, false), Tick::Stop);
+        assert_eq!(s.tick(id, Ok((1.0, 1.0)), false, false).0, Tick::Stop);
+        assert_ne!(s.tick(next, Ok((1.0, 1.0)), false, false).0, Tick::Stop);
     }
 
     #[test]
     fn a_lost_release_hides_the_ghost_and_the_end_still_says_where() {
         let (mut s, id) = started();
-        s.set_visible(MAIN, true, Some((500.0, 500.0)));
-        assert_eq!(s.tick(id, Some((500.0, 500.0)), true, false), Tick::Hide);
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
+        assert_eq!(s.tick(id, Ok((500.0, 500.0)), true, false).0, Tick::Hide);
         assert!(s.finish(MAIN).is_some());
         // Released while hidden: nothing to report.
         let (mut s, id) = started();
-        assert_eq!(s.tick(id, None, true, false), Tick::Hide);
+        assert_eq!(
+            s.tick(id, Err(lost("no pointer")), true, false).0,
+            Tick::Hide
+        );
         assert_eq!(s.finish(MAIN), None);
     }
 
     #[test]
     fn a_drag_that_never_ends_is_given_up() {
         let (mut s, id) = started();
-        s.set_visible(MAIN, true, Some((500.0, 500.0)));
-        assert_eq!(s.tick(id, Some((500.0, 500.0)), false, true), Tick::Hide);
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
+        assert_eq!(s.tick(id, Ok((500.0, 500.0)), false, true).0, Tick::Hide);
         assert!(s.session.is_none());
-        assert_eq!(s.tick(id, None, false, false), Tick::Stop);
+        assert_eq!(
+            s.tick(id, Err(lost("no pointer")), false, false).0,
+            Tick::Stop
+        );
     }
 
     #[test]
@@ -389,15 +510,18 @@ mod tests {
         let mut s = State::default();
         s.begin(MAIN, content(), SIZE, Vec::new());
         assert_eq!(
-            s.set_visible(MAIN, true, Some((1.0, 1.0))),
+            s.set_visible(MAIN, true, Ok((1.0, 1.0))).0,
             Visibility::Ignore
         );
         let (mut s, _) = started();
-        assert_eq!(s.set_visible(MAIN, true, None), Visibility::Ignore);
+        assert_eq!(
+            s.set_visible(MAIN, true, Err(lost("no pointer"))).0,
+            Visibility::Ignore
+        );
         // Shown before, the last place is kept when the cursor cannot be read.
-        s.set_visible(MAIN, true, Some((500.0, 500.0)));
+        s.set_visible(MAIN, true, Ok((500.0, 500.0)));
         assert!(matches!(
-            s.set_visible(MAIN, true, None),
+            s.set_visible(MAIN, true, Err(lost("no pointer"))).0,
             Visibility::Show(_)
         ));
     }

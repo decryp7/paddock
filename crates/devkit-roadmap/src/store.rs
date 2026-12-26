@@ -11,6 +11,7 @@ use crate::settings::Settings;
 use crate::sight::Text;
 use crate::time::Now;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_env::{There, there};
 use paddock_proc::{Limits, Outcome};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -92,6 +93,8 @@ pub enum Push {
     Shared,
     /// This many commits are only here, and why the push did not take them.
     Behind(usize, String),
+    /// Whether everything is on the server is not known, and why.
+    NotKnown(String),
 }
 
 impl Push {
@@ -100,6 +103,12 @@ impl Push {
         match self {
             Push::Done => "all changes pushed".into(),
             Push::NoServer => "no server branch: the changes are only here".into(),
+            Push::NotKnown(why) => {
+                format!(
+                    "whether all changes are on the server is not known: {}",
+                    why.trim()
+                )
+            }
             Push::Shared => format!(
                 "not pushed: the roadmap is a folder of the project, so its changes go with the next push of {}",
                 folder.display()
@@ -204,7 +213,7 @@ impl Store {
             git: Arc::new(git),
             wait: LOCK_WAIT,
         };
-        if !folder.is_dir() {
+        if !look(folder)?.is_some_and(|found| found.is_dir()) {
             return Err(failed(
                 format!("The folder {} does not exist", folder.display()),
                 "Make it inside a git repository, or correct the setting that names it.",
@@ -241,9 +250,14 @@ impl Store {
         &self.folder
     }
 
-    /// Whether a roadmap is there.
-    pub fn exists(&self) -> bool {
-        self.folder.join(OPEN_FILE).is_file()
+    /// Whether a roadmap is there, whole or with one of its two files.
+    fn begun(&self) -> Result<bool, Error> {
+        for name in [OPEN_FILE, DONE_FILE] {
+            if look(&self.folder.join(name))?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Makes an empty roadmap; the defaults do the rest.
@@ -253,7 +267,7 @@ impl Store {
     /// One is there already, or it cannot be written or committed.
     pub fn init(&self) -> Result<(), Error> {
         let _lock = self.lock()?;
-        if self.exists() || self.folder.join(DONE_FILE).exists() {
+        if self.begun()? {
             return Err(Error::Refused(Refusal::new(
                 format!("{} holds a roadmap already", self.folder.display()),
                 "Use it, or name another folder.",
@@ -271,10 +285,22 @@ impl Store {
     pub fn read(&self) -> Result<Snapshot, Error> {
         self.need_roadmap()?;
         let mut seen = self.look();
-        if matches!(seen, Err(Error::Broken(_)))
-            && let Ok(_lock) = self.lock()
-        {
-            seen = self.look();
+        if let Err(Error::Broken(mut problem)) = seen {
+            seen = match self.lock() {
+                Ok(_lock) => self.look(),
+                Err(why) => {
+                    let why = match why {
+                        Error::Busy(who) => who,
+                        Error::Failed(r) => r.why,
+                        other => other.to_string(),
+                    };
+                    problem.what = format!(
+                        "{} (perhaps only while another command writes: {why})",
+                        problem.what
+                    );
+                    Err(Error::Broken(problem))
+                }
+            };
         }
         let (mut loaded, broken, status) = match seen {
             Ok((loaded, status)) => (loaded, None, status),
@@ -285,11 +311,15 @@ impl Store {
         };
         if loaded.settings.me.is_none() {
             // Whose folder it is says git, until the settings say it.
-            let name = self.git(&["config", "--get", "user.name"]);
-            loaded.settings.me = name
-                .ok()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty());
+            let name = self
+                .git(&["config", "--default", "", "--get", "user.name"])
+                .map_err(|why| {
+                    failed(
+                        format!("git cannot say who you are ({why})"),
+                        "Repair its settings, or write `me` into the settings of the roadmap.",
+                    )
+                })?;
+            loaded.settings.me = Some(name.trim().to_string()).filter(|n| !n.is_empty());
         }
         Ok(Snapshot {
             roadmap: loaded.roadmap,
@@ -403,11 +433,24 @@ impl Store {
                     continue;
                 }
             };
-            let mut files: Vec<PathBuf> = items
-                .flatten()
-                .map(|i| i.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file())
-                .collect();
+            let mut files = Vec::new();
+            for item in items {
+                let path = match item {
+                    Ok(item) => item.path(),
+                    Err(e) => {
+                        unread.push(format!("a part of the notes in {} ({e})", folder.display()));
+                        continue;
+                    }
+                };
+                if path.extension().is_none_or(|x| x != "md") {
+                    continue;
+                }
+                match there(path.metadata()) {
+                    There::Yes(found) if found.is_file() => files.push(path),
+                    There::NotKnown(why) => unread.push(format!("{} ({why})", path.display())),
+                    _ => {}
+                }
+            }
             files.sort();
             for path in files {
                 let file = path.strip_prefix(&self.folder).unwrap_or(&path);
@@ -451,14 +494,18 @@ impl Store {
                 Ok(0) => Push::Done,
                 Ok(_) if !self.prefix.is_empty() => Push::Shared,
                 Ok(n) => Push::Behind(n, String::new()),
-                Err(_) => Push::NoServer,
+                Err(_) => Push::NotKnown(format!("git counts `{}` commits", n.trim())),
             },
-            Err(_) => Push::NoServer,
+            // The same exit code for "no server branch" and for a fault: the state of the branch tells them apart.
+            Err(why) => match self.git(&["status", "--porcelain=v2", "--branch", "-uno"]) {
+                Ok(state) if !state.contains("\n# branch.ab ") => Push::NoServer,
+                _ => Push::NotKnown(why),
+            },
         }
     }
 
     fn need_roadmap(&self) -> Result<(), Error> {
-        if self.exists() || self.folder.join(DONE_FILE).exists() {
+        if self.begun()? {
             return Ok(());
         }
         Err(failed(
@@ -626,9 +673,10 @@ impl Store {
 
     /// Which entries a hand edit changed, in words.
     fn hand_edit(&self, now: &Roadmap) -> Result<String, Error> {
-        let before = load(&self.committed()?)
-            .map(|l| l.roadmap)
-            .unwrap_or_default();
+        let before = match load(&self.committed()?) {
+            Ok(before) => before.roadmap,
+            Err(_) => return Ok("the last commit was broken, so what changed is not known".into()),
+        };
         let mut parts = Vec::new();
         for e in now.all() {
             match before.get(e.id) {
@@ -732,13 +780,14 @@ impl Store {
         // Only a new file's name is staged, never a content: when the commit fails and the files are put back, nothing is left behind.
         // One that was removed has no name to stage, and git refuses to look for it.
         let files: Vec<&str> = files.iter().map(String::as_str).collect();
-        let there: Vec<&str> = files
-            .iter()
-            .copied()
-            .filter(|f| self.folder.join(f).exists())
-            .collect();
-        if !there.is_empty() {
-            run(&["add", "--intent-to-add"], &there)?;
+        let mut here = Vec::new();
+        for name in &files {
+            if look(&self.folder.join(name))?.is_some() {
+                here.push(*name);
+            }
+        }
+        if !here.is_empty() {
+            run(&["add", "--intent-to-add"], &here)?;
         }
         let mut commit = vec!["commit", "--quiet", "--only", "-m", &message];
         if even_empty {
@@ -794,6 +843,18 @@ fn load(texts: &Texts) -> Result<Loaded, Error> {
         }));
     }
     Ok(Loaded { roadmap, settings })
+}
+
+/// What stands at `path`, `None` when nothing does.
+fn look(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
+    match there(path.metadata()) {
+        There::Yes(found) => Ok(Some(found)),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(failed(
+            format!("{} cannot be looked at: {why}", path.display()),
+            "Give this user the right to read it, then run it again.",
+        )),
+    }
 }
 
 fn read_file(path: &Path) -> Result<Option<String>, Error> {

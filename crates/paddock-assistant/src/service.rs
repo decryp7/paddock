@@ -415,7 +415,10 @@ impl Assistant {
         }
         for r in runs {
             if let Some(h) = lock(&r.handle).take() {
-                let _ = h.join();
+                paddock_env::warned(
+                    "A run of the assistant did not end by itself",
+                    h.join().map_err(|_| "it panicked"),
+                );
             }
         }
     }
@@ -594,6 +597,7 @@ impl Assistant {
             Err(ProviderError::Unavailable(state)) => (
                 Some(StoredError {
                     message: state.message(&self.cfg.app),
+                    // conformance: dropped-error — the message beside it says the same in words; only the button that a window makes from it is missing.
                     needs_ai: serde_json::to_value(state).ok(),
                 }),
                 None,
@@ -652,6 +656,7 @@ struct Measuring<'a> {
 
 impl Measuring<'_> {
     fn note(&self, result: &Result<ChatResponse, ProviderError>) {
+        // conformance: dropped-error — a failed call has no count; the caller returns the failure itself.
         if let Ok(r) = result {
             *lock(&self.last) = r.usage.filter(|u| u.total() > 0).map(|u| u.total());
         }

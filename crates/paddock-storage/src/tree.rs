@@ -1,10 +1,12 @@
 //! The size tree of a category's folder (from Dyno's disk-space map): bounded in depth (levels kept), in items kept per folder (the
 //! smallest are folded into one line), in entries looked at and in time; never follows links; stays on the starting volume. When a
-//! bound is hit, or the user cancels, the tree says so and its sizes are lower bounds.
+//! bound is hit, the user cancels or something can't be read, the tree says so and its sizes are lower bounds.
 
 use crate::model::SizeNode;
 use crate::run::Run;
 use crate::walk::{Budget, MAX_DEPTH, device};
+use paddock_env::{There, there};
+use std::io;
 use std::path::Path;
 
 /// Levels of children kept below the root.
@@ -19,15 +21,34 @@ struct Walk<'a> {
     capped: bool,
 }
 
-/// The size tree of `root` named `name`, and whether the walk was cut short.
+impl Walk<'_> {
+    /// What a look gave, or `None`: what is gone counts as nothing, what can't be read makes the sizes lower bounds.
+    fn read<T>(&mut self, path: &Path, look: io::Result<T>) -> Option<T> {
+        match there(look) {
+            There::Yes(read) => Some(read),
+            There::No => None,
+            There::NotKnown(why) => {
+                if !self.capped {
+                    log::warn!("{} can't be measured: {why}", path.display());
+                }
+                self.capped = true;
+                None
+            }
+        }
+    }
+}
+
+/// The size tree of `root` named `name`, and whether its sizes are lower bounds.
 pub fn size_tree(root: &Path, name: &str, budget: &mut Budget, run: &dyn Run) -> (SizeNode, bool) {
-    let volume = std::fs::symlink_metadata(root).map_or(0, |m| device(&m));
     let mut walk = Walk {
         budget,
         run,
-        volume,
+        volume: 0,
         capped: false,
     };
+    if let Some(found) = walk.read(root, std::fs::symlink_metadata(root)) {
+        walk.volume = device(&found);
+    }
     let node = dir_node(&mut walk, root, name, 0);
     (node, walk.capped)
 }
@@ -39,16 +60,21 @@ fn dir_node(w: &mut Walk<'_>, path: &Path, name: &str, level: usize) -> SizeNode
         folded: 0,
         children: Vec::new(),
     };
-    let Ok(entries) = std::fs::read_dir(path) else {
+    let Some(entries) = w.read(path, std::fs::read_dir(path)) else {
         return node;
     };
     let keep = level < TREE_DEPTH;
-    for entry in entries.flatten() {
+    for entry in entries {
         if w.run.cancelled() || !w.budget.take() {
             w.capped = true;
             break;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Some(entry) = w.read(path, entry) else {
+            continue;
+        };
+        let Some(meta) = w.read(&entry.path(), entry.metadata()) else {
+            continue;
+        };
         let file_name = entry.file_name().to_string_lossy().into_owned();
         let ft = meta.file_type();
         if ft.is_file() {
@@ -183,5 +209,21 @@ mod tests {
         }
         write(&p.join("f"), 1);
         assert!(size_tree(deep.path(), "x", &mut standard(), &()).1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_could_not_be_read_whole_says_so() {
+        let t = fixture();
+        let (behind, capped) = size_tree(&t.path().join("b/x"), "b", &mut standard(), &());
+        assert!(capped && behind.bytes == 0, "a failed look is not empty");
+        let (_, capped) = size_tree(&t.path().join("missing"), "m", &mut standard(), &());
+        assert!(!capped, "what is missing is empty");
+        let _shut = paddock_testkit::shut_folder(&t.path().join("c/d"), 0o300);
+        if std::fs::read_dir(t.path().join("c/d")).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let (root, capped) = size_tree(t.path(), "all", &mut standard(), &());
+        assert!(capped && root.bytes == 160, "{root:?}");
     }
 }

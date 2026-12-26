@@ -2,20 +2,21 @@
 //!
 //! - Links (and Windows junctions) are never followed: sizing counts them as nothing, removal removes the link itself and leaves
 //!   its target alone.
-//! - Sizing stops at an entry budget, a depth limit and a deadline shared by the whole scan, and stays on the volume it started on
+//! - Sizing stops at an entry budget, a depth limit and a deadline shared by one category, and stays on the volume it started on
 //!   (Unix); the result says so (`capped`), and the UI shows the sizes as lower bounds.
 //! - Removal reports what it could not delete (in use, read-only) instead of failing, and stops at Cancel.
 
 use crate::model::Skipped;
 use crate::run::Run;
+use paddock_env::{There, there};
 use paddock_jobs::time::{Clock, Deadline};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// Entries one usage scan inspects at most (all categories together).
+/// Entries the measurement of one category inspects at most.
 pub const MAX_ENTRIES: u64 = 500_000;
-/// How long one usage scan may take.
+/// How long the measurement of one category may take.
 pub const MAX_SCAN_TIME: Duration = Duration::from_secs(10);
 /// Folder nesting below which nothing is sized or removed.
 pub const MAX_DEPTH: usize = 64;
@@ -47,7 +48,7 @@ impl Budget {
     }
 }
 
-/// Bytes and files found; `capped` when the scan stopped early (the numbers are then lower bounds).
+/// Bytes and files found. The numbers are lower bounds when the scan stopped early (`capped`) or something could not be read (`unread`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
     /// Bytes in files.
@@ -58,6 +59,18 @@ pub struct Size {
     pub newest: Option<SystemTime>,
     /// The walk stopped early.
     pub capped: bool,
+    /// Files and folders that could not be read, or whose modification time is not known.
+    pub unread: u64,
+}
+
+impl Size {
+    /// Counts something that could not be read; the log names the first one of a walk.
+    fn not_read(&mut self, path: &Path, why: &std::io::Error) {
+        if self.unread == 0 {
+            log::warn!("{} can't be measured: {why}", path.display());
+        }
+        self.unread += 1;
+    }
 }
 
 #[cfg(unix)]
@@ -83,20 +96,33 @@ pub fn size_of(path: &Path, budget: &mut Budget, run: &dyn Run) -> Size {
         size.capped = true;
         return size;
     }
-    let Ok(start) = std::fs::symlink_metadata(path) else {
-        return size;
+    let start = match there(std::fs::symlink_metadata(path)) {
+        There::Yes(start) => start,
+        There::No => return size,
+        There::NotKnown(why) => {
+            size.not_read(path, &why);
+            return size;
+        }
     };
     let volume = device(&start);
     let mut stack = vec![(path.to_path_buf(), 0usize)];
     while let Some((p, depth)) = stack.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
+        let meta = match there(std::fs::symlink_metadata(&p)) {
+            There::Yes(meta) => meta,
+            There::No => continue, // removed since it was listed
+            There::NotKnown(why) => {
+                size.not_read(&p, &why);
+                continue;
+            }
         };
         let ft = meta.file_type();
         if ft.is_symlink() {
             continue;
         }
-        size.newest = newer(size.newest, meta.modified().ok());
+        match meta.modified() {
+            Ok(modified) => size.newest = newer(size.newest, Some(modified)),
+            Err(why) => size.not_read(&p, &why),
+        }
         if ft.is_file() {
             size.bytes += meta.len();
             size.files += 1;
@@ -109,15 +135,23 @@ pub fn size_of(path: &Path, budget: &mut Budget, run: &dyn Run) -> Size {
             size.capped = true;
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&p) else {
-            continue;
+        let entries = match there(std::fs::read_dir(&p)) {
+            There::Yes(entries) => entries,
+            There::No => continue, // removed since it was looked at
+            There::NotKnown(why) => {
+                size.not_read(&p, &why);
+                continue;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
             if run.cancelled() || !budget.take() {
                 size.capped = true;
                 return size;
             }
-            stack.push((entry.path(), depth + 1));
+            match entry {
+                Ok(entry) => stack.push((entry.path(), depth + 1)),
+                Err(why) => size.not_read(&p, &why),
+            }
         }
     }
     size
@@ -137,6 +171,17 @@ fn reason_on(e: &std::io::Error, windows: bool) -> String {
         return "in use, read-only or not permitted".into();
     }
     e.to_string()
+}
+
+/// Whether a link is one to a folder, which Windows removes as a folder.
+#[cfg(windows)]
+fn is_folder_link(link: std::fs::FileType) -> bool {
+    std::os::windows::fs::FileTypeExt::is_symlink_dir(&link)
+}
+
+#[cfg(not(windows))]
+fn is_folder_link(_: std::fs::FileType) -> bool {
+    false
 }
 
 /// What a removal left behind.
@@ -196,8 +241,14 @@ fn remove_at(path: &Path, run: &dyn Run, out: &mut Removal, depth: usize) -> boo
     };
     if ft.is_symlink() {
         // Never what it points to. A link to a folder is a directory entry on Windows (`remove_dir`).
-        let r = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
-        return gone(r, out);
+        return gone(
+            if is_folder_link(ft) {
+                std::fs::remove_dir(path)
+            } else {
+                std::fs::remove_file(path)
+            },
+            out,
+        );
     }
     if ft.is_dir() {
         if depth >= MAX_DEPTH {
@@ -212,9 +263,14 @@ fn remove_at(path: &Path, run: &dyn Run, out: &mut Removal, depth: usize) -> boo
             }
         };
         let mut all = true;
-        // An entry that cannot even be read leaves its folder non-empty, which the final `remove_dir` reports.
-        for entry in entries.flatten() {
-            all &= remove_at(&entry.path(), run, out, depth + 1);
+        for entry in entries {
+            match entry {
+                Ok(entry) => all &= remove_at(&entry.path(), run, out, depth + 1),
+                Err(e) => {
+                    out.skip(path, reason(&e));
+                    all = false;
+                }
+            }
         }
         // A folder that still holds something it could not delete (or a cancelled one) stays.
         return all && gone(std::fs::remove_dir(path), out);
@@ -328,7 +384,7 @@ pub(crate) mod tests {
         write(&d.path().join("x/y/b.bin"), 7);
         let mut out = Removal::default();
         assert!(remove(&d.path().join("x"), &(), &mut out));
-        assert!(!d.path().join("x").exists());
+        assert!(!d.path().join("x").try_exists().unwrap());
         assert_eq!(
             (out.freed_bytes, out.removed_files, out.skipped_count),
             (12, 2, 0)
@@ -353,9 +409,9 @@ pub(crate) mod tests {
         );
         let mut out = Removal::default();
         assert!(remove(&root, &(), &mut out));
-        assert!(!root.exists());
+        assert!(!root.try_exists().unwrap());
         assert!(
-            outside.join("keep.bin").is_file(),
+            paddock_testkit::path::is_file(outside.join("keep.bin")),
             "the link's target must survive"
         );
         assert_eq!(out.freed_bytes, 0);
@@ -372,7 +428,7 @@ pub(crate) mod tests {
             &cancelled,
             &mut Removal::default()
         ));
-        assert!(d.path().join("x/a.bin").is_file());
+        assert!(paddock_testkit::path::is_file(d.path().join("x/a.bin")));
     }
 
     #[cfg(unix)]
@@ -393,8 +449,11 @@ pub(crate) mod tests {
                 out.skipped_count >= 1 && out.skipped[0].reason.contains("not permitted"),
                 "{out:?}"
             );
-            assert!(!d.path().join("x/b.bin").exists(), "the rest was removed");
-            assert!(d.path().join("x/locked").exists());
+            assert!(
+                !d.path().join("x/b.bin").try_exists().unwrap(),
+                "the rest was removed"
+            );
+            assert!(d.path().join("x/locked").try_exists().unwrap());
         }
     }
 
@@ -470,5 +529,50 @@ pub(crate) mod tests {
             assert!(!behind && !itself);
             assert!(out.skipped_count >= 2, "{out:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_makes_the_size_a_lower_bound() {
+        let d = tempfile::tempdir().unwrap();
+        write(&d.path().join("f"), 3);
+        // A file in the place of a folder: the look fails for an administrator too, and it is not "missing".
+        let behind = size_of(&d.path().join("f/x"), &mut standard(), &());
+        assert_eq!((behind.files, behind.unread), (0, 1));
+        assert_eq!(
+            size_of(&d.path().join("missing"), &mut standard(), &()).unread,
+            0,
+            "what is missing is empty"
+        );
+        write(&d.path().join("closed/x"), 5);
+        let _shut = paddock_testkit::shut_folder(&d.path().join("closed"), 0o300);
+        if std::fs::read_dir(d.path().join("closed")).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let s = size_of(d.path(), &mut standard(), &());
+        assert_eq!((s.bytes, s.files, s.unread, s.capped), (3, 1, 1, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_stays_is_told_with_its_own_reason() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("held")).unwrap();
+        let link = d.path().join("held/link");
+        assert!(link_dir(d.path(), &link));
+        let shut = paddock_testkit::shut_folder(&d.path().join("held"), 0o500);
+        let mut out = Removal::default();
+        let gone = remove(&link, &(), &mut out);
+        drop(shut);
+        if gone {
+            paddock_testkit::not_measured!(
+                "this user (root) deletes in a folder nobody may write to"
+            );
+        }
+        assert!(
+            out.skipped[0].reason.contains("not permitted"),
+            "{:?}",
+            out.skipped
+        );
     }
 }

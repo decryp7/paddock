@@ -178,8 +178,12 @@ pub struct ServiceState {
 /// Work that must be done before the link decides anything about an agent.
 pub type FirstLaunchHook = Box<dyn FnOnce() + Send>;
 
+/// The OS could not say anything about the login service; whoever asked it has logged why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ServiceNotKnown;
+
 /// Asks the OS about the service (it may be slow: only the link's own thread and background threads call it).
-pub type ServiceProbe = Arc<dyn Fn() -> ServiceState + Send + Sync>;
+pub type ServiceProbe = Arc<dyn Fn() -> Result<ServiceState, ServiceNotKnown> + Send + Sync>;
 
 /// What to do about the discovery file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

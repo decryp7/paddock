@@ -86,7 +86,10 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, setup: Setup) -> Arc<Service> {
     }
     let handle = app.clone();
     let emit: crate::control::Emit = Arc::new(move |u: &ServiceUpdate| {
-        // A failed emit means the app is closing; nothing is left to tell.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails when the app is closing, and then no window is left to tell"
+        )]
         let _ = handle.emit(EVENT, u);
     });
     let health = app.try_state::<Arc<Health>>().map(|h| h.inner().clone());
@@ -112,8 +115,16 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, setup: Setup) -> Arc<Service> {
         Some((id, h)) => ServiceControl::with_health_or_plain(manager, emit, h, &id),
         None => ServiceControl::new(manager, emit),
     };
-    let checks = checks
-        .and_then(|(first, every, times)| control.spawn_start_checks(first, every, times).ok());
+    let checks = checks.and_then(|(first, every, times)| {
+        match control.spawn_start_checks(first, every, times) {
+            Ok(checks) => Some(checks),
+            // The app starts all the same: the status that the window asks for still shows a service that fails.
+            Err(e) => {
+                log::warn!(error:% = e; "the start-up checks of the service could not start; it is not repaired by itself in this run");
+                None
+            }
+        }
+    });
     let state = Arc::new(Service {
         control,
         checks: Mutex::new(checks),
@@ -138,8 +149,11 @@ pub async fn service_status(state: Managed<'_>) -> Result<ServiceStatus, Service
     let control = state.control.clone();
     ::tauri::async_runtime::spawn_blocking(move || control.status())
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| {
+            ServiceCommandError::from(&crate::ServiceError::Failed(format!(
+                "The state of the service could not be read: {e}. Try again, or restart the app."
+            )))
+        })?
         .ok_or_else(not_set_up)
 }
 

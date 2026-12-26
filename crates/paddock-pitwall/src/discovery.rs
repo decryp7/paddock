@@ -7,6 +7,7 @@
 //! `PITWALL_HOME` names the data folder itself (Pitwall ADR 0009) and replaces the others.
 
 use paddock_env::{AppDirs, AppId, Os, ProcessVars, Vars};
+use paddock_env::{There, there};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,13 +73,14 @@ pub fn candidate_dirs(vars: &dyn Vars, os: Os) -> Vec<PathBuf> {
     // Constants that satisfy the id rules (a test covers it).
     let app = AppId::new("pitwall", "Pitwall").expect("the constant app id is valid");
     // The override variable was handled above; the portable flag and `<ID>_HOME` of the *calling* app do not apply to Pitwall.
-    match AppDirs::resolve(&app, os, vars, None, false) {
-        Ok(dirs) => {
+    let dirs = AppDirs::resolve(&app, os, vars, None, false);
+    match paddock_env::known("Where Pitwall keeps its files is not known", dirs) {
+        Some(dirs) => {
             let mut v = vec![dirs.data().to_path_buf()];
             v.extend(dirs.legacy_roaming_data().map(Path::to_path_buf));
             v
         }
-        Err(_) => vec![],
+        None => vec![],
     }
 }
 
@@ -158,7 +160,12 @@ impl Locator {
 
     /// Reads the discovery files (bounded) and decides where Pitwall may be.
     pub fn look(&self) -> Found {
-        let installed = self.dirs.iter().any(|d| d.is_dir());
+        // One that cannot be looked at may be there.
+        let installed = self.dirs.iter().any(|d| match there(d.metadata()) {
+            There::Yes(of) => of.is_dir(),
+            There::No => false,
+            There::NotKnown(_) => true,
+        });
         let mut note = None;
         for dir in &self.dirs {
             let text = match read_bounded(&dir.join(FILE_NAME)) {

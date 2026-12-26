@@ -18,7 +18,6 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -39,10 +38,13 @@ struct Identity {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a memo key compared only with other keys made here, never shown or passed to a program; paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+    reason = "a memo key compared only with other keys made here, never shown or passed to a program"
 )]
 fn identity_of(exe: &OsStr) -> Option<Identity> {
+    // Without its identity the program is only started once more at the next call, and that start says what is wrong with it.
+    // conformance: dropped-error — not known here means one start more, and the start itself gives the error
     let path = std::fs::canonicalize(exe).ok()?;
+    // conformance: dropped-error — as above
     let meta = std::fs::metadata(&path).ok()?;
     #[cfg(unix)]
     let file = {
@@ -52,6 +54,7 @@ fn identity_of(exe: &OsStr) -> Option<Identity> {
     Some(Identity {
         path,
         len: meta.len(),
+        // conformance: dropped-error — a file system without this time: the length, and on Unix the file's number, still tell two files apart
         modified: meta.modified().ok(),
         #[cfg(unix)]
         file,
@@ -95,11 +98,15 @@ pub fn warm_up(exe: impl AsRef<OsStr>, args: &[&str]) -> Result<Duration, String
     let tail = child.stderr.take().map(|mut err| {
         let mut kept: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 4096];
-        while let Ok(n) = err.read(&mut chunk) {
-            if n == 0 {
-                break;
+        loop {
+            match crate::run::read_some(&mut err, &mut chunk) {
+                Ok(0) => break,
+                Ok(n) => kept.extend_from_slice(&chunk[..n]),
+                Err(e) => {
+                    kept.extend_from_slice(crate::run::unread(&e).as_bytes());
+                    break;
+                }
             }
-            kept.extend_from_slice(&chunk[..n]);
             if kept.len() > STDERR_KEEP {
                 kept.drain(..kept.len() - STDERR_KEEP);
             }

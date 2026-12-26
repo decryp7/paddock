@@ -537,7 +537,7 @@ impl<R: Runtime> ShellOf<R> {
                         );
                         // The link is the one the app manages (the save command holds only a reference to it).
                         if let Some(link) = app.try_state::<Arc<crate::link::AgentLink>>() {
-                            link.set_service_installed(service.installed());
+                            login::tell_link(&link, service.as_mut());
                             link.refresh_service();
                         }
                         result

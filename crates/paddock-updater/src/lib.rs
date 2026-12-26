@@ -34,6 +34,7 @@
 //! assert!(matches!(idle.next(Event::Check), Ok(UpdatePhase::Checking { .. })));
 //! assert!(idle.next(Event::Install).is_err(), "nothing to install");
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod about;
 pub mod error;

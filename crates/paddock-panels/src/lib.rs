@@ -30,6 +30,8 @@
 //! assert_eq!(recipients("p-main-1", SyncScope::Full, windows), ["main", "p-main-2"]);
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod ghost;
 pub mod panel;
 pub mod place;

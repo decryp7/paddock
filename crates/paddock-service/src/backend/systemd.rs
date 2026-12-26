@@ -10,8 +10,9 @@
 )]
 
 use super::{
-    Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration, Target, UnitFile,
-    UnitFileState, UnitOrigin, UnregisterError, as_written, with_failure,
+    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
+    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, ask_again, no_answer,
+    with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -21,7 +22,8 @@ use crate::paths::{SYSTEMCTL, systemctl_scope};
 use crate::port::{Output, RegisterError, RunError, System};
 use crate::render::systemd_unit;
 use crate::spec::{Kind, ServiceSpec};
-use crate::stop::StopMechanism;
+use crate::stop::{StopError, StopMechanism, not_known};
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -108,7 +110,31 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
+        let mut tries = 1;
+        loop {
+            let got = self.ctl(args);
+            if !ask_again(SYSTEMCTL, args, &got, tries) {
+                return Self::judged(args, got);
+            }
+            tries += 1;
+            self.sys.pause(ANSWER_PAUSE);
+        }
+    }
+
+    /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the answer is then the reason, and
+    /// the read-back and the caller's wait for the start say more.
+    fn started(&mut self, args: &[&str]) -> Result<Option<RegisterError>, RegisterError> {
         match self.ctl(args) {
+            Err(e) if e.was_started() => {
+                log::warn!(step = args.join(" ").as_str(), error:% = e; "systemd: systemctl gave no answer; the service is looked at");
+                Ok(Some(no_answer("systemctl", &e)))
+            }
+            answer => Self::judged(args, answer).map(|()| None),
+        }
+    }
+
+    fn judged(args: &[&str], answer: Result<Output, RunError>) -> Result<(), RegisterError> {
+        match answer {
             Ok(o) if o.success() => Ok(()),
             Ok(o) if systemd_unreachable(&o.stderr) => {
                 Err(RegisterError::Unavailable(explain_systemctl(&o.stderr)))
@@ -119,11 +145,12 @@ impl Systemd {
             {
                 Err(RegisterError::NeedsElevation)
             }
-            Ok(o) => Err(RegisterError::Other(format!(
+            Ok(o) => Err(RegisterError::Refused(format!(
                 "systemctl {}: {}",
                 args.join(" "),
                 explain_systemctl(&o.stderr)
             ))),
+            Err(e) if e.was_started() => Err(no_answer("systemctl", &e)),
             Err(e) => Err(RegisterError::Unavailable(format!(
                 "systemctl {e} (is systemd installed and is this a systemd session?)"
             ))),
@@ -147,10 +174,10 @@ impl Systemd {
         }
     }
 
-    fn read_back(&mut self) -> Result<Inspection, RegisterError> {
+    fn read_back(&mut self, late: Option<RegisterError>) -> Result<Inspection, RegisterError> {
         let after = self.inspect();
         log::info!(unit = self.spec.unit_file_name().as_str(), registration:? = after.registration, job:? = after.job; "systemd: registered, read back");
-        as_written(after, false)
+        as_started(after, false, late)
     }
 
     fn activity(&mut self) -> Result<UnitActivity, String> {
@@ -159,6 +186,20 @@ impl Systemd {
             // `is-active` exits non-zero for anything but active; its word is on standard output.
             Ok(o) if systemd_unreachable(&o.stderr) => Err(explain_systemctl(&o.stderr)),
             Ok(o) => Ok(parse_is_active(&o.stdout)),
+            Err(e) => Err(format!("systemctl {e}")),
+        }
+    }
+
+    /// Whether the user switched the unit off. An answer systemd did not give is an error, never "not switched off": a repair
+    /// would switch the user's choice back on.
+    fn switched_off(&mut self) -> Result<bool, String> {
+        let unit = self.spec.unit_file_name();
+        match self.ctl(&["is-enabled", &unit]) {
+            // `is-enabled` exits non-zero for a disabled unit too; its word is on standard output.
+            Ok(o) if !o.success() && o.stdout.trim().is_empty() => {
+                Err(explain_systemctl(&o.stderr))
+            }
+            Ok(o) => Ok(is_switched_off(&o.stdout)),
             Err(e) => Err(format!("systemctl {e}")),
         }
     }
@@ -207,12 +248,20 @@ impl Backend for Systemd {
             Ok(UnitActivity::Unknown) => Job::Unknown,
             Ok(_) => Job::NotRunning,
         };
-        let unit = self.spec.unit_file_name();
-        let off = self
-            .ctl(&["is-enabled", &unit])
-            .is_ok_and(|o| is_switched_off(&o.stdout));
+        let off = match self.switched_off() {
+            Ok(off) => off,
+            Err(why) => {
+                return Inspection {
+                    registration: Registration::Unavailable(why),
+                    job,
+                    ..Inspection::absent()
+                };
+            }
+        };
         let program = unit_program(&text);
-        let program_exists = program.as_ref().map(|p| self.sys.is_program(Path::new(p)));
+        let program_exists = program
+            .as_ref()
+            .and_then(|p| self.sys.is_program(Path::new(p)));
         let show = self.show();
         let last_exit = show.as_ref().and_then(last_exit_of);
         // systemd's own `Result` judges: a stop by SIGTERM, or an exit status the unit accepts, is `success`.
@@ -242,16 +291,24 @@ impl Backend for Systemd {
     fn register(&mut self) -> Result<Inspection, RegisterError> {
         if self.packaged {
             let unit = self.spec.unit_file_name();
-            self.checked(&["enable", "--now", &unit])?;
-            return self.read_back();
+            let late = self.started(&["enable", "--now", &unit])?;
+            return self.read_back(late);
         }
         let text = self.definition();
-        let replaced = self.sys.read(&self.unit_path).ok();
+        let replaces = match there(self.sys.read(&self.unit_path)) {
+            There::No => false,
+            There::Yes(old) => old != text,
+            // What it said is not known, so an old program may run from it: the restart below is the safe answer.
+            There::NotKnown(why) => {
+                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read; the service is restarted");
+                true
+            }
+        };
         if let Err(e) = self.sys.write(&self.unit_path, &text) {
             return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
                 RegisterError::NeedsElevation
             } else {
-                RegisterError::Other(format!(
+                RegisterError::Refused(format!(
                     "{} could not be written: {e}",
                     self.unit_path.display()
                 ))
@@ -259,13 +316,13 @@ impl Backend for Systemd {
         }
         let unit = self.spec.unit_file_name();
         self.checked(&["daemon-reload"])?;
-        self.checked(&["enable", "--now", &unit])?;
+        let mut late = self.started(&["enable", "--now", &unit])?;
         // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
         // new version runs (registering over a running service is the one step that replaces it).
-        if replaced.is_some_and(|old| old != text) {
-            self.checked(&["restart", &unit])?;
+        if replaces {
+            late = self.started(&["restart", &unit])?.or(late);
         }
-        self.read_back()
+        self.read_back(late)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {
@@ -321,10 +378,18 @@ impl Backend for Systemd {
 
     fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
         let unit = self.spec.unit_file_name();
-        let out = self
-            .ctl(&["show", "-p", "MainPID", &unit])
-            .ok()
-            .filter(|o| o.success())?;
+        // `None` says that the process cannot be named, which is so when systemd does not answer; why is in the log.
+        let out = match self.ctl(&["show", "-p", "MainPID", &unit]) {
+            Ok(o) if o.success() => o,
+            Ok(o) => {
+                log::debug!(unit = unit.as_str(), why = o.reason().as_str(); "systemd: the unit's process could not be read");
+                return None;
+            }
+            Err(e) => {
+                log::debug!(unit = unit.as_str(), error:% = e; "systemd: the unit's process could not be read");
+                return None;
+            }
+        };
         let pid = crate::parse::parse_main_pid(&out.stdout)?;
         self.sys.process(pid)
     }
@@ -345,20 +410,25 @@ impl Backend for Systemd {
     }
 
     /// The user unit while systemd runs it or is about to restart it (`active`, `activating`): "Quit and stop measuring" stops
-    /// it by name and keeps its registration. A unit that runs nothing, or one that cannot be asked about, has nothing to stop;
-    /// a system unit is stopped by an administrator, not by the app.
-    fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    /// it by name and keeps its registration. A unit that runs nothing, or whose file was never written (a desktop without systemd
+    /// too), has nothing to stop; a system unit is stopped by an administrator, not by the app.
+    fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         if self.spec.kind() != Kind::UserAgent {
-            return None;
+            return Ok(None);
         }
-        let unit = self.spec.unit_file_name();
-        let running = self.ctl(&["is-active", &unit]).ok().is_some_and(|o| {
-            matches!(
-                parse_is_active(&o.stdout),
-                UnitActivity::Active | UnitActivity::Changing
-            )
-        });
-        running.then_some(StopMechanism::SystemdUser { unit })
+        let how = StopMechanism::SystemdUser {
+            unit: self.spec.unit_file_name(),
+        };
+        let why = match self.activity() {
+            Ok(UnitActivity::Active | UnitActivity::Changing) => return Ok(Some(how)),
+            Ok(UnitActivity::Inactive | UnitActivity::Failed) => return Ok(None),
+            Ok(UnitActivity::Unknown) => "systemctl gave no state that is known".to_string(),
+            Err(why) => why,
+        };
+        if !self.packaged && matches!(there(self.sys.read(&self.unit_path)), There::No) {
+            return Ok(None);
+        }
+        Err(not_known(&how, &why))
     }
 }
 

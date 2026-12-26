@@ -148,7 +148,8 @@ impl Recents {
     /// Puts a granted path at the front of list `id` (deduplicated, capped); whether the lists changed. An unknown list or a
     /// path that cannot be kept changes nothing. `name` is the display name (a project's); empty gives the file's stem.
     pub fn record(&self, id: &str, granted: &GrantedPath, name: Option<&str>) -> bool {
-        self.record_entry(id, &granted.text(), name, granted.path().is_dir())
+        let folder = crate::path::is_folder(granted.path());
+        self.record_entry(id, &granted.text(), name, folder)
     }
 
     #[cfg(test)]

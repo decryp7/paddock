@@ -6,6 +6,7 @@
 //! backoff, then given up), and one too large to import automatically. Nothing here imports; the caller does that and
 //! reports back with [`Settle::imported`] or [`Settle::failed`].
 
+use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -215,7 +216,7 @@ impl Settle {
     }
 
     /// Takes a snapshot of the folder at time `now` (ms) and returns what is ready. Files missing from the snapshot
-    /// are forgotten (they vanished); files whose stamp changed start their quiet time again.
+    /// are forgotten (they vanished, or their folder is in [`Scan::unread`]); files whose stamp changed start their quiet time again.
     pub fn observe(&mut self, scan: &[FileStamp], now: u64) -> Ready {
         let present: HashSet<&Path> = scan.iter().map(|f| f.path.as_path()).collect();
         self.pending.retain(|p, _| present.contains(p.as_path()));
@@ -328,11 +329,13 @@ pub struct Scan {
     pub files: Vec<FileStamp>,
     /// A limit ([`MAX_SCAN_ENTRIES`]) cut the scan short.
     pub truncated: bool,
+    /// Folders and files that could not be read, each with its reason: `files` lacks what is in them.
+    pub unread: Vec<String>,
 }
 
 /// The files under `root` that `accept` takes (given the path relative to `root`), without following symbolic links, at
-/// most [`MAX_SCAN_ENTRIES`] entries and [`MAX_SCAN_DEPTH`] levels deep. [`Scan::truncated`] says a limit cut the scan. Unreadable
-/// folders and files that vanish during the scan are skipped.
+/// most [`MAX_SCAN_ENTRIES`] entries and [`MAX_SCAN_DEPTH`] levels deep. [`Scan::truncated`] says a limit cut the scan. What
+/// vanishes during the scan is left out; what cannot be read is named in [`Scan::unread`].
 pub fn scan_folder(root: &Path, accept: &dyn Fn(&Path) -> bool) -> Scan {
     scan_folder_limited(root, accept, MAX_SCAN_ENTRIES, MAX_SCAN_DEPTH)
 }
@@ -344,25 +347,26 @@ pub fn scan_folder_limited(
     max_entries: usize,
     max_depth: usize,
 ) -> Scan {
-    let mut out = Vec::new();
+    let mut scan = Scan::default();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut entries = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else {
+        let Some(read) = scan.read(&dir, std::fs::read_dir(&dir)) else {
             continue;
         };
-        for entry in read.flatten() {
+        for entry in read {
             entries += 1;
             if entries > max_entries {
-                return Scan {
-                    files: out,
-                    truncated: true,
-                };
+                scan.truncated = true;
+                return scan;
             }
-            let Ok(kind) = entry.file_type() else {
+            let Some(entry) = scan.read(&dir, entry) else {
                 continue;
             };
             let path = entry.path();
+            let Some(kind) = scan.read(&path, entry.file_type()) else {
+                continue;
+            };
             if kind.is_dir() {
                 if depth < max_depth {
                     stack.push((path, depth + 1));
@@ -372,24 +376,42 @@ pub fn scan_folder_limited(
                 if !accept(rel) {
                     continue;
                 }
-                let Ok(meta) = entry.metadata() else { continue };
-                let modified_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .and_then(|d| i64::try_from(d.as_millis()).ok())
-                    .unwrap_or(0);
-                out.push(FileStamp {
+                let Some(meta) = scan.read(&path, entry.metadata()) else {
+                    continue;
+                };
+                let Some(modified) = scan.read(&path, meta.modified()) else {
+                    continue;
+                };
+                scan.files.push(FileStamp {
                     path,
                     size: meta.len(),
-                    modified_ms,
+                    modified_ms: since_1970(modified),
                 });
             }
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Scan {
-        files: out,
-        truncated: false,
+    scan.files.sort_by(|a, b| a.path.cmp(&b.path));
+    scan
+}
+
+/// Milliseconds since 1970; a file from before counts as from 1970.
+fn since_1970(time: std::time::SystemTime) -> i64 {
+    let since = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(0)
+}
+
+impl Scan {
+    /// The value, or `None`: what vanished meanwhile is left out, any other failure is named.
+    fn read<T>(&mut self, path: &Path, result: std::io::Result<T>) -> Option<T> {
+        match there(result) {
+            There::Yes(value) => Some(value),
+            There::No => None,
+            There::NotKnown(why) => {
+                self.unread.push(format!("{}: {why}", path.display()));
+                None
+            }
+        }
     }
 }

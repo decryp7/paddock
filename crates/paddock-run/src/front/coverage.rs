@@ -22,6 +22,8 @@ pub struct Coverage {
     pub fronted: Vec<String>,
     /// The tools that are found before a front of them, or that have none: nothing records them.
     pub bare: Vec<String>,
+    /// The tools of which that is not known, each with the reason.
+    pub unknown: Vec<String>,
     /// What the records lack.
     pub gaps: Result<Gaps, String>,
     /// What this system keeps from being counted as missing.
@@ -57,7 +59,7 @@ impl Coverage {
         let get = &crate::boot::env_get;
         let path = std::env::var_os("PATH").unwrap_or_default();
         let days = [now_secs, now_secs.saturating_sub(24 * 60 * 60)].map(crate::timefmt::day_text);
-        let here = std::env::current_dir().unwrap_or_default();
+        let here = crate::boot::here();
         let off = super::shim::switched_off(&here, get, &|p| p.metadata().map(drop));
         Coverage::of(&path, why_off(crate::boot::records(get), off), cfg, &days)
     }
@@ -68,13 +70,15 @@ impl Coverage {
             off,
             fronted: Vec::new(),
             bare: Vec::new(),
+            unknown: Vec::new(),
             gaps: gaps(cfg, days),
             blind: BLIND,
         };
         for tool in FRONTED.iter().filter(|t| super::shim::records(t)) {
             match has_front(path, tool) {
-                Some(true) if out.off.is_none() => out.fronted.push((*tool).into()),
-                Some(_) => out.bare.push((*tool).into()),
+                Some(Err(why)) => out.unknown.push(format!("{tool} ({why})")),
+                Some(Ok(true)) if out.off.is_none() => out.fronted.push((*tool).into()),
+                Some(Ok(_)) => out.bare.push((*tool).into()),
                 // Not on this machine: nobody can type it.
                 None => {}
             }
@@ -102,6 +106,12 @@ impl Coverage {
                     self.bare.join(", ")
                 ));
             }
+        }
+        if self.off.is_none() && !self.unknown.is_empty() {
+            out.push(format!(
+                "  whether they are on record is not known: {}",
+                self.unknown.join(", ")
+            ));
         }
         match &self.gaps {
             Err(why) => out.push(format!("  whether one is missing: not measured: {why}")),
@@ -136,7 +146,7 @@ impl Coverage {
     /// The same for a program.
     pub fn json(&self) -> Value {
         json!({
-            "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare,
+            "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare, "recordedNotKnown": self.unknown,
             "missing": self.gaps.as_ref().ok().map(|g| g.missing), "missingWhy": self.gaps.as_ref().ok().and_then(|g| g.last.as_ref()),
             "withoutExitCode": self.gaps.as_ref().ok().map(|g| g.no_code),
             "missingNotMeasured": self.gaps.as_ref().err(), "damagedLines": self.gaps.as_ref().ok().map(|g| g.damaged),
@@ -145,12 +155,11 @@ impl Coverage {
     }
 }
 
-/// Whether `tool`, looked for along `path`, is a front of it; `None`: it is nowhere there.
-pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
+/// Whether `tool`, looked for along `path`, is a front of it, or why that is not known; `None`: it is nowhere there.
+pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<Result<bool, String>> {
     let mut dirs = std::env::split_paths(path);
     let first = dirs.find(|dir| tool_in(dir, tool).is_some())?;
-    // A folder that cannot be looked at: nobody can say that it judges and records.
-    Some(super::is_installed(&first).unwrap_or(false))
+    Some(super::is_installed(&first).map_err(|why| why.to_string()))
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.
@@ -187,6 +196,7 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
                 out.damaged += usize::from(!whole && !line.is_empty());
                 continue;
             }
+            // conformance: dropped-error — a line that cannot be read is counted as damaged, and the view says how many there are
             let Ok(line) = serde_json::from_str::<Value>(line) else {
                 if line.contains(&missing) {
                     // Damaged: it spoke of a typed command, and what it said is gone.
@@ -272,6 +282,14 @@ mod tests {
             of(&["after"], None, &cfg).text("run front install")[0]
                 .contains("`run front install <folder>`")
         );
+        // Something else has the name of the front's last file: whether its folder is one of fronts is not known, and not "no".
+        std::fs::create_dir(at("after").join(crate::front::settings::FILE)).unwrap();
+        let blind = of(&all, None, &cfg);
+        assert_eq!(blind.bare, ["npm"]);
+        assert!(blind.unknown[0].starts_with("git ("), "{blind:?}");
+        let said = blind.text("x").join("\n");
+        assert!(said.contains("is not known: git ("), "{said}");
+        std::fs::remove_dir(at("after").join(crate::front::settings::FILE)).unwrap();
         // What this system cannot tell is said, where something is recorded at all.
         assert_eq!(found.blind.is_some(), cfg!(target_os = "linux"));
         let blind = |mut of: Coverage| {

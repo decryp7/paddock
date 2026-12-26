@@ -20,7 +20,10 @@ fn main() {
     let installed = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
         .join("../paddock-proc/src/installed.rs");
     println!("cargo:rerun-if-changed=../paddock-proc/src/installed.rs");
-    if installed.exists() {
+    if installed
+        .try_exists()
+        .unwrap_or_else(|e| panic!("{} cannot be looked at: {e}", installed.display()))
+    {
         println!("cargo:rustc-cfg=has_proc_installed");
     }
     for name in ["IDENTIFIER", "PRODUCT", "MAIN", "UPDATE_KEY"] {

@@ -58,13 +58,15 @@ impl PluginHost {
         host
     }
 
-    /// Reads the plugins folder again, keeping the supervisors of plugins that did not change.
+    /// Reads the plugins folder again, keeping the supervisors of plugins that did not change, and all of them when the folder cannot be
+    /// read.
     pub fn rescan(&self) {
         let mut plugins = lock(&self.plugins);
         let mut unreadable = lock(&self.unreadable);
         unreadable.clear();
         let mut seen = Vec::new();
-        for entry in self.dir.list() {
+        let listed = self.dir.list();
+        for entry in listed.plugins {
             match entry {
                 Ok(installed) => {
                     let id = installed.manifest.id.to_string();
@@ -79,6 +81,13 @@ impl PluginHost {
                     unreadable.insert(id, e.to_string());
                 }
             }
+        }
+        if let Some(why) = listed.unread {
+            // A plugin that is missing in this list may still be installed: it goes on.
+            let folder = self.dir.root().display().to_string();
+            log::warn!("The plugins folder {folder} could not be read to its end: {why}");
+            unreadable.insert(folder, why.to_string());
+            return;
         }
         plugins.retain(|id, sup| {
             let keep = seen.contains(id);

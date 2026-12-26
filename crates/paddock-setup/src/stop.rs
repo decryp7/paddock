@@ -19,6 +19,45 @@ pub struct StopReport {
     pub notes: Vec<String>,
 }
 
+#[cfg(has_proc_installed)]
+impl StopReport {
+    /// What the stopper did, for the log and the exit code. `Err` with its reasons when nobody could say what runs: that is a failure,
+    /// never "nothing runs" and never "still running".
+    pub fn of(report: &paddock_proc::installed::StopReport) -> Result<StopReport, String> {
+        use paddock_proc::installed::Outcome;
+        let notes: Vec<String> = [
+            &report.table_error,
+            &report.restart_manager_error,
+            &report.privilege_error,
+        ]
+        .into_iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
+        if !report.looked() {
+            return Err(notes.join("; "));
+        }
+        let processes = report.actions.iter().map(|a| ProcessRecord {
+            image: a.image.clone(),
+            pid: a.id.map(|i| i.pid()),
+            started_ms: a.id.map(|i| i.started().as_micros() / 1000),
+            session: a.session,
+            // S1 stops by handle only (8e3ee63a9): there is no method to report.
+            method: "by-handle".into(),
+            outcome: match &a.outcome {
+                Outcome::Ended => "ended".into(),
+                Outcome::Skipped(why) => format!("skipped: {why}"),
+                Outcome::Failed(why) => format!("failed: {why}"),
+            },
+        });
+        Ok(StopReport {
+            processes: processes.collect(),
+            still_running: report.still_running.clone(),
+            notes,
+        })
+    }
+}
+
 /// The stopper (`paddock_proc::installed::stop_all` in the program).
 pub trait StopPort {
     /// Stops every program of `images` that runs from `dir`, in every session.
@@ -112,6 +151,58 @@ mod tests {
     }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[cfg(has_proc_installed)]
+    #[test]
+    fn a_stop_that_nobody_could_check_is_a_failure_with_both_reasons() {
+        use paddock_proc::installed::{StopError, StopReport as Raw};
+        let table = Some(StopError::Table(5));
+        let manager = Some(StopError::RestartManager {
+            call: "RmGetList",
+            code: 29,
+        });
+        let both = Raw {
+            table_error: table.clone(),
+            restart_manager_error: manager.clone(),
+            ..Raw::default()
+        };
+        let why = StopReport::of(&both).unwrap_err();
+        assert!(
+            why.contains("(error 5)") && why.contains("error 29"),
+            "{why}"
+        );
+        // One answer is enough, and what failed is noted.
+        for (one, note) in [
+            (
+                Raw {
+                    table_error: table,
+                    ..Raw::default()
+                },
+                "(error 5)",
+            ),
+            (
+                Raw {
+                    restart_manager_error: manager,
+                    ..Raw::default()
+                },
+                "error 29",
+            ),
+        ] {
+            let report = StopReport::of(&one).unwrap();
+            assert!(report.still_running.is_empty());
+            assert!(
+                report.notes.len() == 1 && report.notes[0].contains(note),
+                "{report:?}"
+            );
+        }
+        let (exit, _) = run(
+            &mut Fake(Err(why), Vec::new()),
+            "D",
+            &[],
+            &mut Lines::default(),
+        );
+        assert_eq!(exit, Exit::Failed);
     }
 
     #[test]

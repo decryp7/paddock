@@ -1,6 +1,7 @@
 //! The `cargo-paddock-plugin` program: `cargo paddock-plugin <command>` or `cargo-paddock-plugin <command>`. Everything is in
 //! the library; this file supplies the real working folder, `cargo` and standard streams (it is left out of the coverage gate
 //! with the other process entries).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use cargo_paddock_plugin::cargo::ProcCargo;
 

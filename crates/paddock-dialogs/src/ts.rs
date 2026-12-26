@@ -6,7 +6,6 @@
 
 use crate::contract::{CAP_FRACTION, DIALOG_MIN, Kind, Modality, Remembers, Shrink, SizeMode};
 use crate::table::{DialogTable, Width};
-use std::fmt::Write;
 
 /// A number as TypeScript writes it (`400`, not `400.0`).
 fn num(v: f64) -> String {
@@ -59,9 +58,8 @@ export const DIALOG_KIND_TABLE = {{\n",
         let min = p.min_size.map_or("null".to_string(), |s| {
             format!("{{ width: {}, height: {} }}", num(s.width), num(s.height))
         });
-        let _ = writeln!(
-            out,
-            "  {}: {{ modalities: {}, width: {}, height: {}, minSize: {min}, sizeMode: {}, shrink: {}, remembers: {}, rememberHeight: {} }},",
+        out.push_str(&format!(
+            "  {}: {{ modalities: {}, width: {}, height: {}, minSize: {min}, sizeMode: {}, shrink: {}, remembers: {}, rememberHeight: {} }},\n",
             kind.as_str(),
             list(modalities),
             num(kind.default_width()),
@@ -78,7 +76,7 @@ export const DIALOG_KIND_TABLE = {{\n",
             },
             quoted(p.remembers.as_str()),
             p.remembers == Remembers::SizeAndOffset,
-        );
+        ));
     }
     out.push_str("} as const;\n");
     out
@@ -96,9 +94,8 @@ export const DIALOG_CONTRACTS = {{\n"
         let mut commands: Vec<String> = e.commands.iter().map(|c| c.wire()).collect();
         commands.sort();
         commands.dedup();
-        let _ = writeln!(
-            out,
-            "  {id}: {{\n    id: {id},\n    kind: {},\n    modality: {},\n    width: {},\n    widthStep: {},\n    height: {},\n    instanced: {},\n    requiredChoice: {},\n    commands: {},\n  }},",
+        out.push_str(&format!(
+            "  {id}: {{\n    id: {id},\n    kind: {},\n    modality: {},\n    width: {},\n    widthStep: {},\n    height: {},\n    instanced: {},\n    requiredChoice: {},\n    commands: {},\n  }},\n",
             quoted(e.shape.kind().as_str()),
             quoted(e.shape.modality().as_str()),
             num(e.width_px()),
@@ -111,20 +108,19 @@ export const DIALOG_CONTRACTS = {{\n"
             e.required_choice,
             list(commands.iter().map(|c| quoted(c))),
             id = quoted(e.id),
-        );
+        ));
     }
     let mut base: Vec<String> = table.base().iter().map(|c| c.wire()).collect();
     base.sort();
     base.dedup();
-    let _ = write!(
-        out,
-        "}} as const;\n\n\
+    out.push_str(&format!(
+            "}} as const;\n\n\
 export type DialogId = keyof typeof DIALOG_CONTRACTS;\n\
 export type DialogCommandOf<Id extends DialogId> = (typeof DIALOG_CONTRACTS)[Id]['commands'][number];\n\n\
 /** The commands every dialog window of this owner's app may call besides the shell's base set. */\n\
 export const DIALOG_BASE = {} as const;\n",
         list(base.iter().map(|c| quoted(c)))
-    );
+    ));
     out
 }
 

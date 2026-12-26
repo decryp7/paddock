@@ -101,6 +101,7 @@ pub fn parse_output(text: &str) -> (String, Vec<ToolCall>) {
 /// open (a missing `}` or a cut-off answer is common in small models).
 pub fn lenient_json(text: &str) -> Option<Value> {
     let text = text.trim();
+    // conformance: dropped-error — text that is no JSON as it stands is mended below.
     if let Some(Ok(v)) = serde_json::Deserializer::from_str(text)
         .into_iter::<Value>()
         .next()
@@ -138,6 +139,7 @@ pub fn lenient_json(text: &str) -> Option<Value> {
     serde_json::Deserializer::from_str(&fixed)
         .into_iter::<Value>()
         .next()
+        // conformance: dropped-error — `None` is the answer: the model wrote no JSON, and the caller tells it so.
         .and_then(Result::ok)
 }
 

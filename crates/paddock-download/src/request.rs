@@ -4,6 +4,7 @@
 use crate::error::DownloadError;
 use crate::resume::ResumeState;
 use crate::transport::Header;
+use paddock_env::{There, known, shown_address, shown_host, there};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -68,10 +69,10 @@ pub enum Integrity {
 
 /// One file to download. Built with [`Request::new`], which refuses a URL that is not `http`/`https`, too long or without a host,
 /// and a destination without a file name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     url: String,
-    host: String,
+    host: Host,
     dest: PathBuf,
     integrity: Integrity,
     size: Option<u64>,
@@ -88,6 +89,20 @@ pub struct Resumable {
     pub size: u64,
 }
 
+/// The address without its login and query.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("url", &shown_address(&self.url))
+            .field("dest", &self.dest)
+            .field("integrity", &self.integrity)
+            .field("size", &self.size)
+            .field("max_bytes", &self.max_bytes)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Request {
     pub fn new(
         url: &str,
@@ -95,7 +110,7 @@ impl Request {
         integrity: Integrity,
     ) -> Result<Self, DownloadError> {
         let dest = dest.into();
-        let host = host_of(url)?;
+        let host = Host::of(url)?;
         if dest.file_name().is_none() {
             return Err(DownloadError::InvalidRequest(format!(
                 "'{}' does not name a file",
@@ -137,8 +152,13 @@ impl Request {
     /// promises. `None` for a fresh start. The host is not asked: a changed file is still detected when the download connects
     /// (it then starts over), so this says "there is something to continue", for a "Resume" button or the text beside it.
     pub fn resumable(&self) -> Option<Resumable> {
-        let state = ResumeState::load(&self.resume_path())?;
-        let len = std::fs::metadata(self.part_path()).ok()?.len();
+        const NOT_KNOWN: &str = "Whether a stopped download can go on is not known";
+        let state = known(NOT_KNOWN, ResumeState::load(&self.resume_path())).flatten()?;
+        let len = match there(self.part_path().metadata()) {
+            There::Yes(found) => found.len(),
+            There::No => return None,
+            There::NotKnown(why) => return known(NOT_KNOWN, Err(why)),
+        };
         (state.hashed > 0
             && len >= state.hashed
             && self.pinned_size().is_none_or(|n| n == state.size))
@@ -166,6 +186,10 @@ impl Request {
 
     /// The host key of the per-host caps: lower-case host and port, without user info.
     pub fn host(&self) -> &str {
+        &self.host.key
+    }
+
+    pub(crate) fn named_host(&self) -> &Host {
         &self.host
     }
 
@@ -202,11 +226,34 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     s.into()
 }
 
-/// The host key of `url`: `host[:port]` in lower case, without user info. Refuses other schemes, control characters and spaces,
-/// URLs over [`MAX_URL_LEN`] and a missing host.
+/// The host of an address: the key that the caps count, and the words that a message shows. They differ where it is not clear where a login
+/// ends: the key may then hold a part of it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Host {
+    pub(crate) key: String,
+    pub(crate) shown: String,
+}
+
+impl Host {
+    pub(crate) fn of(url: &str) -> Result<Host, DownloadError> {
+        Ok(Host {
+            key: host_of(url)?,
+            shown: shown(url),
+        })
+    }
+}
+
+/// The host of `url` for a message, or "the server" when it is not clear where a login ends.
+pub(crate) fn shown(url: &str) -> String {
+    shown_host(url).map_or_else(|| "the server".into(), |h| h.to_ascii_lowercase())
+}
+
+/// The host key of `url`: `host[:port]` in lower case, without user info, as the parser of the request reads it (what may be shown of an
+/// address is another question, [`shown_address`]). Refuses other schemes, control characters and spaces, URLs over [`MAX_URL_LEN`], a
+/// missing host and a port that is no number.
 pub fn host_of(url: &str) -> Result<String, DownloadError> {
     let bad = |why: &str| {
-        DownloadError::InvalidRequest(format!("cannot download '{}': {why}", shorten(url)))
+        DownloadError::InvalidRequest(format!("cannot download '{}': {why}", shown_address(url)))
     };
     if url.len() > MAX_URL_LEN {
         return Err(bad("the address is too long"));
@@ -215,22 +262,22 @@ pub fn host_of(url: &str) -> Result<String, DownloadError> {
         return Err(bad("the address contains spaces or control characters"));
     }
     let lower = url.to_ascii_lowercase();
-    let rest = ["https://", "http://"]
-        .iter()
-        .find_map(|s| lower.strip_prefix(s))
-        .ok_or_else(|| bad("only http and https addresses can be downloaded"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    if host.is_empty() || host.starts_with(':') {
-        return Err(bad("the address has no host"));
+    if !["https://", "http://"].iter().any(|s| lower.starts_with(s)) {
+        return Err(bad("only http and https addresses can be downloaded"));
     }
-    Ok(host.to_string())
-}
-
-fn shorten(url: &str) -> String {
-    let base = url.split(['?', '#']).next().unwrap_or_default();
-    match base.char_indices().nth(120) {
-        Some((i, _)) => format!("{}…", &base[..i]),
-        None => base.to_string(),
+    let uri: uri::Uri = lower
+        .parse()
+        .map_err(|e| bad(&format!("it is no valid address: {e}")))?;
+    let authority = uri.authority().filter(|a| !a.host().is_empty());
+    let authority = authority.ok_or_else(|| bad("the address has no host"))?;
+    let host = authority.host();
+    let whole = authority.as_str();
+    let past_login = whole.rsplit_once('@').map_or(whole, |(_, rest)| rest);
+    match past_login.strip_prefix(host) {
+        Some("" | ":") => Ok(host.to_string()),
+        Some(port) if port[1..].parse::<u16>().is_ok() => Ok(format!("{host}{port}")),
+        _ => Err(bad(
+            "the port is no number (in a password, write / as %2F, ? as %3F, # as %23 and @ as %40)",
+        )),
     }
 }

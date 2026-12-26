@@ -146,7 +146,10 @@ impl Debounced {
             let Some(left) = deadline.remaining().filter(|left| !left.is_zero()) else {
                 return false;
             };
-            // Ends when a write ends (the token) or the hang guard runs out on the clock.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it ends when a write ends or when the hang guard runs out, and the loop looks which it was"
+            )]
             let _ = self.shared.clock.wait(left, &settled);
         }
     }
@@ -185,7 +188,10 @@ fn run(shared: &Shared, write: &Write) {
                 });
                 let poke = g.poke.clone();
                 drop(g);
-                // Ends when the delay passes on the clock, or at once on a change (a newer list, a flush, close).
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it ends when the delay is over or at once on a change (a newer list, a flush, close), and the loop looks which it was"
+                )]
                 let _ = shared.clock.wait(wait, &poke);
                 g = shared.lock();
             }

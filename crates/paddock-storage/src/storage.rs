@@ -5,14 +5,15 @@
 
 use crate::category::{Category, How, Source};
 use crate::error::StorageError;
-use crate::guard::{Seen, recheck};
+use crate::guard::{Seen, not_whole, recheck};
 use crate::model::{
     CategoryClearResult, ClearRequest, ItemView, Kind, StorageCategory, StorageClearResult,
     StorageTree, StorageUsage,
 };
 use crate::run::Run;
 use crate::walk::{Budget, MAX_ENTRIES, MAX_SCAN_TIME, Removal, remove, size_of};
-use paddock_env::AppDirs;
+use paddock_commands::ErrorCode;
+use paddock_env::{AppDirs, There, there};
 use paddock_files::path::canonical;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::collections::HashMap;
@@ -21,8 +22,8 @@ use std::sync::{Arc, Mutex};
 
 /// The biggest items listed per category in a preview.
 pub const MAX_PREVIEW_ITEMS: usize = 8;
-/// Entries the re-check of one item looks at at most.
-pub const RECHECK_ENTRIES: u64 = 200_000;
+/// Entries the re-check of one item looks at at most: as many as were measured, or what the preview offers could not be cleared.
+pub const RECHECK_ENTRIES: u64 = MAX_ENTRIES;
 /// How long the re-check of one item may take.
 pub const RECHECK_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 /// Categories one clear request names at most.
@@ -106,25 +107,29 @@ impl Storage {
         if let Some(why) = &c.blocked {
             return Err(why.clone());
         }
-        let Some(real) = c.root.as_ref().and_then(|root| canonical(root).ok()) else {
+        let Some(root) = &c.root else {
             return Ok(None);
         };
-        let inside = self
-            .boundaries
-            .iter()
-            .filter_map(|b| canonical(b).ok())
-            .any(|b| real.starts_with(&b));
-        if inside {
-            Ok(Some(real))
-        } else {
-            Err("This folder is outside the folders the app owns, so it is never cleared".into())
+        let Some(real) = resolved(root)? else {
+            return Ok(None);
+        };
+        let mut not_known = None;
+        for boundary in &self.boundaries {
+            match resolved(boundary) {
+                Ok(Some(b)) if real.starts_with(&b) => return Ok(Some(real)),
+                Ok(_) => {}
+                Err(why) => not_known = Some(why),
+            }
         }
+        Err(not_known.map_or_else(
+            || "This folder is outside the folders the app owns, so it is never cleared".into(),
+            |why| format!("Whether this folder is one of the app's own is not known: {why}"),
+        ))
     }
 
     /// Measures every category and keeps what it saw as the preview a later clear is checked against. Cancel changes nothing.
     pub fn scan(&self, run: &dyn Run) -> Result<StorageUsage, StorageError> {
         let categories = self.source.categories();
-        let mut budget = self.budget();
         let mut snapshot = Snapshot::new();
         let mut rows = Vec::with_capacity(categories.len());
         for c in &categories {
@@ -136,7 +141,8 @@ impl Storage {
                 &format!("Measuring {}", c.label),
                 Some(c.items.len() as u64),
             );
-            let (row, seen) = self.measure(c, &mut budget, run);
+            // Each has its own limits: a large one takes nothing from those after it.
+            let (row, seen) = self.measure(c, &mut self.budget(), run);
             if run.cancelled() {
                 return Err(StorageError::Cancelled);
             }
@@ -167,12 +173,12 @@ impl Storage {
             exists: c
                 .shown
                 .as_ref()
-                .is_some_and(|p| std::fs::symlink_metadata(p).is_ok()),
+                .is_some_and(|p| !matches!(there(std::fs::symlink_metadata(p)), There::No)),
             bytes: 0,
             files: 0,
             clearable_bytes: 0,
             clearable_items: 0,
-            capped: false,
+            capped: c.more,
             clearable: verdict.is_ok(),
             note: match &verdict {
                 Err(why) => Some(why.clone()),
@@ -182,6 +188,7 @@ impl Storage {
         };
         let mut seen = HashMap::new();
         let mut views = Vec::new();
+        let mut unread = 0;
         for item in &c.items {
             if run.cancelled() {
                 break;
@@ -190,18 +197,24 @@ impl Storage {
             run.add(1);
             row.bytes += size.bytes;
             row.files += size.files;
-            row.capped |= size.capped;
-            if verdict.is_ok() && item.protect.is_none() {
+            row.capped |= size.capped || size.unread > 0;
+            unread += size.unread;
+            let not_whole = not_whole(&size);
+            if verdict.is_ok() && item.protect.is_none() && not_whole.is_none() {
                 row.clearable_bytes += size.bytes;
                 row.clearable_items += 1;
             }
-            seen.insert(
-                item.path.clone(),
-                Seen {
-                    folder: std::fs::symlink_metadata(&item.path).is_ok_and(|m| m.is_dir()),
-                    newest: size.newest,
-                },
-            );
+            // What can't be looked at was not seen, so a clear leaves it.
+            if let There::Yes(found) = there(std::fs::symlink_metadata(&item.path)) {
+                seen.insert(
+                    item.path.clone(),
+                    Seen {
+                        folder: found.is_dir(),
+                        newest: size.newest,
+                        not_whole,
+                    },
+                );
+            }
             views.push(ItemView {
                 name: item
                     .path
@@ -210,12 +223,16 @@ impl Storage {
                     .to_string_lossy()
                     .into_owned(),
                 bytes: size.bytes,
-                protected: item.protect.clone(),
+                protected: item
+                    .protect
+                    .clone()
+                    .or_else(|| not_whole.map(str::to_string)),
             });
         }
         views.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
         views.truncate(MAX_PREVIEW_ITEMS);
         row.items = views;
+        row.note = with_unread(row.note, unread);
         (row, seen)
     }
 
@@ -376,10 +393,36 @@ impl Storage {
             .into_iter()
             .find(|c| c.id == id)
             .ok_or_else(|| StorageError::UnknownCategory(id.to_string()))?;
-        c.shown
-            .filter(|p| p.exists())
-            .ok_or_else(|| StorageError::UnknownCategory(id.to_string()))
+        let shown = c
+            .shown
+            .ok_or_else(|| StorageError::UnknownCategory(id.to_string()))?;
+        match there(shown.metadata()) {
+            There::Yes(_) => Ok(shown),
+            There::No => Err(StorageError::UnknownCategory(id.to_string())),
+            There::NotKnown(why) => Err(StorageError::Unavailable(format!(
+                "{} can't be opened: {why}",
+                shown.display()
+            ))),
+        }
     }
+}
+
+/// `folder` canonical, or `None` when it does not exist. `Err` says why that is not known.
+fn resolved(folder: &Path) -> Result<Option<PathBuf>, String> {
+    match canonical(folder) {
+        Ok(real) => Ok(Some(real)),
+        Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.message),
+    }
+}
+
+/// `note` and, when something could not be read, that the sizes are only what was found.
+fn with_unread(note: Option<String>, unread: u64) -> Option<String> {
+    if unread == 0 {
+        return note;
+    }
+    let told = "A part of it can't be read, so it holds more than this.";
+    Some(note.map_or_else(|| told.to_string(), |n| format!("{n} {told}")))
 }
 
 fn store(results: &mut [CategoryClearResult], id: &str, removal: Removal) {
@@ -568,7 +611,7 @@ mod tests {
         let s = storage(&fx, standard(&fx));
         let ask = request(vec![choice("cache", false)]);
         assert_eq!(s.clear(&ask, &()), Err(StorageError::NoPreview));
-        assert!(fx.root.join("cache/a.bin").exists());
+        assert!(fx.root.join("cache/a.bin").try_exists().unwrap());
         s.scan(&()).unwrap();
         s.clear(&ask, &()).unwrap();
         assert_eq!(
@@ -607,16 +650,16 @@ mod tests {
             (10, 1)
         );
         assert!(
-            !fx.root.join("cache/a.bin").exists()
-                && !fx.root.join("cache/dir").exists()
-                && !fx.root.join("logs/old.log").exists()
+            !fx.root.join("cache/a.bin").try_exists().unwrap()
+                && !fx.root.join("cache/dir").try_exists().unwrap()
+                && !fx.root.join("logs/old.log").try_exists().unwrap()
         );
         assert!(
-            fx.root.join("logs/today.log").exists(),
+            fx.root.join("logs/today.log").try_exists().unwrap(),
             "the protected item stays"
         );
         assert!(
-            fx.root.join("cache").is_dir(),
+            paddock_testkit::path::is_dir(fx.root.join("cache")),
             "the category's folder itself is never removed"
         );
         assert_eq!(rec.phases(), [("Removing".to_string(), Some(3))]);
@@ -642,11 +685,11 @@ mod tests {
                 .contains("confirm")
         );
         assert!(
-            fx.root.join("logs/old.log").exists(),
+            fx.root.join("logs/old.log").try_exists().unwrap(),
             "unconfirmed data is untouched"
         );
         assert!(
-            !fx.root.join("cache/a.bin").exists(),
+            !fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the cache was cleared"
         );
         assert_eq!(result.freed_bytes, 175);
@@ -669,7 +712,10 @@ mod tests {
                 "{id:?}"
             );
         }
-        assert!(fx.root.join("cache/a.bin").exists(), "nothing was removed");
+        assert!(
+            fx.root.join("cache/a.bin").try_exists().unwrap(),
+            "nothing was removed"
+        );
         assert!(matches!(
             s.clear(
                 &request(vec![choice("cache", false), choice("cache", false)]),
@@ -740,7 +786,8 @@ mod tests {
                 .any(|r| r.contains("appeared after the preview"))
         );
         assert!(
-            fx.root.join("cache/dir/b.bin").exists() && fx.root.join("cache/appeared.bin").exists()
+            fx.root.join("cache/dir/b.bin").try_exists().unwrap()
+                && fx.root.join("cache/appeared.bin").try_exists().unwrap()
         );
     }
 
@@ -770,15 +817,15 @@ mod tests {
             .unwrap();
         assert!(result.cancelled);
         assert!(
-            !fx.root.join("cache/a.bin").exists(),
+            !fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the first item was removed"
         );
         assert!(
-            fx.root.join("cache/dir/b.bin").exists(),
+            fx.root.join("cache/dir/b.bin").try_exists().unwrap(),
             "the second was not"
         );
         assert!(
-            fx.root.join("logs/old.log").exists(),
+            fx.root.join("logs/old.log").try_exists().unwrap(),
             "the next category was not started"
         );
         assert_eq!(result.categories[0].removed_files, 1);
@@ -806,7 +853,7 @@ mod tests {
             .unwrap();
         assert!(result.cancelled);
         assert!(
-            fx.root.join("cache/a.bin").exists(),
+            fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the item being removed when Cancel came stays"
         );
         assert_eq!(result.freed_bytes, 0);
@@ -838,7 +885,8 @@ mod tests {
             .unwrap();
         assert_eq!(ok.lock().unwrap().len(), 1);
         assert!(
-            !fx.root.join("models/m1.gguf").exists() && fx.root.join("models/m2.gguf").exists()
+            !fx.root.join("models/m1.gguf").try_exists().unwrap()
+                && fx.root.join("models/m2.gguf").try_exists().unwrap()
         );
         assert_eq!(result.categories[0].freed_bytes, 40);
         assert_eq!(
@@ -901,14 +949,16 @@ mod tests {
             CategoryClearResult::new("missing"),
             "a missing folder has nothing to clear"
         );
-        assert!(outside.path().join("precious.txt").exists());
+        assert!(outside.path().join("precious.txt").try_exists().unwrap());
         // Without any boundary nothing is cleared.
         let bare = Storage::new(Arc::new(standard(&fx)));
         bare.scan(&()).unwrap();
         let r = bare
             .clear(&request(vec![choice("cache", false)]), &())
             .unwrap();
-        assert!(r.categories[0].error.is_some() && fx.root.join("cache/a.bin").exists());
+        assert!(
+            r.categories[0].error.is_some() && fx.root.join("cache/a.bin").try_exists().unwrap()
+        );
     }
 
     #[cfg(unix)]
@@ -932,7 +982,7 @@ mod tests {
         let usage = s.scan(&()).unwrap();
         assert!(!usage.categories[0].clearable, "{:?}", usage.categories[0]);
         s.clear(&request(vec![choice("l", true)]), &()).unwrap();
-        assert!(outside.path().join("precious.txt").exists());
+        assert!(outside.path().join("precious.txt").try_exists().unwrap());
     }
 
     #[test]
@@ -1028,5 +1078,133 @@ mod tests {
         })
         .join();
         assert!(s.scan(&()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_told_and_never_empty() {
+        let fx = fx();
+        write(&fx.root.join("f"), 1);
+        // A file in the place of a folder: the look fails for an administrator too, and it is not "missing".
+        let behind = fx.root.join("f/cache");
+        let s = storage(
+            &fx,
+            vec![Category::new("cache", "Cache", Kind::Cache).folder(&behind)],
+        );
+        let row = s.scan(&()).unwrap().categories.remove(0);
+        assert!(!row.clearable && row.exists, "{row:?}");
+        assert!(row.note.unwrap().contains("cannot open"));
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert!(
+            r.categories[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("cannot open")),
+            "{r:?}"
+        );
+        assert!(matches!(
+            s.folder("cache"),
+            Err(StorageError::Unavailable(_))
+        ));
+        // One of the app's own folders can't be looked at: that is said, and nothing is cleared.
+        let unknown = Storage::new(Arc::new(standard(&fx))).also_within(&behind);
+        let row = unknown.scan(&()).unwrap().categories.remove(0);
+        assert!(!row.clearable);
+        assert!(row.note.unwrap().contains("not known"));
+    }
+
+    /// An item behind the limit is not offered, and the refusal does not send the user to look for rights.
+    #[test]
+    fn an_item_that_was_not_measured_whole_is_not_offered_and_stays() {
+        let fx = fx();
+        let s = storage(&fx, standard(&fx)).limits(3, Duration::from_secs(60));
+        let usage = s.scan(&()).unwrap();
+        // Of the cache: a.bin, then the folder and one of its two files. The logs have limits of their own.
+        let (cache, logs) = (&usage.categories[0], &usage.categories[1]);
+        assert!(cache.capped && !logs.capped, "{usage:?}");
+        assert_eq!((cache.clearable_items, cache.clearable_bytes), (1, 100));
+        let dir = cache.items.iter().find(|i| i.name == "dir").unwrap();
+        assert!(dir.protected.as_deref().unwrap().contains("too large"));
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert_eq!((r.freed_bytes, r.categories[0].skipped_count), (100, 1));
+        assert!(r.categories[0].skipped[0].reason.contains("too large"));
+        assert!(fx.root.join("cache/dir/b.bin").try_exists().unwrap());
+    }
+
+    /// What a preview offers was measured whole, and the re-check can measure as much.
+    #[test]
+    fn the_re_check_of_an_item_reaches_as_far_as_the_scan() {
+        let s = Storage::new(Arc::new(Vec::<Category>::new()));
+        let (mut scan, mut item) = (s.budget(), s.item_budget());
+        while scan.take() {
+            assert!(item.take(), "a scan measures more than a re-check");
+        }
+    }
+
+    /// The items of the category are all measured whole: only that there are more makes the numbers lower bounds.
+    #[test]
+    fn a_category_with_more_items_than_are_listed_says_so() {
+        let fx = fx();
+        let mut cats = standard(&fx);
+        assert!(!storage(&fx, cats.clone()).scan(&()).unwrap().capped);
+        cats[0].more = true;
+        assert!(storage(&fx, cats).scan(&()).unwrap().categories[0].capped);
+    }
+
+    /// A part that could not be read when it was measured can be read at the clear: no preview ever counted it, so it stays.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_preview_could_not_read_is_not_deleted_when_it_can_be_read_later() {
+        let fx = fx();
+        let cats = standard(&fx);
+        let folder = fx.root.join("cache/dir");
+        let s = storage(&fx, cats);
+        {
+            let _shut = paddock_testkit::shut_folder(&folder, 0o300);
+            if std::fs::read_dir(&folder).is_ok() {
+                paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+            }
+            s.scan(&()).unwrap();
+        }
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert!(folder.join("b.bin").try_exists().unwrap(), "{r:?}");
+        assert!(r.categories[0].skipped[0].reason.contains("not known"));
+        // Measured again, it is seen and can be cleared.
+        s.scan(&()).unwrap();
+        s.clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert!(!folder.try_exists().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_row_with_a_part_that_cannot_be_read_says_so_and_a_clear_leaves_that_part() {
+        let fx = fx();
+        let cats = standard(&fx);
+        let _shut = paddock_testkit::shut_folder(&fx.root.join("cache/dir"), 0o300);
+        if std::fs::read_dir(fx.root.join("cache/dir")).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let s = storage(&fx, cats);
+        let usage = s.scan(&()).unwrap();
+        let row = &usage.categories[0];
+        assert!(row.capped && usage.capped, "{row:?}");
+        assert!(row.note.as_deref().unwrap().contains("can't be read"));
+        assert!(!usage.categories[1].capped);
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert_eq!(
+            (r.freed_bytes, r.categories[0].skipped_count),
+            (100, 1),
+            "{r:?}"
+        );
+        assert!(r.categories[0].skipped[0].reason.contains("not known"));
     }
 }

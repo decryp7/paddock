@@ -5,6 +5,7 @@
 //! is in force. Folders are named grants (`GrantRef`): the user maps each name to a folder through the app's dialog, and a
 //! plugin never sees a raw path it was not given.
 
+use paddock_env::{There, there};
 use paddock_plugin_api::tools::{PathAccess, PathKind};
 use paddock_plugin_package::{GrantRef, HostPattern, Manifest, Permission, ProgramRef};
 use serde::{Deserialize, Serialize};
@@ -106,11 +107,7 @@ impl Grants {
             } else {
                 self.readable(manifest)
             };
-            let inside = roots
-                .iter()
-                .filter_map(|r| paddock_env::winpath::real_verbatim(r).ok())
-                .any(|r| resolved.starts_with(&r));
-            if inside {
+            if inside_any(&roots, &resolved) {
                 Ok(resolved)
             } else {
                 Err(format!(
@@ -124,6 +121,24 @@ impl Grants {
             }
         }
     }
+}
+
+/// Whether `resolved` lies inside one of the granted folders. A granted folder that cannot be resolved lets nothing in, and a warning
+/// says so unless it is simply gone.
+pub(crate) fn inside_any(roots: &[PathBuf], resolved: &Path) -> bool {
+    roots.iter().any(
+        |root| match there(paddock_env::winpath::real_verbatim(root)) {
+            There::Yes(root) => resolved.starts_with(root),
+            There::No => false,
+            There::NotKnown(why) => {
+                log::warn!(
+                    "The folder {} that plugins may use cannot be looked at: {why}",
+                    root.display()
+                );
+                false
+            }
+        },
+    )
 }
 
 /// Resolves `path` to an absolute path with links followed. A path that does not exist yet (`allow_missing`) is resolved by

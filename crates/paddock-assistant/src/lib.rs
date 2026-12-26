@@ -23,6 +23,8 @@
 //! paddock_assistant::tauri::manage(app.handle(), assistant);
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod approval;
 pub mod context;
 pub mod conversation;

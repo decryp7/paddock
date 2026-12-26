@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 fn program(ctx: &Context, project: &Project, a: &CheckArgs) -> Result<PathBuf, CliError> {
     if let Some(p) = &a.program {
         let p = ctx.cwd.join(p);
-        return if p.is_file() {
+        return if crate::project::is_file(&p)? {
             Ok(p)
         } else {
             Err(
@@ -37,7 +37,7 @@ fn program(ctx: &Context, project: &Project, a: &CheckArgs) -> Result<PathBuf, C
         let mut built = build::run_steps(ctx, project, &steps)?;
         return Ok(built.remove(0).1);
     }
-    project.find_built(host_target()).ok_or_else(|| {
+    project.find_built(host_target())?.ok_or_else(|| {
         CliError::failure("the plugin has not been built.")
             .with_hint("Run `cargo paddock-plugin build`, or leave out --no-build.")
     })
@@ -187,8 +187,13 @@ pub fn run(ctx: &Context, a: &CheckArgs) -> Result<Report, CliError> {
     let program = program(ctx, &project, a)?;
     (ctx.note)(&format!("Starting {}...", program.display()));
     let d = with_plugin(&program, |_, d| d)?;
+    let described = serde_json::to_value(&d).map_err(|why| {
+        CliError::failure(format!(
+            "What the plugin says of itself cannot be shown: {why}"
+        ))
+    })?;
     Ok(Report::new(
-        json!({"program": program.to_string_lossy(), "described": serde_json::to_value(&d).unwrap_or_default()}),
+        json!({"program": program.to_string_lossy(), "described": described}),
         summary(&d),
     ))
 }
@@ -352,7 +357,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(built.is_file() && cargo.calls().len() == 1);
+        assert!(paddock_testkit::path::is_file(&built) && cargo.calls().len() == 1);
         assert_eq!(program(&ctx, &p, &a).unwrap(), built);
         let given = CheckArgs {
             program: Some("nowhere".into()),

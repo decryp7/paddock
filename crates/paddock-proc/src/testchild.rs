@@ -266,6 +266,11 @@ fn collect_group(own: [u32; 2]) {
     let _: [u32; 2] = own;
 }
 
+thread_local! {
+    /// What the logger does on this thread after each line, as one does that uses this crate itself.
+    pub static ON_LINE: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
 /// The log lines of this thread since the last call, each as `LEVEL text`. From the first call on they are kept.
 pub fn log_lines() -> Vec<String> {
     use std::cell::RefCell;
@@ -281,6 +286,9 @@ pub fn log_lines() -> Vec<String> {
             let line = format!("{} {}", record.level(), record.args());
             // A thread that is ending has nobody left who asks.
             let _ = LINES.try_with(|l| l.borrow_mut().push(line));
+            if let Ok(Some(ask)) = ON_LINE.try_with(std::cell::Cell::get) {
+                ask();
+            }
         }
         fn flush(&self) {}
     }
@@ -362,7 +370,8 @@ fn helper_main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(u64::MAX, |d| d.as_secs());
-            let told = std::env::var_os(STOP).is_none_or(|f| std::path::Path::new(&f).exists());
+            let told = std::env::var_os(STOP)
+                .is_none_or(|f| std::path::Path::new(&f).try_exists().unwrap());
             let over = left == 0 || now >= until || told;
             let mark = |text: &str| {
                 if let Some(links) = std::env::var_os(READY_FILE) {

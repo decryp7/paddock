@@ -270,7 +270,7 @@ impl RunRecord {
     ) {
         if name.starts_with(UNRECORDED) {
             let said = read().map_or_else(
-                |_| format!("{name}: not readable"),
+                |why| format!("{name}: not readable: {why}"),
                 |note| unrecorded(&note),
             );
             self.missing.push(said);
@@ -298,7 +298,8 @@ impl RunRecord {
 pub fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let size = match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => m.len(),
-        _ => return Err("not a file".into()),
+        Ok(_) => return Err("not a file".into()),
+        Err(why) => return Err(why.to_string()),
     };
     if size > MAX_BYTES as u64 {
         return Err(format!("the file has {size} bytes, more than {MAX_BYTES}"));
@@ -411,9 +412,9 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
     for entry in entries {
         match entry {
             Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
-            Err(_) => out
+            Err(why) => out
                 .missing
-                .push("an entry of the folder could not be read".into()),
+                .push(format!("an entry of the folder could not be read: {why}")),
         }
     }
     names.sort();

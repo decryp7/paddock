@@ -475,9 +475,12 @@ pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bo
 
 /// An endpoint for the log: a password in it (`redis://:pw@host`) is masked.
 pub fn shown_endpoint(endpoint: &str) -> String {
-    match (endpoint.find("://"), endpoint.rfind('@')) {
-        (Some(s), Some(at)) if at > s + 3 => format!("{}***{}", &endpoint[..s + 3], &endpoint[at..]),
-        _ => endpoint.to_string(),
+    let from = endpoint.find("://").map_or(0, |s| s + 3);
+    match paddock_env::login_of(&endpoint[from..]) {
+        paddock_env::Login::None => endpoint.to_string(),
+        paddock_env::Login::Until(at) | paddock_env::Login::Unclear(at) => {
+            format!("{}***{}", &endpoint[..from], &endpoint[from + at..])
+        }
     }
 }
 
@@ -1290,8 +1293,13 @@ impl Step<'_> {
             .as_str()
             .map(str::to_string)
             .ok_or("the slot tool named no slot")?;
+        let token = report.json()["token"].as_str().ok_or("the slot tool named no token")?.to_string();
         // A failed write is not dropped: the later steps would not know the lane, so this job does not use it.
-        let mut env_lines = vec![format!("PADDOCK_CI_SLOT={slot}"), format!("PADDOCK_CI_LANE_ROOT={mount}/lanes")];
+        let mut env_lines = vec![
+            format!("PADDOCK_CI_SLOT={slot}"),
+            format!("PADDOCK_CI_LANE_ROOT={mount}/lanes"),
+            format!("PADDOCK_CI_LANE_TOKEN={token}"),
+        ];
         if let Some(lock) = report.json()["lock"].as_str() {
             env_lines.push(format!("PADDOCK_CI_LANE_LOCK={lock}"));
         }
@@ -1812,6 +1820,7 @@ mod tests {
         assert_eq!(shown_endpoint("redis://h:6379"), "redis://h:6379");
         assert_eq!(shown_endpoint("redis://:pw@h:6379"), "redis://***@h:6379");
         assert_eq!(shown_endpoint("redis://u:p@w@h"), "redis://***@h");
+        assert_eq!(shown_endpoint(":pw@h:6379"), "***@h:6379");
     }
 
     /// The success path of the download, which the shell's step cannot be pointed at: a release folder (`file://`) with an

@@ -269,6 +269,27 @@ fn the_theme_is_written_and_merged() {
     assert!(v.is_object(), "a damaged file is replaced");
 }
 
+/// The settings may be written but not read.
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_read_are_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("Default")).unwrap();
+    let file = d.path().join("Default/Preferences");
+    let theirs = r#"{"x":2}"#;
+    std::fs::write(&file, theirs).unwrap();
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o200);
+    if std::fs::read(&file).is_ok() {
+        paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+    }
+    let refused = write_theme(d.path(), 0x336699).unwrap_err();
+    mode(0o600);
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+}
+
 #[test]
 fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
     let base = tempfile::tempdir().unwrap();
@@ -381,11 +402,11 @@ fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
     other.wait().unwrap();
     assert_eq!(removed, 1);
     assert!(
-        base.path().join(&near).exists(),
+        base.path().join(&near).try_exists().unwrap(),
         "the live owner's profile was removed"
     );
     assert!(
-        !base.path().join(&far).exists(),
+        !base.path().join(&far).try_exists().unwrap(),
         "a profile of a process that is gone (its pid handed on) stays"
     );
 }
@@ -417,7 +438,7 @@ fn the_recorded_start_time_reaches_the_look_at_the_owner() {
         }
     });
     assert_eq!(removed, 1, "the look never saw the recorded start time");
-    assert!(!base.path().join(&name).exists());
+    assert!(!base.path().join(&name).try_exists().unwrap());
 }
 
 // ---- the answer to a close ----

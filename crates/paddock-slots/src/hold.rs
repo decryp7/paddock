@@ -1,4 +1,5 @@
-use crate::{FsLocks, OwnerInfo, SlotError, SlotId, SlotLocks};
+use crate::{FsLocks, Note, OwnerInfo, SlotError, SlotId, SlotLocks};
+use paddock_env::{RepeatedFailure, There, there, warned};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,17 +73,104 @@ struct FsProbe<'a> {
     until: Option<Instant>,
     guard: &'a crate::FsGuard,
     alive: &'a mut dyn FnMut() -> bool,
+    unread: Unread,
+}
+
+/// What a holder can't find out now, a line per question, and what stands beside the lock about it.
+#[derive(Default)]
+struct Unread {
+    lock: Option<String>,
+    release: Option<String>,
+    owner: Option<String>,
+    /// The note as it was last written; `None`: there is none.
+    written: Option<String>,
+    not_written: RepeatedFailure,
+}
+
+impl FsProbe<'_> {
+    /// The answer, or `unknown` when nobody could say: a holder that can't look goes on holding, because letting go would give the slot to
+    /// a second job while the first may still run. [`Note::Unread`] says why it holds. A lifetime cap, when it has one, still ends it.
+    fn or_goes_on<E: std::fmt::Display>(
+        &mut self,
+        which: impl FnOnce(&mut Unread) -> &mut Option<String>,
+        what: &str,
+        unknown: bool,
+        look: Result<bool, E>,
+    ) -> bool {
+        let (answer, now) = match look {
+            Ok(answer) => (answer, None),
+            Err(why) => (
+                unknown,
+                Some(format!("{what}, so its holder keeps the slot: {why}")),
+            ),
+        };
+        *which(&mut self.unread) = now;
+        self.note_unread();
+        answer
+    }
+
+    /// It looks many times a minute: only a change is written, and what could not be written is tried again at the next look.
+    fn note_unread(&mut self) {
+        let lines: Vec<&str> = [&self.unread.lock, &self.unread.release, &self.unread.owner]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let wanted = (!lines.is_empty()).then(|| lines.join("\n"));
+        if wanted == self.unread.written {
+            return;
+        }
+        let done = match &wanted {
+            None => self.locks.clear_note(self.id, Note::Unread),
+            Some(text) => self.locks.write_note(self.id, Note::Unread, text),
+        };
+        match done {
+            Ok(()) => {
+                self.unread.written = wanted;
+                self.unread.not_written.over();
+            }
+            Err(why) => {
+                if self.unread.not_written.note(&why) {
+                    log::warn!(
+                        "What a slot's holder can't find out does not stand beside its lock: {why}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl HoldProbe for FsProbe<'_> {
     fn lock_intact(&mut self) -> bool {
-        self.guard.lock_intact(&self.locks.lock_file(self.id))
+        let look = self.guard.lock_intact(&self.locks.lock_file(self.id));
+        self.or_goes_on(
+            |unread| &mut unread.lock,
+            "It is not known whether the lock file is still the same",
+            true,
+            look,
+        )
     }
     fn release_requested(&mut self) -> bool {
-        self.locks.release_requested(self.id, self.token)
+        let look = self.locks.release_requested(self.id, self.token);
+        self.or_goes_on(
+            |unread| &mut unread.release,
+            "It is not known whether a release was asked for",
+            false,
+            look,
+        )
     }
     fn owner_present(&mut self) -> bool {
-        self.owner.exists()
+        let look = match there(self.owner.metadata()) {
+            There::Yes(_) => Ok(true),
+            There::No => Ok(false),
+            There::NotKnown(why) => Err(why),
+        };
+        self.or_goes_on(
+            |unread| &mut unread.owner,
+            "It is not known whether the job's folder is still there",
+            true,
+            look,
+        )
     }
     fn lifeline_alive(&mut self) -> bool {
         (self.alive)()
@@ -236,17 +324,31 @@ pub fn hold_while(
     let prefer = key.and_then(|k| locks.last_slot(k));
     let Some((id, guard)) = acquire_within_preferring(locks, max, prefer, grace, ACQUIRE_PAUSE)?
     else {
-        let _ = announce
-            .write_all(Announcement::None.line().as_bytes())
-            .and_then(|()| announce.flush());
+        tell(announce, &Announcement::None);
         return Ok(None);
     };
     // Only a hint: a record that cannot be written costs the next job a cold slot, never this job its slot.
     if let Some(k) = key {
-        let _ = locks.record_last(k, id);
+        warned(
+            "The next job of this kind may get another slot, with cold folders",
+            locks.record_last(k, id),
+        );
     }
     let token = fresh_token();
     locks.clear_release(id);
+    // What the holder before said is about its job, not this one.
+    warned(
+        "This job will be told that it lost its slot, as the one before",
+        locks.clear_note(id, Note::Lost),
+    );
+    let unread = Unread {
+        // One that stays is taken away at the next look that can.
+        written: locks
+            .clear_note(id, Note::Unread)
+            .err()
+            .map(|why| why.to_string()),
+        ..Unread::default()
+    };
     locks.write_owner(
         id,
         &OwnerInfo {
@@ -255,10 +357,7 @@ pub fn hold_while(
             token: token.clone(),
         },
     )?;
-    // The parent may have gone already; the hold does not depend on it.
-    let _ = announce
-        .write_all(Announcement::Slot(id, token.clone()).line().as_bytes())
-        .and_then(|()| announce.flush());
+    tell(announce, &Announcement::Slot(id, token.clone()));
     let end = hold_until(&mut FsProbe {
         locks,
         id,
@@ -268,6 +367,7 @@ pub fn hold_while(
         until: max_hold.map(|d| Instant::now() + d),
         guard: &guard,
         alive,
+        unread,
     });
     locks.clear_owner(id);
     locks.withdraw_release(id, &token);
@@ -275,11 +375,24 @@ pub fn hold_while(
     Ok(Some((id, end)))
 }
 
+/// Tells the starter. It may have gone already, and the hold does not depend on it: a line that could not be written is said in the log.
+fn tell(announce: &mut dyn Write, what: &Announcement) {
+    warned(
+        "Whoever started this holder was not told which slot it has",
+        announce
+            .write_all(what.line().as_bytes())
+            .and_then(|()| announce.flush()),
+    );
+}
+
 /// The release protocol's side of a lock store: who holds a slot and the request channel to the holder. A port, so
 /// [`release`] can be tested with a store whose locks fail on demand.
 pub trait ReleaseLocks: SlotLocks {
-    /// Who holds the slot, if its record is readable.
-    fn read_owner(&self, id: SlotId) -> Option<OwnerInfo>;
+    /// Who holds the slot (`None`: no whole record).
+    ///
+    /// # Errors
+    /// The record is there and could not be read.
+    fn read_owner(&self, id: SlotId) -> Result<Option<OwnerInfo>, SlotError>;
     /// Asks the holder with `token` to let go.
     fn request_release(&self, id: SlotId, token: &str) -> Result<(), SlotError>;
     /// Takes back a request carrying `token`.
@@ -287,7 +400,7 @@ pub trait ReleaseLocks: SlotLocks {
 }
 
 impl ReleaseLocks for FsLocks {
-    fn read_owner(&self, id: SlotId) -> Option<OwnerInfo> {
+    fn read_owner(&self, id: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
         FsLocks::read_owner(self, id)
     }
     fn request_release(&self, id: SlotId, token: &str) -> Result<(), SlotError> {
@@ -323,7 +436,8 @@ pub fn wait_free(
 /// A slot that is locked with no readable record is a holder between two steps, not another job: an ending holder clears its
 /// record before it lets go of the lock (`hold_while`), and a new one locks before it writes its record. So a missing record is
 /// waited out, never read as "somebody else" (CI nightly 10167: `release` returned while the ending holder still had the lock,
-/// and the next job found the slot busy).
+/// and the next job found the slot busy). A record that cannot be read is waited out in the same way (Windows refuses to read a file
+/// that is just being deleted), and its cause is the error when the wait ends without the slot being free.
 pub fn release(
     locks: &impl ReleaseLocks,
     id: SlotId,
@@ -331,7 +445,17 @@ pub fn release(
     timeout: Duration,
     poll: Duration,
 ) -> Result<(), SlotError> {
-    let theirs = || locks.read_owner(id).is_some_and(|o| o.token != token);
+    let mut unread = None;
+    let mut theirs = || match locks.read_owner(id) {
+        Ok(record) => {
+            unread = None;
+            record.is_some_and(|o| o.token != token)
+        }
+        Err(why) => {
+            unread = Some(why);
+            false
+        }
+    };
     if wait_free(locks, id, Duration::ZERO, poll)? || theirs() {
         return Ok(());
     }
@@ -348,7 +472,7 @@ pub fn release(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(SlotError::ReleaseTimeout(id.to_string()));
+            return Err(unread.unwrap_or_else(|| SlotError::ReleaseTimeout(id.to_string())));
         }
         std::thread::sleep(poll);
     }
@@ -434,8 +558,8 @@ mod tests {
     }
 
     impl ReleaseLocks for EndingHolder {
-        fn read_owner(&self, _: SlotId) -> Option<OwnerInfo> {
-            self.record.clone()
+        fn read_owner(&self, _: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
+            Ok(self.record.clone())
         }
         fn request_release(&self, _: SlotId, _: &str) -> Result<(), SlotError> {
             Ok(())
@@ -491,6 +615,157 @@ mod tests {
             locks.held_looks.get() > u32::MAX - 3,
             "it looked only once or twice"
         );
+    }
+
+    /// A slot that stays busy for `held_looks` looks and whose record can never be read.
+    struct UnreadableRecord(EndingHolder);
+
+    impl SlotLocks for UnreadableRecord {
+        type Guard = ();
+        fn try_lock(&self, id: SlotId) -> Result<Option<()>, SlotError> {
+            self.0.try_lock(id)
+        }
+    }
+
+    impl ReleaseLocks for UnreadableRecord {
+        fn read_owner(&self, _: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
+            Err(SlotError::Io {
+                path: "s1.owner".into(),
+                source: std::io::Error::other("no access"),
+            })
+        }
+        fn request_release(&self, _: SlotId, _: &str) -> Result<(), SlotError> {
+            Ok(())
+        }
+        fn withdraw_release(&self, _: SlotId, _: &str) {}
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_waited_out_and_its_cause_is_the_error_at_the_end() {
+        let held = |looks: u32| {
+            UnreadableRecord(EndingHolder {
+                held_looks: looks.into(),
+                record: None,
+            })
+        };
+        let id = SlotId::new(1).unwrap();
+        let go =
+            |locks: &UnreadableRecord, timeout| release(locks, id, "ours", timeout, Duration::ZERO);
+        let ending = held(5);
+        go(&ending, paddock_testkit::HANG_GUARD).unwrap();
+        assert_eq!(
+            ending.0.held_looks.get(),
+            0,
+            "it waited until the slot was free"
+        );
+        let why = go(&held(u32::MAX), Duration::ZERO).unwrap_err().to_string();
+        assert!(why.contains("no access"), "{why}");
+    }
+
+    /// What can't be looked at ends no hold: the lock file and the job's folder count as there, a request as not made.
+    #[cfg(unix)]
+    #[test]
+    fn a_holder_that_cannot_look_goes_on_holding() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        let guard = locks.try_lock(id).unwrap().unwrap();
+        let owner = dir.path().join("job");
+        std::fs::remove_file(locks.lock_file(id)).unwrap();
+        // The first note can't be written either: a folder is in its place.
+        let in_the_way = dir.path().join("slots/s1.unread");
+        std::fs::create_dir(&in_the_way).unwrap();
+        for unreadable in [&locks.lock_file(id), &owner] {
+            std::os::unix::fs::symlink(unreadable, unreadable).unwrap();
+        }
+        std::fs::create_dir(dir.path().join("slots/s1.release")).unwrap();
+        let mut probe = FsProbe {
+            locks: &locks,
+            id,
+            token: "ours",
+            owner: &owner,
+            poll: Duration::ZERO,
+            until: None,
+            guard: &guard,
+            alive: &mut || true,
+            unread: Unread::default(),
+        };
+        assert!(probe.lock_intact(), "not known is not lost");
+        assert!(probe.owner_present(), "not known is not gone");
+        assert!(!probe.release_requested(), "not known is not asked for");
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert!(!probe.release_requested(), "the cause is still the same");
+        let note = locks.read_note(id, Note::Unread).unwrap().unwrap();
+        for what in ["the lock file", "a release was asked", "the job's folder"] {
+            assert!(note.contains(what), "{what}: {note}");
+        }
+        std::fs::remove_file(&owner).unwrap();
+        assert!(!probe.owner_present());
+        let note = locks.read_note(id, Note::Unread).unwrap().unwrap();
+        assert!(
+            !note.contains("the job's folder") && note.contains("the lock file"),
+            "{note}"
+        );
+        std::fs::remove_file(locks.lock_file(id)).unwrap();
+        std::fs::remove_dir(dir.path().join("slots/s1.release")).unwrap();
+        // The note can't be taken away at the first look.
+        std::fs::remove_file(&in_the_way).unwrap();
+        std::fs::create_dir(&in_the_way).unwrap();
+        assert!(!probe.lock_intact() && !probe.release_requested());
+        std::fs::remove_dir(&in_the_way).unwrap();
+        locks.write_note(id, Note::Unread, "an old cause").unwrap();
+        assert!(!probe.release_requested());
+        assert_eq!(locks.read_note(id, Note::Unread).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_holder_removes_what_the_one_before_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        drop(locks.try_lock(id).unwrap());
+        for note in [Note::Lost, Note::Unread] {
+            locks.write_note(id, note, "an earlier job").unwrap();
+        }
+        // The job's folder is gone already: it ends at its first look.
+        let gone = dir.path().join("job");
+        hold(&locks, 1, &gone, Duration::ZERO, None, &mut Vec::new())
+            .unwrap()
+            .unwrap();
+        for note in [Note::Lost, Note::Unread] {
+            assert_eq!(locks.read_note(id, note).unwrap(), None, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_of_the_holder_before_goes_as_soon_as_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        // A folder in its place: nobody can take it away as a file.
+        let note = dir.path().join("slots/s1.unread");
+        std::fs::create_dir_all(&note).unwrap();
+        let mut looks = 0;
+        let ended = hold_while(
+            &locks,
+            1,
+            dir.path(),
+            Duration::ZERO,
+            None,
+            Duration::ZERO,
+            None,
+            &mut || {
+                looks += 1;
+                if looks == 1 {
+                    std::fs::remove_dir(&note).unwrap();
+                    std::fs::write(&note, "an earlier job").unwrap();
+                }
+                looks == 1
+            },
+            &mut Vec::new(),
+        );
+        assert_eq!(ended.unwrap(), Some((id, HoldEnd::LifelineGone)));
+        assert_eq!(locks.read_note(id, Note::Unread).unwrap(), None);
     }
 
     struct Script {

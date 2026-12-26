@@ -59,13 +59,13 @@ pub fn plan(project: &Project, a: &PackArgs, cwd: &Path) -> Result<Plan, CliErro
         let path = match given {
             Some((_, p)) => {
                 let p = cwd.join(p);
-                if !p.is_file() {
+                if !crate::project::is_file(&p)? {
                     return Err(CliError::failure(format!("the program for {t} ({}) does not exist.", p.display()))
                         .with_hint("Check the path of --program."));
                 }
                 p
             }
-            None => project.find_built(&t).ok_or_else(|| {
+            None => project.find_built(&t)?.ok_or_else(|| {
                 CliError::failure(format!("the program for {t} has not been built."))
                     .with_hint(format!("Run `cargo paddock-plugin build --target {t}`, or pass --program {t}=<file>."))
             })?,

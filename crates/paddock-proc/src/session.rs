@@ -20,7 +20,7 @@
 use crate::identity::ProcessId;
 use crate::run::{RunError, program_name};
 use crate::tree::kill_tree;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -234,8 +234,14 @@ impl Session {
             std::thread::spawn(move || {
                 let mut chunk = vec![0u8; CHUNK];
                 loop {
-                    match out.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
+                    match crate::run::read_some(&mut out, &mut chunk) {
+                        Ok(0) => break,
+                        Err(e) => {
+                            log::warn!(
+                                "The output of a program could not be read any further: {e}"
+                            );
+                            break;
+                        }
                         Ok(n) => {
                             let sent = match tx.try_send(chunk[..n].to_vec()) {
                                 Ok(()) => Ok(()),
@@ -268,12 +274,17 @@ impl Session {
                 // Dropped when the thread ends: the caller's `stderr_read` then reads Disconnected.
                 let _end = stderr_end;
                 let mut chunk = [0u8; 4096];
-                while let Ok(n) = err.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
+                loop {
+                    let read = crate::run::read_some(&mut err, &mut chunk);
                     let mut k = kept.lock().unwrap_or_else(|p| p.into_inner());
-                    k.extend_from_slice(&chunk[..n]);
+                    match read {
+                        Ok(0) => break,
+                        Ok(n) => k.extend_from_slice(&chunk[..n]),
+                        Err(e) => {
+                            k.extend_from_slice(crate::run::unread(&e).as_bytes());
+                            break;
+                        }
+                    }
                     let over = k.len().saturating_sub(STDERR_KEPT);
                     k.drain(..over);
                 }
@@ -329,9 +340,10 @@ impl Session {
     /// up to the read timeout to reach the end, so a message the child wrote just before it ended is not lost to the race.
     fn last_words(&mut self) -> String {
         self.end();
-        // silent: Disconnected is the thread's end; Timeout means a process outside the tree still holds the pipe, and the
-        // words read so far are what there is
-        #[allow(clippy::let_underscore_must_use)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Disconnected is the thread's end; Timeout means a process outside the tree still holds the pipe, and the words read so far are what there is"
+        )]
         let _ = self.stderr_read.recv_timeout(self.limits.read_timeout);
         self.stderr_tail()
     }
@@ -422,11 +434,8 @@ impl Session {
         if let Some(r) = self.root {
             kill_tree(r);
         }
-        // silent: the child may have ended already; reaping is what matters here
-        #[allow(clippy::let_underscore_must_use)]
-        let _: std::io::Result<()> = self.child.kill();
-        #[allow(clippy::let_underscore_must_use)]
-        let _: std::io::Result<std::process::ExitStatus> = self.child.wait();
+        crate::cleanup::logged("ending a session's program", self.child.kill());
+        crate::cleanup::logged("reaping a session's program", self.child.wait());
     }
 
     /// Closes the input and waits up to [`FINISH_GRACE`] for the child to end on its own, then ends its tree. Returns whether it

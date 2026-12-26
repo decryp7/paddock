@@ -111,7 +111,10 @@ fn a_holder_ends_by_itself_when_its_folder_is_gone() {
         .wait(HANG_GUARD)
         .expect("ended after its folder went");
     assert!(!st.success(), "gave up, not released");
-    assert!(!out.exists(), "a holder that gave up writes nothing");
+    assert!(
+        !out.try_exists().unwrap(),
+        "a holder that gave up writes nothing"
+    );
 }
 
 // The lifetime limit: a holder with a present folder and no flag gives up after HOLD_MAX polls and writes nothing.
@@ -122,7 +125,10 @@ fn a_holder_gives_up_after_its_maximum_lifetime() {
     let mut h = hold(&flag, &out, &[("HOLD_MAX", "3")]);
     let st = h.wait(HANG_GUARD).expect("gave up");
     assert!(!st.success(), "gave up, not released");
-    assert!(!out.exists(), "a holder that gave up writes nothing");
+    assert!(
+        !out.try_exists().unwrap(),
+        "a holder that gave up writes nothing"
+    );
 }
 
 // A released holder still writes its name (the normal path of every other test).

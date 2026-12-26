@@ -67,6 +67,7 @@ impl RunEnd {
 /// line that merely looks like an ending, another run's record) is `None`: the run has not ended as far as the log says.
 pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
     let last = tail.lines().rev().find(|l| !l.trim().is_empty())?;
+    // conformance: dropped-error — a last line that is no record is a line of the command's own output
     let v: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
     if (v["run"] != END_KIND && v["throttle"] != END_KIND)
         || v["v"] != END_VERSION
@@ -109,6 +110,7 @@ pub fn read_end_of(path: &Path) -> std::io::Result<Option<RunEnd>> {
 fn by_another_name(text: &str, path: &Path) -> Option<RunEnd> {
     // The record names the log by the path it was written under; the same folder reached by another spelling (a link) is the same log.
     let recorded = text.lines().rev().find(|l| !l.trim().is_empty())?;
+    // conformance: dropped-error — a last line that is no record is a line of the command's own output
     let recorded: serde_json::Value = serde_json::from_str(recorded.trim()).ok()?;
     let recorded = Path::new(recorded["log"].as_str()?);
     (recorded.file_name() == path.file_name())
@@ -302,6 +304,6 @@ mod tests {
         }
         let cleaned = clean(d.path(), SystemTime::now());
         assert!(cleaned.failed.is_empty(), "{:?}", cleaned.failed);
-        assert!(!ours.exists() && theirs.join("a.txt").exists());
+        assert!(!ours.try_exists().unwrap() && theirs.join("a.txt").try_exists().unwrap());
     }
 }

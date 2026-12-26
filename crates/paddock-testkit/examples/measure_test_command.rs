@@ -172,7 +172,7 @@ fn main() {
         let real = process
             .iter()
             .map(|d| d.join(exe("git")))
-            .find(|p| p.is_file());
+            .find(|p| paddock_testkit::path::is_file(p));
         let launcher = report
             .child
             .iter()
@@ -183,7 +183,7 @@ fn main() {
                     .parent()
                     .map(|root| root.join("bin").join(exe("git")))
             })
-            .filter(|p| p.is_file());
+            .filter(|p| paddock_testkit::path::is_file(p));
         match (launcher, real) {
             (Some(a), Some(b)) => {
                 let (mut ta, mut tb) = (0.0, 0.0);
@@ -222,7 +222,7 @@ fn main() {
         let git_in = |dirs: &[PathBuf]| {
             dirs.iter()
                 .map(|d| d.join(exe("git")))
-                .find(|p| p.is_file())
+                .find(|p| paddock_testkit::path::is_file(p))
         };
         let process: Vec<PathBuf> =
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();

@@ -99,9 +99,12 @@ pub fn hold(identifier: &str, log: &mut dyn Sink) -> Result<(), String> {
     let handles = [lock.0, parent_handle.0];
     // SAFETY: both handles are valid for the length of the call.
     let r = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-    let ended = |signal: &Option<Owned>| {
-        if let Some(s) = signal {
-            mutex::set(s);
+    let ended = |signal: &Option<Owned>, log: &mut dyn Sink| {
+        if let Some(Err(e)) = signal.as_ref().map(mutex::set) {
+            log.line(
+                "hold-installing",
+                &format!("the app could not be told that the install is over (error {e})"),
+            );
         }
     };
     if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
@@ -109,30 +112,34 @@ pub fn hold(identifier: &str, log: &mut dyn Sink) -> Result<(), String> {
             "hold-installing",
             "the installer ended before it could take the lock",
         );
-        ended(&signal);
+        ended(&signal, log);
         return Ok(());
     }
     log.line(
         "hold-installing",
         "holding the lock until the installer ends",
     );
-    match mutex::open_handoff(&ns, identifier) {
-        Some(event) => {
-            mutex::set(&event);
-            log.line(
-                "hold-installing",
-                "told apply-update that the installer holds the lock",
-            );
-        }
-        None => log.line(
-            "hold-installing",
-            "no hand-over event: this install was started by hand",
-        ),
-    }
+    let told = match mutex::open_handoff(&ns, identifier) {
+        Ok(Some(event)) => mutex::set(&event).map(|()| true),
+        Ok(None) => Ok(false),
+        Err(e) => Err(e),
+    };
+    log.line(
+        "hold-installing",
+        &match told {
+            Ok(true) => "told apply-update that the installer holds the lock".to_string(),
+            Ok(false) => "no hand-over event: this install was started by hand".to_string(),
+            Err(e) => {
+                format!(
+                    "apply-update could not be told that the installer holds the lock (error {e})"
+                )
+            }
+        },
+    );
     // A wait on the parent's handle, not a poll: returns when the installer exits.
     // SAFETY: valid handle.
     unsafe { WaitForMultipleObjects(1, &parent_handle.0, 0, INFINITE) };
-    ended(&signal);
+    ended(&signal, log);
     // SAFETY: owned by this thread.
     unsafe { ReleaseMutex(lock.0) };
     log.line("hold-installing", "the installer ended; lock released");

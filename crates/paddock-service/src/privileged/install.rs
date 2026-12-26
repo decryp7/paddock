@@ -148,8 +148,8 @@ pub struct Report {
     pub replaced_existing: bool,
 }
 
-/// Why an install or removal stopped. A failure while registering or confirming removes the registration it made, so
-/// nothing is left that would fail again at every start.
+/// Why an install or removal stopped. A registration that is shown to be bad is removed, so nothing is left that would fail again at every
+/// start. One the OS says nothing about stays, and the text says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallError {
     /// The install would not be safe (a source that is a link or sits inside the target, a folder anyone can change).
@@ -187,6 +187,63 @@ fn failed(phase: Phase, why: impl std::fmt::Display) -> InstallError {
     }
 }
 
+/// Proof that the registration an install made is of no use. The installer removes one only with it, and only what the OS answered makes one:
+/// a question it did not answer removes nothing. One removal stands before it, in the Windows backend: a service that was never started and
+/// that is not what was written, or that nobody could check, is deleted there (`WindowsService::take_back`).
+mod proof {
+    use crate::backend::{Inspection, Job, Registration};
+    use crate::port::RegisterError;
+
+    #[derive(Debug)]
+    pub(super) struct ProvenBad(());
+
+    impl ProvenBad {
+        /// From a look at a registration that did not pass: `None` when the look doesn't show what is registered or whether it runs.
+        pub(super) fn seen(look: &Inspection) -> Option<Self> {
+            let not_shown = matches!(
+                (&look.registration, look.points_here, look.job),
+                (Registration::Unavailable(_), ..)
+                    | (Registration::Registered, Some(true) | None, Job::Unknown)
+            );
+            (!not_shown).then_some(Self(()))
+        }
+
+        /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof. No `_` here: a new kind has
+        /// to be judged by whoever adds it.
+        pub(super) fn not_written(error: &RegisterError) -> Option<Self> {
+            match error {
+                RegisterError::Refused(_)
+                | RegisterError::NeedsApproval
+                | RegisterError::NeedsElevation
+                | RegisterError::Declined => Some(Self(())),
+                RegisterError::NotAsWritten(look) => Self::seen(look),
+                // Already taken back.
+                RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::NoAnswer(_)
+                | RegisterError::StillRunning(_)
+                | RegisterError::Unavailable(_) => None,
+            }
+        }
+    }
+}
+use proof::ProvenBad;
+
+/// Why a step stopped, and the proof that its registration may be removed, when there is one.
+#[derive(Debug)]
+struct Stop {
+    error: InstallError,
+    bad: Option<ProvenBad>,
+}
+
+impl From<InstallError> for Stop {
+    fn from(error: InstallError) -> Self {
+        Self { error, bad: None }
+    }
+}
+
+/// What the user hears when nobody could say whether a new registration is good.
+const STAYS: &str = "The registration stays. If the service doesn't work, install it again.";
+
 fn violation(what: &str, path: &Path, v: &Violation) -> InstallError {
     InstallError::Refused(format!("{what} {} is not protected: {v}", path.display()))
 }
@@ -220,6 +277,8 @@ pub struct Installer<'a> {
     running_here: bool,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
     registered: Option<Inspection>,
+    /// Why a step of the registration gave no answer. Then nothing is removed any more.
+    unanswered: Option<String>,
 }
 
 impl<'a> Installer<'a> {
@@ -242,6 +301,7 @@ impl<'a> Installer<'a> {
             report: Report::default(),
             running_here: false,
             registered: None,
+            unanswered: None,
         }
     }
 
@@ -270,7 +330,7 @@ impl<'a> Installer<'a> {
     /// Installs or updates: copies `source` (the running program) into the protected place and registers it.
     ///
     /// # Errors
-    /// An [`InstallError`]; a failure after registering has started removes the registration again.
+    /// An [`InstallError`]; a registration that is shown to be bad is removed again, and one nobody can say anything about stays.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
         let existing = self.backend.inspect().present();
         self.report.replaced_existing = existing;
@@ -278,20 +338,29 @@ impl<'a> Installer<'a> {
         let plan = plan_install(self.layout, existing);
         log::info!(os:? = self.layout.os, existing = existing, steps = plan.len(); "install starts");
         for step in plan {
-            self.run_step(step, Some(source)).inspect_err(|e| {
-                log::error!(step:? = step, error:% = e; "install failed");
-                if matches!(step, Step::Register | Step::Confirm) {
-                    // Never leave a registration that does not work: the next start would fail again and again.
-                    if let Err(why) = self.backend.evict() {
-                        log::warn!(step:? = step, error:% = why; "install clean-up: the job could not be stopped");
+            if let Err(Stop { error, bad }) = self.run_step(step, Some(source)) {
+                log::error!(step:? = step, error:% = error; "install failed");
+                match bad {
+                    Some(bad) => self.remove_registration(step, bad),
+                    None if matches!(step, Step::Register | Step::Confirm) => {
+                        log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
                     }
-                    if let Err(why) = self.backend.unregister() {
-                        log::warn!(step:? = step, error:% = why; "install clean-up: the registration could not be removed");
-                    }
+                    None => {}
                 }
-            })?;
+                return Err(error);
+            }
         }
         Ok(self.report)
+    }
+
+    /// Never leaves a registration that does not work: the next start would fail again and again.
+    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) {
+        if let Err(why) = self.backend.evict() {
+            log::warn!(step:? = step, error:% = why; "install clean-up: the job could not be stopped");
+        }
+        if let Err(why) = self.backend.unregister() {
+            log::warn!(step:? = step, error:% = why; "install clean-up: the registration could not be removed");
+        }
     }
 
     /// Checks the program that would be installed (its place, its signature) and nothing else: no folder is made, nothing is
@@ -313,6 +382,7 @@ impl<'a> Installer<'a> {
         log::info!(os:? = self.layout.os, steps = plan.len(); "uninstall starts");
         for step in plan {
             self.run_step(step, None)
+                .map_err(|stop| stop.error)
                 .inspect_err(|e| log::error!(step:? = step, error:% = e; "uninstall failed"))?;
         }
         Ok(self.report)
@@ -328,9 +398,11 @@ impl<'a> Installer<'a> {
         let plan = plan_uninstall_self(self.layout);
         log::info!(os:? = self.layout.os, steps = plan.len(); "self-uninstall starts");
         for step in plan {
-            self.run_step(step, None).inspect_err(
-                |e| log::error!(step:? = step, error:% = e; "self-uninstall failed"),
-            )?;
+            self.run_step(step, None)
+                .map_err(|stop| stop.error)
+                .inspect_err(
+                    |e| log::error!(step:? = step, error:% = e; "self-uninstall failed"),
+                )?;
         }
         Ok(self.report)
     }
@@ -440,7 +512,7 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn run_step(&mut self, step: Step, source: Option<&Path>) -> Result<(), InstallError> {
+    fn run_step(&mut self, step: Step, source: Option<&Path>) -> Result<(), Stop> {
         let started = Instant::now();
         let detail = match step {
             Step::StopExisting => self.stop_existing()?,
@@ -656,72 +728,91 @@ impl<'a> Installer<'a> {
         Ok("owner, mode and hash checked".into())
     }
 
-    fn register(&mut self) -> Result<String, InstallError> {
+    fn register(&mut self) -> Result<String, Stop> {
         match self.backend.register() {
             Ok(after) => {
                 log::info!(registration:? = after.registration, job:? = after.job; "install: registered, read back");
                 self.registered = Some(after);
                 Ok("registered".into())
             }
-            Err(RegisterError::NeedsElevation) => Err(InstallError::NeedsElevation),
-            Err(RegisterError::Declined) => Err(InstallError::Declined),
-            Err(e) => Err(failed(Step::Register, e)),
+            // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
+            Err(RegisterError::NoAnswer(why)) => {
+                log::warn!(error = why.as_str(); "install: a step of the registration gave no answer; the service is looked at");
+                self.unanswered = Some(why);
+                Ok("not known yet".into())
+            }
+            Err(e) => Err(Stop {
+                bad: ProvenBad::not_written(&e),
+                error: match e {
+                    RegisterError::NeedsElevation => InstallError::NeedsElevation,
+                    RegisterError::Declined => InstallError::Declined,
+                    e => failed(Step::Register, e),
+                },
+            }),
         }
     }
 
-    fn confirm(&mut self) -> Result<String, InstallError> {
+    fn confirm(&mut self) -> Result<String, Stop> {
         let mut waited = Duration::ZERO;
         // The read-back `register` returned is the first look; the OS is asked again only to wait for the start.
         let mut first = self.registered.take();
         loop {
             let look = first.take().unwrap_or_else(|| self.backend.inspect());
-            match look.registration {
-                Registration::Registered => {}
-                Registration::NeedsApproval => {
-                    return Err(failed(
-                        Step::Confirm,
-                        "macOS needs your approval in System Settings > General > Login Items",
-                    ));
-                }
-                Registration::SwitchedOff => {
-                    return Err(failed(
-                        Step::Confirm,
-                        "the service is switched off in the system settings",
-                    ));
-                }
-                Registration::Unavailable(why) => return Err(failed(Step::Confirm, why)),
-                Registration::Absent => {
-                    return Err(failed(
-                        Step::Confirm,
-                        "the OS holds no registration after registering",
-                    ));
-                }
+            let late = waited >= self.waits.start;
+            if self.unanswered.is_some() && !late && look.job != Job::Running {
+                self.backend.pause(self.waits.poll);
+                waited += self.waits.poll;
+                continue;
             }
-            if look.points_here == Some(false) {
-                return Err(failed(
-                    Step::Confirm,
-                    "the registration points at another program",
-                ));
-            }
-            match look.job {
-                Job::Running => return Ok("running".into()),
-                Job::Refused => {
-                    return Err(failed(
-                        Step::Confirm,
-                        "the OS refuses to start the registered program",
-                    ));
+            let why: String = match (&look.registration, look.job) {
+                (Registration::NeedsApproval, _) => {
+                    "macOS needs your approval in System Settings > General > Login Items".into()
                 }
-                _ => {}
-            }
-            if waited >= self.waits.start {
-                let how = match look.job {
-                    Job::Failed(exit) => format!("it was registered but stopped with {exit}"),
-                    _ => "it was registered but did not start in time".to_string(),
-                };
-                return Err(failed(Step::Confirm, how));
-            }
-            self.backend.pause(self.waits.poll);
-            waited += self.waits.poll;
+                (Registration::SwitchedOff, _) => {
+                    "the service is switched off in the system settings".into()
+                }
+                (Registration::Absent, _) => {
+                    "the OS holds no registration after registering".into()
+                }
+                // Asked again until the wait ends: one question that failed says nothing about the service.
+                (Registration::Unavailable(why), _) if late => format!(
+                    "the service was registered, and whether it runs is not known: {why}. {STAYS}"
+                ),
+                (Registration::Registered, _) if look.points_here == Some(false) => {
+                    "the registration points at another program".into()
+                }
+                (Registration::Registered, Job::Running) => return Ok("running".into()),
+                (Registration::Registered, Job::Refused) => {
+                    "the OS refuses to start the registered program".into()
+                }
+                (Registration::Registered, Job::Failed(exit)) if late => {
+                    format!("it was registered but stopped with {exit}")
+                }
+                (Registration::Registered, Job::Unknown) if late => format!(
+                    "the service was registered, and the system does not say whether it runs. {STAYS}"
+                ),
+                (Registration::Registered, _) if late => {
+                    "it was registered but did not start in time".into()
+                }
+                (Registration::Unavailable(_) | Registration::Registered, _) => {
+                    self.backend.pause(self.waits.poll);
+                    waited += self.waits.poll;
+                    continue;
+                }
+            };
+            return Err(match self.unanswered.take() {
+                Some(step) => Stop {
+                    bad: None,
+                    error: failed(
+                        Step::Confirm,
+                        format!("{why}; before that, a step gave no answer: {step}. {STAYS}"),
+                    ),
+                },
+                None => Stop {
+                    bad: ProvenBad::seen(&look),
+                    error: failed(Step::Confirm, why),
+                },
+            });
         }
     }
 

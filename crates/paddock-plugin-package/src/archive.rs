@@ -20,6 +20,7 @@
 use crate::PackageError;
 use crate::keys::{PublicKey, SecretKey, from_hex, to_hex};
 use crate::manifest::{MAX_MANIFEST_BYTES, Manifest};
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -399,7 +400,10 @@ impl Package {
                 Ok(sha256)
             }
             other => {
-                let _ = std::fs::remove_file(dest);
+                if let There::NotKnown(why) = there(std::fs::remove_file(dest)) {
+                    let what = format!("The program that is not whole stays at {}", dest.display());
+                    paddock_env::warned(&what, Err(why));
+                }
                 match other {
                     Err(e) => Err(e),
                     Ok(_) => Err(PackageError::Tampered(format!(
@@ -585,7 +589,9 @@ fn build_with(b: Build, out: &Path, max_binary: u64) -> Result<String, PackageEr
         };
         files.insert(
             SIGNATURE.into(),
-            toml::to_string(&sig).unwrap_or_default().into_bytes(),
+            toml::to_string(&sig)
+                .map_err(|why| PackageError::Io(format!("the signature cannot be written: {why}")))?
+                .into_bytes(),
         );
     }
     // Every file is already held in memory, so the archive is built in memory and written through the shared atomic replace.
@@ -1259,7 +1265,7 @@ pub(crate) mod tests {
             let (p, pkg) = changed(content);
             let e = pkg.extract(&p, WIN, &dest).unwrap_err();
             assert_eq!(e.code(), code, "{e}");
-            assert!(!dest.exists(), "nothing is left behind");
+            assert!(!dest.try_exists().unwrap(), "nothing is left behind");
         }
         // The entry was removed, the package vanished, or the destination cannot be written.
         let (p, pkg) = changed(b"x");

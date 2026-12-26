@@ -210,7 +210,9 @@ fn dropping_the_handle_stops_the_thread_and_a_start_failure_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let source = FakeSource::new();
     let h = watch::spawn(r.clone(), &source, &dir.path().join("made/by/spawn")).unwrap();
-    assert!(dir.path().join("made/by/spawn").is_dir());
+    assert!(paddock_testkit::path::is_dir(
+        dir.path().join("made/by/spawn")
+    ));
     drop(h);
     assert!(!source.change(), "the watch guard is gone with the thread");
 

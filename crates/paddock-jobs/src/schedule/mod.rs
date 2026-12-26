@@ -125,6 +125,17 @@ impl Plan {
     }
 }
 
+/// The value, or `None` with its problem in the list.
+fn noted<T>(result: Result<T, String>, problems: &mut Vec<String>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(problem) => {
+            problems.push(problem);
+            None
+        }
+    }
+}
+
 impl Schedule {
     /// Every `secs` seconds.
     pub fn every(secs: u32) -> Schedule {
@@ -159,9 +170,10 @@ impl Schedule {
                 if times.len() > MAX_TIMES {
                     problems.push(format!("Use at most {MAX_TIMES} times of day."));
                 }
-                let zone = calendar::resolve_zone(zone.as_deref(), local)
-                    .map_err(|e| problems.push(e))
-                    .ok();
+                let zone = noted(
+                    calendar::resolve_zone(zone.as_deref(), local),
+                    &mut problems,
+                );
                 match zone {
                     Some(zone) if problems.is_empty() => {
                         let (mut days, mut times) = (days.clone(), times.clone());
@@ -176,12 +188,11 @@ impl Schedule {
             }
             Schedule::Cron { expr, zone } => {
                 let mut problems = Vec::new();
-                let cron = calendar::parse_cron(expr)
-                    .map_err(|e| problems.push(e))
-                    .ok();
-                let zone = calendar::resolve_zone(zone.as_deref(), local)
-                    .map_err(|e| problems.push(e))
-                    .ok();
+                let cron = noted(calendar::parse_cron(expr), &mut problems);
+                let zone = noted(
+                    calendar::resolve_zone(zone.as_deref(), local),
+                    &mut problems,
+                );
                 match (cron, zone) {
                     (Some(cron), Some(zone)) if problems.is_empty() => {
                         let plan = Plan::Cron {

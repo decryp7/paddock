@@ -4,7 +4,7 @@
 
 use crate::engine::{Cancels, Ctl, Downloader, Retry};
 use crate::error::DownloadError;
-use crate::request::{MAX_HEADERS, host_of};
+use crate::request::{Host, MAX_HEADERS, shown};
 use crate::transport::{Get, Header, Response, is_identity, parse_length};
 use paddock_jobs::CancelToken;
 use serde::de::DeserializeOwned;
@@ -75,7 +75,7 @@ impl Downloader {
     /// ([`Config::attempts`](crate::Config::attempts), the host's `Retry-After`). Blocks the calling thread: call it from a job
     /// worker or a blocking task, never from a UI or IPC thread.
     pub fn get_bytes(&self, url: &str, fetch: &Fetch) -> Result<Vec<u8>, DownloadError> {
-        let host = host_of(url)?;
+        let host = Host::of(url)?;
         let ctl = Arc::new(Ctl::new(
             Cancels {
                 job: fetch.cancel.clone().unwrap_or_default(),
@@ -88,7 +88,7 @@ impl Downloader {
             ctl.cancel.check()?;
             let permit = net
                 .hosts
-                .acquire(&host, &|| ctl.halted(), &|| ctl.touch())
+                .acquire(&host.key, &|| ctl.halted(), &|| ctl.touch())
                 .ok_or_else(|| ctl.halt_error())?;
             let get = Get {
                 url,
@@ -106,7 +106,7 @@ impl Downloader {
                 }
                 Err(e) => {
                     return Err(DownloadError::Network {
-                        host,
+                        host: host.shown,
                         detail: e.to_string(),
                     });
                 }
@@ -115,7 +115,7 @@ impl Downloader {
                 200 => {
                     if !is_identity(&resp.headers) {
                         return Err(DownloadError::Protocol {
-                            host,
+                            host: host.shown,
                             detail: "the host compresses the answer".into(),
                         });
                     }
@@ -137,7 +137,12 @@ impl Downloader {
                     drop(permit);
                     retry.failed(&net.config, &ctl, &host, &format!("HTTP {}", resp.status))?;
                 }
-                status => return Err(DownloadError::Http { host, status }),
+                status => {
+                    return Err(DownloadError::Http {
+                        host: host.shown,
+                        status,
+                    });
+                }
             }
         }
     }
@@ -146,7 +151,7 @@ impl Downloader {
     pub fn get_text(&self, url: &str, fetch: &Fetch) -> Result<String, DownloadError> {
         let bytes = self.get_bytes(url, fetch)?;
         String::from_utf8(bytes).map_err(|_| DownloadError::Protocol {
-            host: host_of(url).unwrap_or_default(),
+            host: shown(url),
             detail: "the answer is not UTF-8 text".into(),
         })
     }
@@ -168,7 +173,7 @@ impl Downloader {
         }
         let bytes = self.get_bytes(url, &fetch)?;
         serde_json::from_slice(&bytes).map_err(|e| DownloadError::Protocol {
-            host: host_of(url).unwrap_or_default(),
+            host: shown(url),
             detail: format!(
                 "the answer is not the expected JSON ({:?} at line {}, column {})",
                 e.classify(),

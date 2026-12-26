@@ -10,6 +10,7 @@
 //!   on a developer's or CI machine (ER-14); they run only in VMs. Building them is inert; calling them is not.
 //!
 //! The core is pure; the OS calls live in the one small file `native.rs`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod error;
 #[cfg(any(target_os = "linux", test))]

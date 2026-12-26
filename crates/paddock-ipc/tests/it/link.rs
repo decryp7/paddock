@@ -46,9 +46,9 @@ fn the_discovery_file_is_private_and_removed_by_its_owner_only() {
     let other = sample(std::process::id() + 1);
     other.write(&path).unwrap();
     Discovery::remove_if_owned_by(&path, std::process::id());
-    assert!(path.exists(), "another process's file stays");
+    assert!(path.try_exists().unwrap(), "another process's file stays");
     Discovery::remove_if_owned_by(&path, other.pid);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
         Discovery {
             token: "zz".into(),
@@ -93,6 +93,39 @@ fn a_file_whose_pid_was_handed_on_is_stale() {
         (ClientConfig::new(&path, "1", "x").is_alive)(&ours),
         "the default check is the identity check"
     );
+}
+
+/// A link that leads to itself can be looked at by nobody, an administrator included.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_starts_no_second_companion() {
+    struct Counts(std::sync::atomic::AtomicUsize);
+    impl Launcher for Counts {
+        fn launch(&self) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.json");
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    assert!(
+        matches!(discovery::read(&path, |_| true), Found::Untrusted(m) if m.contains("cannot be read"))
+    );
+    let launcher = Arc::new(Counts(Default::default()));
+    let client = LinkClient::start(
+        ClientConfig::new(&path, "1.0.0", "the agent"),
+        None,
+        Some(launcher.clone()),
+        None,
+    )
+    .unwrap();
+    client
+        .wait_for(HANG_GUARD, |s| {
+            matches!(s, LinkState::Retrying { reason, .. } if reason.contains("cannot be read"))
+        })
+        .expect("the client says why it waits");
+    assert_eq!(launcher.0.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -204,7 +237,10 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
     );
     // The companion goes away: the next wait is longer (two seconds: the link was not healthy for a minute).
     first.stop();
-    assert!(!path.exists(), "the server removed its discovery file");
+    assert!(
+        !path.try_exists().unwrap(),
+        "the server removed its discovery file"
+    );
     let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(s, LinkState::Retrying { attempt: 1, after, .. } if after == Duration::from_secs(2)),
@@ -243,7 +279,7 @@ fn a_stale_discovery_file_is_ignored_and_removed() {
         matches!(&s, LinkState::Retrying { reason, .. } if reason.contains("not running")),
         "{s:?}"
     );
-    assert!(!path.exists(), "the stale file was removed");
+    assert!(!path.try_exists().unwrap(), "the stale file was removed");
     assert!(client.peer().is_none());
 }
 

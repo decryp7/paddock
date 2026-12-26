@@ -111,7 +111,7 @@ fn a_program_that_becomes_ready_after_more_looks_than_any_old_budget_is_waited_f
             stdin.write_all(b"go\n").unwrap();
             stdin.flush().unwrap();
         }
-        marker.exists().then_some(looks)
+        marker.try_exists().unwrap().then_some(looks)
     })
     .expect_ready("the scripted child");
     assert!(

@@ -127,6 +127,7 @@ pub fn resolve_zone(chosen: Option<&str>, local: &LocalZone) -> Result<TimeZone,
     if let Some(name) = chosen.map(str::trim).filter(|n| !n.is_empty()) {
         return zone_named(name);
     }
+    // conformance: dropped-error — the offset below stands in for an unknown name, and `zone_label` shows it.
     if let Some(zone) = local.name.as_deref().and_then(|n| zone_named(n).ok()) {
         return Ok(zone);
     }
@@ -176,6 +177,7 @@ pub fn parse_cron(expr: &str) -> Result<Cron, String> {
 
 fn zoned_at(at: UnixMs, zone: &TimeZone) -> Option<jiff::Zoned> {
     jiff::Timestamp::from_millisecond(at.0)
+        // conformance: dropped-error — the moment lies outside the years of the calendar: it has no date.
         .ok()
         .map(|t| t.to_zoned(zone.clone()))
 }
@@ -189,6 +191,7 @@ pub fn next_at_times(
 ) -> Option<UnixMs> {
     let start = zoned_at(after, zone)?.date();
     // A week plus the day the search starts on (and one more for a daylight-saving shift).
+    // conformance: dropped-error — after the last day of the calendar comes none.
     std::iter::successors(Some(start), |d| d.tomorrow().ok())
         .take(9)
         .filter(|date| days.contains(&Weekday::from_jiff(date.weekday())))
@@ -197,6 +200,7 @@ pub fn next_at_times(
                 .iter()
                 .filter_map(|t| {
                     let local = date.at((t.minutes() / 60) as i8, (t.minutes() % 60) as i8, 0, 0);
+                    // conformance: dropped-error — the time lies outside the years of the calendar.
                     let at = zone.to_ambiguous_zoned(local).compatible().ok()?;
                     Some(at.timestamp().as_millisecond())
                 })
@@ -210,6 +214,7 @@ pub fn next_at_times(
 pub fn next_cron(cron: &Cron, zone: &TimeZone, after: UnixMs) -> Option<UnixMs> {
     let start = zoned_at(after, zone)?;
     cron.find_next_occurrence(&start, false)
+        // conformance: dropped-error — the only failure is that no time is found, and `None` says it.
         .ok()
         .map(|z| UnixMs(z.timestamp().as_millisecond()))
 }

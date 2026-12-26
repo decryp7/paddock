@@ -35,6 +35,8 @@
 //! assert!(matches!(plan(request, false, OpenFilesIn::Ask, target, false), OpenPlan::OpenIn(l, _) if l == "main"));
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod bounds;
 pub mod close;
 pub mod exit;

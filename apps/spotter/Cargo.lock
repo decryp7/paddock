@@ -3329,7 +3329,6 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
- "http",
  "httparse",
  "idna",
  "jiff",
@@ -4704,6 +4703,7 @@ dependencies = [
  "croner",
  "ego-tree",
  "jiff",
+ "paddock-env",
  "quick-xml",
  "regex",
  "scraper",
@@ -4740,6 +4740,7 @@ name = "spotter-render"
 version = "1.0.0"
 dependencies = [
  "libc",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",

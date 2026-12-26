@@ -17,13 +17,15 @@ fn in_use(e: &std::io::Error) -> bool {
 impl StagingFs for UpdatesFolder {
     fn list(&mut self) -> Result<Vec<Entry>, String> {
         let read = std::fs::read_dir(&self.dir).map_err(|e| format!("{e}"))?;
-        Ok(read
-            .filter_map(|e| e.ok())
-            .map(|e| Entry {
+        read.map(|e| {
+            let e = e?;
+            Ok(Entry {
                 name: e.file_name().to_string_lossy().into_owned(),
-                is_dir: e.file_type().map(|t| t.is_dir()).unwrap_or(false),
+                is_dir: e.file_type()?.is_dir(),
             })
-            .collect())
+        })
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| format!("{e}"))
     }
 
     fn remove(&mut self, entry: &Entry) -> Result<(), RemoveError> {

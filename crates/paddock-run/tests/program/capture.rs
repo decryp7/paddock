@@ -29,7 +29,7 @@ fn run_logs(w: &World, agent: &str) -> Vec<PathBuf> {
         .map(|r| {
             r.filter_map(Result::ok)
                 .map(|e| e.path())
-                .filter(|p| p.is_file())
+                .filter(|p| paddock_testkit::path::is_file(p))
                 .collect()
         })
         .unwrap_or_default()
@@ -272,7 +272,7 @@ pub(crate) fn below(dir: &Path) -> Vec<(PathBuf, String)> {
         .flatten()
         .filter_map(Result::ok)
     {
-        if e.path().is_dir() {
+        if paddock_testkit::path::is_dir(e.path()) {
             out.extend(below(&e.path()));
         } else {
             out.push((
@@ -426,8 +426,8 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
             .flatten()
             .any(|f| w.read(f.path()).contains("old run logs removed"))
     });
-    assert!(!old.exists(), "the old day is gone");
+    assert!(!old.try_exists().unwrap(), "the old day is gone");
     w.release();
     assert_eq!(finish(hold).0, 0);
-    assert!(new.exists() && other.exists());
+    assert!(new.try_exists().unwrap() && other.try_exists().unwrap());
 }

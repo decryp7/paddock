@@ -5,6 +5,7 @@
 //! close can end them first ([`Connection::downloads_in_progress`]).
 
 use crate::{Error, Result};
+use paddock_env::{known, nobody_waits};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_proc::Progress;
 use paddock_proc::hang::{HangWatch, Verdict};
@@ -157,6 +158,10 @@ impl Connection {
     pub fn connect(port: u16, path: &str) -> Result<Connection> {
         let stream = TcpStream::connect(("127.0.0.1", port))
             .map_err(|e| Error::Connection(e.to_string()))?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the speed of small messages depends on it"
+        )]
         let _ = stream.set_nodelay(true);
         let req = format!("ws://127.0.0.1:{port}{path}")
             .into_client_request()
@@ -475,7 +480,7 @@ impl Connection {
             g.cancels.insert(id, guid.clone());
             g.asked.insert(guid);
             // A failure means the writer ended; it marks the connection closed, which ends every wait.
-            let _ = self.out.send(msg.to_string());
+            nobody_waits(self.out.send(msg.to_string()));
         }
     }
 
@@ -599,6 +604,10 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.inner.closed.store(true, Ordering::Release);
         // Ends the reader's blocked read at once (and with it the connection).
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that has ended already is what is wanted"
+        )]
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -626,6 +635,7 @@ fn read_loop(mut ws: Ws, inner: Arc<Inner>, socket: TcpStream) {
 
 /// The writer: sends what callers queued, in order, until the connection ends or its owner is gone.
 fn write_loop(mut ws: Ws, rx: Receiver<String>, inner: Arc<Inner>, socket: TcpStream) {
+    // conformance: dropped-error — the only error is that the owner is gone, and then nothing is left to send.
     while let Ok(m) = rx.recv() {
         if let Err(e) = ws.send(Message::text(m)) {
             end(&inner, &socket, &format!("a write failed: {e}"));
@@ -641,6 +651,10 @@ fn end(inner: &Inner, socket: &TcpStream, why: &str) {
     }
     lock(&inner.pending).clear();
     wake(inner);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a connection that has ended already is what is wanted"
+    )]
     let _ = socket.shutdown(std::net::Shutdown::Both);
 }
 
@@ -659,7 +673,10 @@ fn kept(method: &str, params: Option<&Value>) -> bool {
 }
 
 fn dispatch(inner: &Inner, text: &str) {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
+    let Some(v) = known(
+        "The browser sent a message that is no JSON, and it is left out",
+        serde_json::from_str::<Value>(text),
+    ) else {
         return;
     };
     if let Some(id) = v.get("id").and_then(Value::as_u64) {
@@ -672,7 +689,7 @@ fn dispatch(inner: &Inner, text: &str) {
                     .to_string()),
                 None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
             };
-            let _ = tx.send(r);
+            nobody_waits(tx.send(r));
         } else {
             cancel_answered(inner, id, v.get("error"));
         }

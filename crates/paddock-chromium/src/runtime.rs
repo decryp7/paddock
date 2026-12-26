@@ -11,9 +11,10 @@
 
 use crate::discover::{Browser, this_os};
 use paddock_download::Downloader;
+use paddock_env::{There, there};
 use paddock_jobs::JobContext;
 use paddock_proc::{Limits, Outcome};
-use paddock_runtime::{Catalogue, OsKind, RuntimeKind, RuntimeStore};
+use paddock_runtime::{Catalogue, OsKind, RuntimeKind, RuntimeStore, SelfTestError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,18 +73,22 @@ impl ChromeForTesting {
 }
 
 impl RuntimeKind for ChromeForTesting {
-    fn locate(&self, root: &Path) -> Option<PathBuf> {
+    fn locate(&self, root: &Path) -> std::io::Result<Option<PathBuf>> {
         locate(root, self.os)
     }
 
-    fn self_test(&self, executable: &Path, version: &str) -> std::result::Result<String, String> {
+    fn self_test(
+        &self,
+        executable: &Path,
+        version: &str,
+    ) -> std::result::Result<String, SelfTestError> {
         if self.os == OsKind::Windows {
             return windows_self_test(executable, version);
         }
         let mut cmd = paddock_proc::command(executable);
         cmd.arg("--version");
         let out = paddock_proc::run_bounded(cmd, Limits::new(SELF_TEST_LIMIT).max_output(4096))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| SelfTestError::NotKnown(e.to_string()))?;
         check_version(
             out.outcome == Outcome::TimedOut,
             out.success(),
@@ -96,12 +101,23 @@ impl RuntimeKind for ChromeForTesting {
 /// Chrome on Windows prints nothing for `--version`, so its self-test is the version's manifest beside the program
 /// (`<version>.manifest`, part of every Windows build) and one headless page dump with a throwaway profile, which must
 /// exit cleanly with a document.
-fn windows_self_test(executable: &Path, version: &str) -> std::result::Result<String, String> {
+fn windows_self_test(
+    executable: &Path,
+    version: &str,
+) -> std::result::Result<String, SelfTestError> {
     let dir = executable.parent().unwrap_or(Path::new("."));
-    if !dir.join(format!("{version}.manifest")).is_file() {
-        return Err(format!(
-            "it is not version {version} (no {version}.manifest beside it)"
-        ));
+    match there(dir.join(format!("{version}.manifest")).metadata()) {
+        There::Yes(found) if found.is_file() => {}
+        There::NotKnown(why) => {
+            return Err(SelfTestError::NotKnown(format!(
+                "{version}.manifest cannot be looked at: {why}"
+            )));
+        }
+        _ => {
+            return Err(SelfTestError::Failed(format!(
+                "it is not version {version} (no {version}.manifest beside it)"
+            )));
+        }
     }
     let profile =
         std::env::temp_dir().join(format!("paddock-cft-self-test-{}", std::process::id()));
@@ -115,8 +131,8 @@ fn windows_self_test(executable: &Path, version: &str) -> std::result::Result<St
     .arg(format!("--user-data-dir={}", profile.display()))
     .arg(crate::launch::START_PAGE);
     let out = paddock_proc::run_bounded(cmd, Limits::new(SELF_TEST_LIMIT).max_output(64 * 1024));
-    let _ = std::fs::remove_dir_all(&profile);
-    let out = out.map_err(|e| e.to_string())?;
+    paddock_proc::cleanup::remove_dir_all_warn(&profile);
+    let out = out.map_err(|e| SelfTestError::NotKnown(e.to_string()))?;
     check_dump(
         out.outcome == Outcome::TimedOut,
         out.success(),
@@ -131,11 +147,13 @@ fn check_dump(
     success: bool,
     stdout: &str,
     version: &str,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<String, SelfTestError> {
     match () {
-        _ if timed_out => Err("it did not answer in time".into()),
-        _ if !success => Err("it ended with an error".into()),
-        _ if !stdout.contains("<html") => Err("it did not show a page".into()),
+        _ if timed_out => Err(SelfTestError::NotKnown("it did not answer in time".into())),
+        _ if !success => Err(SelfTestError::Failed("it ended with an error".into())),
+        _ if !stdout.contains("<html") => {
+            Err(SelfTestError::Failed("it did not show a page".into()))
+        }
         _ => Ok(format!("Chrome for Testing {version}")),
     }
 }
@@ -146,25 +164,30 @@ fn check_version(
     success: bool,
     stdout: &str,
     version: &str,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<String, SelfTestError> {
     let line = stdout.trim().to_string();
     match () {
-        _ if timed_out => Err("it did not answer in time".into()),
-        _ if !success => Err(format!(
+        _ if timed_out => Err(SelfTestError::NotKnown("it did not answer in time".into())),
+        _ if !success => Err(SelfTestError::Failed(format!(
             "it ended with an error{}",
             if line.is_empty() {
                 String::new()
             } else {
                 format!(": {line}")
             }
-        )),
-        _ if !line.contains(version) => Err(format!("it reports another version ({line})")),
+        ))),
+        _ if !line.contains(version) => Err(SelfTestError::Failed(format!(
+            "it reports another version ({line})"
+        ))),
         _ => Ok(line),
     }
 }
 
 /// The program inside an unpacked Chrome for Testing archive, relative to `root`.
-pub fn locate(root: &Path, os: OsKind) -> Option<PathBuf> {
+///
+/// # Errors
+/// A part of it can't be read: the program may be there, or a better match than the one that was found.
+pub fn locate(root: &Path, os: OsKind) -> std::io::Result<Option<PathBuf>> {
     let want: &[&str] = match os {
         OsKind::Windows => &["chrome.exe"],
         OsKind::Macos => &["Google Chrome for Testing", "Chromium"],
@@ -173,12 +196,10 @@ pub fn locate(root: &Path, os: OsKind) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut found: Vec<PathBuf> = Vec::new();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
             let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
+            let ft = e.file_type()?;
             if ft.is_dir() {
                 stack.push(p);
             } else if ft.is_file()
@@ -193,10 +214,10 @@ pub fn locate(root: &Path, os: OsKind) -> Option<PathBuf> {
     }
     // The shortest path is the app's own program, not one inside a framework.
     found.sort_by_key(|p| (p.components().count(), p.clone()));
-    found
+    Ok(found
         .into_iter()
         .next()
-        .and_then(|p| p.strip_prefix(root).ok().map(Path::to_path_buf))
+        .and_then(|p| p.strip_prefix(root).ok().map(Path::to_path_buf)))
 }
 
 #[cfg(test)]
@@ -264,23 +285,30 @@ mod tests {
             "{app}/Frameworks/X.framework/Helpers/Google Chrome for Testing Helper.app/Contents/MacOS/Google Chrome for Testing"
         ));
         assert_eq!(
-            locate(d.path(), OsKind::Linux),
+            locate(d.path(), OsKind::Linux).unwrap(),
             Some(PathBuf::from("chrome-linux64/chrome"))
         );
         assert_eq!(
-            locate(d.path(), OsKind::Windows),
+            locate(d.path(), OsKind::Windows).unwrap(),
             Some(PathBuf::from("chrome-win64/chrome.exe"))
         );
         assert_eq!(
-            locate(d.path(), OsKind::Macos),
+            locate(d.path(), OsKind::Macos).unwrap(),
             Some(PathBuf::from(format!(
                 "{app}/MacOS/Google Chrome for Testing"
             )))
         );
-        assert_eq!(locate(&d.path().join("none"), OsKind::Linux), None);
+        assert!(
+            locate(&d.path().join("none"), OsKind::Linux).is_err(),
+            "nothing was read, so nothing is known"
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(locate(empty.path(), OsKind::Linux).unwrap(), None);
         assert_eq!(
-            ChromeForTesting::new(OsKind::Linux).locate(d.path()),
-            locate(d.path(), OsKind::Linux)
+            ChromeForTesting::new(OsKind::Linux)
+                .locate(d.path())
+                .unwrap(),
+            locate(d.path(), OsKind::Linux).unwrap()
         );
     }
 
@@ -291,26 +319,22 @@ mod tests {
             check_version(false, true, "Google Chrome for Testing 156.0.8078.47 \n", v),
             Ok("Google Chrome for Testing 156.0.8078.47".into())
         );
+        assert!(check_version(false, true, "Chromium 1.0", v).is_err_and(
+            |e| matches!(&e, SelfTestError::Failed(why) if why.contains("another version"))
+        ));
         assert!(
-            check_version(false, true, "Chromium 1.0", v)
-                .unwrap_err()
-                .contains("another version")
-        );
-        assert!(
-            check_version(false, false, "", v)
-                .unwrap_err()
-                .ends_with("an error")
+            check_version(false, false, "", v).is_err_and(
+                |e| matches!(&e, SelfTestError::Failed(why) if why.ends_with("an error"))
+            )
         );
         assert!(
             check_version(false, false, "boom", v)
-                .unwrap_err()
-                .contains("boom")
+                .is_err_and(|e| matches!(&e, SelfTestError::Failed(why) if why.contains("boom")))
         );
-        assert!(
-            check_version(true, false, "", v)
-                .unwrap_err()
-                .contains("in time")
-        );
+        assert!(matches!(
+            check_version(true, false, "", v),
+            Err(SelfTestError::NotKnown(why)) if why.contains("in time")
+        ));
     }
 
     struct Offline;
@@ -441,24 +465,23 @@ mod tests {
             check_dump(false, true, "<html><body></body></html>", v),
             Ok("Chrome for Testing 1.2.3".into())
         );
-        assert!(
-            check_dump(true, false, "", v)
-                .unwrap_err()
-                .contains("in time")
-        );
+        assert!(matches!(
+            check_dump(true, false, "", v),
+            Err(SelfTestError::NotKnown(why)) if why.contains("in time")
+        ));
         assert!(
             check_dump(false, false, "", v)
-                .unwrap_err()
-                .contains("error")
+                .is_err_and(|e| matches!(&e, SelfTestError::Failed(why) if why.contains("error")))
         );
-        assert!(
-            check_dump(false, true, "", v)
-                .unwrap_err()
-                .contains("did not show a page")
-        );
+        assert!(check_dump(false, true, "", v).is_err_and(
+            |e| matches!(&e, SelfTestError::Failed(why) if why.contains("did not show a page"))
+        ));
         let d = tempfile::tempdir().unwrap();
         let e = windows_self_test(&d.path().join("chrome.exe"), v).unwrap_err();
-        assert!(e.contains("no 1.2.3.manifest"), "{e}");
+        assert!(
+            matches!(&e, SelfTestError::Failed(why) if why.contains("no 1.2.3.manifest")),
+            "{e}"
+        );
     }
 
     /// The Windows self-test's run, with a stand-in program for chrome.exe (it prints a document for `--dump-dom`).
@@ -486,7 +509,7 @@ mod tests {
         std::fs::write(d.path().join("8.8.manifest"), "<assembly/>").unwrap();
         std::fs::remove_file(&exe).unwrap();
         assert!(
-            k.self_test(&exe, "8.8").is_err(),
+            matches!(k.self_test(&exe, "8.8"), Err(SelfTestError::NotKnown(_))),
             "a program that does not run"
         );
     }
@@ -505,6 +528,23 @@ mod tests {
             k.self_test(&exe, "9.9"),
             Ok("Chromium 9.9 --version".into())
         );
-        assert!(k.self_test(&d.path().join("missing"), "9.9").is_err());
+        assert!(matches!(
+            k.self_test(&d.path().join("missing"), "9.9"),
+            Err(SelfTestError::NotKnown(_))
+        ));
+    }
+
+    /// A link that leads to itself can be looked at by nobody.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_nobody_can_look_at_is_not_called_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("1.2.3.4.manifest");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let said = windows_self_test(&dir.path().join("chrome.exe"), "1.2.3.4").unwrap_err();
+        assert!(
+            matches!(&said, SelfTestError::NotKnown(why) if why.contains("cannot be looked at")),
+            "{said}"
+        );
     }
 }

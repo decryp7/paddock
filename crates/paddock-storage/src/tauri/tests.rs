@@ -224,7 +224,10 @@ fn a_clear_needs_the_preview_the_confirmation_and_ends_with_what_it_did() {
             .unwrap()
             .contains("confirm")
     );
-    assert!(r.root.join("logs/old.log").exists() && !r.root.join("cache/a.bin").exists());
+    assert!(
+        r.root.join("logs/old.log").try_exists().unwrap()
+            && !r.root.join("cache/a.bin").try_exists().unwrap()
+    );
     assert_eq!(
         invoke(&main, "storage_last", json!({})).unwrap(),
         Value::Null,
@@ -303,7 +306,9 @@ fn cancel_during_a_clear_stops_between_items_and_reports_a_partial_result() {
         panic!("a partial result")
     };
     assert!(result.cancelled);
-    assert!(!r.root.join("m/one").exists() && r.root.join("m/two").exists());
+    assert!(
+        !r.root.join("m/one").try_exists().unwrap() && r.root.join("m/two").try_exists().unwrap()
+    );
     let jobs = r
         .app
         .state::<paddock_jobs::tauri::Jobs>()

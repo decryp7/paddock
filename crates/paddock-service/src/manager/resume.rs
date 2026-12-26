@@ -7,14 +7,14 @@
 //! full repair (the pinned build identity is new); and it never opens System Settings, whatever the repair meets.
 
 use super::{Manager, Ran, outcome_result, refusal};
-use crate::backend::{DisabledMark, Job};
+use crate::backend::{DisabledMark, Job, Registration};
 use crate::error::ServiceError;
 use crate::manager::Started;
 use crate::plan::Reason;
 use crate::plan::{ResumePath, installed, request, resume_path, supervises};
 use crate::record::Phase;
 use crate::repair::RepairOutcome;
-use crate::stop::StopMechanism;
+use crate::stop::{StopError, StopMechanism};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -26,8 +26,15 @@ pub const LIGHT_POLL: Duration = Duration::from_millis(500);
 impl Manager {
     /// Whether the service is registered (or waiting for the user's approval): the app has set it up
     /// ([`installed`]).
-    pub fn installed(&mut self) -> bool {
-        installed(&self.backend.inspect())
+    ///
+    /// # Errors
+    /// The OS could not be asked, so it is not known; the text says why.
+    pub fn installed(&mut self) -> Result<bool, String> {
+        let seen = self.backend.inspect();
+        match seen.registration {
+            Registration::Unavailable(why) => Err(why),
+            _ => Ok(installed(&seen)),
+        }
     }
 
     /// Whether the OS starts the job now and restarts it, so the app must wait for it instead of running its own agent
@@ -56,7 +63,10 @@ impl Manager {
 
     /// The job a stop can name, while the OS holds it. The registration is not touched by the stop
     /// ([`crate::stop::stop`] judges it by reading the OS back).
-    pub fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether a job runs is not known; the text says why and what to do.
+    pub fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         self.backend.stop_mechanism()
     }
 

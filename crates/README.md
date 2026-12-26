@@ -900,6 +900,8 @@ let header = secrets.get(&name)?.map(|s| format!("Bearer {}", s.expose()));
   the same user can read it, like `~/.netrc`; other users cannot.
 - Fallback: `WithFileFallback::new(primary, FileSecrets::new(dir))` uses the files only when the primary is *unavailable*
   (no Secret Service, locked keychain) or has no value.
+  When an older copy in the file can't be deleted after a value was saved, `set` answers `SecretsError::OldCopyLeft`: the new value is saved
+  (`value_saved()` is true for this error only), and saving once more tries again.
 - Old entries: `rename_entry(vault, (old_service, old_account), (new_service, new_account))` reads old, writes new, deletes
   old (idempotent, never loses the secret); Pitcrew's `Pitcrew notification channel` / `<key>` becomes `Pitcrew` /
   `channel:<key>`, its `Pitcrew Gitea API` / `<url>` becomes `Pitcrew` / `<url>:read token`, and so on.
@@ -948,7 +950,8 @@ pool.spawn_job(registry.register("unpack", "Unpacking the runtime", None), move 
 The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per file, 8 GiB in all, at most 200 times the archive's size
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
-`sweep_stale` removes staging leftovers of a crash. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
+the only copy. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
@@ -1428,6 +1431,8 @@ file.save(&loaded.value)?;                                // atomic; refused whe
   clear error; older runs the `with_migration(from, step)` chain once, writes the new format and keeps `<name>.v<from>.bak`.
   Saves write a temporary file, fsync, rename; the previous good file becomes `.bak` (a damaged one never replaces it).
   `write_atomic` is the same replace for non-JSON files.
+- Answers that may be unknown: `there(path.metadata())` is `Yes`, `No` or `NotKnown(why)`, in the place of `Path::exists`, which takes an error for
+  "no". `var(name)` reads one variable and warns when its value is no Unicode. `nobody_waits(sender.send(x))` is for a message whose reader may be gone.
 
 ## `paddock-packs` (plan X15)
 
@@ -1494,7 +1499,7 @@ settle.imported(&stamp);  settle.failed(&path, "locked", now);                  
   Tests move a `FakeClock`; the thread's 50 ms wake-up only bounds how late a due action runs.
 - `Settle` ignores temporary names and empty files, forgets vanished files, retries a locked file with back-off (4 attempts), reports
   a too-large file once, and bounds its pending list; `Batcher` groups ready files into one job. `scan_folder` skips symbolic links
-  and stops at 50 000 entries or 16 levels (`Scan::truncated`).
+  and stops at 50 000 entries or 16 levels (`Scan::truncated`); what it cannot read is named in `Scan::unread`.
 - Not here yet: Dyno's keep-for times (`dyno-core/src/watch.rs`) are app policy over `Settle`'s stamps and stay in Dyno.
 
 ## `paddock-log` (plan X1)
@@ -1577,16 +1582,18 @@ let exe = store.active().map(|i| i.executable);                     // the relea
   aarch64>`, `url` (https, or http to the loopback for tests), `size`, `sha256`): unknown keys, a name or version that is not a
   folder name, a size of 0 or over 4 GiB, a bad checksum, a platform twice and an archive that is not a zip or tar
   (`.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`) refuse it whole.
-- `RuntimeKind` says what differs: `locate(root)` (the program inside the unpacked tree) and `self_test(exe, version)` (bounded,
-  checks the version). `install` is one job: the download's phases (hashed while written, resumable from `downloads/`), then
+- `RuntimeKind` says what differs: `locate(root)` (the program inside the unpacked tree; an error when a part of it can't be read)
+  and `self_test(exe, version)` (bounded, checks the version; `SelfTestError::Failed` or `SelfTestError::NotKnown`). `install` is one job: the download's phases (hashed while written, resumable from `downloads/`), then
   `unpack` through `paddock-archive` (its limits and guards; links kept inside the tree; `with_archive_options` to change
   them), `self-test`, `install` (uncancellable rename).
   Cancel works up to the swap and keeps the partial download.
 - The release in use stays until the new one passed; it becomes `previous` for `rollback(kind)` (which re-tests it); older
   releases are removed. A release that fails its self-test, and one the app reports with `quarantine(version, reason)`, moves
   to `.quarantine/` (the newest three kept, listed by `quarantined()` for diagnostics); the previous release takes over.
+  A self-test that did not start or gave no answer in time is `NotKnown`: `NotTested` is returned, the archive stays and nothing is set aside.
 - `state.json` is a `paddock_env::VersionedFile`; a lost or damaged one falls back to the newest complete folder on disk
-  (each release folder has its `runtime.json` marker). One install at a time per store (`.lock`, across processes: `Busy`).
+  (each release folder has its `runtime.json` marker), and until it names a release again no release is removed. Its backup is not used: it is
+  one change old. One install at a time per store (`.lock`, across processes: `Busy`).
 
 ## `paddock-chromium` (plan X14)
 
@@ -1680,7 +1687,8 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   disable`) and a pending approval are never overridden, not even by Repair; a refused job while the service is down is
   replaced (R03); where the OS pins the build (macOS) the registration is replaced once per version change, elsewhere only
   when the definition differs (otherwise the version is just remembered); a missing or moved program is re-pointed; a
-  registration a newer copy made is left to it (two copies never ping-pong); nothing is installed unasked; where every
+  registration a newer copy made is left to it, also when nobody can say whether its program is still there (two copies never
+  ping-pong; Repair takes it over then); nothing is installed unasked; where every
   change needs a prompt (a Windows service from the app) a repair is offered, never started. `repair::replace` runs
   unregister → evict (`launchctl bootout`) → wait until gone (bounded) → register → check, retried with a growing pause,
   then a bounded wait for the service; approval, elevation, a declined prompt and "unavailable" stop at once; a cancel is
@@ -1709,7 +1717,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 - **The Windows service host (X4b).** `scm_host::supervise` is the `--service` supervisor over a `Sessions` port: the
   logged-on user's session (connected before disconnected, console first, never session 0; Remote Desktop users are
   found), the program started there with the user's token and environment plus the supervised variable, restarted after
-  a pause, moved when the session changes, stopped gracefully (its `stop` verb, a grace period, then ended).
+  a pause, moved when the session changes, left alone while nobody can say who is logged on, stopped gracefully (its `stop` verb, a grace period, then ended).
   `native::host_program(spec, exe)` runs it under `service_main` (the one entry point: SCM dispatcher, OS log from the first line, exit codes), with the Win32 side in `native`. Pitcrew's pipe SDDL is the app ↔ service
   link and stays with `paddock-ipc` (X13).
 - **In the app** (`tauri` feature, `control::ServiceControl`): `service_status`, `service_repair`, `service_install`,

@@ -52,7 +52,8 @@ pub enum SymlinkPolicy {
     Follow,
 }
 
-/// A directory or entry that could not be read; the walk continues past it.
+/// A directory or entry that could not be read; the walk continues past it. A file whose size or time could not be read is reported
+/// without them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkIssue {
     pub path: PathBuf,
@@ -168,12 +169,6 @@ pub fn par_walk(
             root.display()
         )));
     }
-    let mut visited = HashSet::new();
-    if opts.symlinks == SymlinkPolicy::Follow
-        && let Ok(c) = paddock_env::winpath::real_verbatim(root)
-    {
-        visited.insert(c);
-    }
     let walk = Walk {
         opts,
         cancel,
@@ -184,10 +179,12 @@ pub fn par_walk(
             failed: None,
         }),
         cv: Condvar::new(),
-        visited: Mutex::new(visited),
+        visited: Mutex::new(HashSet::new()),
         issues: Mutex::new((Vec::new(), 0)),
         entries: Mutex::new(Vec::new()),
     };
+    // A link back to the root is then known; when the root's real path is not, that is an issue.
+    walk.enter(root);
     std::thread::scope(|s| {
         for _ in 0..opts.workers.get() {
             s.spawn(|| walk.worker());
@@ -258,7 +255,13 @@ impl Walk<'_> {
 
     /// Unwraps an I/O result, recording the failure as an issue (the walk continues).
     fn note<T>(&self, path: &Path, r: std::io::Result<T>) -> Option<T> {
-        r.map_err(|e| self.issue(path, e.to_string())).ok()
+        match r {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.issue(path, e.to_string());
+                None
+            }
+        }
     }
 
     fn decide(&self, e: &WalkEntry) -> Decision {
@@ -320,10 +323,10 @@ impl Walk<'_> {
             if decision == Decision::Include && reportable {
                 if (self.opts.with_size || self.opts.with_modified) && kind == EntryKind::File {
                     // One stat for both.
-                    if let Ok(m) = fs::metadata(&entry.path) {
+                    if let Some(m) = self.note(&entry.path, fs::metadata(&entry.path)) {
                         entry.size = self.opts.with_size.then_some(m.len());
                         entry.modified = if self.opts.with_modified {
-                            m.modified().ok()
+                            self.note(&entry.path, m.modified())
                         } else {
                             None
                         };

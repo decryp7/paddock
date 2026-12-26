@@ -314,7 +314,7 @@ fn three_clicks_refuse(c: &McpControl, path: &Path, left: &[u8]) {
     let mut backup = path.to_path_buf().into_os_string();
     backup.push(".bak");
     assert!(
-        !Path::new(&backup).exists() || std::fs::read(&backup).unwrap() != b"",
+        !Path::new(&backup).try_exists().unwrap() || std::fs::read(&backup).unwrap() != b"",
         "the backup is not the user's list pushed out"
     );
 }
@@ -344,6 +344,21 @@ fn a_list_restored_by_hand_after_a_damaged_file_at_start_is_never_overwritten() 
     let c = control(&path);
     std::fs::write(&path, &good).unwrap();
     three_clicks_refuse(&c, &path, &good);
+}
+
+/// A slip in a hand edit while the app runs: the edit is all there is of it, so it is not written over.
+#[test]
+fn a_list_that_a_hand_edit_broke_is_never_overwritten() {
+    let (_dir, path) = keys_file();
+    let c = control(&path);
+    c.issue_key("Pitwall").unwrap();
+    let edited = [std::fs::read(&path).unwrap(), b"x".to_vec()].concat();
+    std::fs::write(&path, &edited).unwrap();
+    let why = c.issue_key("Dyno").unwrap_err().message;
+    assert!(why.contains("cannot be compared"), "{why}");
+    assert_eq!(std::fs::read(&path).unwrap(), edited);
+    std::fs::remove_file(&path).unwrap();
+    c.issue_key("Dyno").expect("the way out: moved away");
 }
 
 #[cfg(unix)]
@@ -377,8 +392,8 @@ fn a_plain_write_failure_says_what_failed_not_that_the_file_changed() {
     let c = control(&path);
     std::fs::remove_dir(&folder).unwrap();
     std::fs::write(&folder, b"not a folder").unwrap();
-    // The precondition: the OS itself refuses the folder, and says why (the text the message must carry).
-    let os = std::fs::create_dir_all(&folder).unwrap_err().to_string();
+    // The precondition: the OS itself refuses the path, and says why (the text the message must carry).
+    let os = std::fs::read(&path).unwrap_err().to_string();
     assert!(
         std::fs::write(&path, b"x").is_err(),
         "the path below a file is refused"
@@ -444,4 +459,18 @@ fn a_sticky_shared_folder_is_left_alone() {
         "a /tmp-like folder is not chmodded"
     );
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_that_nobody_can_look_at_is_not_taken_for_one_that_is_missing() {
+    let (_dir, path) = keys_file();
+    // A link to itself: the system refuses every look, whoever asks.
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let found = FileKeys::new(&path).load();
+    let why = found.problem.unwrap();
+    assert!(
+        found.entries.is_empty() && why.contains("cannot be looked at"),
+        "{why}"
+    );
 }

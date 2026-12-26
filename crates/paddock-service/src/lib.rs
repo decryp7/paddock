@@ -55,6 +55,8 @@
 //! # Ok::<(), ServiceError>(())
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 #[cfg(target_os = "macos")]
 pub mod apple_event;
 pub mod backend;

@@ -36,35 +36,35 @@ fn owner_records_round_trip_and_bad_ones_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let locks = FsLocks::new(dir.path());
     std::fs::create_dir_all(dir.path().join("slots")).unwrap();
-    assert!(locks.read_owner(id(1)).is_none());
+    assert!(locks.read_owner(id(1)).unwrap().is_none());
     let info = OwnerInfo {
         owner: PathBuf::from("job folder/x"),
         pid: 42,
         token: "tok".into(),
     };
     locks.write_owner(id(1), &info).unwrap();
-    assert_eq!(locks.read_owner(id(1)), Some(info));
+    assert_eq!(locks.read_owner(id(1)).unwrap(), Some(info));
     std::fs::write(dir.path().join("slots/s2.owner"), "pid=x\nowner=y\n").unwrap();
-    assert!(locks.read_owner(id(2)).is_none());
+    assert!(locks.read_owner(id(2)).unwrap().is_none());
     locks.clear_owner(id(1));
-    assert!(locks.read_owner(id(1)).is_none());
-    assert!(!locks.release_requested(id(1), "tok"));
+    assert!(locks.read_owner(id(1)).unwrap().is_none());
+    assert!(!locks.release_requested(id(1), "tok").unwrap());
     locks.request_release(id(1), "tok").unwrap();
-    assert!(locks.release_requested(id(1), "tok"));
+    assert!(locks.release_requested(id(1), "tok").unwrap());
     assert!(
-        !locks.release_requested(id(1), "other"),
+        !locks.release_requested(id(1), "other").unwrap(),
         "only the holder's token counts"
     );
     locks.withdraw_release(id(1), "other");
     assert!(
-        locks.release_requested(id(1), "tok"),
+        locks.release_requested(id(1), "tok").unwrap(),
         "a request is withdrawn only by its writer"
     );
     locks.withdraw_release(id(1), "tok");
-    assert!(!locks.release_requested(id(1), "tok"));
+    assert!(!locks.release_requested(id(1), "tok").unwrap());
     locks.request_release(id(1), "tok").unwrap();
     locks.clear_release(id(1));
-    assert!(!locks.release_requested(id(1), "tok"));
+    assert!(!locks.release_requested(id(1), "tok").unwrap());
 }
 
 #[test]
@@ -121,8 +121,16 @@ fn hold_announces_and_ends_when_the_owner_folder_goes() {
         panic!("the holder announces its slot and token");
     };
     assert_eq!(first, id(1));
-    assert_eq!(locks.read_owner(id(1)).map(|o| o.token), Some(token));
-    assert!(locks.read_owner(id(1)).is_some_and(|o| o.owner == owner));
+    assert_eq!(
+        locks.read_owner(id(1)).unwrap().map(|o| o.token),
+        Some(token)
+    );
+    assert!(
+        locks
+            .read_owner(id(1))
+            .unwrap()
+            .is_some_and(|o| o.owner == owner)
+    );
     assert!(acquire_first(&locks, 1).unwrap().is_none());
     // A second holder with every slot busy reports `none`.
     let mut out = Vec::new();
@@ -136,7 +144,7 @@ fn hold_announces_and_ends_when_the_owner_folder_goes() {
     let end = holder.0.join().unwrap().unwrap();
     assert_eq!(end, Some((id(1), HoldEnd::OwnerGone)));
     assert!(acquire_first(&locks, 1).unwrap().is_some());
-    assert!(locks.read_owner(id(1)).is_none());
+    assert!(locks.read_owner(id(1)).unwrap().is_none());
 }
 
 struct ChannelWriter(std::sync::mpsc::Sender<Vec<u8>>);
@@ -164,10 +172,13 @@ fn release_asks_the_holder_and_waits_for_it() {
         std::thread::spawn(move || hold(&locks, 1, &owner, POLL, None, &mut ChannelWriter(tx)))
     };
     rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
-    let token = locks.read_owner(id(1)).unwrap().token;
+    let token = locks.read_owner(id(1)).unwrap().unwrap().token;
     release(&locks, id(1), &token, paddock_testkit::HANG_GUARD, POLL).unwrap();
     assert_eq!(t.join().unwrap().unwrap(), Some((id(1), HoldEnd::Released)));
-    assert!(owner.exists(), "the job's folder is not touched");
+    assert!(
+        owner.try_exists().unwrap(),
+        "the job's folder is not touched"
+    );
     // Releasing a free slot is fine.
     release(&locks, id(1), &token, paddock_testkit::HANG_GUARD, POLL).unwrap();
 }
@@ -229,7 +240,7 @@ fn a_late_release_never_frees_the_next_jobs_slot() {
         "B still holds the slot"
     );
     assert!(
-        !locks.release_requested(slot, &token_b),
+        !locks.release_requested(slot, &token_b).unwrap(),
         "and nothing was asked of B"
     );
     // B's own token does release it.
@@ -339,7 +350,7 @@ fn a_killed_holder_frees_its_slot() {
         wait_free(&locks, id(1), paddock_testkit::HANG_GUARD, POLL).unwrap(),
         "the kernel frees a dead holder's lock"
     );
-    assert!(owner.exists());
+    assert!(owner.try_exists().unwrap());
 }
 
 #[test]
@@ -357,7 +368,7 @@ fn a_release_whose_holder_ended_and_whose_slot_was_taken_again_meanwhile_withdra
     let swapped = std::thread::scope(|s| {
         // The holder "ends" and a new one records itself, as soon as the request has been made.
         let swapper = s.spawn(|| {
-            while !locks.release_requested(id(1), "mine") {
+            while !locks.release_requested(id(1), "mine").unwrap() {
                 std::thread::yield_now();
             }
             locks.write_owner(id(1), &info("next")).unwrap();
@@ -368,11 +379,11 @@ fn a_release_whose_holder_ended_and_whose_slot_was_taken_again_meanwhile_withdra
     });
     swapped.unwrap();
     assert!(
-        !locks.release_requested(id(1), "mine"),
+        !locks.release_requested(id(1), "mine").unwrap(),
         "the stale request is withdrawn"
     );
     assert_eq!(
-        locks.read_owner(id(1)).map(|o| o.token),
+        locks.read_owner(id(1)).unwrap().map(|o| o.token),
         Some("next".to_string())
     );
 }
@@ -405,7 +416,7 @@ fn owner_records_missing_a_field_are_ignored() {
         (3, "token=t\nowner=o\n"),
     ] {
         std::fs::write(dir.path().join(format!("slots/s{n}.owner")), text).unwrap();
-        assert!(locks.read_owner(id(n)).is_none(), "s{n}");
+        assert!(locks.read_owner(id(n)).unwrap().is_none(), "s{n}");
     }
 }
 
@@ -463,12 +474,12 @@ impl SlotLocks for FailingAfterRequest {
 }
 
 impl ReleaseLocks for FailingAfterRequest {
-    fn read_owner(&self, _id: SlotId) -> Option<OwnerInfo> {
-        Some(OwnerInfo {
+    fn read_owner(&self, _id: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
+        Ok(Some(OwnerInfo {
             owner: PathBuf::from("job"),
             pid: 1,
             token: "mine".into(),
-        })
+        }))
     }
     fn request_release(&self, _id: SlotId, _token: &str) -> Result<(), SlotError> {
         self.requested.set(true);
@@ -703,4 +714,35 @@ fn a_probe_in_flight_makes_a_free_slot_look_busy_and_never_an_error() {
         id(2),
         "and takes the next one"
     );
+}
+
+/// A folder with the name of a record can't be read as one on any system, for an administrator either.
+#[test]
+fn a_record_that_cannot_be_read_is_an_error_and_never_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = FsLocks::new(dir.path());
+    for name in ["s1.owner", "s1.release"] {
+        std::fs::create_dir_all(dir.path().join("slots").join(name)).unwrap();
+    }
+    assert!(locks.read_owner(id(1)).is_err());
+    assert!(locks.release_requested(id(1), "tok").is_err());
+    // Another releaser's request may be in it, so it is not taken back.
+    locks.withdraw_release(id(1), "tok");
+    assert!(dir.path().join("slots/s1.release").try_exists().unwrap());
+}
+
+/// The job's folder can't be looked at: it may be there, so the slot is kept until the cap. It used to end as "the job is gone", and a
+/// second job got the slot.
+#[cfg(unix)]
+#[test]
+fn a_job_folder_that_cannot_be_looked_at_keeps_the_slot() {
+    let _gate = crate::share_gate();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = dir.path().join("job");
+    std::os::unix::fs::symlink(&owner, &owner).unwrap();
+    let locks = FsLocks::new(dir.path().join("ci"));
+    let mut said = Vec::new();
+    let cap = Some(Duration::from_millis(30));
+    let end = hold(&locks, 1, &owner, POLL, cap, &mut said).unwrap();
+    assert_eq!(end, Some((id(1), HoldEnd::Expired)));
 }

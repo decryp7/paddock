@@ -244,8 +244,8 @@ impl Reporter {
         if last != NEVER && s.clock.now_ms().saturating_sub(last) < s.min_interval_ms {
             return;
         }
-        // Busy (another thread is emitting) or poisoned: leave it pending (`done` is above `published`); the next call or `flush`
-        // publishes the newest value.
+        // Busy (another thread is emitting) or poisoned: leave it pending (`done` is above `published`).
+        // conformance: dropped-error — the next call or `flush` publishes the newest value.
         if let Ok(g) = self.0.inner.try_lock() {
             self.emit_live(g);
         }

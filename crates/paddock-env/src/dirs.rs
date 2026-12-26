@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::AppId;
 use crate::error::{EnvError, Result, io};
+use crate::there::{There, there};
 
 /// The operating systems with a folder layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,12 +114,13 @@ pub struct AppDirs {
 impl AppDirs {
     /// The folders of the running app: the real environment and executable, `<ID>_HOME` honoured in debug builds only.
     pub fn for_app(app: &AppId) -> Result<Self> {
-        let exe = std::env::current_exe().ok();
+        // A portable app that can't find itself would write into the user's own folders, so it does not start.
+        let exe = std::env::current_exe().map_err(io("find", Path::new("the running program")))?;
         Self::resolve(
             app,
             Os::current(),
             &ProcessVars,
-            exe.as_deref().and_then(Path::parent),
+            exe.parent(),
             cfg!(debug_assertions),
         )
     }
@@ -135,12 +137,19 @@ impl AppDirs {
         if allow_override && let Some(root) = vars.get(&app.home_var()).filter(|v| !v.is_empty()) {
             return Ok(Self::rooted(app, Source::Override, PathBuf::from(root)));
         }
-        if let Some(exe) = exe_dir.filter(|d| d.join(PORTABLE_FLAG).is_file()) {
-            return Ok(Self::rooted(
-                app,
-                Source::Portable,
-                exe.join(format!("{}-data", app.id())),
-            ));
+        if let Some(exe) = exe_dir {
+            let flag = exe.join(PORTABLE_FLAG);
+            match there(flag.metadata()) {
+                There::Yes(found) if found.is_file() => {
+                    return Ok(Self::rooted(
+                        app,
+                        Source::Portable,
+                        exe.join(format!("{}-data", app.id())),
+                    ));
+                }
+                There::Yes(_) | There::No => {}
+                There::NotKnown(why) => return Err(io("look at", &flag)(why)),
+            }
         }
         match os {
             Os::MacOs => Self::mac(app, vars),
@@ -280,7 +289,9 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         // Best effort: a folder the user shares on purpose keeps its mode when it cannot be changed.
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+            log::warn!("{} keeps its mode: {e}", dir.display());
+        }
     }
     Ok(())
 }
@@ -496,6 +507,17 @@ mod tests {
         );
     }
 
+    /// Whether the app is portable is not known: it must not write into the user's own folders then.
+    #[test]
+    fn a_flag_that_cannot_be_looked_at_is_an_error() {
+        let vars = MapVars::new();
+        let got = AppDirs::resolve(&app(), Os::current(), &vars, Some(Path::new("a\0b")), false);
+        assert!(
+            matches!(&got, Err(EnvError::Io { op: "look at", path, .. }) if path.ends_with(PORTABLE_FLAG)),
+            "{got:?}"
+        );
+    }
+
     #[test]
     fn portable_mode_follows_the_flag_beside_the_executable() {
         let t = tempfile::tempdir().unwrap();
@@ -528,7 +550,7 @@ mod tests {
         d.ensure().unwrap();
         d.ensure().unwrap();
         for dir in [d.data(), d.config(), d.cache(), d.logs(), d.runtime()] {
-            assert!(dir.is_dir(), "{}", dir.display());
+            assert!(dir.metadata().unwrap().is_dir(), "{}", dir.display());
         }
         assert_eq!(d.app().id(), "pitwall");
     }

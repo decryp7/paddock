@@ -107,6 +107,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_CI_KEEP_SLOTS", Text, Machine, None, "How many job slot folders a runner keeps."),
     d("PADDOCK_CI_LANE_LOCK", Path, Handoff, None, "The lane's lock file in a container job."),
     d("PADDOCK_CI_LANE_ROOT", Path, Handoff, None, "The lane's folder in a container job."),
+    d("PADDOCK_CI_LANE_TOKEN", Text, Handoff, None, "The holder token of the lane in a container job, for the check at its end."),
     d("PADDOCK_CI_MIN_FREE_GB", Number, Machine, Some("30"), "The free disk a job slot needs before it starts."),
     d("PADDOCK_CI_MOUNT", Path, Handoff, None, "The kept mount of a container job."),
     d("PADDOCK_CI_ORPHAN_DAYS", Number, Machine, Some("14"), "Days after which an unclaimed job folder counts as an orphan."),
@@ -255,6 +256,7 @@ impl Decl {
 pub fn declaration(name: &str) -> Option<&'static Decl> {
     DECLARED
         .binary_search_by(|d| d.name.cmp(name))
+        // conformance: dropped-error — it only says where the name would stand
         .ok()
         .map(|i| &DECLARED[i])
 }
@@ -323,6 +325,7 @@ named!(
     PADDOCK_CI_KEEP_SLOTS,
     PADDOCK_CI_LANE_LOCK,
     PADDOCK_CI_LANE_ROOT,
+    PADDOCK_CI_LANE_TOKEN,
     PADDOCK_CI_MIN_FREE_GB,
     PADDOCK_CI_MOUNT,
     PADDOCK_CI_ORPHAN_DAYS,

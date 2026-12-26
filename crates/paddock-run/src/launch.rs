@@ -319,9 +319,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     } = ready;
     ends.give(&mut command);
     let folder = command.get_current_dir().map(PathBuf::from);
-    let folder = folder
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_default();
+    let folder = folder.unwrap_or_else(crate::boot::here);
     if let Some((record, files)) = &record {
         command.env(RUN_ID_VAR, record.trace.as_str());
         command.env(PARENT_ID_VAR, files.span.as_str());
@@ -407,6 +405,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let well = status.is_some_and(|s| s.success()) && by == By::Itself;
     let watched = eyes.as_ref().map(Watch::last_look);
     let mut silent = matches!(watched, Some(Err(RecvTimeoutError::Timeout)));
+    // conformance: dropped-error — `silent` keeps a look that came too late, and `finish` says why the record is not whole
     let watched = watched.and_then(Result::ok);
     let peak = watched.as_ref().and_then(|w| w.peak);
     let behind = child.left_behind();
@@ -541,6 +540,10 @@ fn presence_of(id: ProcessId) -> Presence {
     if UNREAD.with_borrow(|ids| ids.contains(&id)) {
         return Presence::Unknown;
     }
+    #[cfg(test)]
+    if LOOKS_GONE.get() {
+        return Presence::Gone;
+    }
     id.presence()
 }
 
@@ -628,6 +631,8 @@ thread_local! {
     static BEHIND: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Programs that the launcher on this thread cannot look at.
     static UNREAD: std::cell::RefCell<Vec<ProcessId>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether everybody looks gone to the launcher on this thread: what Linux says of a program whose first thread has ended before the others.
+    static LOOKS_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the next look below the command of the launcher on this thread finds the list of processes unreadable.
     static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the system says nothing of the command to the launcher on this thread.
@@ -875,17 +880,25 @@ impl Turn<'_, '_> {
 
     /// Whether the command has ended, and its status when that can be read. When the system does not say, it is asked in other ways, and the
     /// step stays watched: one that is not known to have ended still has its limit.
+    ///
+    /// The word of the system on its own child comes first. That a program looks gone counts only without it: Linux shows a program whose
+    /// first thread has ended as gone while its other threads still run, and it has no status until they have ended too.
     fn ended(&mut self) -> Option<Option<ExitStatus>> {
         let why = match self.peek() {
             Ok(status) => return status.map(Some),
             Err(why) => why,
         };
         self.unread.get_or_insert_with(|| why.to_string());
-        // Told to end, and nobody can be asked: the end of the step waits for it. Asked before the status, which is there once it has ended.
-        let gone = |id| presence_of(id) == Presence::Gone;
-        let gone = self.child.process().map_or(self.killed, gone);
-        let status = self.child.exit_status();
-        (gone || status.is_some()).then_some(status)
+        match self.child.try_exit_status() {
+            Ok(status) => status.map(Some),
+            // Why it is not known stands in `unread` already.
+            Err(_) => {
+                let gone = |id| presence_of(id) == Presence::Gone;
+                // Told to end, and nobody can be asked: the end of the step waits for it.
+                let gone = self.child.process().map_or(self.killed, gone);
+                gone.then_some(None)
+            }
+        }
     }
 
     fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {
@@ -900,7 +913,10 @@ impl Turn<'_, '_> {
     fn end(&mut self) {
         self.kill_at = None;
         self.killed = true;
-        // Who is left is asked at the end of the step.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "who is left is asked at the end of the step"
+        )]
         let _ = match self.child.process() {
             Some(id) => kill_tree(id).left(),
             None => self.child.kill(),
@@ -1169,7 +1185,7 @@ impl Watch {
         let (say, answer) = channel();
         // Without a watcher there is no answer either.
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = ask.send(question(say));
+        paddock_env::nobody_waits(ask.send(question(say)));
         // Longer than the writer's own limit, so that its reason arrives.
         answer.recv_timeout(most)
     }
@@ -1202,10 +1218,12 @@ impl Watch {
         }
         let (say, answer) = channel();
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = ask.send(Ask::Finish(Box::new(end), say));
+        // One that is gone gives no answer, and that is said below.
+        paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), say)));
         let most = if silent { AGAIN } else { LAST_LINES * 2 };
         let mut said = answer.recv_timeout(most);
         // Nobody measures files on a disk that is silent for the end.
+        // conformance: dropped-error — it stays in `said`, and the match below says it
         if let Ok(None) = said {
             said = answer.recv_timeout(LAST_LINES + MADE_TIME);
         }
@@ -1247,15 +1265,17 @@ impl Watcher {
                 ..record.about
             },
         ));
-        let local = record.local.and_then(|c| {
-            Local::start(&files.local, &c, &folder, at)
-                .map_err(|e| {
+        let local = record
+            .local
+            .and_then(|c| match Local::start(&files.local, &c, &folder, at) {
+                Ok(local) => Some(local),
+                Err(e) => {
                     let what =
                         "this step has no file of its command line and of what else was busy";
                     say_to(&*printed.target, &format!("{what}: {e}"));
-                })
-                .ok()
-        });
+                    None
+                }
+            });
         Watcher {
             looker,
             program: files.named,
@@ -1320,11 +1340,11 @@ impl Watcher {
                 Ok(Ask::Last(say)) => {
                     self.look(&mut tree, &mut looked, wait, true);
                     // The launcher that asked may have given up.
-                    let _ = say.send(Last {
+                    paddock_env::nobody_waits(say.send(Last {
                         known: tree.known(),
                         peak: tree.peak(),
                         totals: self.looker.totals(),
-                    });
+                    }));
                     // No look any more: the launcher now ends what the step left, and a look would see its doing. When the launcher is gone,
                     // nobody asks for the end, and the record stays without one.
                     match asked.recv() {
@@ -1400,7 +1420,7 @@ impl Watcher {
         // The end first: what the step made can take long to measure, and a launcher that is ended meanwhile has said how the step ended.
         self.writer.line(&last);
         if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
-            let _ = say.send(None);
+            paddock_env::nobody_waits(say.send(None));
             let until = Instant::now() + MADE_TIME;
             for m in made(until) {
                 let line = Line {
@@ -1411,8 +1431,7 @@ impl Watcher {
                 self.writer.fact(&line, until);
             }
         }
-        // As above.
-        let _ = say.send(Some(self.writer.close(last, LAST_LINES)));
+        paddock_env::nobody_waits(say.send(Some(self.writer.close(last, LAST_LINES))));
     }
 
     /// One look; `ended`: the command runs no more.
@@ -1449,7 +1468,7 @@ impl Watcher {
             say_to(&*self.printed.target, &finding.text(ends));
             if ends {
                 // Only the first can be set, and it is enough.
-                let _ = self.judged.set(finding);
+                self.judged.get_or_init(|| finding);
             }
         }
         for id in tree.take_missed() {
@@ -1508,7 +1527,7 @@ impl Watcher {
             self.writer.fact(&line, until);
         }
         // It lies beside the record in the job's own folder; one that stays is cleared with it.
-        let _ = std::fs::remove_file(&self.facts);
+        paddock_proc::cleanup::remove_file_warn(&self.facts);
     }
 }
 

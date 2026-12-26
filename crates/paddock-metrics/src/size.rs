@@ -70,6 +70,8 @@ pub enum EntryKind {
     Dir(Option<u64>),
     /// A link or something that is neither: counted as nothing, never followed.
     Other,
+    /// An entry nobody can look at: skipped and counted.
+    Unreadable,
 }
 
 /// The entries of one folder, read one at a time: a folder of a million files is walked entry by entry, so the limits and the
@@ -78,15 +80,22 @@ pub type Entries = Box<dyn Iterator<Item = (PathBuf, EntryKind)>>;
 
 fn list(dir: &Path) -> io::Result<Entries> {
     let read = std::fs::read_dir(dir)?;
-    Ok(Box::new(read.filter_map(|entry| {
-        let entry = entry.ok()?;
+    let dir = dir.to_path_buf();
+    Ok(Box::new(read.map(move |entry| {
+        // conformance: dropped-error — counted as skipped, and a size with skipped entries is no whole one.
+        let Ok(entry) = entry else {
+            return (dir.clone(), EntryKind::Unreadable);
+        };
         let kind = match entry.metadata() {
             // `DirEntry::metadata` does not follow links.
             Ok(m) if m.is_file() => EntryKind::File(m.len()),
             Ok(m) if m.is_dir() => EntryKind::Dir(crate::native::dir_volume(&entry.path(), &m)),
-            _ => EntryKind::Other,
+            Ok(_) => EntryKind::Other,
+            // Deleted since it was listed.
+            Err(why) if why.kind() == io::ErrorKind::NotFound => EntryKind::Other,
+            Err(_) => EntryKind::Unreadable,
         };
-        Some((entry.path(), kind))
+        (entry.path(), kind)
     })))
 }
 
@@ -162,6 +171,7 @@ pub fn folder_size_with(
                 Ok(children) => stack.push((depth + 1, children)),
                 Err(_) => size.skipped += 1,
             },
+            EntryKind::Unreadable => size.skipped += 1,
             EntryKind::Other => {}
         }
     }

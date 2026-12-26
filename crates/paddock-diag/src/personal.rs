@@ -404,6 +404,7 @@ fn replace_ipv6(text: &str, keep_local: bool) -> (String, u32) {
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || c == '_');
         let parsed = if !word_before && body.matches(':').count() >= 2 {
+            // text that is no address stays as it is, which is what `None` does here
             body.parse::<std::net::Ipv6Addr>().ok()
         } else {
             None

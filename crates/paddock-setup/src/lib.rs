@@ -19,6 +19,7 @@
 //! `setup.log` lives in `$INSTDIR\updates\` and is opened only through a [`checkdir::CheckedDir`], which only a passed
 //! `check-dir` makes. It holds phases with start time and duration, processes acted on (image, pid, start time, session,
 //! method, outcome), exit codes. No user names, profile paths or command lines.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod apply;
 pub mod args;

@@ -1143,6 +1143,9 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
         .unwrap();
     std::fs::write(file(3), LINUX.replace("\"V\":2", "\"V\":3")).unwrap();
     std::fs::create_dir(file(4)).unwrap();
+    // One that is gone is not called something else.
+    let gone = paddock_run::programs::read::file_bytes(&file(6)).unwrap_err();
+    assert!(!gone.contains("not a file"), "{gone}");
     let folder = file(1).parent().unwrap().to_path_buf();
     for name in ["programs-..clef", "programs-5-5.clef", "facts-1-1-1.clef"] {
         std::fs::write(folder.join(name), LINUX).unwrap();

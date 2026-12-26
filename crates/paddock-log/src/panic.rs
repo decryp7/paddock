@@ -5,7 +5,7 @@
 //! still gets the message in a terminal).
 
 use crate::clock::{Clock, now_utc};
-use paddock_env::write_atomic;
+use paddock_env::{There, there, write_atomic};
 use paddock_jobs::stamp::{Precision, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -53,10 +53,24 @@ impl CrashMarker {
         data_dir.join(format!("crash-{process}.json"))
     }
 
-    /// The marker at `path`; a missing or damaged file gives `None` (a damaged marker is still a crash: callers that
-    /// care use [`Path::exists`] too).
-    pub fn read(path: &Path) -> Option<CrashMarker> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    /// The marker at `path`; `None` when there is none.
+    ///
+    /// # Errors
+    /// [`MarkerError::NotRead`]: it is there and could not be read. [`MarkerError::Damaged`]: it was read and is no marker, which still
+    /// says that a run crashed.
+    pub fn read(path: &Path) -> Result<Option<CrashMarker>, MarkerError> {
+        match there(std::fs::read(path)) {
+            There::Yes(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| MarkerError::Damaged(e.to_string())),
+            There::No => Ok(None),
+            There::NotKnown(why) => Err(MarkerError::NotRead(why)),
+        }
+    }
+
+    fn write(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        Ok(write_atomic(path, &bytes, false)?)
     }
 
     /// Removes the marker (missing is fine).
@@ -67,6 +81,26 @@ impl CrashMarker {
         }
     }
 }
+
+/// Why [`CrashMarker::read`] has no marker to give although one may be there.
+#[derive(Debug)]
+pub enum MarkerError {
+    /// The file could not be read; it may be a good marker.
+    NotRead(std::io::Error),
+    /// The file is no marker.
+    Damaged(String),
+}
+
+impl std::fmt::Display for MarkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MarkerError::NotRead(why) => write!(f, "the crash marker could not be read: {why}"),
+            MarkerError::Damaged(why) => write!(f, "the crash marker is damaged: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for MarkerError {}
 
 /// What the hook found out about a panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,8 +192,10 @@ impl PanicReport {
                 location: facts.location.clone(),
                 log_file: self.log_file.as_ref().map(|p| p.display().to_string()),
             };
-            if let Ok(bytes) = serde_json::to_vec_pretty(&marker) {
-                let _ = write_atomic(path, &bytes, false);
+            if let Err(why) = marker.write(path) {
+                tracing::error!(
+                    "The next start will not know of this crash, because its marker could not be written: {why}"
+                );
             }
         }
     }
@@ -185,7 +221,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let path = CrashMarker::path_for(t.path(), "app");
         assert_eq!(path, t.path().join("crash-app.json"));
-        assert_eq!(CrashMarker::read(&path), None);
+        assert_eq!(CrashMarker::read(&path).unwrap(), None);
         CrashMarker::clear(&path).unwrap();
         let m = CrashMarker {
             version: 1,
@@ -198,16 +234,21 @@ mod tests {
             log_file: None,
         };
         std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
-        assert_eq!(CrashMarker::read(&path), Some(m));
+        assert_eq!(CrashMarker::read(&path).unwrap(), Some(m));
         CrashMarker::clear(&path).unwrap();
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
         std::fs::write(&path, "{ not json").unwrap();
-        assert_eq!(
-            CrashMarker::read(&path),
-            None,
-            "a damaged marker reads as none; the file still exists"
+        assert!(
+            matches!(CrashMarker::read(&path), Err(MarkerError::Damaged(_))),
+            "a damaged marker is not no marker"
         );
-        assert!(path.exists());
+        assert!(path.try_exists().unwrap());
+        CrashMarker::clear(&path).unwrap();
+        std::fs::create_dir(&path).unwrap(); // a folder can't be read as a file
+        assert!(matches!(
+            CrashMarker::read(&path),
+            Err(MarkerError::NotRead(_))
+        ));
     }
 
     #[test]
@@ -243,7 +284,7 @@ mod tests {
             location: "x.rs:9".into(),
             message: "m".repeat(1000),
         });
-        let m = CrashMarker::read(&path).unwrap();
+        let m = CrashMarker::read(&path).unwrap().unwrap();
         assert_eq!(
             (m.thread.as_str(), m.location.as_str(), m.pid),
             ("worker-3", "x.rs:9", std::process::id())
@@ -251,20 +292,25 @@ mod tests {
         assert_eq!(m.time, "2026-10-20T09:00:00.000Z");
         assert_eq!(m.message.chars().count(), MAX_MARKER_MESSAGE + 1);
         assert!(m.log_file.unwrap().ends_with("app.log"));
-        // An unwritable marker location must not make the hook fail.
-        PanicReport {
-            marker: Some(
-                t.path()
-                    .join("crash-app.json")
-                    .join("nested")
-                    .join("x.json"),
-            ),
+        // An unwritable marker location must not make the hook fail, and the log says that the next start will not know.
+        let logs = t.path().join("logs");
+        let app = paddock_env::AppId::new("demo", "Demo").unwrap();
+        let config = crate::LogConfig::new(&app, "app", "1").with_log_dir(&logs);
+        let report = PanicReport {
+            marker: Some(path.join("nested").join("x.json")),
             ..report
-        }
-        .record(&PanicFacts {
-            thread: "t".into(),
-            location: String::new(),
-            message: "m".into(),
+        };
+        crate::Logging::new(config.with_stdout(false)).scoped(|handle| {
+            report.record(&PanicFacts {
+                thread: "t".into(),
+                location: String::new(),
+                message: "m".into(),
+            });
+            let text = std::fs::read_to_string(handle.active_file().unwrap()).unwrap();
+            assert!(
+                text.contains("The next start will not know of this crash"),
+                "{text}"
+            );
         });
     }
 }

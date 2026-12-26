@@ -189,8 +189,8 @@ fn condition(c: &Value, ctx: &Ctx) -> bool {
             let set = texts(Some(arg));
             !ctx.argv.iter().any(|a| set.contains(&a.as_str()))
         }
-        "file" => arg.as_str().is_some_and(|p| Path::new(p).exists()),
-        "no_file" => arg.as_str().is_some_and(|p| !Path::new(p).exists()),
+        "file" => arg.as_str().is_some_and(is_there),
+        "no_file" => arg.as_str().is_some_and(|p| !is_there(p)),
         "args_text" => arg
             .as_str()
             .is_some_and(|t| format!(" {} ", ctx.argv.join(" ")).contains(t)),
@@ -203,9 +203,9 @@ fn condition(c: &Value, ctx: &Ctx) -> bool {
         "env_set" => arg
             .as_str()
             .is_some_and(|n| std::env::var_os(n).is_some_and(|v| !v.is_empty())),
-        "file_t" | "no_file_t" => arg.as_str().is_some_and(|p| {
-            expand(p, ctx).is_ok_and(|p| Path::new(&p).exists() == (kind == "file_t"))
-        }),
+        "file_t" | "no_file_t" => arg
+            .as_str()
+            .is_some_and(|p| expand(p, ctx).is_ok_and(|p| is_there(&p) == (kind == "file_t"))),
         "cwd_ends" => arg.as_str().is_some_and(|t| {
             std::env::current_dir()
                 .is_ok_and(|d| d.to_string_lossy().replace('\\', "/").ends_with(t))
@@ -432,6 +432,7 @@ fn run_steps(actions: &Value, ctx: &Ctx) -> Result<Option<i32>, String> {
             "ignore_term" => ignore_term()?,
             "stop_self" => stop_self()?,
             "kill_self" => kill_self()?,
+            "lose_first_thread" => lose_first_thread(arg, ctx)?,
             "sleep_ms" => {
                 let ms = arg
                     .as_i64()
@@ -608,13 +609,31 @@ fn write_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
         .map_err(|e| format!("cannot write {path}: {e}"))
 }
 
+/// Whether something is at `path`. When nobody can tell, no branch of the script is right: the stand-in ends with the reason.
+fn is_there(path: &str) -> bool {
+    Path::new(path)
+        .try_exists()
+        .unwrap_or_else(|why| panic!("the stand-in cannot look at {path}: {why}"))
+}
+
 /// Waits until the file exists, for at most `MAX_SLEEP_MS`: a test that never lets it appear gets a broken stand-in, not a hang.
 fn wait_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
-    let path = expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?;
+    wait_for_path(&expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?)
+}
+
+fn wait_for_path(path: &str) -> Result<(), String> {
     let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
-    while !Path::new(&path).exists() {
+    loop {
+        // A look that fails says nothing yet: a file that is just made can be shut for a moment.
+        let look = Path::new(path).try_exists();
+        if matches!(look, Ok(true)) {
+            break;
+        }
         if std::time::Instant::now() >= until {
-            return Err(format!("{path} never appeared"));
+            return Err(match look {
+                Ok(_) => format!("{path} never appeared"),
+                Err(why) => format!("{path} cannot be looked at: {why}"),
+            });
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -688,6 +707,57 @@ fn stop_self() -> Result<(), String> {
 #[cfg(not(unix))]
 fn stop_self() -> Result<(), String> {
     Err("stop_self exists only on Unix".into())
+}
+
+/// Ends the first thread, which runs this program, and goes on in a second one: that one writes the file `gone` once the system shows the
+/// program as ended (`Z`), waits for the file `release` and exits with 3.
+#[cfg(target_os = "linux")]
+fn lose_first_thread(arg: &Value, ctx: &Ctx) -> Result<(), String> {
+    unsafe extern "C" {
+        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    // `exit`, which ends one thread; the other one is `exit_group`.
+    let exit = if cfg!(target_arch = "aarch64") {
+        93
+    } else {
+        60
+    };
+    let get = |k: &str| {
+        let path = arg.get(k).and_then(Value::as_str);
+        expand(path.ok_or(format!("lose_first_thread needs `{k}`"))?, ctx)
+    };
+    let (gone, release) = (get("gone")?, get("release")?);
+    let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
+    let ended = || {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z'))
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !ended() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let told = std::fs::write(&gone, if ended() { "" } else { "it never looked gone" });
+            let went = told.map_err(|e| format!("cannot write {gone}: {e}"));
+            let code = match went.and_then(|()| wait_for_path(&release)) {
+                Ok(()) => 3,
+                Err(why) => {
+                    eprintln!("stand-in: {why}");
+                    70
+                }
+            };
+            std::process::exit(code)
+        });
+        let _ = std::io::stdout().flush();
+        // SAFETY: ends only this thread, which holds no lock; the other one ends the program.
+        unsafe { syscall(exit, 0) };
+    });
+    Err("the first thread did not end".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lose_first_thread(_: &Value, _: &Ctx) -> Result<(), String> {
+    Err("only Linux shows a program as ended while a thread of it runs".into())
 }
 
 /// Ends this process by SIGKILL (9 on every Unix), as a program the OS killed: no exit code, no clean-up.
@@ -848,15 +918,17 @@ fn spawn(arg: &Value, dir: &Path) -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or("spawn needs a program")?;
     let beside: PathBuf = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    let start = match std::fs::metadata(&beside) {
+        Ok(found) if found.is_file() => beside,
+        Ok(_) => PathBuf::from(program),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PathBuf::from(program),
+        Err(e) => return Err(format!("cannot look at {}: {e}", beside.display())),
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "the stand-in is compiled alone by rustc with no dependencies (stand_in.rs builds it), so it cannot reach paddock_env's constructor"
     )]
-    let mut cmd = Command::new(if beside.is_file() {
-        beside
-    } else {
-        PathBuf::from(program)
-    });
+    let mut cmd = Command::new(start);
     cmd.args(
         arg.get("args")
             .and_then(Value::as_arr)

@@ -35,18 +35,20 @@
 ; and says so instead (above).
 ;
 ; Command line contract with paddock-setup.exe (exit 0 = done unless stated):
-;   check-dir --dir <dir>                                       3 = refused
+;   check-dir --dir <dir>                                       3 = refused, 6 = allowed, but its updates folder could not be made safe
 ;   guard --product <name> --main <exe> --dir <dir> [--update] [--restart]
 ;                                                               2 = blocked: stdout is the message on the first line and,
 ;                                                               when the old copy is to be started again, a last line
 ;                                                               RESTART:<full path of the per-user program>
-;   stop-all --dir <dir> --images <a.exe,b.exe,...>             11 = a listed program still runs
-;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same
+;   stop-all --dir <dir> --images <a.exe,b.exe,...>             11 = a listed program still runs, 5 = not known what runs
+;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same, 5 = not known
 ;   clean-run --dir <dir> --scope <machine|all>
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
 ;   hold-installing                                             stays running until the installer exits
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
-; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why).
+; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
+; update stop then; an uninstall never does: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
+; nobody is left with an app (and its service) that cannot be removed.
 ; The mechanism: stop-all ends every session's listed programs itself, by handle (graceful first in the caller's own session;
 ; Restart Manager's shutdown does nothing while another session holds a file, measured in S0). Its exit code 11 is the one
 ; answer to "does a listed program still run"; the include does no listing of its own, because Restart Manager also lists
@@ -56,7 +58,7 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "10"
+!define PADDOCK_INCLUDE_VERSION "12"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
 !ifndef PADDOCK_TEST_HARNESS ; Tauri's template sets VIProductVersion; the harness has none
   VIAddVersionKey "PaddockInclude" "${PADDOCK_INCLUDE_VERSION}"
@@ -284,7 +286,9 @@ Var PaddockTrusted
 ; Refuses a folder outside Program Files (ADR 2.2). First check of PREINSTALL, after PADDOCK_INSTALLING.
 !macro PADDOCK_CHECK_DIR
   !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
-  ${If} $0 != 0
+  ${If} $0 == 6
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed. The folder $INSTDIR\updates could not be made safe. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more." ${PADDOCK_LEVEL_BAD_DIR} ""
+  ${ElseIf} $0 != 0
     !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder $INSTDIR is not allowed." ${PADDOCK_LEVEL_BAD_DIR} ""
   ${EndIf}
   ; The uninstaller trusts only the textual form "$PROGRAMFILES64\<one name>" (_PADDOCK_TRUST_FOLDER), so the installer accepts only
@@ -307,6 +311,11 @@ Var PaddockTrusted
 ; the install folder unless the folder is accepted, in a place that cannot abort (the uninstaller). PREINSTALL has PADDOCK_CHECK_DIR.
 !macro PADDOCK_DIR_ACCEPTED
   !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
+  ; 6: the install folder passed and only its updates folder did not. Nothing is written there then, and the programs of the install
+  ; folder may run: an uninstall that skipped them would leave the app's service behind.
+  ${If} $0 == 6
+    StrCpy $0 0
+  ${EndIf}
 !macroend
 
 ; The per-user guard (ADR 5): a fresh install only, i.e. no HKLM uninstall key.
@@ -352,10 +361,20 @@ Var PaddockTrusted
       !insertmacro _PADDOCK_TRIM_EOL $2
       !insertmacro PADDOCK_ABORT "$1" ${PADDOCK_LEVEL_PER_USER} "$2"
     ${ElseIf} $0 != 0
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be installed: the check for an older copy failed (code $0). The reason is in $INSTDIR\updates\setup.log" ${PADDOCK_LEVEL_TOOL_FAILED} ""
+      !insertmacro _PADDOCK_LOG_HINT $3
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed. It is not known whether an older copy is installed for one user (code $0). Restart Windows and run this installer again.$3" ${PADDOCK_LEVEL_TOOL_FAILED} ""
     ${EndIf}
   ${Else}
     DetailPrint "per-user guard: not a fresh install, skipped"
+  ${EndIf}
+!macroend
+
+; Leaves " The reason is in <setup.log>." in the register when that file is there, else nothing: no message names a log nobody wrote.
+!macro _PADDOCK_LOG_HINT _OUT
+  ${If} ${FileExists} "$INSTDIR\updates\setup.log"
+    StrCpy ${_OUT} " The reason is in $INSTDIR\updates\setup.log."
+  ${Else}
+    StrCpy ${_OUT} ""
   ${EndIf}
 !macroend
 
@@ -373,11 +392,11 @@ Var PaddockTrusted
 !macroend
 
 ; Stops every listed program in every session by handle (ADR 3). Exit code 11 of stop-all is the answer to "still running".
-; In an uninstaller without paddock-setup.exe: Restart Manager is asked to close them (best effort, no abort) and the uninstall
-; goes on; the template's own check of the main binary is the safety net there.
-!macro _PADDOCK_STOP_FALLBACK
-  DetailPrint "NOTE paddock-setup.exe is missing (Windows Security may have removed it): programs are asked to close through Restart Manager only"
-  !insertmacro _PADDOCK_TEST_LOG "NOTE paddock-setup.exe is missing: Restart Manager fallback"
+; In an uninstaller without paddock-setup.exe, or when it cannot say what runs: Restart Manager is asked to close them (best effort, no
+; abort) and the uninstall goes on; the template's own check of the main binary is the safety net there.
+!macro _PADDOCK_STOP_FALLBACK _WHY
+  DetailPrint "NOTE ${_WHY}: programs are asked to close through Restart Manager only"
+  !insertmacro _PADDOCK_TEST_LOG "NOTE ${_WHY}: Restart Manager fallback"
   !insertmacro RestartManager_StartSession $R8
   ${If} $R8 != ""
     !define _PADDOCK_LIST "${PADDOCK_STOP_IMAGES},"
@@ -391,25 +410,52 @@ Var PaddockTrusted
   ${EndIf}
 !macroend
 
+; Ends an install or an update: replacing files of a program that may run would leave a mix of two versions.
+!macro _PADDOCK_STOP_UNKNOWN
+  !insertmacro _PADDOCK_LOG_HINT $3
+  !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed or updated. It is not known whether it is still running (code $0). Restart Windows and run this installer again.$3" ${PADDOCK_LEVEL_TOOL_FAILED} "$INSTDIR\${MAINBINARYNAME}.exe"
+!macroend
+
 !macro PADDOCK_STOP_ALL
   ${If} $PaddockHaveSetup == 1
     !insertmacro _PADDOCK_RUN 'stop-all --dir "$R5" --images "${PADDOCK_STOP_IMAGES}"'
     ${If} $0 == "nosetup"
       ; The tool vanished before the call (uninstaller only; the installer ended in _PADDOCK_RUN).
-      !insertmacro _PADDOCK_STOP_FALLBACK
+      !insertmacro _PADDOCK_STOP_FALLBACK "paddock-setup.exe is missing"
     ${ElseIf} $0 == 11
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be closed for every signed-in user. Ask them to quit ${PRODUCTNAME}, then run this installer again." ${PADDOCK_LEVEL_STILL_RUNNING} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $3 "run this installer again"
+      !ifdef __UNINSTALL__
+        ${If} $UpdateMode <> 1
+          StrCpy $3 "uninstall ${PRODUCTNAME} again"
+        ${EndIf}
+      !endif
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be closed for every signed-in user. Ask them to quit ${PRODUCTNAME}, then $3." ${PADDOCK_LEVEL_STILL_RUNNING} "$INSTDIR\${MAINBINARYNAME}.exe"
     ${ElseIf} $0 != 0
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be closed (code $0). The reason is in $INSTDIR\updates\setup.log" ${PADDOCK_LEVEL_TOOL_FAILED} "$INSTDIR\${MAINBINARYNAME}.exe"
+      !ifdef __UNINSTALL__
+        ; A real uninstall goes on: stopping here would leave the app and its service with no way to remove them. (A reinstall in place
+        ; is an update and stops like the installer.)
+        ${If} $UpdateMode <> 1
+          !insertmacro _PADDOCK_STOP_FALLBACK "it is not known what runs (code $0)"
+          DetailPrint "NOTE ${PRODUCTNAME} is removed all the same. If a file of it stays in $INSTDIR, restart Windows and delete that folder."
+          ${IfNot} ${Silent}
+            MessageBox MB_ICONEXCLAMATION|MB_OK "It is not known whether ${PRODUCTNAME} is still running. It is removed all the same. If the folder $INSTDIR is still there afterwards, restart Windows and delete it."
+          ${EndIf}
+        ${Else}
+          !insertmacro _PADDOCK_STOP_UNKNOWN
+        ${EndIf}
+      !else
+        !insertmacro _PADDOCK_STOP_UNKNOWN
+      !endif
     ${EndIf}
   ${Else}
-    !insertmacro _PADDOCK_STOP_FALLBACK
+    !insertmacro _PADDOCK_STOP_FALLBACK "paddock-setup.exe is missing"
   ${EndIf}
 !macroend
 
 ; A manual upgrade or a same-version "Uninstall" runs the old uninstaller in place (_?=): that is a reinstall, not an
 ; uninstall (ADR 2.4). First check of PREUNINSTALL after PADDOCK_INSTALLING; the template reads $UpdateMode after the hook.
-; Without paddock-setup.exe the two folders are compared here (the same answer for the common case; NSIS compares without case).
+; Without paddock-setup.exe, or when it does not know, the two folders are compared here (the same answer for the common case; NSIS
+; compares without case).
 !macro PADDOCK_REINSTALL_AS_UPDATE
   ${If} $PaddockHaveSetup == 1
     !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"'
@@ -419,8 +465,12 @@ Var PaddockTrusted
       !insertmacro _PADDOCK_TEST_LOG "NOTE reinstall: treated as an update"
     ${EndIf}
   ${EndIf}
-  ; The tool was never there or vanished before the call ($0 is "nosetup"): never let a reinstall run as a full uninstall.
+  ; The tool was never there, vanished before the call ($0 is "nosetup") or has no answer: never let a reinstall run as a full uninstall.
   ${If} $PaddockHaveSetup != 1
+    StrCpy $0 "nosetup"
+  ${EndIf}
+  ${If} $0 != 0
+  ${AndIf} $0 != 1
     ${If} $EXEDIR == $INSTDIR
       StrCpy $UpdateMode 1
       DetailPrint "reinstall: treated as an update (folders compared by the installer itself)"
@@ -493,7 +543,11 @@ Var PaddockTrusted
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the tool failed"'
       !endif
       Pop $R7
-      DetailPrint "The reason is also in $INSTDIR\updates\setup.log (note exit code $R7)"
+      ${If} $R7 == 0
+        DetailPrint "The reason is also in $INSTDIR\updates\setup.log"
+      ${Else}
+        DetailPrint "NOTE the reason could not be written to $INSTDIR\updates\setup.log (code $R7)"
+      ${EndIf}
     ${EndIf}
   !endif
   !endif

@@ -86,10 +86,10 @@ job	conformance			cargo --version
 job	conformance			cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
 job	conformance			continue
 job	conformance			do
-job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	conformance			echo "::error::rustup is not installed on this runner"
-job	conformance			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
+job	conformance			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
 job	conformance			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	conformance			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	conformance			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
@@ -148,10 +148,10 @@ job	crates			copy="$(mktemp -d "$base/packaged-crates.XXXXXX")"
 job	crates			cp -R "${CARGO_HOME:-$HOME/.cargo}/registry/cache" "${CARGO_HOME:-$HOME/.cargo}/registry/index" "$copy/cargo-home/registry/"
 job	crates			dev="${PADDOCK_DEV:-./dev}"
 job	crates			do
-job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	crates			echo "::error::rustup is not installed on this runner"
-job	crates			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
+job	crates			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
 job	crates			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	crates			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	crates			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
@@ -220,11 +220,11 @@ job	tools			cargo --version
 job	tools			continue
 job	tools			do
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
-job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."
 job	tools			echo "::error::rustup is not installed on this runner"
-job	tools			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
+job	tools			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
 job	tools			echo "::error::unpacking draw.io $v failed. Fix: run dpkg-deb -x on the same file in the paddock-ci image to see why."
 job	tools			echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
 job	tools			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
@@ -289,10 +289,10 @@ job	ui			case "refs/heads/topic" in
 job	ui			case "refs/tags/vx" in
 job	ui			continue
 job	ui			do
-job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "::error::rustup is not installed on this runner"
-job	ui			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
+job	ui			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
 job	ui			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	ui			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	ui			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."

@@ -57,8 +57,11 @@ impl FamilyKey {
     pub fn new(text: Option<&str>, signed_name: &str) -> Self {
         Self {
             key: match UpdateKey::resolve([text]) {
-                Some(key) => Ok(key),
-                None => Err(
+                Ok(Some(key)) => Ok(key),
+                Err(why) => Err(format!(
+                    "the update key in this build of Dyno is damaged ({why}), so its helper cannot be checked; install Dyno from the official download"
+                )),
+                Ok(None) => Err(
                     "this build of Dyno carries no update key, so its helper cannot be checked; install Dyno from the official download"
                         .into(),
                 ),

@@ -3,7 +3,7 @@
 //! pauses, so bounded waits are tested without sleeping.
 
 use crate::port::{
-    AppService, AppServiceStatus, Elevator, Output, RegisterError, RunError, System,
+    AppService, AppServiceStatus, Elevator, Output, RegisterError, RunError, System, heard,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ pub type Responder = Box<dyn FnMut(&[String], Duration) -> Result<Output, RunErr
 struct Inner {
     files: BTreeMap<PathBuf, String>,
     programs: BTreeSet<PathBuf>,
+    unreadable: BTreeSet<PathBuf>,
     processes: std::collections::BTreeMap<u32, paddock_proc::ProcessId>,
     calls: Vec<Call>,
     now: Duration,
@@ -45,6 +46,26 @@ struct Inner {
     effects: Vec<(String, PathBuf, String)>,
     cpu_times: BTreeMap<u32, Duration>,
     run_states: BTreeMap<u32, paddock_proc::RunState>,
+    lost: Option<Lost>,
+}
+
+/// Answers that never arrive ([`FakeSystem::lose_answer`]).
+struct Lost {
+    line: String,
+    skip: usize,
+    times: u32,
+    done: bool,
+    how: RunError,
+    came: bool,
+}
+
+/// A command that never came has tested nothing: one written another way than the backend writes it (`/` for `\` on Windows).
+impl Drop for Lost {
+    fn drop(&mut self) {
+        if !self.came && !std::thread::panicking() {
+            panic!("`{}` was to lose its answer and never came", self.line);
+        }
+    }
 }
 
 /// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. Commands
@@ -62,6 +83,29 @@ impl FakeSystem {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The command `line` gives no answer, `times` times, after it was run `skip` times; `how` says what became of it. `done`: it did its work
+    /// all the same.
+    ///
+    /// The test fails when this machine goes away and the command has not come so often.
+    pub fn lose_answer(
+        &self,
+        line: &str,
+        skip: usize,
+        times: u32,
+        done: bool,
+        how: RunError,
+    ) -> &Self {
+        self.lock().lost = Some(Lost {
+            line: line.to_string(),
+            skip,
+            times,
+            done,
+            how,
+            came: false,
+        });
+        self
     }
 
     /// Answers every command line starting with `prefix` (program and arguments joined by spaces). A later responder
@@ -143,7 +187,7 @@ impl FakeSystem {
     }
 
     /// Makes the service manager remember what `sc create` registered: `sc qc` reads back the `binPath=` written (as the real
-    /// `BINARY_PATH_NAME`), and `sc delete` forgets it (`sc qc` then exits 1060, no such service). A later `answer("sc qc", ..)`
+    /// `BINARY_PATH_NAME`), a second `sc create` exits 1073 (it exists), and `sc delete` forgets it (`sc qc` then exits 1060, no such service). A later `answer("sc qc", ..)`
     /// still wins, so a test can show a registration that reads back as something else.
     pub fn emulate_scm(&self) -> &Self {
         let held: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
@@ -154,10 +198,11 @@ impl FakeSystem {
                 .position(|a| a == "binPath=")
                 .and_then(|i| args.get(i + 1));
             if let (Some(name), Some(path)) = (args.get(2), path) {
-                store
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(name.clone(), path.clone());
+                let mut held = store.lock().unwrap_or_else(PoisonError::into_inner);
+                if held.contains_key(name) {
+                    return Ok(Output::code(crate::parse::sc_exit::EXISTS));
+                }
+                held.insert(name.clone(), path.clone());
             }
             Ok(Output::code(0))
         });
@@ -208,6 +253,12 @@ impl FakeSystem {
 
     pub fn put_program(&self, path: impl Into<PathBuf>) -> &Self {
         self.lock().programs.insert(path.into());
+        self
+    }
+
+    /// `path` can't be looked at: whether it is a program is not known.
+    pub fn unreadable_program(&self, path: impl Into<PathBuf>) -> &Self {
+        self.lock().unreadable.insert(path.into());
         self
     }
 
@@ -297,6 +348,19 @@ impl System for FakeSystem {
         let mut inner = self.lock();
         inner.calls.push(Call::Run(line.clone()));
         let now = inner.now;
+        let mut late = None;
+        if let Some(lost) = inner.lost.as_mut().filter(|l| l.line == line) {
+            if lost.skip > 0 {
+                lost.skip -= 1;
+            } else if lost.times > 0 {
+                lost.times -= 1;
+                lost.came = true;
+                if !lost.done {
+                    return Err(lost.how.clone());
+                }
+                late = Some(lost.how.clone());
+            }
+        }
         let rule = inner
             .rules
             .iter_mut()
@@ -313,7 +377,10 @@ impl System for FakeSystem {
             .map(|(_, path, text)| (path.clone(), text.clone()))
             .collect();
         inner.files.extend(rewrites);
-        answer
+        match late {
+            Some(why) => Err(why),
+            None => answer.and_then(|out| heard(program, out)),
+        }
     }
 
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String> {
@@ -366,8 +433,9 @@ impl System for FakeSystem {
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
     }
 
-    fn is_program(&mut self, path: &Path) -> bool {
-        self.lock().programs.contains(path)
+    fn is_program(&mut self, path: &Path) -> Option<bool> {
+        let inner = self.lock();
+        (!inner.unreadable.contains(path)).then(|| inner.programs.contains(path))
     }
 
     fn pause(&mut self, how_long: Duration) {
@@ -865,15 +933,18 @@ mod tests {
         f.fail_removes(Some(std::io::ErrorKind::PermissionDenied))
             .put_file("/c", "x");
         assert!(s.remove(Path::new("/c")).is_err());
-        f.put_program("/p");
-        assert!(s.is_program(Path::new("/p")));
-        f.remove_program(Path::new("/p"));
-        assert!(!s.is_program(Path::new("/p")));
-        assert!(s.spawn(Path::new("/p"), &["run".into()]).is_ok());
+        let p = Path::new("p");
+        f.put_program(p);
+        assert_eq!(s.is_program(p), Some(true));
+        f.remove_program(p);
+        assert_eq!(s.is_program(p), Some(false));
+        f.unreadable_program(p);
+        assert_eq!(s.is_program(p), None);
+        assert!(s.spawn(p, &["run".into()]).is_ok());
         f.fail_spawns(Some("no"));
-        assert_eq!(s.spawn(Path::new("/p"), &[]).unwrap_err(), "no");
+        assert_eq!(s.spawn(p, &[]).unwrap_err(), "no");
         assert_eq!(f.commands().len(), 3);
-        assert!(f.calls().contains(&Call::Spawn("/p run".into())));
+        assert!(f.calls().contains(&Call::Spawn("p run".into())));
         f.clear_calls();
         assert!(f.calls().is_empty());
     }
@@ -885,7 +956,7 @@ mod tests {
         assert_eq!(a.status(), AppServiceStatus::NotRegistered);
         a.register_results([
             Err(RegisterError::NeedsApproval),
-            Err(RegisterError::Other("x".into())),
+            Err(RegisterError::Refused("x".into())),
         ]);
         assert_eq!(a.register(), Err(RegisterError::NeedsApproval));
         assert_eq!(a.status(), AppServiceStatus::RequiresApproval);

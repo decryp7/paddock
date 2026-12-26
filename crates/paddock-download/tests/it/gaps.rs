@@ -361,7 +361,7 @@ fn an_external_token_stops_a_download_in_flight_and_the_partial_file_resumes() {
         !ctx.cancel_token().is_cancelled(),
         "the job itself was not cancelled"
     );
-    assert!(!req.dest().exists());
+    assert!(!req.dest().try_exists().unwrap());
     // The state it left is something to continue.
     let r = req.resumable().expect("resumable after a stop");
     assert!(r.bytes > 0 && r.size == data.len() as u64);
@@ -416,6 +416,50 @@ fn resumable_is_none_without_state_or_with_a_short_partial_file() {
         req.clone().size(99).resumable().is_none(),
         "another pinned size"
     );
+}
+
+/// A partial file that can't be looked at is not thrown away for a new start.
+#[cfg(unix)]
+#[test]
+fn a_partial_file_that_cannot_be_looked_at_stays() {
+    let data = blob(100 * 1024);
+    let d2 = data.clone();
+    let server = Server::start(move |r, _| partial(r, &d2));
+    let dir = tempfile::tempdir().unwrap();
+    let req = Request::new(&server.url("/f"), dir.path().join("f.bin"), pinned(&data)).unwrap();
+    // A link to itself: the look fails for an administrator too.
+    std::os::unix::fs::symlink(req.part_path(), req.part_path()).unwrap();
+    let (ctx, _) = job();
+    let e = downloader().download(&ctx, &req).unwrap_err();
+    assert!(matches!(e, DownloadError::Io(_)), "{e}");
+    assert!(req.part_path().symlink_metadata().is_ok());
+    assert!(
+        e.to_string()
+            .contains(&req.part_path().display().to_string()),
+        "{e}"
+    );
+}
+
+/// Without its note a partial file would be thrown away for a new start. A folder in the place of the note can be read as a file by
+/// nobody, on no system.
+#[test]
+fn a_partial_file_stays_while_its_note_cannot_be_read() {
+    let data = blob(100 * 1024);
+    let d2 = data.clone();
+    let server = Server::start(move |r, _| partial(r, &d2));
+    let dir = tempfile::tempdir().unwrap();
+    let req = Request::new(&server.url("/f"), dir.path().join("f.bin"), pinned(&data)).unwrap();
+    std::fs::write(req.part_path(), &data[..1000]).unwrap();
+    std::fs::create_dir(req.resume_path()).unwrap();
+    assert!(req.resumable().is_none());
+    let (ctx, _) = job();
+    let e = downloader().download(&ctx, &req).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains(&req.resume_path().display().to_string()),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(req.part_path()).unwrap(), data[..1000]);
 }
 
 // ---- phase constants ----

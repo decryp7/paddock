@@ -44,7 +44,10 @@ pub fn begin(
     let state = match std::fs::read_to_string(&path) {
         Ok(text) => parse(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => MarkerState::Missing,
-        Err(_) => MarkerState::Unreadable,
+        Err(why) => {
+            log::warn!(Process = process, Error = why.to_string().as_str(); "The run marker of the previous run could not be read");
+            MarkerState::Unreadable
+        }
     };
     let previous = previous_run(state, own_pid, probe);
     match previous {
@@ -92,6 +95,7 @@ mod tests {
     /// start; and one that cannot be removed is reported, not raised.
     #[test]
     fn a_marker_that_cannot_be_read_or_removed_costs_only_its_report() {
+        crate::test_log::capture();
         let dir = tempfile::tempdir().unwrap();
         let path = marker_path(dir.path(), "agent");
         std::fs::create_dir_all(path.join("inside")).unwrap();
@@ -101,8 +105,13 @@ mod tests {
             PreviousRun::Crashed,
             "an unreadable marker is an unknown end"
         );
+        let said = |what: &str| crate::test_log::mine().iter().any(|m| m.contains(what));
+        assert!(said("The run marker of the previous run could not be read"));
         m.end();
-        assert!(path.is_dir(), "the folder in the marker's place stays");
+        assert!(
+            paddock_testkit::path::is_dir(&path),
+            "the folder in the marker's place stays"
+        );
     }
 
     fn probe_none(_: u32) -> Look {
@@ -114,13 +123,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (m, first) = begin(dir.path(), "agent", 10, &probe_none);
         assert_eq!(first, PreviousRun::Clean, "nothing before the first run");
-        assert!(marker_path(dir.path(), "agent").exists());
+        assert!(marker_path(dir.path(), "agent").try_exists().unwrap());
         // The run dies: no `end`. The next start finds the marker of a process that is gone.
         drop(m);
         let (m, second) = begin(dir.path(), "agent", 11, &probe_none);
         assert_eq!(second, PreviousRun::Crashed);
         m.end();
-        assert!(!marker_path(dir.path(), "agent").exists());
+        assert!(!marker_path(dir.path(), "agent").try_exists().unwrap());
         let (_m, third) = begin(dir.path(), "agent", 12, &probe_none);
         assert_eq!(
             third,

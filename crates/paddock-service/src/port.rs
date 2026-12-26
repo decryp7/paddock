@@ -63,6 +63,19 @@ pub enum RunError {
     NotStarted(String),
     /// It did not finish in time and its tree was ended.
     TimedOut(String),
+    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked. What it was asked to do may be
+    /// done.
+    NoReply(String),
+}
+
+impl RunError {
+    /// Whether the program ran, so that its work may be done although it gave no answer.
+    pub fn was_started(&self) -> bool {
+        match self {
+            RunError::NotStarted(_) => false,
+            RunError::TimedOut(_) | RunError::NoReply(_) => true,
+        }
+    }
 }
 
 impl std::fmt::Display for RunError {
@@ -70,11 +83,41 @@ impl std::fmt::Display for RunError {
         match self {
             RunError::NotStarted(why) => write!(f, "could not be started: {why}"),
             RunError::TimedOut(what) => write!(f, "{what} did not finish in time and was stopped"),
+            RunError::NoReply(why) => write!(f, "gave no answer: {why}"),
         }
     }
 }
 
 impl std::error::Error for RunError {}
+
+/// What a program said when it ended, or that it said nothing about its work. Every [`System`] hands its outputs through here, the fake of
+/// the tests too, so no caller can take a killed program for one that refused.
+///
+/// # Errors
+/// [`RunError::NoReply`]: a signal ended it (no exit code), or its connection to the service manager ended before the reply: `sc` exits 1726
+/// (`RPC_S_CALL_FAILED`), and `systemctl` exits 1 with these words, for which it has no number.
+pub fn heard(program: &str, out: Output) -> Result<Output, RunError> {
+    const LOST: [&str; 5] = [
+        "Connection timed out",
+        "Method call timed out",
+        "Connection reset by peer",
+        "Remote peer disconnected",
+        "disconnected from message bus without replying",
+    ];
+    let lost = match out.code {
+        None => return Err(RunError::NoReply(format!("a signal ended {program}"))),
+        Some(0) => false,
+        Some(code) if program == crate::paths::SC => code == crate::parse::sc_exit::CALL_FAILED,
+        Some(_) if program == crate::paths::SYSTEMCTL => {
+            LOST.iter().any(|words| out.stderr.contains(words))
+        }
+        Some(_) => false,
+    };
+    if lost {
+        return Err(RunError::NoReply(format!("{program}: {}", out.reason())));
+    }
+    Ok(out)
+}
 
 /// Helper programs, files of the OS's registrations and waiting.
 pub trait System: Send {
@@ -98,8 +141,8 @@ pub trait System: Send {
     }
     /// Removes a file; a missing file is `NotFound`.
     fn remove(&mut self, path: &Path) -> std::io::Result<()>;
-    /// Whether `path` is a non-empty file (a build placeholder is empty).
-    fn is_program(&mut self, path: &Path) -> bool;
+    /// Whether `path` is a non-empty file (a build placeholder is empty). `None`: that is not known, and the log says why.
+    fn is_program(&mut self, path: &Path) -> Option<bool>;
     /// Waits (the fake only advances its clock).
     fn pause(&mut self, how_long: Duration);
     /// The CPU time the process `pid` (and its children) used so far, `None` when the OS did not say or there is no such
@@ -139,8 +182,15 @@ pub enum RegisterError {
     Declined,
     /// It cannot be registered from here (the app outside /Applications, no systemd user manager). Retrying cannot help.
     Unavailable(String),
-    /// Anything else, in words; worth another try.
-    Other(String),
+    /// The tool or the OS ANSWERED that it did not do it; the text is its words. Worth another try. A command that gave no answer is
+    /// [`RegisterError::NoAnswer`], never this: an installer removes what was refused.
+    Refused(String),
+    /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
+    /// nothing is removed because of it.
+    NoAnswer(String),
+    /// A new service that would start with the computer could not be checked before its first start, so it was taken back at once, on purpose:
+    /// it was never started, and nobody knows what it would run or may do. The text says why and that an install again is the way out.
+    UncheckedBeforeStart(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).
     StillRunning(String),
@@ -154,7 +204,10 @@ impl RegisterError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            RegisterError::Other(_) | RegisterError::NotAsWritten(_)
+            RegisterError::Refused(_)
+                | RegisterError::NoAnswer(_)
+                | RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::NotAsWritten(_)
         )
     }
 }
@@ -166,7 +219,9 @@ impl std::fmt::Display for RegisterError {
             RegisterError::NeedsElevation => f.write_str("administrator rights are needed"),
             RegisterError::Declined => f.write_str("the permission prompt was declined"),
             RegisterError::Unavailable(why)
-            | RegisterError::Other(why)
+            | RegisterError::Refused(why)
+            | RegisterError::NoAnswer(why)
+            | RegisterError::UncheckedBeforeStart(why)
             | RegisterError::StillRunning(why) => f.write_str(why),
             RegisterError::NotAsWritten(look) => write!(
                 f,
@@ -274,6 +329,43 @@ pub trait Elevator: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_lost_its_work_out_of_sight_has_not_refused() {
+        let said = |code, stderr: &str| Output {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        for (program, code, stderr, heard_it) in [
+            ("systemctl", Some(0), "Connection timed out", true),
+            ("systemctl", Some(1), "Access denied", true),
+            (
+                "systemctl",
+                Some(1),
+                "Failed to enable unit: Connection timed out",
+                false,
+            ),
+            (
+                "systemctl",
+                Some(1),
+                "Failed to reload daemon: Message recipient disconnected from message bus without replying",
+                false,
+            ),
+            ("sc", Some(1726), "", false),
+            ("sc", Some(1727), "", true),
+            ("sc", Some(1053), "", true),
+            ("/bin/launchctl", Some(1726), "Connection timed out", true),
+            ("systemctl", None, "", false),
+            ("sc", None, "", false),
+            ("/bin/launchctl", None, "", false),
+        ] {
+            let got = heard(program, said(code, stderr));
+            assert_eq!(got.is_ok(), heard_it, "{program} {code:?} {stderr}");
+            assert!(got.is_ok() || matches!(got, Err(RunError::NoReply(_))));
+        }
+        assert!(!RunError::NotStarted("x".into()).was_started());
+    }
 
     #[test]
     fn an_elevated_program_still_running_is_not_reported_failed() {
@@ -406,8 +498,8 @@ mod tests {
             fn remove(&mut self, _: &Path) -> std::io::Result<()> {
                 Ok(())
             }
-            fn is_program(&mut self, _: &Path) -> bool {
-                false
+            fn is_program(&mut self, _: &Path) -> Option<bool> {
+                Some(false)
             }
             fn pause(&mut self, _: Duration) {}
         }
@@ -417,7 +509,7 @@ mod tests {
 
     #[test]
     fn only_other_register_errors_are_retried() {
-        assert!(RegisterError::Other("busy".into()).retryable());
+        assert!(RegisterError::Refused("busy".into()).retryable());
         for e in [
             RegisterError::NeedsApproval,
             RegisterError::NeedsElevation,
@@ -429,6 +521,6 @@ mod tests {
             assert!(!e.retryable());
             assert!(!e.to_string().is_empty());
         }
-        assert_eq!(RegisterError::Other("busy".into()).to_string(), "busy");
+        assert_eq!(RegisterError::Refused("busy".into()).to_string(), "busy");
     }
 }

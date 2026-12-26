@@ -75,7 +75,11 @@ fn walk_is_bounded_and_refuses_a_non_folder() {
     let err = walk(&d.path().join("a"), WalkLimits::default()).unwrap_err();
     assert!(matches!(err, RepoFilesError::NotAFolder(_)));
     assert!(err.to_string().contains("repository root"));
-    assert!(walk(&d.path().join("nope"), WalkLimits::default()).is_err());
+    let err = walk(&d.path().join("nope"), WalkLimits::default()).unwrap_err();
+    assert!(matches!(err, RepoFilesError::NotAFolder(_)), "{err}");
+    // A name that no system takes: whether the folder is there is not known.
+    let err = walk(&d.path().join("no\0name"), WalkLimits::default()).unwrap_err();
+    assert!(matches!(err, RepoFilesError::Io { .. }), "{err}");
     assert_eq!(WalkLimits::default().max_depth, 64);
 }
 
@@ -161,6 +165,24 @@ fn an_unreadable_folder_is_a_typed_error() {
     if let Err(e) = got {
         assert!(matches!(e, RepoFilesError::Io { .. }));
         assert!(e.to_string().contains("readable") && std::error::Error::source(&e).is_some());
+    }
+}
+
+/// The names can be read and the files behind them cannot be looked at: their size is not 0.
+#[cfg(unix)]
+#[test]
+fn a_file_nobody_can_look_at_is_no_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "locked/f", "x");
+    let locked = d.path().join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let got = walk(d.path(), WalkLimits::default());
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match got {
+        Err(e) => assert!(matches!(e, RepoFilesError::Io { .. }), "{e}"),
+        // Root can look at it anyway.
+        Ok(files) => assert_eq!((files.len(), files[0].size), (1, 1)),
     }
 }
 

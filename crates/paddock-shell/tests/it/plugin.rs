@@ -344,7 +344,11 @@ fn the_update_preferences_live_on_the_settings_section() {
     assert_eq!(status["channel"], "stable");
     // Only the updater's own files are written, in the folders it was given.
     assert!(
-        !dir.path().join("config").join("settings.json").exists(),
+        !dir.path()
+            .join("config")
+            .join("settings.json")
+            .try_exists()
+            .unwrap(),
         "settings stay in memory"
     );
 }
@@ -911,7 +915,7 @@ fn storage_brings_its_commands_to_main_windows_and_dialogs_and_a_failing_setup_n
         "a clear needs a scan first: {refused}"
     );
     assert!(text(&invoke(&tray, "storage_scan", json!({})).unwrap_err()).contains("not allowed"));
-    assert!(root.join("cache/a.bin").exists());
+    assert!(root.join("cache/a.bin").try_exists().unwrap());
     let built = mock_builder()
         .plugin(
             Builder::new(identity())

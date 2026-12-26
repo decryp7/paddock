@@ -278,11 +278,11 @@ impl World {
                     now_ms: self.clock,
                     hint,
                     lock,
-                    service: (service && needs_service).then_some(ServiceState {
+                    service: (service && needs_service).then_some(Ok(ServiceState {
                         installed: self.installed,
                         supervises: self.supervises,
                         pending: self.pending,
-                    }),
+                    })),
                     child: self.child_view(),
                     cpu: Cpu::Unavailable,
                     app_updated: false,

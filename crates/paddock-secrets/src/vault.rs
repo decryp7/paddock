@@ -7,7 +7,7 @@ use crate::{Name, Secret, SecretsError};
 pub trait Secrets: Send + Sync {
     /// The secret, if there is one.
     fn get(&self, name: &Name) -> Result<Option<Secret>, SecretsError>;
-    /// Stores (or replaces) a secret.
+    /// Stores (or replaces) a secret. An error with [`SecretsError::value_saved`] means: saved, but an older copy is left.
     fn set(&self, name: &Name, value: &Secret) -> Result<(), SecretsError>;
     /// Removes a secret; no error when there is none.
     fn delete(&self, name: &Name) -> Result<(), SecretsError>;

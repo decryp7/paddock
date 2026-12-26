@@ -9,7 +9,7 @@
 //!   has a new cdhash), instead of waiting for the failure; elsewhere only when the definition differs.
 //! - **A missing or moved program** is re-pointed at this copy.
 //! - **Two copies installed:** a registration made by a newer version is left to that copy (no ping-pong), unless its
-//!   program is gone.
+//!   program is known to be gone. When nobody can say whether it is there, the registration stays and the user can press Repair.
 //! - **Never install unasked:** nothing registered stays unregistered until the user asks.
 //! - Where every change needs an OS prompt (a Windows service from the app), a repair is offered, never started.
 
@@ -371,15 +371,15 @@ pub fn plan(f: &Facts<'_>) -> Plan {
     if i.job == Job::Refused && !f.answers && !f.covered {
         return fix(Reason::Refused);
     }
-    // Another copy's registration is left to that copy only when its program is known to exist; a newer version that is
-    // part-way through registering counts as the newer owner.
+    // Another copy's registration is left to that copy while its program exists, and also when the program is named and nobody can say
+    // whether it exists: then the user decides, with Repair. A newer version that is part-way through registering counts as the newer owner.
     let newer = |v: &str| compare_versions(v, f.current_version) == Some(Ordering::Greater);
     // The owner is named by a registration the OS holds: a job that outlived its registration names nobody (rule B).
     if let Some(recorded) = f.recorded_version
         && newer(recorded)
         && i.registration != Registration::Absent
         && i.points_here == Some(false)
-        && i.program_exists == Some(true)
+        && (i.program_exists == Some(true) || (i.program.is_some() && i.program_exists.is_none()))
     {
         return Plan::Leave(Hold::NewerOwner(recorded.to_string()));
     }
@@ -1394,14 +1394,38 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_record_with_the_program_unknown_and_the_registration_elsewhere_is_taken_over() {
-        let mut i = registered(Job::Running);
-        i.points_here = Some(false);
-        i.program_exists = None;
-        assert_eq!(
-            plan(&facts(&i, MAC, Some("1.1.0"))),
-            Plan::Replace(Reason::Moved)
-        );
+    fn a_newer_copys_registration_is_taken_over_only_when_its_program_is_known_to_be_gone() {
+        let left = || Plan::Leave(Hold::NewerOwner("1.1.0".into()));
+        let elsewhere = Some("/other/app");
+        for (program, exists, want) in [
+            (elsewhere, Some(true), left()),
+            // Named, and nobody can say whether it is there: it may be.
+            (elsewhere, None, left()),
+            (
+                elsewhere,
+                Some(false),
+                Plan::Replace(Reason::ProgramMissing),
+            ),
+            // The registration names no program: nobody is there to leave it to.
+            (None, None, Plan::Replace(Reason::Moved)),
+        ] {
+            let mut i = registered(Job::Running);
+            i.points_here = Some(false);
+            i.program = program.map(str::to_string);
+            i.program_exists = exists;
+            for caps in [MAC, LINUX] {
+                assert_eq!(
+                    plan(&facts(&i, caps, Some("1.1.0"))),
+                    want,
+                    "{program:?} {exists:?}"
+                );
+            }
+            // An older or equal version has nothing to leave: this copy takes it over.
+            assert!(matches!(
+                plan(&facts(&i, MAC, Some("1.0.4"))),
+                Plan::Replace(_)
+            ));
+        }
     }
 
     #[test]

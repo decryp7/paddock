@@ -133,6 +133,7 @@ impl Shared {
             q.since.get_or_insert_with(Instant::now);
             let mut patience = Patience::new(q.written, Instant::now(), stuck);
             while q.is_full_for(bytes.len()) {
+                // conformance: dropped-error — it says that the disk took nothing for too long, and `gave_up` keeps that
                 let Ok(left) = patience.left(q.written, Instant::now(), None) else {
                     q.gave_up = Some(q.written);
                     self.moved.notify_all();

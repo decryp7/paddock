@@ -216,6 +216,7 @@ impl Wire for UreqWire {
             .iter()
             .filter_map(|(n, v)| {
                 v.to_str()
+                    // conformance: dropped-error — a value that is no text is none that this crate or a caller can use
                     .ok()
                     .map(|v| (n.as_str().to_ascii_lowercase(), v.to_string()))
             })

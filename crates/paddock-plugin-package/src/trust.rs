@@ -55,6 +55,17 @@ pub struct TrustedKey {
     pub builtin: bool,
 }
 
+/// A stored key that is no key any more, so it trusts nobody: for the user to see and to remove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedKey {
+    /// Its place among the stored keys.
+    pub position: usize,
+    /// Who it belonged to.
+    pub name: String,
+    /// Why it can't be read.
+    pub why: String,
+}
+
 /// How far an installable package is trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trust {
@@ -148,7 +159,7 @@ impl TrustPolicy {
         self.settings.developer_mode = on;
     }
 
-    /// The built-in keys and the user's valid keys (an invalid stored key is skipped, not fatal).
+    /// The built-in keys and the user's valid keys (an invalid stored key trusts nobody: [`TrustPolicy::damaged_keys`] names it).
     pub fn trusted_keys(&self) -> Vec<TrustedKey> {
         let mut out = self.builtin.clone();
         for k in &self.settings.keys {
@@ -163,6 +174,28 @@ impl TrustPolicy {
             }
         }
         out
+    }
+
+    /// The stored keys that can't be read. They count towards [`MAX_TRUSTED_KEYS`] until [`TrustPolicy::remove_damaged_key`].
+    pub fn damaged_keys(&self) -> Vec<DamagedKey> {
+        let keys = self.settings.keys.iter().enumerate();
+        keys.filter_map(|(position, k)| {
+            Some(DamagedKey {
+                position,
+                name: k.name.clone(),
+                why: PublicKey::parse(&k.public_key).err()?.to_string(),
+            })
+        })
+        .collect()
+    }
+
+    /// Removes `damaged` as it was shown. Returns whether it was: when the list has changed since, it is not, and nothing else is either.
+    pub fn remove_damaged_key(&mut self, damaged: &DamagedKey) -> bool {
+        let there = self.damaged_keys().contains(damaged);
+        if there {
+            self.settings.keys.remove(damaged.position);
+        }
+        there
     }
 
     /// Adds a key (checked: valid, named, not already trusted, within [`MAX_TRUSTED_KEYS`]). Returns its id.
@@ -192,13 +225,14 @@ impl TrustPolicy {
         Ok(key.id())
     }
 
-    /// Removes the user's key with id `key_id`; built-in keys cannot be removed. Returns whether one was.
+    /// Removes the user's key with id `key_id`; built-in keys cannot be removed. Returns whether one was. A stored key that is damaged has no id
+    /// and stays: [`TrustPolicy::remove_damaged_key`] removes it.
     pub fn remove_key(&mut self, key_id: &str) -> bool {
         let before = self.settings.keys.len();
         self.settings.keys.retain(|k| {
             PublicKey::parse(&k.public_key)
                 .map(|p| p.id() != key_id)
-                .unwrap_or(false)
+                .unwrap_or(true)
         });
         self.settings.keys.len() != before
     }
@@ -353,11 +387,43 @@ mod tests {
                 .to_string()
                 .contains("already trusted")
         );
+        // A damaged key beside it is no key with this id: it stays, and nobody is told that something was removed.
+        p.settings.keys.push(StoredKey {
+            name: "Damaged".into(),
+            public_key: "no key".into(),
+        });
         assert!(p.remove_key(&key.id()) && !p.remove_key(&key.id()));
+        assert_eq!(p.settings.keys.len(), 1);
         assert_eq!(p.decide(&signed).unwrap_err().code(), "unknownKey");
         assert_eq!(SignatureStatus::Unsigned.code(), "unsigned");
         assert_eq!(SignatureStatus::Builtin("x".into()).code(), "builtin");
         assert_eq!(SignatureStatus::UnknownKey("k".into()).code(), "unknownKey");
+    }
+
+    #[test]
+    fn a_damaged_key_is_shown_and_removed_and_makes_room() {
+        let (_, mut p) = policy_with_builtin();
+        let text = || SecretKey::generate().unwrap().public().to_text();
+        p.add_key("good", &text()).unwrap();
+        for i in 1..MAX_TRUSTED_KEYS {
+            p.settings.keys.push(StoredKey {
+                name: format!("k{i}"),
+                public_key: "garbage".into(),
+            });
+        }
+        assert!(p.add_key("new", &text()).is_err(), "no room");
+        let damaged = p.damaged_keys();
+        assert_eq!(damaged.len(), MAX_TRUSTED_KEYS - 1);
+        assert_eq!((damaged[0].position, damaged[0].name.as_str()), (1, "k1"));
+        assert!(!damaged[0].why.is_empty());
+        assert!(p.remove_damaged_key(&damaged[0]));
+        assert!(
+            !p.remove_damaged_key(&damaged[0]),
+            "another stands there now"
+        );
+        assert_eq!(p.settings.keys.len(), MAX_TRUSTED_KEYS - 1);
+        assert_eq!(p.settings.keys[0].name, "good");
+        assert!(p.add_key("new", &text()).is_ok());
     }
 
     #[test]

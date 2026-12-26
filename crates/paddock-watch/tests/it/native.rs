@@ -144,7 +144,7 @@ fn os_watch_a_change_in_a_real_folder_reaches_the_action() {
     let (tx, rx) = mpsc::channel();
     let seen = file.clone();
     let h = spawn(at_once(), &NotifySource, &dir, false, move || {
-        let _ = tx.send(seen.exists());
+        let _ = tx.send(seen.try_exists().unwrap());
     })
     .unwrap();
     let r = nudge_until(
@@ -169,7 +169,7 @@ fn os_watch_a_recursive_watch_sees_a_change_in_a_sub_folder() {
     let (tx, rx) = mpsc::channel();
     let seen = sub_file.clone();
     let h = spawn(at_once(), &NotifySource, &dir, true, move || {
-        let _ = tx.send(seen.exists());
+        let _ = tx.send(seen.try_exists().unwrap());
     })
     .unwrap();
     let r = nudge_until(
@@ -203,7 +203,7 @@ fn the_nudge_fails_at_its_guard_when_the_source_never_reports_and_passes_when_it
     let (tx, rx) = mpsc::channel();
     let seen = file.clone();
     let h = spawn(at_once(), &source, &dir, false, move || {
-        let _ = tx.send(seen.exists());
+        let _ = tx.send(seen.try_exists().unwrap());
     })
     .unwrap();
     let every = Duration::from_millis(5);

@@ -39,6 +39,19 @@ pub fn current_uid() -> u32 {
     }
 }
 
+/// The path of the AppImage this app runs from, as its variable gives it. One that is no text is an error: taken for "no AppImage", the
+/// service would be registered inside the mounted image, which is gone when the app ends.
+fn appimage(var: Result<String, std::env::VarError>) -> Result<Option<String>, ServiceError> {
+    match var {
+        Ok(path) => Ok(Some(path)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(path)) => Err(ServiceError::Unavailable(format!(
+            "The path of the AppImage, {}, holds characters that cannot be used. Move the AppImage to another folder and start it again.",
+            path.display()
+        ))),
+    }
+}
+
 /// The backend for `spec` on this computer: `program` is the background program (next to the app, or this process
 /// on the program's side), `data_dir` the app's data folder (an AppImage's program is copied there first).
 pub fn host_backend(
@@ -48,7 +61,7 @@ pub fn host_backend(
     data_dir: &Path,
 ) -> Result<Box<dyn Backend>, ServiceError> {
     let vars = paddock_env::ProcessVars;
-    let appimage = std::env::var("APPIMAGE").ok();
+    let appimage = appimage(std::env::var("APPIMAGE"))?;
     let sys = || Box::new(RealSystem::new());
     match choose(
         paddock_env::Os::current(),
@@ -206,7 +219,7 @@ mod mac {
                         "macOS cannot register the launch agent in the app ({}): open the app from the Applications folder.",
                         e.localizedDescription()
                     ))),
-                    _ => Err(RegisterError::Other(e.localizedDescription().to_string())),
+                    _ => Err(RegisterError::Refused(e.localizedDescription().to_string())),
                 },
             }
         }
@@ -276,7 +289,10 @@ mod win {
                 return Err(if e.code().0 & 0xFFFF == ERROR_CANCELLED {
                     RegisterError::Declined
                 } else {
-                    RegisterError::Other(format!("{} could not be started: {e}", program.display()))
+                    RegisterError::Refused(format!(
+                        "{} could not be started: {e}",
+                        program.display()
+                    ))
                 });
             }
             if info.hProcess.is_invalid() {
@@ -661,7 +677,7 @@ mod syslog {
             let wanted =
                 CString::new(ident).map_err(|e| format!("the identifier is not valid: {e}"))?;
             let kept = IDENT.get_or_init(|| wanted);
-            check_syslog_ident(kept.to_str().ok(), ident)?;
+            check_syslog_ident(Some(&kept.to_string_lossy()), ident)?;
             // SAFETY: `kept` is a static NUL-terminated string.
             unsafe { libc::openlog(kept.as_ptr(), libc::LOG_PID, libc::LOG_DAEMON) };
             Ok(SysLog)
@@ -672,6 +688,7 @@ mod syslog {
         fn write(&self, level: Level, text: &str) {
             let priority = libc::c_int::from(unified_priority(level));
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                // conformance: dropped-error — it fails only for a NUL, and those are replaced here
                 let Ok(line) = CString::new(line.replace('\0', " ")) else {
                     continue;
                 };
@@ -690,8 +707,8 @@ mod scm {
     use crate::os_log::OsLog;
     use crate::render::windows_quote;
     use crate::scm_host::{
-        Control, HostEvent, HostTimings, HostedChild, Sessions, Target, UserSession,
-        env_block_with, pick_user_session, supervise,
+        Control, HostEvent, HostTimings, HostedChild, Life, SessionUser, Sessions, Target,
+        UserSession, env_block_with, supervise, target_of,
     };
     use crate::service_main::{
         Context, HOST_EXIT_CODE, Hosting, STOP_TICK, ScmReport, ScmState, ScmStatus, ServiceExit,
@@ -704,7 +721,9 @@ mod scm {
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows::Win32::Security::{
         DuplicateTokenEx, SECURITY_ATTRIBUTES, SecurityIdentification, TOKEN_ALL_ACCESS,
         TokenPrimary,
@@ -737,7 +756,11 @@ mod scm {
     use windows_service::{define_windows_service, service_dispatcher};
 
     const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    const ERROR_NO_TOKEN: i32 = 1008;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
     const NO_SESSION: u32 = 0xFFFF_FFFF;
+    /// How long Windows gets to end a program it was told to end.
+    const KILL_WAIT: Duration = Duration::from_secs(5);
     /// How long the program's `stop` verb may take.
     const STOP_VERB_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -798,13 +821,14 @@ mod scm {
                     spec: spec.clone(),
                     exe,
                     rx: events,
+                    unasked: paddock_env::RepeatedFailure::default(),
                 };
                 supervise(
                     &mut sessions,
                     &HostTimings::default(),
                     &mut |e: HostEvent| {
-                        log::info!(event:? = e; "service host");
-                        os_log.write(log::Level::Info, &format!("service host: {e:?}"));
+                        log::log!(e.level(), event:? = e; "service host");
+                        os_log.write(e.level(), &format!("service host: {e:?}"));
                     },
                 );
                 Ok::<(), HostError>(())
@@ -945,24 +969,38 @@ mod scm {
         spec: ServiceSpec,
         exe: PathBuf,
         rx: mpsc::Receiver<Control>,
+        /// Why the signed-in users could not be asked last time.
+        unasked: paddock_env::RepeatedFailure,
     }
 
     impl Sessions for WtsSessions {
         fn target(&mut self) -> Target {
-            user_target()
+            let target = user_target();
+            match &target {
+                Target::NotKnown(why) => {
+                    if self.unasked.note(why) {
+                        log::warn!(
+                            "who is signed in is not known, so a running program is left as it is and none is started: {why}"
+                        );
+                    }
+                }
+                _ => self.unasked.over(),
+            }
+            target
         }
 
-        fn start(&mut self, target: Target) -> Result<Box<dyn HostedChild>, String> {
+        fn start(&mut self, target: &Target) -> Result<Box<dyn HostedChild>, String> {
             let args = self.spec.args().to_vec();
             let env = self.spec.supervised_env();
             match target {
                 Target::Nobody => Err("nobody is logged on".into()),
+                Target::NotKnown(why) => Err(format!("who is logged on is not known: {why}")),
                 Target::NotSystem => start_plain(&self.exe, &args, env)
                     .map(|c| Box::new(Plain(c, self.exe.clone())) as Box<dyn HostedChild>),
-                Target::Session(id) => start_in_session(id, &self.exe, &args, env).map(|p| {
+                Target::Session(id) => start_in_session(*id, &self.exe, &args, env).map(|p| {
                     Box::new(InSession {
                         process: p,
-                        session: id,
+                        session: *id,
                         exe: self.exe.clone(),
                         env: env.map(str::to_string),
                     }) as Box<dyn HostedChild>
@@ -990,18 +1028,34 @@ mod scm {
         fn session(&self) -> Option<u32> {
             None
         }
-        fn exited(&mut self) -> bool {
-            !matches!(self.0.try_wait(), Ok(None))
+        fn life(&mut self) -> Life {
+            match self.0.try_wait() {
+                Ok(Some(_)) => Life::Ended,
+                Ok(None) => Life::Running,
+                Err(why) => Life::NotKnown(format!("asking whether it has ended failed: {why}")),
+            }
         }
         fn ask_stop(&mut self) -> bool {
             let mut cmd = paddock_proc::command(&self.1);
             cmd.arg(Verb::Stop.word());
-            paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(STOP_VERB_TIMEOUT))
-                .is_ok_and(|o| o.success())
+            match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(STOP_VERB_TIMEOUT)) {
+                Ok(o) if o.success() => true,
+                Ok(o) => {
+                    log::warn!(outcome:? = o.outcome; "the hosted program did not take the stop: it is ended");
+                    false
+                }
+                Err(why) => {
+                    log::warn!(error:% = why; "the hosted program could not be asked to stop: it is ended");
+                    false
+                }
+            }
         }
-        fn kill(&mut self) {
-            paddock_proc::cleanup::logged("killing the hosted program", self.0.kill());
+        fn kill(&mut self) -> Result<(), String> {
+            self.0
+                .kill()
+                .map_err(|e| format!("the hosted program could not be ended: {e}"))?;
             paddock_proc::cleanup::logged("reaping the hosted program", self.0.wait());
+            Ok(())
         }
     }
 
@@ -1039,9 +1093,20 @@ mod scm {
     // SAFETY: process and token handles may be used and closed from any thread.
     unsafe impl Send for Owned {}
 
-    fn exited(h: HANDLE) -> bool {
+    fn life_of(h: HANDLE) -> Life {
         // SAFETY: `h` is a valid process handle owned by the caller; a zero timeout only polls.
-        unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 }
+        match unsafe { WaitForSingleObject(h, 0) } {
+            WAIT_OBJECT_0 => Life::Ended,
+            WAIT_TIMEOUT => Life::Running,
+            other => {
+                // SAFETY: reads the calling thread's last error.
+                let error = unsafe { GetLastError() }.0;
+                Life::NotKnown(format!(
+                    "asking whether it has ended failed: wait result {:#x}, error {error}",
+                    other.0
+                ))
+            }
+        }
     }
 
     struct InSession {
@@ -1055,18 +1120,28 @@ mod scm {
         fn session(&self) -> Option<u32> {
             Some(self.session)
         }
-        fn exited(&mut self) -> bool {
-            exited(self.process.0)
+        fn life(&mut self) -> Life {
+            life_of(self.process.0)
         }
         fn ask_stop(&mut self) -> bool {
             let args = [Verb::Stop.word().to_string()];
-            let Ok(helper) = start_in_session(self.session, &self.exe, &args, self.env.as_deref())
-            else {
-                return false;
+            let helper = match start_in_session(self.session, &self.exe, &args, self.env.as_deref())
+            {
+                Ok(helper) => helper,
+                // Not asked: the caller ends the program itself.
+                Err(e) => {
+                    log::warn!(error:% = e; "the program could not be asked to stop");
+                    return false;
+                }
             };
             let deadline = Instant::now() + STOP_VERB_TIMEOUT;
-            while !exited(helper.0) {
+            loop {
+                let life = life_of(helper.0);
+                if life == Life::Ended {
+                    break;
+                }
                 if Instant::now() >= deadline {
+                    log::warn!(helper:? = life; "the program's stop command did not end in time: it is ended");
                     // SAFETY: a valid process handle we own; failure (already gone) is ignored.
                     unsafe {
                         // conformance: pid-kill — a process handle we opened at the start and still hold
@@ -1079,61 +1154,88 @@ mod scm {
             }
             true
         }
-        fn kill(&mut self) {
-            // SAFETY: a valid process handle we own; failure (already gone) is ignored.
-            unsafe {
-                // conformance: pid-kill — a process handle we opened at the start and still hold
-                let ended = TerminateProcess(self.process.0, 1);
-                paddock_proc::cleanup::logged("ending the hosted program", ended);
+        fn kill(&mut self) -> Result<(), String> {
+            // SAFETY: a valid process handle we own.
+            // conformance: pid-kill — a process handle we opened at the start and still hold
+            let ended = unsafe { TerminateProcess(self.process.0, 1) };
+            match ended {
+                // One that has ended meanwhile refuses it.
+                Err(_) if self.life() == Life::Ended => Ok(()),
+                Err(e) => Err(win_err("Ending the hosted program", e)),
+                // Windows only begins the end here. The next program starts when this one is gone.
+                Ok(()) => {
+                    let deadline = Instant::now() + KILL_WAIT;
+                    loop {
+                        match self.life() {
+                            Life::Ended => return Ok(()),
+                            life if Instant::now() >= deadline => {
+                                return Err(format!(
+                                    "Ending the hosted program: it had not ended {} s later ({life:?})",
+                                    KILL_WAIT.as_secs()
+                                ));
+                            }
+                            // pace: how often the handle is looked at; the bound is `KILL_WAIT`
+                            _ => std::thread::sleep(Duration::from_millis(50)),
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// Where the program should run now (see `scm_host::pick_user_session`).
+    /// Where the program should run now (see `scm_host::target_of`, which decides).
     fn user_target() -> Target {
         // SAFETY: no arguments; returns a session id or 0xFFFFFFFF.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
-        let console = (console != NO_SESSION).then_some(console);
-        let mut candidates = Vec::new();
+        target_of(
+            (console != NO_SESSION).then_some(console),
+            sessions(),
+            session_user,
+        )
+    }
+
+    /// The sessions with a program in them, connected or not.
+    fn sessions() -> Result<Vec<UserSession>, String> {
         let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
         let mut count = 0u32;
         // SAFETY: valid out pointers; the array is read below and freed with WTSFreeMemory exactly once.
-        if unsafe {
+        unsafe {
             WTSEnumerateSessionsW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut info, &mut count)
         }
-        .is_ok()
-            && !info.is_null()
-        {
-            // SAFETY: WTSEnumerateSessionsW returned `count` entries at `info`.
-            let sessions = unsafe { std::slice::from_raw_parts(info, count as usize) };
-            candidates.extend(
-                sessions
-                    .iter()
-                    .filter(|s| s.State == WTSActive || s.State == WTSDisconnected)
-                    .map(|s| (s.SessionId, s.State == WTSActive)),
-            );
-            // SAFETY: `info` was allocated by WTSEnumerateSessionsW.
-            unsafe { WTSFreeMemory(info.cast()) };
-        } else if let Some(c) = console {
-            candidates.push((c, true));
+        .map_err(|e| win_err("Listing the sessions", e))?;
+        if info.is_null() {
+            return Err("Listing the sessions gave no list".into());
         }
-        let mut users = Vec::new();
-        for (id, active) in candidates {
-            let mut token = HANDLE::default();
-            // SAFETY: `token` is a valid out pointer; the handle is closed by `Owned`'s drop.
-            match unsafe { WTSQueryUserToken(id, &mut token) } {
-                Ok(()) => {
-                    drop(Owned(token));
-                    users.push(UserSession { id, active });
-                }
-                Err(e) if e.code().0 & 0xFFFF == ERROR_PRIVILEGE_NOT_HELD => {
-                    return Target::NotSystem;
-                }
-                // No user in this session (the sign-in screen) or it went away meanwhile.
-                Err(_) => {}
+        // SAFETY: WTSEnumerateSessionsW returned `count` entries at `info`.
+        let listed = unsafe { std::slice::from_raw_parts(info, count as usize) }
+            .iter()
+            .filter(|s| s.State == WTSActive || s.State == WTSDisconnected)
+            .map(|s| UserSession {
+                id: s.SessionId,
+                active: s.State == WTSActive,
+            })
+            .collect();
+        // SAFETY: `info` was allocated by WTSEnumerateSessionsW.
+        unsafe { WTSFreeMemory(info.cast()) };
+        Ok(listed)
+    }
+
+    /// Who uses session `id`.
+    fn session_user(id: u32) -> SessionUser {
+        let mut token = HANDLE::default();
+        // SAFETY: `token` is a valid out pointer; the handle is closed by `Owned`'s drop.
+        match unsafe { WTSQueryUserToken(id, &mut token) } {
+            Ok(()) => {
+                drop(Owned(token));
+                SessionUser::Someone
             }
+            Err(e) => match e.code().0 & 0xFFFF {
+                ERROR_PRIVILEGE_NOT_HELD => SessionUser::NotSystem,
+                // The sign-in screen, or it went away meanwhile.
+                ERROR_NO_TOKEN | ERROR_FILE_NOT_FOUND => SessionUser::Nobody,
+                _ => SessionUser::NotKnown(win_err(&format!("Asking who uses session {id}"), e)),
+            },
         }
-        pick_user_session(console, &users).map_or(Target::Nobody, Target::Session)
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -1228,8 +1330,11 @@ mod scm {
 
         let mut size = 0usize;
         // SAFETY: the first call only computes the size (it fails with ERROR_INSUFFICIENT_BUFFER by design).
-        // silent: the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design; the second call below is checked
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            clippy::let_underscore_untyped,
+            reason = "the sizing call fails with ERROR_INSUFFICIENT_BUFFER by design; the second call below is checked"
+        )]
         let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
         let mut list_buf = vec![0u8; size.max(64)];
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(list_buf.as_mut_ptr().cast());
@@ -1309,6 +1414,8 @@ mod scm {
 /// `TokenElevation` flag (true for every process with UAC off). Non-Windows systems and a failed query say no.
 #[cfg(windows)]
 pub fn process_has_full_token() -> bool {
+    const NOT_ASKED: &str =
+        "whether this process is elevated is not known, so it counts as a normal one";
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
@@ -1317,13 +1424,14 @@ pub fn process_has_full_token() -> bool {
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let mut token = HANDLE::default();
     // SAFETY: the pseudo handle of this process and an out parameter that lives through the call.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if paddock_env::known(NOT_ASKED, opened).is_none() {
         return false;
     }
     let mut kind = TOKEN_ELEVATION_TYPE(0);
     let mut returned = 0u32;
     // SAFETY: `kind` is a TOKEN_ELEVATION_TYPE and the size passed is its size.
-    let ok = unsafe {
+    let asked = unsafe {
         GetTokenInformation(
             token,
             TokenElevationType,
@@ -1331,8 +1439,8 @@ pub fn process_has_full_token() -> bool {
             std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
             &mut returned,
         )
-    }
-    .is_ok();
+    };
+    let ok = paddock_env::known(NOT_ASKED, asked).is_some();
     // SAFETY: the token was opened above.
     paddock_proc::cleanup::logged("closing the token handle", unsafe { CloseHandle(token) });
     ok && kind == TokenElevationTypeFull
@@ -1424,5 +1532,22 @@ mod windows_tests {
         assert_eq!(failed.exit_code, ServiceExitCode::ServiceSpecific(3));
         let clean = service_status(&report(ScmState::Stopped, 0, false, 0));
         assert_eq!(clean.exit_code, ServiceExitCode::Win32(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env::VarError;
+
+    #[test]
+    fn an_appimage_whose_path_is_no_text_is_refused_and_not_taken_for_none() {
+        assert_eq!(appimage(Err(VarError::NotPresent)).unwrap(), None);
+        assert_eq!(
+            appimage(Ok("/a/b.AppImage".into())).unwrap().as_deref(),
+            Some("/a/b.AppImage")
+        );
+        let e = appimage(Err(VarError::NotUnicode("b.AppImage".into()))).unwrap_err();
+        assert!(matches!(e, ServiceError::Unavailable(_)), "{e:?}");
     }
 }

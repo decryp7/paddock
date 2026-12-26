@@ -234,8 +234,15 @@ impl Diagnostics {
             now: paddock_log::now_utc(&*self.clock),
         };
         for section in &self.sections {
-            let _ =
+            let told =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| section.reported(&cx)));
+            if told.is_err() {
+                // The panic hook logged the cause.
+                log::error!(
+                    "The {} section failed after the report was saved, so the next report may hold the same again",
+                    section.id()
+                );
+            }
         }
     }
 
@@ -392,8 +399,10 @@ fn start_save<R: Runtime>(
             active.saving = false;
             active.job = None;
         }
-        // A failed emit means the app is closing; nothing is left to tell.
-        let _ = app.emit(EVENT, &outcome);
+        paddock_env::warned(
+            "The window was not told how the save of the report ended",
+            app.emit(EVENT, &outcome),
+        );
     });
     Ok(())
 }

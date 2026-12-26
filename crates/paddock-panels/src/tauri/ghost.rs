@@ -5,17 +5,18 @@ use super::{Panels, native};
 use crate::ghost::geometry::{PhysRect, Placement, Screen};
 use crate::ghost::request::Ghost;
 use crate::ghost::{
-    GHOST_LABEL, GHOST_PAGE, MAX_DRAG, RELEASED_TICKS, Tick, Visibility, content_script,
-    positioning_supported,
+    Cursor, Fault, GHOST_LABEL, GHOST_PAGE, MAX_DRAG, RELEASED_TICKS, Tick, Visibility,
+    content_script, positioning_supported,
 };
 use crate::wire::{GhostRequest, PanelError, PanelErrorCode, PopOutBounds};
 use ::tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window};
+use paddock_env::known;
 use std::time::Duration;
 
 /// Can windows be placed on screen here? Not on Wayland (unless GTK runs on XWayland).
 pub fn positioning_supported_here() -> bool {
-    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-    let gdk = std::env::var("GDK_BACKEND").ok();
+    let wayland = paddock_env::var("WAYLAND_DISPLAY");
+    let gdk = paddock_env::var("GDK_BACKEND");
     positioning_supported(std::env::consts::OS, wayland.as_deref(), gdk.as_deref())
 }
 
@@ -39,13 +40,43 @@ pub(super) fn screens_from(all: &[::tauri::Monitor]) -> Vec<Screen> {
 /// The displays as `host` window sees them (none when the window is gone).
 pub(super) fn screens<R: Runtime>(app: &AppHandle<R>, host: &str) -> Vec<Screen> {
     crate::tauri::window(app, host)
-        .and_then(|w| w.available_monitors().ok())
+        .and_then(|w| known("The screens are not known", w.available_monitors()))
         .map(|all| screens_from(&all))
         .unwrap_or_default()
 }
 
-fn cursor<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
-    app.cursor_position().ok().map(|p| (p.x, p.y))
+/// What a step of a drag must say. It takes no lock: the drag has decided what is new (`State::unsaid`) and is released.
+fn say(faults: impl IntoIterator<Item = Fault>) {
+    for Fault { what, why } in faults {
+        log::warn!("{what}: {why}");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What fails on this thread: on the mock runtime nothing does.
+    pub(super) static FAILS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+fn failed<T>(what: &'static str, result: ::tauri::Result<T>) -> Result<T, Fault> {
+    #[cfg(test)]
+    if FAILS.get() == what {
+        let why = "it says no".into();
+        return Err(Fault { what, why });
+    }
+    result.map_err(|e| Fault {
+        what,
+        why: e.to_string(),
+    })
+}
+
+/// Read before the drag is locked: the answer may take a while.
+fn cursor<R: Runtime>(app: &AppHandle<R>, pointer: &dyn super::Pointer) -> Cursor {
+    let what = "The place of the pointer is not known";
+    match pointer.position() {
+        Some(own) => own.map_err(|why| Fault { what, why }),
+        None => failed(what, app.cursor_position()).map(|p| (p.x, p.y)),
+    }
 }
 
 /// Hands the page its content again (also after the page reloads).
@@ -58,8 +89,9 @@ pub(super) fn push_content<R: Runtime>(app: &AppHandle<R>) {
     if let (Some(webview), Some(script)) = (
         app.get_webview_window(GHOST_LABEL),
         content_script(&content),
-    ) {
-        let _ = webview.eval(script).inspect_err(native::content_lost);
+    ) && let Err(e) = webview.eval(script)
+    {
+        native::content_lost(&e);
     }
 }
 
@@ -71,7 +103,7 @@ pub(super) fn release_page<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The ghost window, created hidden on first use.
-fn ensure_window<R: Runtime>(
+pub(super) fn ensure_window<R: Runtime>(
     app: &AppHandle<R>,
     size: crate::ghost::geometry::GhostSize,
 ) -> Result<Window<R>, PanelError> {
@@ -117,15 +149,30 @@ pub(super) fn page_loaded<R: Runtime>(app: &AppHandle<R>) {
     push_content(app);
 }
 
-fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) {
+/// Puts the ghost at `p`; what of it failed.
+#[must_use]
+fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) -> Vec<Fault> {
     let Some(w) = crate::tauri::window(app, GHOST_LABEL) else {
-        return;
+        return Vec::new();
     };
     let size = ::tauri::PhysicalSize::new(p.rect.width, p.rect.height);
-    if w.outer_size().ok() != Some(size) {
-        let _ = w.set_size(size);
+    let to = ::tauri::PhysicalPosition::new(p.rect.x, p.rect.y);
+    let mut faults = Vec::new();
+    let now = failed("The size of a window is not known", w.outer_size());
+    if now.as_ref() != Ok(&size) {
+        let resized = failed(
+            "The preview of a dragged panel keeps its size",
+            w.set_size(size),
+        );
+        faults.extend(now.err());
+        faults.extend(resized.err());
     }
-    let _ = w.set_position(::tauri::PhysicalPosition::new(p.rect.x, p.rect.y));
+    let moved = failed(
+        "The preview of a dragged panel stays where it is",
+        w.set_position(to),
+    );
+    faults.extend(moved.err());
+    faults
 }
 
 pub(super) fn show<R: Runtime>(app: &AppHandle<R>) {
@@ -198,11 +245,14 @@ pub(super) fn show_for<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool
     let Some(panels) = app.try_state::<Panels>() else {
         return;
     };
-    let at = cursor(app);
-    let step = panels.ghost().set_visible(host, visible, at);
+    let at = cursor(app, &*panels.pointer());
+    let (step, fault) = panels.ghost().set_visible(host, visible, at);
+    say(fault);
     match step {
         Visibility::Show(p) => {
-            apply(app, p);
+            let faults = apply(app, p);
+            let new = panels.ghost().unsaid(faults);
+            say(new);
             show(app);
         }
         Visibility::Hide => hide(app),
@@ -216,13 +266,16 @@ pub(super) fn step<R: Runtime>(app: &AppHandle<R>, id: u64, up: u32, elapsed: Du
     let Some(panels) = app.try_state::<Panels>() else {
         return false;
     };
-    let step = panels
-        .ghost()
-        .tick(id, cursor(app), up >= RELEASED_TICKS, elapsed > MAX_DRAG);
+    let at = cursor(app, &*panels.pointer());
+    let (released, expired) = (up >= RELEASED_TICKS, elapsed > MAX_DRAG);
+    let (step, fault) = panels.ghost().tick(id, at, released, expired);
+    say(fault);
     match step {
         Tick::Idle => true,
         Tick::Move(p) => {
-            apply(app, p);
+            let faults = apply(app, p);
+            let new = panels.ghost().unsaid(faults);
+            say(new);
             true
         }
         Tick::Hide => {

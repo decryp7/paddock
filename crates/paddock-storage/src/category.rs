@@ -2,6 +2,7 @@
 //! they are asked for (so the lists are fresh), through [`Source`].
 
 use crate::model::Kind;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -85,6 +86,8 @@ pub struct Category {
     pub(crate) items: Vec<Item>,
     pub(crate) blocked: Option<String>,
     pub(crate) note: Option<String>,
+    /// More is in the folder than [`MAX_ITEMS`] items: the numbers are too small, as with a walk that stopped at its limit.
+    pub(crate) more: bool,
     bad_id: bool,
 }
 
@@ -119,6 +122,7 @@ impl Category {
                 format!("\"{id}\" is not a valid category id")
             }),
             note: None,
+            more: false,
             bad_id: !valid,
         }
     }
@@ -142,14 +146,26 @@ impl Category {
         self
     }
 
-    /// The top-level entries of the folder as items (at most [`MAX_ITEMS`], sorted), `keep` deciding which stay.
+    /// The top-level entries of the folder as items (at most [`MAX_ITEMS`], sorted), `keep` deciding which stay. A folder that can't be read
+    /// makes the category one that can't be cleared, with the reason.
     #[must_use]
     pub fn entries(mut self, keep: impl Fn(&Path) -> Option<String>) -> Category {
         if let Some(root) = &self.root {
-            self.items = entries(root)
-                .into_iter()
-                .map(|p| Item::path(&p).protected(keep(&p)))
-                .collect();
+            match entries_up_to(root, MAX_ITEMS) {
+                Ok((found, more)) => {
+                    self.more = more;
+                    self.items = found
+                        .into_iter()
+                        .map(|p| Item::path(&p).protected(keep(&p)))
+                        .collect();
+                }
+                Err(e) => {
+                    self.blocked.get_or_insert(format!(
+                        "What is in this folder is not known, because it can't be read ({e}). Allow this app to read it, then measure \
+                         again."
+                    ));
+                }
+            }
         }
         self
     }
@@ -159,6 +175,8 @@ impl Category {
     pub fn item(mut self, item: Item) -> Category {
         if self.items.len() < MAX_ITEMS {
             self.items.push(item);
+        } else {
+            self.more = true;
         }
         self
     }
@@ -196,32 +214,65 @@ impl Source for Vec<Category> {
     }
 }
 
-/// The entries of `dir` (at most [`MAX_ITEMS`]), sorted; nothing when it is missing.
-pub fn entries(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|it| it.flatten().take(MAX_ITEMS).map(|e| e.path()).collect())
-        .unwrap_or_default();
+/// The entries of `dir` (at most `limit`), sorted, and whether there are more; nothing when it is missing.
+fn entries_up_to(dir: &Path, limit: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
+    let listed = match there(std::fs::read_dir(dir)) {
+        There::Yes(listed) => listed,
+        There::No => return Ok((Vec::new(), false)),
+        There::NotKnown(why) => return Err(why),
+    };
+    let mut out = listed
+        .take(limit + 1)
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let more = out.len() > limit;
+    out.truncate(limit);
     out.sort();
-    out
+    Ok((out, more))
+}
+
+/// The newest modification time of a file, or of the files directly in a folder (an empty folder: its own). A folder with more than `limit`
+/// entries is an error: the newest one may be among those that were not looked at.
+fn newest(path: &Path, limit: usize) -> std::io::Result<SystemTime> {
+    let found = std::fs::symlink_metadata(path)?;
+    let mut newest = None;
+    if found.is_dir() {
+        let (listed, more) = entries_up_to(path, limit)?;
+        if more {
+            return Err(std::io::Error::other(format!(
+                "it holds more than {limit} files"
+            )));
+        }
+        for entry in listed {
+            let entry = std::fs::symlink_metadata(entry)?;
+            if entry.is_file() {
+                newest = newest.max(Some(entry.modified()?));
+            }
+        }
+    }
+    newest.map_or_else(|| found.modified(), Ok)
 }
 
 /// Keeps what was written in this run, or when that cannot be told (unknown start or modification time): the reason to give to
 /// [`Item::protected`]. `what` finishes "<what> in this session".
 pub fn from_this_run(path: &Path, start: Option<SystemTime>, what: &str) -> Option<String> {
-    let modified = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
-    let newest = if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        entries(path)
-            .iter()
-            .filter(|e| std::fs::symlink_metadata(e).is_ok_and(|m| m.is_file()))
-            .filter_map(|e| modified(e))
-            .max()
-            .or_else(|| modified(path))
-    } else {
-        modified(path)
-    };
+    kept_from(newest(path, MAX_ITEMS), start, what)
+}
+
+fn kept_from(
+    newest: std::io::Result<SystemTime>,
+    start: Option<SystemTime>,
+    what: &str,
+) -> Option<String> {
     match (start, newest) {
-        (Some(start), Some(t)) if t < start => None,
-        _ => Some(format!("{what} in this session")),
+        (Some(start), Ok(t)) if t < start => None,
+        (Some(_), Ok(_)) => Some(format!("{what} in this session")),
+        (None, _) => Some(format!(
+            "maybe {what} in this session (when this session began is not known)"
+        )),
+        (_, Err(why)) => Some(format!(
+            "maybe {what} in this session (that is not known: {why})"
+        )),
     }
 }
 
@@ -280,7 +331,12 @@ mod tests {
         assert_eq!(names, ["a.log", "b.log", "today.log"]);
         assert_eq!(c.items[2].protect.as_deref(), Some("being written"));
         assert_eq!(c.note.as_deref(), Some("Today's log is kept."));
-        assert!(entries(&d.path().join("missing")).is_empty());
+        assert!(
+            entries_up_to(&d.path().join("missing"), 1)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let none = Category::new("logs", "Logs", Kind::Data).entries(|_| None);
         assert!(none.items.is_empty(), "no folder, no entries");
     }
@@ -310,6 +366,10 @@ mod tests {
             c.item(Item::path(format!("/x/{i}")))
         });
         assert_eq!(full.items.len(), MAX_ITEMS);
+        assert!(
+            full.more,
+            "what does not fit is not left out without a word"
+        );
         assert_eq!(vec![c.clone()].categories().len(), 1);
     }
 
@@ -352,5 +412,87 @@ mod tests {
             from_this_run(&d.path().join("missing"), Some(later), "opened").is_some(),
             "unknown time: keep"
         );
+    }
+
+    /// The newest file may be the one that was not looked at, so a folder with too many files stays.
+    #[test]
+    fn a_folder_with_more_files_than_are_looked_at_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            write(&d.path().join(name), 1);
+        }
+        let later = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(kept_from(newest(d.path(), 3), Some(later), "opened"), None);
+        let why = kept_from(newest(d.path(), 2), Some(later), "opened").unwrap();
+        assert!(
+            why.contains("not known") && why.contains("more than 2"),
+            "{why}"
+        );
+        assert_eq!(entries_up_to(d.path(), 2).unwrap().0.len(), 2);
+        assert!(entries_up_to(d.path(), 2).unwrap().1 && !entries_up_to(d.path(), 3).unwrap().1);
+    }
+
+    #[test]
+    fn the_limit_of_files_holds_where_an_app_asks() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..=MAX_ITEMS {
+            std::fs::File::create(d.path().join(i.to_string())).unwrap();
+        }
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let why = from_this_run(d.path(), Some(later), "opened").unwrap();
+        assert!(why.contains("not known"), "{why}");
+        let c = Category::new("logs", "Logs", Kind::Data)
+            .folder(d.path())
+            .entries(|_| None);
+        assert!(c.more, "what was left out is said");
+        assert_eq!(c.items.len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("f");
+        write(&file, 1);
+        // A file in the place of the folder: reading it as a folder fails on every system, for an administrator too.
+        assert!(entries_up_to(&file, 1).is_err());
+        let c = Category::new("logs", "Logs", Kind::Data)
+            .folder(&file)
+            .entries(|_| None);
+        let why = c.blocked.unwrap();
+        assert!(
+            why.contains("not known") && why.contains("measure again"),
+            "{why}"
+        );
+        let own = Category::new("logs", "Logs", Kind::Data)
+            .folder(&file)
+            .not_clearable("in use")
+            .entries(|_| None);
+        assert_eq!(
+            own.blocked.as_deref(),
+            Some("in use"),
+            "the app's reason stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_files_cannot_be_looked_at_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("run");
+        write(&folder.join("a"), 1);
+        let later =
+            std::fs::metadata(&folder).unwrap().modified().unwrap() + Duration::from_secs(60);
+        assert_eq!(from_this_run(&folder, Some(later), "opened"), None);
+        // First the names can't be listed, then they can and the files can't be looked at.
+        for mode in [0o300, 0o400] {
+            let _shut = paddock_testkit::shut_folder(&folder, mode);
+            if std::fs::read_dir(&folder).is_ok() && std::fs::metadata(folder.join("a")).is_ok() {
+                paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+            }
+            assert!(
+                from_this_run(&folder, Some(later), "opened").is_some(),
+                "{mode:o}: its newest file is not known"
+            );
+        }
     }
 }

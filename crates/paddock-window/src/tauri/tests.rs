@@ -3,7 +3,7 @@
 //! `window_manager.rs`, `instance.rs`, `tray.rs` and `lifecycle.rs` tests, plus the guard on a real invoke path.
 
 use super::manager::{bounds_now, place_for};
-use super::popover::{effects, work_rect};
+use super::popover::{effects, fitted, work_rect};
 use super::*;
 use crate::bounds::SavedBounds;
 use crate::close::{Background, OnClose};
@@ -1556,4 +1556,21 @@ fn the_headless_tray_exists_and_draws_nothing() {
     ));
     assert!(tray_available(h));
     refresh_tray(h);
+}
+
+#[test]
+fn only_a_refused_size_is_a_popover_that_was_not_fitted() {
+    let refused = || Err(::tauri::Error::WindowNotFound);
+    assert!(fitted(Ok(()), || Ok(())).is_ok());
+    assert!(fitted(refused(), || panic!("moved without its size")).is_err());
+    assert!(fitted(Ok(()), refused).is_ok(), "it has the size");
+}
+
+#[test]
+fn a_popover_that_cannot_be_moved_is_fitted_all_the_same() {
+    let app = popover_app();
+    let h = app.handle();
+    assert_eq!(toggle_popover(h, Some("cpu"), icon()), Ok(true));
+    super::popover::STUCK.set(true);
+    assert_eq!(fit_popover(h, "tray-cpu", 300.0), Ok(300.0));
 }

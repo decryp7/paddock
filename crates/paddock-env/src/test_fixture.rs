@@ -19,7 +19,7 @@ pub const MARKER: &str = "paddock-test-fixture";
 /// When `repo/.git` is no folder or the marker cannot be written.
 pub fn mark(repo: &Path) -> io::Result<()> {
     let git = repo.join(".git");
-    if !git.is_dir() {
+    if !git.metadata().is_ok_and(|found| found.is_dir()) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("{} is no git folder", git.display()),
@@ -31,9 +31,11 @@ pub fn mark(repo: &Path) -> io::Result<()> {
     )
 }
 
-/// Whether the repository at `repo` carries the mark.
+/// Whether the repository at `repo` carries the mark. A mark that cannot be looked at is none: whoever wants to delete the repository then
+/// has to ask git, as for any other.
 pub fn is_marked(repo: &Path) -> bool {
-    repo.join(".git").join(MARKER).is_file()
+    let mark = repo.join(".git").join(MARKER);
+    mark.metadata().is_ok_and(|found| found.is_file())
 }
 
 #[cfg(test)]

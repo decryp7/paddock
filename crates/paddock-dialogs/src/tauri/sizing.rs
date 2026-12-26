@@ -46,7 +46,10 @@ impl Phase {
 /// transition because it is 0 until the window is mapped), else Tauri's.
 pub(super) fn env_of<R: Runtime>(window: &Window<R>, monitor: Option<Monitor>, scale: f64) -> Env {
     #[cfg(windows)]
-    if let Ok(hwnd) = crate::edge::windows::hwnd_of(window) {
+    if let Some(hwnd) = paddock_env::known(
+        "The edge of a dialog is not known, using Tauri's numbers",
+        crate::edge::windows::hwnd_of(window),
+    ) {
         match crate::edge::windows::read(hwnd) {
             Ok(reading) => return reading.metrics.env(),
             Err(e) => {
@@ -208,17 +211,23 @@ fn carry_out<R: Runtime>(
             crate::SizeMode::Manual => SizeModeName::Manual,
             crate::SizeMode::Height { .. } => SizeModeName::Height,
         };
-        let _ = app.emit_to(
-            window.label(),
-            SIZE_MODE_EVENT,
-            DialogSizeModeEvent { mode: name },
+        paddock_env::warned(
+            "A dialog did not hear who sizes it now",
+            app.emit_to(
+                window.label(),
+                SIZE_MODE_EVENT,
+                DialogSizeModeEvent { mode: name },
+            ),
         );
     }
     if plan.remeasure {
-        let _ = app.emit_to(
-            window.label(),
-            REMEASURE_EVENT,
-            DialogRemeasureEvent { scale: env.scale },
+        paddock_env::warned(
+            "A dialog was not asked to measure itself again",
+            app.emit_to(
+                window.label(),
+                REMEASURE_EVENT,
+                DialogRemeasureEvent { scale: env.scale },
+            ),
         );
     }
     if plan.show {
@@ -342,10 +351,20 @@ pub(super) fn ready<R: Runtime>(
     Ok(())
 }
 
+/// The end of a transition that the window system began: nobody asked for it, so a failure is said here. A window that is no open dialog
+/// (any more) has none.
+fn followed(window: &str, result: Result<(), DialogError>) {
+    if let Err(e) = result
+        && e.code != DialogErrorCode::NotADialog
+    {
+        log::warn!(target: TARGET, Window = window; "Dialog size not followed: {e}");
+    }
+}
+
 /// The window system reported the inner size `size`: the echo of a request, or something else.
 pub(super) fn resized<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>) {
     let app = window.app_handle();
-    let _ = transition(
+    let done = transition(
         app,
         window,
         std::env::consts::OS,
@@ -353,12 +372,13 @@ pub(super) fn resized<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>) {
         |_| format!("{}x{} physical", size.width, size.height),
         |s, _| s.on_resized(size.width, size.height),
     );
+    followed(window.label(), done);
 }
 
 /// The window system says the user is resizing (an edge module's signal): the size is theirs for this opening.
 pub fn user_resize_started<R: Runtime>(window: &Window<R>) {
     let app = window.app_handle();
-    let _ = transition(
+    let done = transition(
         app,
         window,
         std::env::consts::OS,
@@ -366,6 +386,7 @@ pub fn user_resize_started<R: Runtime>(window: &Window<R>) {
         |_| "the OS says the user is resizing".into(),
         |s, _| s.on_user_resize_started(),
     );
+    followed(window.label(), done);
 }
 
 /// The window system says the window is snapped (Windows `IsWindowArranged`): the size is theirs for this opening, also when
@@ -373,7 +394,7 @@ pub fn user_resize_started<R: Runtime>(window: &Window<R>) {
 #[cfg(windows)]
 pub(super) fn snapped<R: Runtime>(window: &Window<R>) {
     let app = window.app_handle();
-    let _ = transition(
+    let done = transition(
         app,
         window,
         std::env::consts::OS,
@@ -381,12 +402,13 @@ pub(super) fn snapped<R: Runtime>(window: &Window<R>) {
         |_| "the OS says the window is snapped".into(),
         |s, _| s.on_snapped(),
     );
+    followed(window.label(), done);
 }
 
 /// The window moved (perhaps to another monitor): the clamp is made again; the mode never changes.
 pub(super) fn moved<R: Runtime>(window: &Window<R>) {
     let app = window.app_handle();
-    let _ = transition(
+    let done = transition(
         app,
         window,
         std::env::consts::OS,
@@ -394,12 +416,13 @@ pub(super) fn moved<R: Runtime>(window: &Window<R>) {
         |_| String::new(),
         |s, env| s.on_moved(env),
     );
+    followed(window.label(), done);
 }
 
 /// The scale changed: runs on the main thread after the window system's own resize (see `scale_changed`).
 pub(super) fn scale_now<R: Runtime>(window: &Window<R>) {
     let app = window.app_handle();
-    let _ = transition(
+    let done = transition(
         app,
         window,
         std::env::consts::OS,
@@ -407,6 +430,7 @@ pub(super) fn scale_now<R: Runtime>(window: &Window<R>) {
         |_| "refit at the new scale".into(),
         |s, env| s.on_scale_changed(env),
     );
+    followed(window.label(), done);
 }
 
 /// The show deadline passed for `label`: says what was missing, then the window is shown.

@@ -69,9 +69,7 @@ pub fn run_waited_noting(
     note(root);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        // silent: the receiver is gone once the run has ended, and nothing waits for the event then
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-        let _ = tx.send(child.wait());
+        paddock_env::nobody_waits(tx.send(child.wait()));
     });
     let started = Instant::now();
     let status = loop {
@@ -84,8 +82,11 @@ pub fn run_waited_noting(
                 if let Some(r) = root {
                     kill_tree(r);
                 }
-                // The tree is gone; its exit comes at once. A wait failure here still means the run timed out.
-                #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    clippy::let_underscore_untyped,
+                    reason = "the tree is ended and its exit comes at once; whatever this wait says, the answer is that the run timed out"
+                )]
                 let _ = rx.recv_timeout(PIPE_GRACE);
                 log::warn!(Tool = name.as_str(), Ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX); "tool.run timed out");
                 return Ok((Outcome::TimedOut, cancelled));

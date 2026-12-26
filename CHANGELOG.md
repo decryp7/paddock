@@ -4,6 +4,108 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: errors that were dropped are said (roadmap 1719)
+
+- `paddock-panels`: a drag goes on when the system doesn't say where the pointer is, and the log names it once a drag. New:
+  `Pointer::position` for a source that knows the place itself. `paddock-plugin-package`: `damaged_keys` and `remove_damaged_key` show and remove
+  a stored key that is no key any more. Dyno: a job that no thread can run is refused and no longer counts as running.
+- An error in `crates/` can't be thrown away without a word any more: conformance C202 and the lint `let_underscore_must_use` refuse it outside
+  tests. A place where the error doesn't matter says why beside it (`// conformance: dropped-error — <why>`). An exception to the lint needs a
+  `reason`, and no crate root takes it back. `crates/clippy.toml` bans `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included:
+  they say "no" for a folder that can't be read. An exception to a ban needs a `reason`, in tests and examples too. The apps, `tools/paddock-dev`
+  and the five `crates/*/fuzz` workspaces are not covered by the bans.
+- `paddock-env`: `there` tells "it is there", "it isn't" and "not known" apart. New: `nobody_waits` for a message whose reader may be gone, and
+  `var`, which warns about a value that is no Unicode. `AppDirs::for_app` and `VersionedFile::save` answer an error where the system doesn't say
+  what is there; a file that can't be read isn't replaced.
+- `paddock-proc`: `StopReport` has `table_error`; when neither the list of programs nor the Restart Manager answers, the exit code is 11 and
+  not 0. An `Output` that couldn't be read to its end says `truncated`, and a read that a signal broke off is tried again.
+- `paddock-run`: a build folder that can't be checked against the home folder stops the run (exit 78). A tool that may be the front itself is
+  passed over and named: before, it was started. A last log, lock or folder that can't be cleaned up is said.
+- `paddock-cli`: a result that could not be written (a full disk) ends with exit code 1 and says so; before, the code was 0. A closed pipe stays no
+  failure. New: `print` and `note`, the one way to write for `paddock-bench` and `cargo paddock-plugin`.
+- `paddock-env::warned` logs a failure that changes nothing for the caller. `paddock-channels`: the secret of a removed channel that can't be deleted
+  is named; nothing deletes it later. `paddock-packs`: a folder that can't be read to its end is a problem and no shorter list.
+- `paddock-siblings`: `FileProbe::is_file` returns `io::Result<bool>`; an import says when nobody can look at a file. `paddock-metrics`: new
+  `EntryKind::Unreadable` (counted as skipped), and `existing_ancestor` is `None` when a folder can't be looked at, because one above it may be on
+  another disk. `paddock-plugin-host`: a plugins folder that can't be read is one failed entry of `list`, and a damaged record no longer hides without
+  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`, and one that can't be read is kept as `crash-<process>.unread.json` once the user has answered or the run has ended cleanly; before, it was deleted unread. `paddock-mcp`: a key
+  list or its folder that can't be looked at is a problem on the AI access page.
+- `paddock-env::known` is `warned` for a value: `None` and the reason in the log. The window crates (`paddock-window`, `paddock-dialogs`,
+  `paddock-panels`, `paddock-shell`) log what the window system refuses. `paddock-dialogs`: when the answer of a dialog can't be handed on, the
+  dialog stays open and its command fails; before, it closed and the answer was lost. `paddock-window`: a popover that can't take its new size
+  answers an error.
+- `paddock-chromium`: browser settings that can't be read are not replaced by the frame colour, and damaged ones are named. A browser doesn't
+  start when the port file of an earlier one stays, or when nothing could watch its time limit.
+- `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
+  Where nobody can say who is signed in, the Windows service host leaves the running program alone and starts none; before, it stopped it or
+  moved it to a second user. A program it can't ask about for 10 seconds is stopped and started again. An older copy leaves the registration of
+  a newer one when it can't look at that copy's program, and offers Repair; before, it replaced it. New: `scm_host::target_of`, `SessionUser`,
+  `Life` and `Target::NotKnown`; `HostedChild::life` replaces `exited`. An `sc qc` that fails is "not known".
+  `HostedChild::kill` says whether it worked; a program that can't be ended gets no second one beside it.
+- `paddock-service` (breaking): `RegisterError::Other` is split. `Refused` is an answer of the system, `NoAnswer` is none, and
+  `UncheckedBeforeStart` is a new Windows service that nobody could check. An install removes a registration only when an answer shows that it
+  is bad. Before, one command without an answer deleted the Windows service. Now a step before the first start is asked for up to 5 times. When
+  Windows still doesn't answer, the new service is deleted on purpose, because it would start with the computer unchecked. After the start it
+  stays, and the message says so.
+- `paddock-service` (breaking): `RunError::NoReply` for a tool that a signal ended or that lost the service manager while it worked (`sc` 1726,
+  `systemctl` "Connection timed out"). Before, that counted as a refusal, and the installer removed a service that was running.
+- `paddock-service`: `HostEvent::NotEnded` and `HostEvent::level`. A program that can't be ended is tried again with a growing pause, 1 hour at
+  most, and said once.
+- `paddock-run`: when the system doesn't say whether a step's command has ended, the launcher asks for the command's own status before it takes one
+  that looks gone for ended. On Linux a program looks gone when its first thread ends before the others; its exit code was lost then. A file of a
+  record that can't be looked at is named with the cause; before, it was "not a file". `paddock-proc`: new `Supervised::try_exit_status`.
+- `paddock-proc`: the guardian, a scope and the reader of a program's output log after they let go of their lock. Before, a logger that starts
+  a program itself could wait for ever.
+- `paddock-setup`: the installer include is version 12. When nobody can say what runs, an install or update stops, and an uninstall goes on with a
+  warning and then says "uninstall again". A folder check that fails stops the install (`check-dir` exit 6, `apply-update` exit 32); a lock that
+  can't be read is exit 33. A desktop user who can't be read stops no install.
+- `paddock-secrets`: new error `OldCopyLeft` (`value_saved()` says whether the new value is saved).
+- `paddock-service`: `Manager::installed` answers a `Result`. On Windows and with a launchd file a system that doesn't answer is "not known", as
+  on Linux. `System::is_program` returns `Option<bool>`; `None` is "not known". `RealSystem` is no longer `Clone`.
+- `paddock-env`: `shown_address`, `shown_host` and `login_of` are the one place that says where a login in an address ends. `RepeatedFailure`: a
+  failure that comes back at every look is said once per cause.
+- `paddock-download` depends on `log`. An address whose login can't be told from its host is refused; the host is read as the request reads it. A
+  partial file that can't be looked at stays. A message names the host only where it is clear where a login ends, otherwise "the server".
+- `paddock-updater`: `UpdateKey::resolve` answers a `Result`: a damaged key is told apart from none.
+- `paddock-storage`: a clear keeps an item that the preview could not read or count, and a folder with more files than are looked at. The unused
+  public `entries` is gone.
+- `paddock-files`, `paddock-settings`: a save that failed is remembered, so "applied" is said only when the file holds the value. New:
+  `Settings::peek`, which reads and moves nothing. A file of a newer version is kept as `.v7`, `.v7.1` and so on.
+- `paddock-archive`: a folder that was moved aside is deleted only after a fresh look shows that it isn't the only copy. One warning per archive
+  for rights that stay as they are.
+- `paddock-runtime`: a release that can't be read for a moment stays in the state and is never removed while it is in use.
+- `paddock-diag`: an unreadable log, folder or crash marker is named in the report and left where it is. `tail_of`, `log_files` and `log_window`
+  are replaced by `try_log_files` and `log_window_report`. What can't be written as JSON leaves its cause.
+- `paddock-log`: `CrashMarker::read` tells "damaged" from "could not be read" (`MarkerError`).
+- `paddock-slots`: a holder that can't look at its job folder or its lock keeps the slot. `ReleaseLocks` and `read_owner` return a `Result`.
+- `paddock-net`, `paddock-ipc`: a failed address lookup, a broken-off answer and unreadable groups of an account are logged with their cause.
+- Dyno: a login service that can't be read no longer takes a running agent for unsupervised.
+- `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a
+  folder of fronts can't be looked at, and a tool nobody can look at is named when none is found.
+- `paddock-plugin-host`: `list` answers `Listed` with the plugins and what couldn't be read; running plugins keep running then.
+  `paddock-plugin-package`: `remove_key` keeps damaged keys; before, they went with any other key.
+- `paddock-mcp`: a key list that a hand edit broke is not written over. The bridge ends with an error when it can't read a request; before, with
+  success. `paddock-window`: a window whose visibility isn't known counts as open, so closing another one doesn't end the app, and a place that
+  can't be read whole isn't remembered.
+- `paddock-build`: `is_placeholder`, `any_placeholder` and `stale_copies` answer a `Result`: a sidecar nobody can look at stops the build; before,
+  the installer was made without it. `paddock-repo-files`: a file whose size can't be read is an error and not 0 bytes.
+- `paddock-jobs`: a pool that got no thread refuses its jobs, `try_result` answers an error when a result will never come, `assert_nonblocking`
+  passes a panic of the handler on, and a file whose size can't be read is an issue of the walk. `paddock-watch`: `Scan` has `unread`.
+- Breaking: `paddock_runtime::RuntimeKind::locate` returns `io::Result<Option<PathBuf>>` and `self_test` returns `Result<String, SelfTestError>`;
+  new `RuntimeError::NotTested`. `paddock_chromium::runtime::locate` returns `io::Result<Option<PathBuf>>`.
+- `paddock-runtime`: an update never deletes the only release that can be read, nor the one that was in use when the state file is damaged. An
+  install whose release can't be looked at keeps its archive.
+- `paddock-slots`: new `FsLocks::write_note`, `read_note`, `clear_note` and `Note`; a note that could not be written is tried again.
+- `paddock-download`: a partial file stays while its note can't be read, and an error of the disk names the file.
+- `paddock-storage` (breaking): `Seen::not_whole` replaces `Seen::whole`. What was not measured whole is not offered, and the reason says why.
+  Limits hold per category, and `RECHECK_ENTRIES` equals `MAX_ENTRIES`.
+- `paddock-archive` (breaking): `sweep_stale` is private; `extract` removes leftovers older than a day beside its destination.
+- Debrief: while a saved session can't be read, no store and no unpacked bundle is removed, at the start or by a clear, and the log names the
+  file. "Clean up" keeps a store whose users, age or content are not known and says why. A storage folder that can't be read is no longer shown
+  as an empty one.
+- `devkit-roadmap`: `Push::NotKnown` when git can't say what is on the server; before, that was "no server". `Store::exists`, which nobody used,
+  is gone.
+
 ### Developer tool: `./dev overview`, one page for a phone
 
 - It writes one HTML file that says what ran, which red CI runs are still open and why, what waits and how long the CI of the landings took. The file is `overview.html` in the repository's git folder, or `--out FILE`; another file is never written over.
@@ -11,6 +113,8 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Developer tool: what couldn't be read is said
 
+- `./dev ci slot check` compares the holder's token (`--token`, else `PADDOCK_CI_LANE_TOKEN`, which setup-rust exports) and answers "not known"
+  without one. `./dev ci slot status` shows under `unread` why a holder that can't look keeps its slot.
 - A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
 - `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
 - `./dev runs watch` shows every CI run that isn't over (before: the newest 50), and `runs log` every job of a run. A list that changes while it is read is read again, three times at most; then it is an error.

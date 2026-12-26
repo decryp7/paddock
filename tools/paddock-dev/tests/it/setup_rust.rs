@@ -479,8 +479,10 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
         first.env
     );
     assert!(
-        first.env.contains(&format!("PADDOCK_CI_LANE_ROOT={mount}/lanes\n")) && first.env.contains("PADDOCK_CI_LANE_LOCK="),
-        "the end-of-job check needs the lane's root and the lock file's identity: {}",
+        first.env.contains(&format!("PADDOCK_CI_LANE_ROOT={mount}/lanes\n"))
+            && first.env.contains("PADDOCK_CI_LANE_LOCK=")
+            && first.env.contains("PADDOCK_CI_LANE_TOKEN="),
+        "the end-of-job check needs the lane's root, the lock file's identity and the job's own token: {}",
         first.env
     );
     // A second job: its own temp folder, the first job's still there (its holder keeps s1).

@@ -20,7 +20,7 @@
 
 mod launchd;
 mod systemd;
-mod windows;
+pub(crate) mod windows;
 
 pub use launchd::{LaunchdBundled, LaunchdFile};
 pub use systemd::Systemd;
@@ -28,7 +28,7 @@ pub use windows::{ElevatedWindowsService, WindowsRun, WindowsService};
 
 use crate::error::ServiceError;
 use crate::paths::{is_appimage_path, launchd_plist_path, systemd_unit_path};
-use crate::port::{AppServiceStatus, RegisterError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
 use crate::spec::{Kind, ServiceSpec};
 use paddock_env::{Os, Vars};
 use paddock_proc::RunState;
@@ -457,21 +457,70 @@ pub trait Backend: Send {
     }
     /// The job a stop can name while the OS holds it (launchd job, systemd user unit); `None` where there is none to stop.
     /// A stop keeps the registration ([`crate::stop`]).
-    fn stop_mechanism(&mut self) -> Option<crate::stop::StopMechanism> {
-        None
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether a job runs is not known; the text says why and what to do.
+    fn stop_mechanism(
+        &mut self,
+    ) -> Result<Option<crate::stop::StopMechanism>, crate::stop::StopError> {
+        Ok(None)
+    }
+}
+
+/// How often a step is asked for when it gives no answer, and the pause between two tries.
+pub(crate) const ANSWER_TRIES: u32 = 5;
+pub(crate) const ANSWER_PAUSE: Duration = Duration::from_secs(1);
+
+/// Whether a step that may be run twice is run again after try number `tries`: it was started and gave no answer.
+pub(crate) fn ask_again(
+    program: &str,
+    args: &[&str],
+    got: &Result<Output, RunError>,
+    tries: u32,
+) -> bool {
+    let Err(why) = got else { return false };
+    if tries >= ANSWER_TRIES || !why.was_started() {
+        return false;
+    }
+    log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
+    true
+}
+
+pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {
+    RegisterError::NoAnswer(format!("{program} {why}"))
+}
+
+/// [`as_written`] after the step that starts the service. `late`: that step gave no answer. A service that runs all the same is fine; of any
+/// other it is not known whether it is about to start.
+fn as_started(
+    after: Inspection,
+    restarts: bool,
+    late: Option<RegisterError>,
+) -> Result<Inspection, RegisterError> {
+    match late {
+        Some(late) if after.job != Job::Running => Err(late),
+        _ => as_written(after, restarts),
     }
 }
 
 /// Judges what the OS holds after a registration was written (ADR 0054 section 1.1): the post-write inspection is returned
-/// when it shows the registration as written, [`RegisterError::NotAsWritten`] otherwise. `user_switch_is_not_ours` is true
+/// when it shows the registration as written, [`RegisterError::NotAsWritten`] when it shows something else. One that shows nothing
+/// ([`Registration::Unavailable`]) is returned too: whoever needs to know asks again. `user_switch_is_not_ours` is true
 /// for mechanisms where the user's own switch (Task Manager > Startup, Login Items) legitimately reads back "switched off".
 pub(crate) fn as_written(
     after: Inspection,
     user_switch_is_not_ours: bool,
 ) -> Result<Inspection, RegisterError> {
     match &after.registration {
+        // The write went through and the OS doesn't say what it holds now. That is no proof of a fault: the caller asks again.
+        Registration::Unavailable(why) => {
+            log::warn!(
+                "The registration was written, and what the system holds now is not known: {why}"
+            );
+            return Ok(after);
+        }
         Registration::NeedsApproval => return Err(RegisterError::NeedsApproval),
-        Registration::Absent | Registration::Unavailable(_) => {
+        Registration::Absent => {
             return Err(RegisterError::NotAsWritten(after));
         }
         Registration::SwitchedOff if !user_switch_is_not_ours => {

@@ -1,7 +1,5 @@
 //! JUnit XML export, with requirement ids in `<properties>` so CI dashboards and Allure can group by requirement.
 
-use std::fmt::Write;
-
 use crate::plan::Plan;
 use crate::result::{RunResult, Status};
 use crate::secret::Redactor;
@@ -34,7 +32,7 @@ pub fn write(plan: &Plan, result: &RunResult, redactor: &dyn Redactor) -> String
     let skipped = count(Status::Skipped) + count(Status::NeedsRecording);
     let time: u64 = result.cases.iter().map(|c| c.duration_ms).sum();
     let mut o = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n");
-    let _ = writeln!(
+    line!(
         o,
         "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{skipped}\" time=\"{}\" timestamp=\"{}\">",
         esc(&redactor.redact(&plan.title)),
@@ -44,20 +42,20 @@ pub fn write(plan: &Plan, result: &RunResult, redactor: &dyn Redactor) -> String
         secs(time),
         esc(result.started.as_str())
     );
-    let _ = writeln!(o, "    <properties>");
+    line!(o, "    <properties>");
     for (k, v) in [
         ("plan", result.plan.to_string()),
         ("plan_hash", result.plan_hash.clone()),
         ("run_id", result.run_id.clone()),
         ("os", result.env.os.clone()),
     ] {
-        let _ = writeln!(
+        line!(
             o,
             "      <property name=\"{k}\" value=\"{}\"/>",
             esc(&redactor.redact(&v))
         );
     }
-    let _ = writeln!(o, "    </properties>");
+    line!(o, "    </properties>");
     for c in &result.cases {
         let title = plan
             .case(&c.case)
@@ -66,38 +64,38 @@ pub fn write(plan: &Plan, result: &RunResult, redactor: &dyn Redactor) -> String
             Some(i) => format!("{title} [row {}]", i + 1),
             None => title,
         };
-        let _ = writeln!(
+        line!(
             o,
             "    <testcase classname=\"{}\" name=\"{}\" time=\"{}\">",
             esc(result.plan.as_str()),
             esc(&redactor.redact(&name)),
             secs(c.duration_ms)
         );
-        let _ = writeln!(o, "      <properties>");
-        let _ = writeln!(
+        line!(o, "      <properties>");
+        line!(
             o,
             "        <property name=\"case\" value=\"{}\"/>",
             esc(c.case.as_str())
         );
         for r in &c.requirements {
-            let _ = writeln!(
+            line!(
                 o,
                 "        <property name=\"requirement\" value=\"{}\"/>",
                 esc(&r.to_string())
             );
         }
-        let _ = writeln!(o, "      </properties>");
+        line!(o, "      </properties>");
         let reason = esc(&redactor.redact(c.reason.as_deref().unwrap_or("")));
         match c.status {
             Status::Pass => {}
             Status::Fail => {
-                let _ = writeln!(o, "      <failure message=\"{reason}\"/>");
+                line!(o, "      <failure message=\"{reason}\"/>");
             }
             Status::Blocked => {
-                let _ = writeln!(o, "      <error message=\"{reason}\"/>");
+                line!(o, "      <error message=\"{reason}\"/>");
             }
             Status::NeedsRecording | Status::Skipped => {
-                let _ = writeln!(
+                line!(
                     o,
                     "      <skipped message=\"{}{reason}\"/>",
                     if c.status == Status::NeedsRecording {
@@ -109,20 +107,20 @@ pub fn write(plan: &Plan, result: &RunResult, redactor: &dyn Redactor) -> String
             }
         }
         if !c.steps.is_empty() || !c.evidence.is_empty() {
-            let _ = writeln!(o, "      <system-out>");
+            line!(o, "      <system-out>");
             for s in &c.steps {
-                let _ = writeln!(o, "step {}: {}", s.index + 1, s.status.as_str());
+                line!(o, "step {}: {}", s.index + 1, s.status.as_str());
             }
             for e in c
                 .evidence
                 .iter()
                 .chain(c.steps.iter().flat_map(|s| &s.evidence))
             {
-                let _ = writeln!(o, "evidence {}: {}", e.kind.as_str(), esc(e.path.as_str()));
+                line!(o, "evidence {}: {}", e.kind.as_str(), esc(e.path.as_str()));
             }
-            let _ = writeln!(o, "      </system-out>");
+            line!(o, "      </system-out>");
         }
-        let _ = writeln!(o, "    </testcase>");
+        line!(o, "    </testcase>");
     }
     o.push_str("  </testsuite>\n</testsuites>\n");
     o

@@ -335,6 +335,7 @@ impl<R: Runtime> Startup<R> {
                 Some(window) => {
                     let visible = match &self.visible_probe {
                         Some(probe) => probe(&window),
+                        // conformance: dropped-error — `visibility` takes "not known" as an answer of its own.
                         None => visibility(window.is_visible().ok(), window.is_minimized().ok()),
                     };
                     shown.push((label, visible));
@@ -448,7 +449,7 @@ impl<R: Runtime> Startup<R> {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (app2, label2, asker2) = (app.clone(), label.clone(), asker.clone());
                 let queued = app.run_on_main_thread(move || {
-                    let _ = tx.send(asker2.dismiss(&app2, &label2, seq));
+                    paddock_env::nobody_waits(tx.send(asker2.dismiss(&app2, &label2, seq)));
                 });
                 if queued.is_err() {
                     break;

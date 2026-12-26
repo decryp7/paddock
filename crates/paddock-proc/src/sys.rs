@@ -12,6 +12,8 @@
 
 #[cfg(unix)]
 mod unix {
+    #[cfg(target_os = "linux")]
+    use paddock_env::{There, there};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
@@ -72,7 +74,7 @@ mod unix {
     #[cfg(target_os = "macos")]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
         use std::os::unix::ffi::OsStringExt;
@@ -82,6 +84,7 @@ mod unix {
         // SAFETY: proc_pidpath writes at most `size` bytes into the buffer and returns how many it wrote (0 on failure).
         let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), size) };
         buf.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
+        // conformance: dropped-error — `None` says that the system does not tell, and a program whose file is gone or hidden is no fault
         std::fs::canonicalize(std::ffi::OsString::from_vec(buf)).ok()
     }
 
@@ -89,9 +92,10 @@ mod unix {
     #[cfg(not(target_os = "macos"))]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
+        // conformance: dropped-error — `None` says that the system does not tell, and it refuses that for every process of another user
         std::fs::canonicalize(format!("/proc/{pid}/exe")).ok()
     }
 
@@ -166,12 +170,24 @@ mod unix {
     /// Lowers every thread of `pid` but the main one (Linux).
     #[cfg(target_os = "linux")]
     pub fn lower_other_threads(pid: u32) {
-        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-            return;
+        let tasks = std::fs::read_dir(format!("/proc/{pid}/task"));
+        let names = tasks.and_then(|all| {
+            all.map(|e| e.map(|e| e.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let names = match there(names) {
+            There::Yes(names) => names,
+            There::No => return,
+            There::NotKnown(e) => {
+                log::warn!(
+                    "The threads of process {pid} could not be listed, so only its first one runs at a lower priority: {e}"
+                );
+                return;
+            }
         };
-        for tid in tasks
-            .filter_map(Result::ok)
-            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        for tid in names
+            .iter()
+            .filter_map(|name| name.to_str()?.parse::<u32>().ok())
             .filter(|tid| *tid != pid)
         {
             // SAFETY: as above; a thread that ended meanwhile makes it fail with ESRCH.
@@ -257,11 +273,23 @@ mod unix {
     /// See the macOS version: a look at each process's group, not at its times and memory.
     #[cfg(not(target_os = "macos"))]
     pub fn group_pids(group: u32) -> Option<Vec<u32>> {
-        let pids = std::fs::read_dir("/proc")
-            .ok()?
-            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+        // All or nothing: a list with a hole would say that nobody of the group is left.
+        let names = std::fs::read_dir("/proc").and_then(|all| {
+            all.map(|e| e.map(|e| e.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let names = match names {
+            Ok(names) => names,
+            Err(e) => {
+                log::warn!("The processes could not be listed from /proc: {e}");
+                return None;
+            }
+        };
         Some(
-            pids.filter(|p| crate::own::group_of(*p) == Some(group))
+            names
+                .iter()
+                .filter_map(|name| name.to_str()?.parse().ok())
+                .filter(|p| crate::own::group_of(*p) == Some(group))
                 .collect(),
         )
     }
@@ -503,8 +531,12 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
             cmd.args(["/PID", &id.pid().to_string()]);
             // Bounded: a hung `taskkill` must not hold the caller (and the handle) for ever. A non-zero exit is the
             // refusal: a console process without a window "can only be terminated forcefully".
-            crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT))
-                .is_ok_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))
+            let what = "A program could not be asked to close, because taskkill did not run";
+            paddock_env::known(
+                what,
+                crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT)),
+            )
+            .is_some_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))
         };
         CloseHandle(h);
         (found, sent)
@@ -821,7 +853,13 @@ pub(crate) fn start_from_kinfo(
 /// describe one process even if the pid was handed on after the list was read.
 #[cfg(target_os = "linux")]
 pub(crate) fn look(pid: u32) -> Option<crate::usage::Look> {
-    let stat = read_stat(pid).ok()?;
+    let stat = match read_stat(pid) {
+        Ok(stat) => stat,
+        Err(e) => {
+            note_failed_start(pid, e.raw_os_error().unwrap_or(0), 0);
+            return None;
+        }
+    };
     let started = start_from_ticks(crate::identity::parse_stat_start(&stat)?)?;
     Some(crate::usage::Look {
         started,
@@ -887,14 +925,24 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
 fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
     use crate::identity::{micros_from_ticks, parse_btime};
     use std::sync::OnceLock;
-    static BOOT: OnceLock<Option<u64>> = OnceLock::new();
-    let boot = (*BOOT.get_or_init(|| {
-        let b = std::fs::read_to_string("/proc/stat").ok().and_then(|t| parse_btime(&t));
-        if b.is_none() {
-            log::warn!("The boot time could not be read from /proc/stat: no process can be identified, so none is ended by pid");
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BOOT: OnceLock<Result<u64, String>> = OnceLock::new();
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let boot = match BOOT.get_or_init(|| {
+        let text = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string())?;
+        parse_btime(&text).ok_or_else(|| "it holds no boot time".into())
+    }) {
+        Ok(boot) => *boot,
+        Err(why) => {
+            // Said after the cell is set, and once: a logger may ask for a start time itself.
+            if !SAID.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "The boot time could not be read from /proc/stat ({why}): no process can be identified, so none is ended by pid"
+                );
+            }
+            return None;
         }
-        b
-    }))?;
+    };
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
     micros_from_ticks(boot, ticks, hz).map(crate::StartTime::from_micros)
@@ -1153,6 +1201,7 @@ mod tests {
 pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    // conformance: dropped-error — `None` says that there is no such process or that the system did not say; both are met in every look
     let stat = read_stat(pid).ok()?;
     Some(crate::usage::CpuSample {
         micros: crate::usage::cpu_micros_from_stat(&stat, hz)?,
@@ -1160,6 +1209,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         stopped: crate::runstate::parse_stat_state(&stat).map(crate::runstate::is_stop_letter),
         waited_micros: crate::usage::waited_micros_from_stat(&stat, hz),
         io: std::fs::read_to_string(format!("/proc/{pid}/io"))
+            // conformance: dropped-error — `None` says "not measured"; the system refuses this file for every process of another user
             .ok()
             .as_deref()
             .and_then(io_from_proc),
@@ -1375,6 +1425,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
 #[cfg(unix)]
 pub fn program_name_of(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
+    // conformance: dropped-error — `None` says that the system does not tell, and it refuses that for every process of another user
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
     #[cfg(not(target_os = "linux"))]
     let path = exe_of(pid)?;
@@ -1450,6 +1501,7 @@ pub fn machine_cpu() -> Option<(u64, u64)> {
 #[cfg(target_os = "linux")]
 pub fn machine_programs() -> (Option<u64>, Option<u64>) {
     let text = std::fs::read_to_string("/proc/loadavg");
+    // conformance: dropped-error — `None` says that the system does not tell, and this is a figure on a status line
     (None, text.ok().and_then(|t| threads_of_loadavg(&t)))
 }
 

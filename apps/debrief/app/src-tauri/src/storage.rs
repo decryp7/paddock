@@ -18,10 +18,11 @@
 mod model;
 mod plan;
 mod stores;
-mod walk;
+pub(crate) mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
+use crate::lifecycle::SessionUnread;
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
 use plan::{Category, Folders};
@@ -52,6 +53,10 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
         // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
         previous_crash: app.try_state::<crate::lifecycle::Lifecycle>().is_none_or(|l| l.previous_crash),
+        // As in [`kept_stores`].
+        bundle_sources: app
+            .try_state::<crate::lifecycle::Lifecycle>()
+            .map_or_else(|| Ok(Vec::new()), |l| l.session_sources()),
     }
 }
 
@@ -255,10 +260,10 @@ fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
 }
 
 /// Store folders autosaved sessions reopen.
-fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
+fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<PathBuf>, SessionUnread> {
     app.try_state::<crate::lifecycle::Lifecycle>()
-        .map(|l| l.session_stores())
-        .unwrap_or_default()
+        // Set up before the first window, so before any command: without it (a test) there is no session.
+        .map_or_else(|| Ok(Vec::new()), |l| l.session_stores())
 }
 
 fn store_root_of<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
@@ -276,10 +281,16 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
         let needs = stores::Needs {
             root: &root,
             open: &open,
-            kept: &kept,
+            kept: kept.as_deref(),
             alive: &process_alive,
         };
-        Ok::<_, crate::CmdError>(stores::list(&needs, &mut Budget::standard()))
+        stores::list(&needs, &mut Budget::standard()).map_err(|e| {
+            crate::CmdError::new(
+                crate::ErrorCode::Io,
+                format!("The folder of the stores cannot be read: {}", walk::reason(&e)),
+            )
+            .hint("Check the rights on Debrief's data folder and try again.")
+        })
     })
     .await
 }
@@ -296,7 +307,7 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
         let needs = stores::Needs {
             root: &root,
             open: &open,
-            kept: &kept,
+            kept: kept.as_deref(),
             alive: &process_alive,
         };
         let r = stores::clear(&needs, &ids, &job.cancel);
@@ -335,8 +346,20 @@ pub async fn storage_set_policy<R: Runtime>(app: AppHandle<R>, policy: stores::S
     Ok(policy)
 }
 
+/// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take. While a saved session
+/// cannot be read, none is removed: that session may need any of them.
+pub(crate) fn clean_stores_at_start(config: Option<PathBuf>, root: &std::path::Path, kept: Result<Vec<PathBuf>, SessionUnread>) {
+    match kept {
+        Ok(kept) => {
+            crate::engine::sweep_scratch(root, &kept);
+            auto_clean_stores(config, root, &kept);
+        }
+        Err(unread) => log::warn!("No left-over store was removed at this start: {unread}"),
+    }
+}
+
 /// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.
-pub(crate) fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[PathBuf]) {
+fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[PathBuf]) {
     let policy: stores::StoragePolicy = crate::config_store::ConfigStore::new(config).load(POLICY_FILE, POLICY_VERSION);
     if policy.auto_clean_days == 0 {
         return;
@@ -345,10 +368,13 @@ pub(crate) fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path,
     let needs = stores::Needs {
         root,
         open: &[],
-        kept,
+        kept: Ok(kept),
         alive: &process_alive,
     };
     let r = stores::clear_unused_for(&needs, policy.auto_clean_days, now, &AtomicBool::new(false));
+    if let Some(first) = r.skipped.first() {
+        log::warn!(Kept = r.skipped.len() as u64; "The automatic clean-up kept a store it could not judge or remove: {}. The next start tries again", first.reason);
+    }
     if !r.removed.is_empty() || !r.skipped.is_empty() {
         log::info!(Removed = r.removed.len() as u64, FreedBytes = r.freed_bytes, Kept = r.skipped.len() as u64; "Unused stores cleaned up");
     }

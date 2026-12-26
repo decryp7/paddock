@@ -15,6 +15,7 @@
 //!
 //! Formats are recognised from the content ([`Format::sniff`]). Zstd is not supported (no app needs it yet). The readers
 //! never panic on any input (a fuzz target lives in `fuzz/`).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod control;
 mod error;
@@ -34,5 +35,5 @@ pub use options::{
     DEFAULT_MAX_RATIO, DEFAULT_MAX_TOTAL_BYTES, Filter, Layout, Limits, Links, Modes, Options,
 };
 pub use readers::Format;
-pub use stage::{extract, sweep_stale};
+pub use stage::extract;
 pub use writer::Report;

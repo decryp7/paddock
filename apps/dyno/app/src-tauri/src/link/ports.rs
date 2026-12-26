@@ -415,7 +415,7 @@ fn ask_watching(
     deciding: bool,
     recheck: bool,
     poll: Duration,
-) -> (Option<super::ServiceState>, World) {
+) -> (Option<Result<super::ServiceState, super::ServiceNotKnown>>, World) {
     let Some(probe) = probe.filter(|_| service_wanted(&world, deciding, recheck)) else {
         return (None, world);
     };
@@ -454,7 +454,8 @@ pub fn describe_look(look: &Look, deciding: bool, took_ms: u64, service_ms: Opti
         return None;
     }
     let service = match (look.service, service_ms) {
-        (Some(s), Some(ms)) => format!(
+        (Some(Err(_)), Some(ms)) => format!("service asked, not known after {ms} ms"),
+        (Some(Ok(s)), Some(ms)) => format!(
             "service asked, answered in {ms} ms ({}, {})",
             if s.installed { "installed" } else { "not installed" },
             if s.supervises { "supervises" } else { "does not supervise" }
@@ -556,7 +557,7 @@ mod tests {
         lock: Option<LockSeen>,
         deciding: bool,
         recheck: bool,
-    ) -> Option<super::super::ServiceState> {
+    ) -> Option<Result<super::super::ServiceState, super::super::ServiceNotKnown>> {
         ask_watching(
             probe,
             world(hint.cloned(), lock),
@@ -582,11 +583,11 @@ mod tests {
         let blocked = Mutex::new(blocked);
         let probe: ServiceProbe = Arc::new(move || {
             let _ = blocked.lock().unwrap().recv(); // the service answers only when the test ends
-            super::super::ServiceState {
+            Ok(super::super::ServiceState {
                 installed: true,
                 supervises: true,
                 pending: false,
-            }
+            })
         });
         let reads = std::cell::Cell::new(0);
         let (answer, seen) = ask_watching(
@@ -618,10 +619,12 @@ mod tests {
     /// The answer, when it comes first, is returned with the world read before it.
     #[test]
     fn a_look_gets_the_service_answer_when_no_agent_appears() {
-        let probe: ServiceProbe = Arc::new(|| super::super::ServiceState {
-            installed: true,
-            supervises: true,
-            pending: false,
+        let probe: ServiceProbe = Arc::new(|| {
+            Ok(super::super::ServiceState {
+                installed: true,
+                supervises: true,
+                pending: false,
+            })
         });
         let (answer, seen) = ask_watching(
             Some(&probe),
@@ -654,11 +657,11 @@ mod tests {
         let c = calls.clone();
         let probe: ServiceProbe = Arc::new(move || {
             c.fetch_add(1, Ordering::SeqCst);
-            super::super::ServiceState {
+            Ok(super::super::ServiceState {
                 installed: true,
                 supervises: true,
                 pending: false,
-            }
+            })
         });
         assert!(ask(Some(&probe), Some(&hint(true)), Some(LockSeen::Free), true, false).is_some());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -680,11 +683,11 @@ mod tests {
         let c = calls.clone();
         let probe: ServiceProbe = Arc::new(move || {
             c.fetch_add(1, Ordering::SeqCst);
-            super::super::ServiceState {
+            Ok(super::super::ServiceState {
                 installed: true,
                 supervises: true,
                 pending: false,
-            }
+            })
         });
         // Held, with or without the file: not asked.
         assert!(ask(Some(&probe), Some(&hint(true)), Some(LockSeen::Held), false, true).is_none());
@@ -702,7 +705,7 @@ mod tests {
             now_ms: 10_000,
             hint,
             lock,
-            service,
+            service: service.map(Ok),
             child: None,
             cpu: Cpu::NotRead,
             app_updated: false,
@@ -732,6 +735,10 @@ mod tests {
             "look: service asked, answered in 1800 ms (installed, supervises); file of this build, 6 s old; lock held; child none; took 2345 ms"
         );
         let bare = describe_look(&seen_look(None, Some(LockSeen::Free), None), true, 4, None).unwrap();
+        let mut not_known = seen_look(None, Some(LockSeen::Free), None);
+        not_known.service = Some(Err(super::super::ServiceNotKnown));
+        let line = describe_look(&not_known, true, 4, Some(3)).unwrap();
+        assert!(line.starts_with("look: service asked, not known after 3 ms;"), "{line}");
         assert_eq!(bare, "look: service not asked; no file; lock free; child none; took 4 ms");
         let other = describe_look(&seen_look(Some(hint(false)), None, None), true, 5, None).unwrap();
         assert!(

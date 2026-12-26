@@ -13,6 +13,7 @@
 //!
 //! Everything is pure, deterministic and bounded; nothing here reads a file or the clock. The palette and the assistant reach it
 //! through an engine command (the engine is the source of truth).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod catalogue;
 mod distance;

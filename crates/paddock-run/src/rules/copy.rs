@@ -184,7 +184,8 @@ impl Ready {
 
 impl Drop for Ready {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.new);
+        // In force it is not there under this name any more.
+        paddock_proc::cleanup::remove_file_warn(&self.new);
     }
 }
 

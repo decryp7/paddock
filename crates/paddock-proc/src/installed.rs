@@ -191,6 +191,8 @@ pub struct StopReport {
     pub actions: Vec<Action>,
     /// Image names of listed programs that still run from the folder.
     pub still_running: Vec<String>,
+    /// Why the process table could not be read, when it could not: nothing was ended then.
+    pub table_error: Option<StopError>,
     /// Why the final Restart Manager check failed, when it did (the handle results then stand alone).
     pub restart_manager_error: Option<StopError>,
     /// Why `SeDebugPrivilege` could not be enabled, when it could not.
@@ -198,9 +200,15 @@ pub struct StopReport {
 }
 
 impl StopReport {
-    /// 0 when nothing listed runs from the folder, [`EXIT_STILL_RUNNING`] otherwise.
+    /// Whether anything answered that could name a running program: the process table or the final Restart Manager check. When
+    /// neither did, an empty [`StopReport::still_running`] says nothing.
+    pub fn looked(&self) -> bool {
+        self.table_error.is_none() || self.restart_manager_error.is_none()
+    }
+
+    /// 0 when nothing listed runs from the folder, [`EXIT_STILL_RUNNING`] when something does or when nobody could look.
     pub fn exit_code(&self) -> i32 {
-        if self.still_running.is_empty() {
+        if self.still_running.is_empty() && self.looked() {
             0
         } else {
             EXIT_STILL_RUNNING
@@ -289,6 +297,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
         Err(e) => {
             // Nothing can be ended without the table; the check below names what runs.
             log::warn!("stop-all: {e}");
+            report.table_error = Some(e);
             Vec::new()
         }
     };
@@ -316,7 +325,15 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
 
     // The check: Restart Manager names whatever still uses the files, in any session. Reading another user's process
     // needs the privilege, so it is enabled around the listing too.
-    let checking = !privilege_lost && machine.enable_privilege().is_ok();
+    let checking = !privilege_lost
+        && match machine.enable_privilege() {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("stop-all: the last check runs without the privilege: {e}");
+                report.privilege_error = Some(e);
+                false
+            }
+        };
     let listed = machine.rm_list(&files);
     if checking {
         machine.drop_privilege();

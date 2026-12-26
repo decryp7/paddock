@@ -1,9 +1,11 @@
 //! `updates.json` in the app's config folder: when the app last checked (so the daily automatic
 //! check survives restarts), an install that failed while quitting (shown at the next start), the last version whose
 //! release notes were shown, and the last version whose services were registered (rule 24). Versioned; a missing,
-//! oversized, newer or corrupt file means "nothing recorded" (defaults), never an error.
+//! oversized, newer or corrupt file means "nothing recorded" (defaults), never an error. A file that is there and cannot be
+//! read is something else: nothing is known then, so it is not written over.
 
 use crate::error::UpdateError;
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -111,36 +113,66 @@ impl RecordStore {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The record (defaults when there is none or it is unusable).
+    /// The record (defaults when there is none or it is unusable). For one that cannot be read the app starts with the
+    /// defaults too and the log says so: it asks for updates once more, and what an earlier run noted is not shown.
     pub fn load(&self) -> Record {
         let _g = self.guard();
-        self.read()
+        self.read().unwrap_or_else(|e| {
+            log::warn!(Why = e.to_string().as_str(); "update.record cannot be read; nothing of an earlier run is known");
+            Record::default()
+        })
     }
 
-    /// Changes the record and writes it (temporary file and rename). A failed write is returned: losing it only means an
-    /// extra check or notes shown again.
+    /// Changes the record and writes it (temporary file and rename). A record that cannot be read is not written over: the
+    /// change is made to the defaults for the answer alone, and the error is returned, as the one of a failed write is.
+    /// Losing it only means an extra check or notes shown again.
     pub fn update<T>(&self, change: impl FnOnce(&mut Record) -> T) -> (T, std::io::Result<()>) {
         let _g = self.guard();
-        let mut rec = self.read();
-        let out = change(&mut rec);
-        rec.version = VERSION;
-        (out, self.write(&rec))
+        match self.read() {
+            Ok(mut rec) => {
+                let out = change(&mut rec);
+                rec.version = VERSION;
+                (out, self.write(&rec))
+            }
+            Err(e) => (change(&mut Record::default()), Err(e)),
+        }
     }
 
-    fn read(&self) -> Record {
+    /// [`update`](Self::update) for a caller whose work goes on without the record: the log says what is `lost` then.
+    pub(crate) fn note<T>(&self, lost: &str, change: impl FnOnce(&mut Record) -> T) -> T {
+        let (out, saved) = self.update(change);
+        if let Err(e) = saved {
+            log::warn!(Why = e.to_string().as_str(); "update.record could not be saved: {lost}");
+        }
+        out
+    }
+
+    /// `Err`: the file is there, or may be, and cannot be read.
+    fn read(&self) -> std::io::Result<Record> {
         let Some(path) = &self.path else {
-            return Record::default();
+            return Ok(Record::default());
         };
-        let read = || -> Option<Record> {
-            let meta = std::fs::metadata(path).ok()?;
-            if !meta.is_file() || meta.len() > MAX_BYTES {
-                return None;
+        let unusable = |why: &str| {
+            log::warn!("update.record is not usable ({why}); a new one is started");
+            Ok(Record::default())
+        };
+        match there(path.metadata()) {
+            There::No => return Ok(Record::default()),
+            There::NotKnown(e) => return Err(e),
+            There::Yes(meta) if !meta.is_file() || meta.len() > MAX_BYTES => {
+                return unusable("no file, or too large");
             }
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+            There::Yes(_) => {}
+        }
+        let bytes = match there(std::fs::read(path)) {
+            There::Yes(bytes) => bytes,
+            There::No => return Ok(Record::default()),
+            There::NotKnown(e) => return Err(e),
         };
-        match read() {
-            Some(r) if r.version <= VERSION => r,
-            _ => Record::default(),
+        match serde_json::from_slice::<Record>(&bytes) {
+            Ok(r) if r.version <= VERSION => Ok(r),
+            Ok(r) => unusable(&format!("version {}", r.version)),
+            Err(e) => unusable(&e.to_string()),
         }
     }
 

@@ -63,7 +63,7 @@ fn nothing_listens_while_ai_access_is_off_or_no_key_exists() {
         ListenerView::NoKey,
         "on but no key: nothing to pair with"
     );
-    assert!(!discovery_path(dir.path()).exists());
+    assert!(!discovery_path(dir.path()).try_exists().unwrap());
     keys.issue("Pitwall", 1).unwrap();
     l.reconcile(true);
     assert!(matches!(l.view(), ListenerView::Listening { .. }));
@@ -118,7 +118,7 @@ fn turning_access_off_closes_the_listener_and_removes_only_its_own_file() {
 
     l.reconcile(false);
     assert_eq!(l.view(), ListenerView::Off);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
         TcpStream::connect(("127.0.0.1", port)).is_err(),
         "no listener after off"
@@ -180,6 +180,48 @@ fn the_bridge_carries_a_hosts_stdio_lines_to_the_running_app() {
     assert!(
         !text.contains("\"ok\":true"),
         "the handshake reply stays between the bridge and the app"
+    );
+}
+
+/// A line that is no text ends the bridge: what came before is answered, and the end is no success.
+#[test]
+fn the_bridge_does_not_end_well_when_it_cannot_read_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (l, keys, _r) = rig_listener(dir.path());
+    let (_, key) = keys.issue("Claude Desktop", 1).unwrap();
+    l.reconcile(true);
+    let mut input = (client::initialize(1, "host", "1") + "\n").into_bytes();
+    input.extend(b"\xff\xfe\n");
+    let mut out = Vec::new();
+    let path = discovery_path(dir.path());
+    let err = bridge::run(&path, &key, Cursor::new(input), &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("A request could not be read"),
+        "{err}"
+    );
+    assert!(String::from_utf8(out).unwrap().contains("\"id\":1"));
+}
+
+/// The same with a request that the app has not answered: its error names the line that could not be read, as the program's does.
+#[test]
+fn a_request_left_open_by_a_line_that_cannot_be_read_hears_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = peer_that_goes(dir.path(), PeerGoes::AnsweringOnly(&[1]), 2);
+    let mut input = (client::initialize(1, "host", "1") + "\n").into_bytes();
+    input.extend((client::list_tools(2, None) + "\n").into_bytes());
+    input.extend(b"\xff\xfe\n");
+    let mut out = Vec::new();
+    let path = discovery_path(dir.path());
+    let err = bridge::run(&path, "pmk_x", Cursor::new(input), &mut out).unwrap_err();
+    peer.join().unwrap();
+    let why = "a request of the host could not be read";
+    assert!(err.to_string().contains(why), "{err}");
+    let out = String::from_utf8(out).unwrap();
+    let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["id"], 2);
+    assert!(
+        last["error"]["message"].as_str().unwrap().contains(why),
+        "{last}"
     );
 }
 

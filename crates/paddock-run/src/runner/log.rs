@@ -7,7 +7,7 @@ use crate::log::{Field, Level};
 use crate::programs::Id;
 use crate::safe::{Argv, Safe};
 use crate::session::Session;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
@@ -164,7 +164,8 @@ impl Passed {
     /// A caller that reads no more costs its own copy only: the log goes on. Any other reason is said at the end.
     fn passed_on(&self, written: std::io::Result<()>) {
         if let Some(why) = written.err().and_then(|e| cut_by(&e)) {
-            let _ = self.cut.set(why);
+            // The first one is the cause.
+            self.cut.get_or_init(|| why);
         }
     }
 
@@ -183,7 +184,8 @@ impl Target for Passed {
     }
     fn err(&self, piece: &[u8]) -> std::io::Result<()> {
         self.passed_on(self.on.err(piece));
-        if let Some(Ok(mut t)) = self.tail.as_ref().map(Mutex::lock) {
+        if let Some(t) = &self.tail {
+            let mut t = t.lock().unwrap_or_else(PoisonError::into_inner);
             t.extend_from_slice(piece);
             let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
             t.drain(..over);

@@ -309,8 +309,14 @@ impl ChannelsControl {
                 .channel(&old.id)
                 .is_some_and(|c| c.secret_name().is_some());
             if !still_needed {
-                // A secret that cannot be deleted now is deleted by the next save; the settings are already right.
-                let _ = old.forget_secret(self.secrets.as_ref());
+                // The settings are right already, so the save stands.
+                paddock_env::warned(
+                    &format!(
+                        "The secret of the removed channel {} may still be in the credential store",
+                        old.id
+                    ),
+                    old.forget_secret(self.secrets.as_ref()),
+                );
             }
         }
         self.view(settings)
@@ -330,7 +336,11 @@ impl ChannelsControl {
         let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         self.secrets
             .set(&name, &secret)
-            .map_err(|e| Self::store_error("The secret could not be saved", e))
+            .map_err(|e| match e.value_saved() {
+                // Its text says that the secret is saved, what is left and what to do.
+                true => ChannelsError::new(ErrorCode::StoreUnavailable, e.to_string(), true),
+                false => Self::store_error("The secret could not be saved", e),
+            })
     }
 
     /// Removes the secret of channel `id` (no error when there is none).

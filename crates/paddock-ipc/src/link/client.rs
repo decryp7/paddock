@@ -162,7 +162,7 @@ pub enum Plan {
     Replace(Discovery),
     /// The file's process is gone: remove it, then start.
     RemoveStale(Discovery),
-    /// The file is not owner-only: do not use it.
+    /// The file is not owner-only or cannot be read: do not use it, and start nothing beside it.
     Refuse(String),
 }
 
@@ -314,8 +314,11 @@ impl Runner {
     /// Waits `d` on the clock; false when the client is stopping. A Retry ends the wait early.
     fn pause(&self, d: Duration) -> bool {
         let retry = lock(&self.shared.retry).clone();
-        // silent: Err(Cancelled) is the wake-up (stop or Retry); the state is read right after
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            clippy::let_underscore_untyped,
+            reason = "Err(Cancelled) is the wake-up (stop or Retry); the state is read right after"
+        )]
         let _ = self.config.clock.wait(d, &retry);
         if retry.is_cancelled() {
             *lock(&self.shared.retry) = CancelToken::new();
@@ -432,8 +435,10 @@ impl Runner {
             return Err(format!("{label} is not running"));
         };
         // One may have appeared meanwhile (another app of this build started it): never start a second.
-        if !matches!(self.found(), Found::Live(_)) {
-            launcher.launch()?;
+        match self.found() {
+            Found::Live(_) => {}
+            Found::Untrusted(why) => return Err(why),
+            Found::Nothing | Found::Stale(_) => launcher.launch()?,
         }
         let waited = self.poll_until(self.config.start_wait, || {
             matches!(self.found(), Found::Live(_))

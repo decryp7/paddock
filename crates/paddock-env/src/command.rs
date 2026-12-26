@@ -17,7 +17,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A command for `program` that opens no console window on Windows (a GUI app starting a console tool would flash one,
 /// or, under Remote Desktop, show it). The canonical constructor; clippy forbids `Command::new` elsewhere.
-#[allow(clippy::disallowed_methods)] // the canonical constructor
+#[expect(clippy::disallowed_methods, reason = "the canonical constructor")]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     // The counting seam of budget tests (`crate::starts`): one start per command made here.
     crate::starts::note();
@@ -35,7 +35,10 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// A command with no creation flags: the child shares this process's console (a command-line front end that runs its helper
 /// in the same terminal, so Ctrl+C and the output reach it) or shows windows of its own the usual way (the app starting itself
 /// again after an update). Counted like [`command`]; use [`command`] for a tool whose console window must not appear.
-#[allow(clippy::disallowed_methods)] // the canonical constructor without creation flags
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the canonical constructor without creation flags"
+)]
 pub fn attached_command(program: impl AsRef<OsStr>) -> Command {
     crate::starts::note();
     Command::new(program)
@@ -128,7 +131,7 @@ pub fn restricting_names() -> impl Iterator<Item = &'static str> {
     RESTRICTING.iter().map(|r| r.name)
 }
 
-#[allow(clippy::disallowed_methods)] // the one clearing site
+#[expect(clippy::disallowed_methods, reason = "the one clearing site")]
 fn clear(cmd: &mut Command, keep: &[&str], lookup: &dyn Fn(&str) -> Option<OsString>, pin: bool) {
     cmd.env_clear();
     for key in keep {

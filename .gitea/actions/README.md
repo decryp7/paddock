@@ -160,6 +160,7 @@ a host job's `build-folder`, `setup-rust` and `node-caches` fail and `stable-wor
 lists each slot, the job folder its holder watches and the holder's pid. A holder whose job folder still exists after its
 job ended (the runner did not delete it) keeps its slot until its cap (`DEFAULT_MAX_HOLD_SECS`: the 3 h job timeout plus 30
 minutes): delete that job folder (the holder ends within a second) or end the holder's pid to free it sooner. Never delete `slots/*.lock` by hand while a holder runs.
+`dev ci slot status` shows under `unread` what a holder cannot find out and why it therefore keeps its slot (`slots/sN.unread`).
 
 **The CI home** is `ci-home.sh`'s (`PADDOCK_CI_HOME`, else `~/.paddock-ci`); a relocated home that is missing stops the job.
 Every runner of a host uses the same CI home (same user, or the same `PADDOCK_CI_HOME`).

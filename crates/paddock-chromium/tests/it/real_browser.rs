@@ -373,7 +373,7 @@ fn a_real_browser_reads_a_page_and_closes_cleanly() {
     let pinned = paddock_chromium::runtime::catalogue().unwrap().version;
     match kind.self_test(&exe.path, &pinned) {
         Ok(line) => assert!(line.contains(&pinned), "{line}"),
-        Err(why) => assert!(why.contains("another version"), "{why}"),
+        Err(why) => assert!(why.to_string().contains("another version"), "{why}"),
     }
     let base = tempfile::tempdir().unwrap();
     let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");
@@ -676,7 +676,7 @@ fn a_reused_pid_is_not_the_browser_that_ended() {
 /// The browser, its profile and its helpers are gone. Helpers end a moment after the browser, so they get a bounded wait
 /// on the condition, not an immediate check (rule 40).
 fn assert_nothing_left(browser: paddock_proc::ProcessId, dir: &std::path::Path) {
-    assert!(!dir.exists(), "the profile folder is removed");
+    assert!(!dir.try_exists().unwrap(), "the profile folder is removed");
     assert!(browser_gone(browser), "nothing is left behind");
     let end = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     while !paddock_proc::processes_mentioning(&dir.to_string_lossy()).is_empty() {

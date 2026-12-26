@@ -115,21 +115,21 @@ mod tests {
     fn the_folder_exists_is_removed_on_drop_and_can_be_kept() {
         let t = private_tempdir().unwrap();
         let p = t.path().to_path_buf();
-        assert!(p.is_dir());
+        assert!(crate::path::is_dir(&p));
         std::fs::write(p.join("f"), b"x").unwrap();
         drop(t);
-        assert!(!p.exists());
+        assert!(!p.try_exists().unwrap());
         // Kept in a parent of the test's own, so the cleanup can show it removes only what the test made.
         let parent = crate::ambient::tempdir();
         let kept = PrivateTemp::new_in(parent.path()).unwrap().keep();
-        assert!(kept.is_dir());
+        assert!(crate::path::is_dir(&kept));
         std::fs::remove_dir_all(&kept).unwrap();
         // On Windows the owner-only folder sits in an outer one the test made too; on Unix the kept folder is the outer one,
         // and its parent is the temp folder itself, which must stay (it was removed when empty, review of df9af3cda).
         #[cfg(windows)]
         std::fs::remove_dir(kept.parent().unwrap()).unwrap();
         assert!(
-            parent.path().is_dir(),
+            crate::path::is_dir(parent.path()),
             "the cleanup removed a folder the test did not make"
         );
     }
@@ -161,6 +161,6 @@ mod tests {
         let private = PrivateTemp::new_in(parent.path()).unwrap();
         let data = private.path().join("data");
         paddock_env::private::check_named_folder(&data).unwrap();
-        assert!(!data.exists(), "the check creates nothing");
+        assert!(!data.try_exists().unwrap(), "the check creates nothing");
     }
 }

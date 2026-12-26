@@ -185,8 +185,10 @@ impl Pending {
     /// answer after a close) is dropped.
     fn post(&self, event: Event) {
         let last = !matches!(event, Event::Item(_));
-        // silent: false only for an event after the call's end, which has no reader by design (one completion)
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_untyped,
+            reason = "false only for an event after the call's end, which has no reader by design (one completion)"
+        )]
         let _ = self.tx.post(event, last);
     }
 
@@ -484,6 +486,7 @@ impl Peer {
         };
         if let Some(f) = on_push {
             spawn("paddock-ipc-push", move || {
+                // conformance: dropped-error — the error says that the reader has ended, and with it every push
                 while let Ok(body) = push_rx.recv() {
                     if catch_unwind(AssertUnwindSafe(|| f(body))).is_err() {
                         paddock_proc::cleanup::report("a push handler", &"the handler panicked");

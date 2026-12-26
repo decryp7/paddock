@@ -5313,6 +5313,7 @@ name = "paddock-dialogs"
 version = "0.2.0"
 dependencies = [
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
@@ -5323,7 +5324,9 @@ name = "paddock-download"
 version = "0.2.0"
 dependencies = [
  "fs4",
+ "http",
  "httpdate",
+ "log",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
@@ -5451,7 +5454,6 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
- "http",
  "httparse",
  "idna",
  "jiff",

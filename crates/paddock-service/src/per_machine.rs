@@ -5,6 +5,7 @@
 //! it, and [`check_app`] (run by a test over every app that includes the shared installer include) fails when the generated
 //! file, the include copy or the exclusions are stale.
 
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 /// A program that is in the bundle but must not be stopped (Dyno: `dyno-helper.exe`, which runs from its own protected folder).
@@ -211,21 +212,29 @@ pub fn generated_from_config(
 const GENERATED_FILE: &str = "paddock-per-machine.generated.nsh";
 const INCLUDE_FILE: &str = "paddock-per-machine.nsh";
 
-fn read(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p)
-        .ok()
-        .map(|t| t.replace("\r\n", "\n"))
+/// The text with LF line ends; `None` when there is no such file.
+fn read(p: &Path) -> Result<Option<String>, String> {
+    match there(std::fs::read_to_string(p)) {
+        There::Yes(t) => Ok(Some(t.replace("\r\n", "\n"))),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(format!("{} cannot be read: {why}", p.display())),
+    }
 }
 
 /// Checks one app's `src-tauri` folder against the canonical include: the hooks file includes the shared include, the
-/// generated list equals the configuration's, the include copy equals the canonical file. Returns what is stale.
+/// generated list equals the configuration's, the include copy equals the canonical file. Returns what is stale,
+/// and a file that cannot be read.
 pub fn check_app(src_tauri: &Path, canonical_include: &Path) -> Vec<String> {
+    stale_files(src_tauri, canonical_include).unwrap_or_else(|why| vec![why])
+}
+
+fn stale_files(src_tauri: &Path, canonical_include: &Path) -> Result<Vec<String>, String> {
     let windows = src_tauri.join("windows");
     let mut stale = Vec::new();
     let generated = generated_from_config(
-        &read(&src_tauri.join("tauri.conf.json")).unwrap_or_default(),
-        read(&src_tauri.join("tauri.windows.conf.json")).as_deref(),
-        read(&windows.join("per-machine.json")).as_deref(),
+        &read(&src_tauri.join("tauri.conf.json"))?.unwrap_or_default(),
+        read(&src_tauri.join("tauri.windows.conf.json"))?.as_deref(),
+        read(&windows.join("per-machine.json"))?.as_deref(),
     );
     match generated {
         Err(e) => stale.push(format!("{}: {e}", src_tauri.display())),
@@ -241,19 +250,19 @@ pub fn check_app(src_tauri: &Path, canonical_include: &Path) -> Vec<String> {
                 })
                 .unwrap_or_default();
             if let Err(e) =
-                check_survival(&images, read(&windows.join("per-machine.json")).as_deref())
+                check_survival(&images, read(&windows.join("per-machine.json"))?.as_deref())
             {
                 stale.push(format!(
                     "{}: {e}",
                     windows.join("per-machine.json").display()
                 ));
             }
-            if read(&windows.join(GENERATED_FILE)).as_deref() != Some(text.as_str()) {
+            if read(&windows.join(GENERATED_FILE))?.as_deref() != Some(text.as_str()) {
                 stale.push(format!("{} is stale (PADDOCK_WRITE_TS=1 cargo test -p paddock-service --lib per_machine)", windows.join(GENERATED_FILE).display()));
             }
         }
     }
-    match (read(canonical_include), read(&windows.join(INCLUDE_FILE))) {
+    match (read(canonical_include)?, read(&windows.join(INCLUDE_FILE))?) {
         (Some(a), Some(b)) if a == b => {}
         (Some(_), Some(_)) => stale.push(format!(
             "{} differs from {}",
@@ -261,21 +270,21 @@ pub fn check_app(src_tauri: &Path, canonical_include: &Path) -> Vec<String> {
             canonical_include.display()
         )),
         _ => stale.push(format!(
-            "{} or {} is missing or unreadable",
+            "{} or {} is missing",
             windows.join(INCLUDE_FILE).display(),
             canonical_include.display()
         )),
     }
-    stale
+    Ok(stale)
 }
 
 /// Writes the two files for an app (what the regenerate mode of the test does).
 pub fn write_app(src_tauri: &Path, canonical_include: &Path) -> Result<(), String> {
     let windows = src_tauri.join("windows");
     let text = generated_from_config(
-        &read(&src_tauri.join("tauri.conf.json")).unwrap_or_default(),
-        read(&src_tauri.join("tauri.windows.conf.json")).as_deref(),
-        read(&windows.join("per-machine.json")).as_deref(),
+        &read(&src_tauri.join("tauri.conf.json"))?.unwrap_or_default(),
+        read(&src_tauri.join("tauri.windows.conf.json"))?.as_deref(),
+        read(&windows.join("per-machine.json"))?.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&windows).map_err(|e| e.to_string())?;
@@ -285,20 +294,22 @@ pub fn write_app(src_tauri: &Path, canonical_include: &Path) -> Result<(), Strin
 }
 
 /// Every app folder (`apps/<app>/app/src-tauri`) whose Windows hooks file includes the shared include.
-pub fn adopting_apps(repo_root: &Path) -> Vec<PathBuf> {
+///
+/// # Errors
+/// The folder `apps` or a hooks file cannot be read: which apps there are is not known.
+pub fn adopting_apps(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
-    let Ok(apps) = std::fs::read_dir(repo_root.join("apps")) else {
-        return out;
-    };
-    for app in apps.flatten() {
-        let src = app.path().join("app").join("src-tauri");
+    let folder = repo_root.join("apps");
+    let unread = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
+    for app in std::fs::read_dir(&folder).map_err(unread)? {
+        let src = app.map_err(unread)?.path().join("app").join("src-tauri");
         let hooks = src.join("windows").join("installer-hooks.nsh");
-        if read(&hooks).is_some_and(|t| t.contains(INCLUDE_FILE)) {
+        if read(&hooks)?.is_some_and(|t| t.contains(INCLUDE_FILE)) {
             out.push(src);
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@
 //!   [`archive::verify_installed`]);
 //! - [`keys`]: Ed25519 publisher keys ([`SecretKey`], [`PublicKey`]);
 //! - [`trust`]: which packages may be installed ([`TrustPolicy`], [`TrustStore`], [`Trust`]).
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 pub mod archive;
@@ -28,4 +28,6 @@ pub use keys::{PublicKey, SecretKey};
 pub use manifest::{Action, Contribution, Manifest, Permission, PermissionRequest};
 pub use names::{GrantRef, HostPattern, Namespace, PluginId, ProgramRef};
 pub use paddock_ipc::ProtocolVersion;
-pub use trust::{SignatureStatus, Trust, TrustPolicy, TrustSettings, TrustStore, TrustedKey};
+pub use trust::{
+    DamagedKey, SignatureStatus, Trust, TrustPolicy, TrustSettings, TrustStore, TrustedKey,
+};

@@ -491,3 +491,22 @@ fn a_time_is_written_in_the_zone_of_the_machine() {
     assert_eq!(late.at.to_string(), "2026-03-03T00:00:00+08:00");
     assert_eq!(late.today.to_string(), "2026-03-03");
 }
+
+/// The branch stands in two entries that wait: none gets the note, and the landing says which ones are meant.
+#[test]
+fn a_landing_that_two_entries_wait_for_names_them() {
+    let entry = |id| {
+        let mut e = two_branches();
+        e.id = id;
+        e.state = State::Next;
+        e.branch = vec!["work/1".into()];
+        e
+    };
+    let mut m = map(vec![entry(1), entry(2)]);
+    let said = m.not_landed("work/1", "the run was red").unwrap();
+    assert!(
+        said.contains("the run was red") && said.contains("entries 1, 2 all name work/1"),
+        "{said}"
+    );
+    assert_eq!(m.get(1).unwrap().note, None);
+}

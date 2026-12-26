@@ -375,7 +375,7 @@ fn real_resolves_dots_and_links_and_gives_a_usable_path() {
     let dotted = d.path().join("a").join("..").join("a");
     let r = real(&dotted).unwrap();
     assert!(!r.to_string_lossy().contains(".."));
-    assert!(r.is_dir());
+    assert!(r.metadata().unwrap().is_dir());
     assert_eq!(real(&dotted).unwrap(), real(&d.path().join("a")).unwrap());
     assert!(real(&d.path().join("missing")).is_err());
 }
@@ -479,7 +479,11 @@ mod on_windows {
         let free = ('G'..='Z')
             .rev()
             .map(|l| format!("{l}:"))
-            .find(|dr| !Path::new(&format!("{dr}\\")).exists())
+            .find(|dr| {
+                Path::new(&format!("{dr}\\"))
+                    .try_exists()
+                    .is_ok_and(|there| !there)
+            })
             .unwrap();
         let status = crate::command::command("subst")
             .arg(&free)

@@ -103,3 +103,23 @@ fn an_absolute_path_from_parts_is_rooted_on_every_os_and_has_no_text_to_split() 
     assert!(abs(["srv", "dt"]).is_absolute());
     assert_same_path!(abs(["a", "b"]), under(abs([] as [&str; 0]), "a/b"));
 }
+
+#[test]
+fn a_file_and_a_folder_are_told_apart_and_a_look_that_fails_is_no_answer() {
+    use paddock_testkit::path::{is_dir, is_file};
+    let d = paddock_testkit::tempdir();
+    let file = d.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(is_file(&file) && !is_dir(&file));
+    assert!(is_dir(d.path()) && !is_file(d.path()));
+    let none = d.path().join("none");
+    assert!(!is_file(&none) && !is_dir(&none));
+    // No system can look at a name with a zero byte: `Path::is_file` would say "no".
+    let bad = d.path().join("a\0b");
+    for look in [
+        |p: &std::path::Path| is_file(p),
+        |p: &std::path::Path| is_dir(p),
+    ] {
+        assert!(std::panic::catch_unwind(|| look(&bad)).is_err());
+    }
+}

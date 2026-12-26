@@ -257,7 +257,10 @@ struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        // Closing the connection is how the server hears a cancel.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "closing is how the server hears a cancel; when it fails, the connection is closed already"
+        )]
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
@@ -432,6 +435,10 @@ pub fn send_via(
     let stream = connector
         .connect(addr, t.connect)
         .map_err(|e| connect_error(&e))?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "without it a small request goes out some milliseconds later, and nothing else changes"
+    )]
     let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(SLICE))
@@ -467,7 +474,7 @@ pub fn send_via(
     if let Some(b) = &req.body {
         write(&mut conn.stream, b)?;
     }
-    let _ = conn.stream.flush();
+    conn.stream.flush().map_err(|_| HttpError::Closed)?;
     // The head: wait for the first byte with the first-byte limit, then read the rest of the head.
     let started = Instant::now();
     loop {

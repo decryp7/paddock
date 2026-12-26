@@ -45,6 +45,7 @@
 //! that install across volumes take turns (nextest runs each test in its own process, where this cannot happen).
 
 use crate::cargo_layout::profile_dir_for;
+use crate::path::is_file;
 use crate::process::TestCommand;
 use crate::stand_in_json::{self, Value};
 use std::io;
@@ -324,6 +325,18 @@ impl Actions {
     #[must_use]
     pub fn kills_itself(self) -> Actions {
         self.step("kill_self", Value::Null)
+    }
+
+    /// Ends its first thread and goes on in another one (Linux only): the system shows it as ended (`Z`) from then on. It writes the file
+    /// `gone` when that is so, waits for the file `release`, and exits with 3.
+    #[must_use]
+    pub fn loses_its_first_thread(self, gone: &Path, release: &Path) -> Actions {
+        let path = |p: &Path| Value::Str(template_literal(&p.to_string_lossy()));
+        let m = vec![
+            ("gone".to_string(), path(gone)),
+            ("release".to_string(), path(release)),
+        ];
+        self.step("lose_first_thread", Value::Obj(m))
     }
 
     /// Ignores SIGTERM from here on (Unix only), as `trap '' TERM` does.
@@ -1099,7 +1112,7 @@ fn locate_stub() -> Result<PathBuf, String> {
 fn locate_from(named: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     if let Some(p) = named {
         let p = PathBuf::from(p);
-        return if p.is_file() {
+        return if is_file(&p) {
             check_prebuilt(&p).map(|()| p)
         } else {
             Err(format!(
@@ -1116,7 +1129,7 @@ fn locate_from(named: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
         source_hash(),
         std::env::consts::EXE_SUFFIX
     ));
-    if built.is_file() {
+    if is_file(&built) {
         return Ok(built);
     }
     compile_stub(&profile, &built)?;
@@ -1203,12 +1216,12 @@ fn compile_stub(profile: &Path, built: &Path) -> Result<(), String> {
 /// is success for the same reason.
 fn publish_stub(out: &Path, built: &Path) -> Result<(), String> {
     // conformance: not-a-program — publishes the compiled stand-in once; it is never started from either name (installs are copies made by program_file::place)
-    if std::fs::hard_link(out, built).is_ok() || built.is_file() {
+    if std::fs::hard_link(out, built).is_ok() || is_file(built) {
         return Ok(());
     }
     match std::fs::rename(out, built) {
         Ok(()) => Ok(()),
-        Err(_) if built.is_file() => Ok(()),
+        Err(_) if is_file(built) => Ok(()),
         Err(e) => Err(format!(
             "cannot move {} to {}: {e}",
             out.display(),
@@ -1237,7 +1250,7 @@ fn rustc_program(
             c.parent()
                 .map(|d| d.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)))
         })
-        .filter(|p| p.is_file());
+        .filter(|p| is_file(p));
     beside
         .map(PathBuf::into_os_string)
         .or(rustc)

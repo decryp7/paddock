@@ -212,7 +212,7 @@ pub fn resolve_root(
         return (PathBuf::from(v), Source::Env);
     }
     if let Some(file) = config_file(get, host)
-        // One that cannot be read is said by the reader of all its settings (`boot::config_of`).
+        // conformance: dropped-error — the reader of all its settings (`boot::config_of`) reads the same file and says why it cannot
         && let Ok(Some(text)) = (host.read_file)(&file)
     {
         match dir_from_config(&text, host.os) {

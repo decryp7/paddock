@@ -122,11 +122,16 @@ impl Pointer for CannotTell {
     }
 }
 
-/// Where the state of the primary mouse button comes from: the OS by default, a scripted source in tests (which never
+/// Where the primary mouse button and the pointer are read: the OS by default, a scripted source in tests (which never
 /// read the user's mouse, rule 7).
 pub trait Pointer: Send + Sync {
     /// Whether the primary (usually left) button is held anywhere on screen; `None` when the source cannot tell.
     fn primary_button_down(&self) -> Option<bool>;
+
+    /// Where the pointer is on the desktop (physical px), or why that is not known; `None` when the window system is to be asked.
+    fn position(&self) -> Option<Result<(f64, f64), String>> {
+        None
+    }
 }
 
 impl PanelsBuilder {

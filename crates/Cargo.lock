@@ -493,6 +493,7 @@ name = "cargo-paddock-plugin"
 version = "0.1.0"
 dependencies = [
  "paddock-cli",
+ "paddock-env",
  "paddock-plugin-api",
  "paddock-plugin-package",
  "paddock-plugin-test",
@@ -4021,9 +4022,12 @@ name = "paddock-archive"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "log",
  "lzma-rs",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",
  "tar",
@@ -4192,6 +4196,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-env",
  "paddock-testkit",
  "paddock-workspace-hack",
  "proptest",
@@ -4209,7 +4214,9 @@ name = "paddock-download"
 version = "0.2.0"
 dependencies = [
  "fs4",
+ "http",
  "httpdate",
+ "log",
  "paddock-download",
  "paddock-env",
  "paddock-jobs",
@@ -4509,6 +4516,7 @@ dependencies = [
  "paddock-commands",
  "paddock-dialogs",
  "paddock-env",
+ "paddock-testkit",
  "paddock-window",
  "paddock-workspace-hack",
  "percent-encoding",
@@ -4700,6 +4708,7 @@ dependencies = [
  "paddock-download",
  "paddock-env",
  "paddock-jobs",
+ "paddock-proc",
  "paddock-runtime",
  "paddock-testkit",
  "paddock-workspace-hack",
@@ -4856,6 +4865,7 @@ dependencies = [
 name = "paddock-slots"
 version = "0.1.0"
 dependencies = [
+ "log",
  "paddock-env",
  "paddock-testkit",
  "paddock-workspace-hack",
@@ -4892,6 +4902,7 @@ dependencies = [
 name = "paddock-storage"
 version = "0.1.0"
 dependencies = [
+ "log",
  "paddock-commands",
  "paddock-dialogs",
  "paddock-env",
@@ -5075,7 +5086,6 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
- "http",
  "httparse",
  "idna",
  "jiff",

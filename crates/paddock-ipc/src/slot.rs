@@ -102,8 +102,10 @@ impl<E> SlotSender<E> {
 
 impl<E> Drop for SlotSender<E> {
     fn drop(&mut self) {
-        // silent: false only when a last event was put already, which is the normal end
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_untyped,
+            reason = "false only when a last event was put already, which is the normal end"
+        )]
         let _ = put(&self.shared, (self.gone)(), true);
     }
 }
@@ -145,8 +147,11 @@ impl<E> CallSlot<E> {
             st.wake.clone()
         };
         before_wait();
-        // silent: Err(Cancelled) is the wake-up; the slot is read right after
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+        #[expect(
+            clippy::let_underscore_must_use,
+            clippy::let_underscore_untyped,
+            reason = "Err(Cancelled) is the wake-up; the slot is read right after"
+        )]
         let _ = clock.wait(timeout, &token);
         self.try_take()
     }

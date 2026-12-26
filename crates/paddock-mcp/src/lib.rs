@@ -19,6 +19,8 @@
 //! Wire shapes follow MCP 2025-06-18 ([`types`], [`jsonrpc`]); the contract test (`tests/contract.rs`) pins them. Batches are not
 //! part of MCP and are refused. A tool panicking or hanging cannot take the server down.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod audit;
 pub mod bridge;
 pub mod client;

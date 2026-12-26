@@ -2,13 +2,16 @@
 //! atomically after each change.
 //!
 //! - **Versioned**: [`FORMAT_VERSION`]. A file written by a newer app version is not read (its fields may mean something
-//!   else) and is moved aside as `settings.json.v<N>`, so a downgrade never overwrites it.
+//!   else) and is moved aside as `settings.json.v<N>` (`.v<N>.1`, ... when that name is taken), so a downgrade doesn't overwrite it. Five
+//!   copies of a kind are kept; when all their names are taken, the next one replaces the last.
 //! - **Tolerant**: a missing file means defaults; a damaged one (not JSON, the wrong shape, larger than
-//!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. Each
+//!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. A file
+//!   that can't be read or can't be moved aside stays where it is, and nothing is saved over it ([`Loaded::keep`]). Each
 //!   case gives one [`LoadProblem`] for the app to report once. Single values that fail their field's validation are
 //!   replaced by the default when the section is registered (`sanitize`), never the whole file.
 //! - **Atomic**: written to a temporary file in the same folder, flushed to disk, then renamed over the old one.
 
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -21,7 +24,7 @@ pub const FILE_NAME: &str = "settings.json";
 pub const FORMAT_VERSION: u32 = 1;
 /// Largest settings file read; a larger one is not a settings file.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
-/// How many damaged copies are kept beside the file (`.corrupt`, `.corrupt.1`, ...); the oldest slot is reused.
+/// How many copies of a kind are kept beside the file (`.corrupt`, `.corrupt.1`, ...); the last slot is reused.
 const MAX_KEPT: u32 = 5;
 
 /// The file's content: raw values per section. Sections nobody registers (a feature that is off in this build) are kept
@@ -65,59 +68,83 @@ pub struct LoadProblem {
 pub struct Loaded {
     pub file: SettingsFile,
     pub problem: Option<LoadProblem>,
+    /// Why nothing may be written to the path: a file that was not used still stands there (it can't be read, or it could not be moved
+    /// aside), and a save would write over it.
+    pub keep: Option<String>,
 }
 
 /// Reads the settings file at `path`. Never fails: every problem gives defaults and a [`LoadProblem`].
 pub fn load(path: &Path) -> Loaded {
     match read(path) {
         Ok(None) => Loaded::default(),
-        Ok(Some(file)) if file.version > FORMAT_VERSION => {
-            let aside = path.with_file_name(format!("{}.v{}", file_name(path), file.version));
-            let kept = std::fs::rename(path, &aside)
-                .ok()
-                .map(|()| file_name(&aside));
-            let message = format!(
-                "The settings were written by a newer version of the app (format {}). Defaults are in use{}.",
-                file.version,
-                kept.as_ref()
-                    .map(|k| format!("; the file was kept as {k}"))
-                    .unwrap_or_default()
-            );
-            problem(LoadProblemKind::Newer, message, kept)
-        }
+        Ok(Some(file)) if file.version > FORMAT_VERSION => unused(
+            LoadProblemKind::Newer,
+            format!(
+                "The settings were written by a newer version of the app (format {}).",
+                file.version
+            ),
+            keep_aside(path, &format!("v{}", file.version)),
+        ),
         Ok(Some(file)) => Loaded {
             file,
-            problem: None,
+            ..Loaded::default()
         },
-        Err(Failure::Damaged(why)) => {
-            let kept = keep_aside(path);
-            let message = format!(
-                "The settings file could not be read ({why}). Defaults are in use{}.",
-                kept.as_ref()
-                    .map(|k| format!("; the damaged file was kept as {k}"))
-                    .unwrap_or_default()
-            );
-            problem(LoadProblemKind::Damaged, message, kept)
-        }
-        Err(Failure::Unreadable(why)) => problem(
+        Err(Failure::Damaged(why)) => unused(
+            LoadProblemKind::Damaged,
+            format!("The settings file could not be read ({why})."),
+            keep_aside(path, "corrupt"),
+        ),
+        Err(Failure::Unreadable(why)) => unused(
             LoadProblemKind::Unreadable,
-            format!(
-                "The settings file could not be opened ({why}). Defaults are in use and changes may not be saved."
-            ),
-            None,
+            "The settings file could not be opened.".into(),
+            Err(why),
         ),
     }
 }
 
-fn problem(kind: LoadProblemKind, message: String, kept_as: Option<String>) -> Loaded {
+/// The file at `path` as [`load`] would use it (defaults when there is none), without touching it. `Err` says why it is not used.
+pub fn peek(path: &Path) -> Result<SettingsFile, String> {
+    match read(path) {
+        Ok(None) => Ok(SettingsFile::default()),
+        Ok(Some(file)) if file.version > FORMAT_VERSION => {
+            Err(format!("written by a newer app (format {})", file.version))
+        }
+        Ok(Some(file)) => Ok(file),
+        Err(Failure::Damaged(why) | Failure::Unreadable(why)) => Err(why),
+    }
+}
+
+/// The defaults in place of a file that is not used. `kept` is the name it was moved to, or why it still stands at its path.
+fn unused(kind: LoadProblemKind, what: String, kept: Result<String, String>) -> Loaded {
+    let done = match &kept {
+        Ok(name) => {
+            let file = if kind == LoadProblemKind::Damaged {
+                "the damaged file"
+            } else {
+                "the file"
+            };
+            format!("Defaults are in use; {file} was kept as {name}.")
+        }
+        Err(why) => format!(
+            "Defaults are in use, and changes are not saved, because that would replace the file ({why}). Close the app, repair or \
+             move the file and start the app again."
+        ),
+    };
     Loaded {
         file: SettingsFile::default(),
         problem: Some(LoadProblem {
             kind,
-            message,
-            kept_as,
+            message: format!("{what} {done}"),
+            kept_as: kept.as_ref().ok().cloned(),
         }),
+        keep: kept.err(),
     }
+}
+
+/// Moves the file to `aside`; the name it has there.
+fn moved(path: &Path, aside: &Path) -> Result<String, String> {
+    std::fs::rename(path, aside).map_err(|e| format!("it could not be moved aside: {e}"))?;
+    Ok(file_name(aside))
 }
 
 enum Failure {
@@ -174,23 +201,22 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Moves a damaged file aside to the first free `.corrupt` slot (the last one is replaced when all are taken).
-fn keep_aside(path: &Path) -> Option<String> {
+/// Moves a file aside to the first free slot of `kind` (`.corrupt`, `.v7`); the last one is replaced when all are taken.
+fn keep_aside(path: &Path, kind: &str) -> Result<String, String> {
     let base = file_name(path);
     let slot = |n: u32| {
         path.with_file_name(if n == 0 {
-            format!("{base}.corrupt")
+            format!("{base}.{kind}")
         } else {
-            format!("{base}.corrupt.{n}")
+            format!("{base}.{kind}.{n}")
         })
     };
     let target = (0..MAX_KEPT)
         .map(slot)
-        .find(|p| !p.exists())
+        // A slot that can't be looked at may hold a copy: it counts as taken.
+        .find(|p| matches!(there(p.symlink_metadata()), There::No))
         .unwrap_or_else(|| slot(MAX_KEPT - 1));
-    std::fs::rename(path, &target)
-        .ok()
-        .map(|()| file_name(&target))
+    moved(path, &target)
 }
 
 /// Writes `file` (as [`FORMAT_VERSION`]) to `path` atomically: a temporary file next to it, flushed, then renamed over
@@ -278,7 +304,7 @@ mod tests {
                 "{}",
                 p.message
             );
-            assert!(!path.exists() && t.path().join(&kept).exists());
+            assert!(!path.try_exists().unwrap() && t.path().join(&kept).try_exists().unwrap());
         }
         // Every slot is taken: the last one is reused.
         std::fs::write(&path, "x").unwrap();
@@ -320,7 +346,12 @@ mod tests {
             (LoadProblemKind::Newer, Some("settings.json.v7"))
         );
         assert!(p.message.contains("format 7"));
-        assert!(t.path().join("settings.json.v7").exists());
+        // A second one, after another downgrade, does not take the place of the first.
+        std::fs::write(&path, r#"{ "version": 7, "sections": {} }"#).unwrap();
+        let kept = load(&path).problem.unwrap().kept_as;
+        assert_eq!(kept.as_deref(), Some("settings.json.v7.1"));
+        let first = std::fs::read_to_string(t.path().join("settings.json.v7")).unwrap();
+        assert!(first.contains(r#""x": 1"#), "{first}");
     }
 
     #[test]
@@ -330,7 +361,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let p = load(&path).problem.unwrap();
         assert_eq!((p.kind, p.kept_as), (LoadProblemKind::Unreadable, None));
-        assert!(path.is_dir());
+        assert!(paddock_testkit::path::is_dir(&path));
         assert!(
             save(&path, &SettingsFile::default()).is_err(),
             "a folder is not replaced"
@@ -362,7 +393,10 @@ mod tests {
             readable || kind == Some(LoadProblemKind::Unreadable),
             "{kind:?}"
         );
-        assert!(path.exists(), "an unreadable file is left where it is");
+        assert!(
+            path.try_exists().unwrap(),
+            "an unreadable file is left where it is"
+        );
         // A folder that cannot be searched: the metadata itself fails.
         let locked = t.path().join("locked");
         std::fs::create_dir(&locked).unwrap();

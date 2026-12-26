@@ -5,6 +5,7 @@ use crate::cdp::Connection;
 use crate::discover::{Browser, Flavor};
 use crate::page::Page;
 use crate::{Error, Result};
+use paddock_env::{There, known, there};
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline, SystemClock};
 use paddock_proc::{
@@ -61,8 +62,8 @@ pub const MAC_TEMP_ENV: &str = "MAC_CHROMIUM_TMPDIR";
 /// Makes [`BROWSER_TEMP`] inside `profile`, empty, and returns it.
 fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
     let t = profile.join(BROWSER_TEMP);
-    if t.exists() {
-        std::fs::remove_dir_all(&t)?;
+    if let There::NotKnown(why) = there(std::fs::remove_dir_all(&t)) {
+        return Err(why);
     }
     std::fs::create_dir_all(&t)?;
     Ok(t)
@@ -139,7 +140,7 @@ impl Sandbox {
     /// The decision for this process.
     pub fn from_environment() -> Sandbox {
         Sandbox::decide(
-            std::env::var(NO_SANDBOX_ENV).ok().as_deref(),
+            paddock_env::var(NO_SANDBOX_ENV).as_deref(),
             running_as_root(),
         )
     }
@@ -397,11 +398,16 @@ pub fn write_theme(data_dir: &Path, accent: u32) -> std::io::Result<()> {
     let dir = data_dir.join("Default");
     std::fs::create_dir_all(&dir)?;
     let file = dir.join("Preferences");
-    let mut root: Value = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    // Settings that cannot be read are never replaced: they are the user's.
+    let mut root: Value = match there(std::fs::read(&file)) {
+        There::Yes(bytes) => known(
+            "The browser's settings are damaged and start again",
+            serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes),
+        )
+        .map_or_else(|| json!({}), Value::Object),
+        There::No => json!({}),
+        There::NotKnown(why) => return Err(why),
+    };
     merge(&mut root, theme_preferences(accent));
     std::fs::write(file, root.to_string())
 }
@@ -492,12 +498,18 @@ fn sweep_profiles_with(
     me: Option<ProcessId>,
     alive: &dyn Fn(u32, Option<StartTime>) -> bool,
 ) -> usize {
-    let Ok(rd) = std::fs::read_dir(base) else {
-        return 0;
+    let kept = "The profiles that earlier browsers left could not all be read";
+    let rd = match there(std::fs::read_dir(base)) {
+        There::Yes(rd) => rd,
+        There::No => return 0,
+        There::NotKnown(why) => {
+            log::warn!("{kept}: {why}");
+            return 0;
+        }
     };
     let my_pid = std::process::id();
     let removed = rd
-        .flatten()
+        .filter_map(|e| known(kept, e))
         .filter(|e| {
             let Some((pid, started)) = owner_of(&e.file_name().to_string_lossy()) else {
                 return false;
@@ -508,7 +520,16 @@ fn sweep_profiles_with(
                     (Some(s), Some(m)) => s.is_near(m.started()),
                     _ => true,
                 };
-            !mine && !alive(pid, started) && std::fs::remove_dir_all(e.path()).is_ok()
+            if mine || alive(pid, started) {
+                return false;
+            }
+            match there(std::fs::remove_dir_all(e.path())) {
+                There::Yes(()) | There::No => true,
+                There::NotKnown(why) => {
+                    log::warn!("The browser profile {} stays: {why}", e.path().display());
+                    false
+                }
+            }
         })
         .count();
     if removed > 0 {
@@ -625,7 +646,7 @@ impl Chromium {
     /// [`Chromium::launch`] with the sandbox decided by the caller (tests run the root branch on any OS).
     pub fn launch_with(exe: &Browser, opts: &LaunchOptions, sandbox: Sandbox) -> Result<Chromium> {
         check_display(opts.window, cfg!(target_os = "linux"), |k| {
-            std::env::var(k).ok()
+            paddock_env::var(k)
         })?;
         let (dir, throwaway) = match &opts.profile {
             Profile::Throwaway(base) => {
@@ -636,7 +657,14 @@ impl Chromium {
         };
         std::fs::create_dir_all(&dir)
             .map_err(|e| Error::Launch(format!("the profile folder could not be created: {e}")))?;
-        let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+        // An old one would name the port of a browser that is gone.
+        let old = dir.join("DevToolsActivePort");
+        if let There::NotKnown(why) = there(std::fs::remove_file(&old)) {
+            return Err(Error::Launch(format!(
+                "{} is the port file of an earlier browser and could not be removed: {why}. Close that browser, or delete the file",
+                old.display()
+            )));
+        }
         if let Some(c) = opts.accent
             && let Err(e) = write_theme(&dir, c)
         {
@@ -651,8 +679,11 @@ impl Chromium {
                 )));
             }
         };
-        let stderr = std::fs::File::create(dir.join(STDERR_FILE))
-            .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
+        let stderr = known(
+            "What the browser says when it fails is not kept",
+            std::fs::File::create(dir.join(STDERR_FILE)),
+        )
+        .map_or_else(std::process::Stdio::null, std::process::Stdio::from);
         let mut cmd = paddock_proc::command(&exe.path);
         cmd.env(MAC_TEMP_ENV, &temp);
         cmd.args(command_line(exe.flavor, &dir, opts, sandbox))
@@ -683,14 +714,16 @@ impl Chromium {
         let stop = CancelToken::new();
         let timed_out = Arc::new(AtomicBool::new(false));
         // The limit runs from the process start, also while it starts.
-        watchdog(
+        let started = watchdog(
             process.clone(),
             opts.clock.clone(),
             opts.max_lifetime,
             stop.clone(),
             timed_out.clone(),
-        );
-        let started = connect(&dir, &process, opts, &timed_out).and_then(|conn| {
+        )
+        .map_err(|e| Error::Launch(format!("nothing could watch its time limit: {e}")))
+        .and_then(|()| connect(&dir, &process, opts, &timed_out))
+        .and_then(|conn| {
             // The memory watcher looks every 200 ms, so a browser that is quick to start can be connected before its first
             // look: one look now, with the same cap and sampler, so "over the cap while it starts" does not depend on timing.
             over_cap_at_start(opts, lock(&process).id()).map_or(Ok(conn), Err)
@@ -807,6 +840,10 @@ impl Chromium {
                 );
                 return self.new_page();
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only a cancel ends a wait early, and this token has none"
+            )]
             let _ = self.clock.wait(POLL, &CancelToken::new());
         }
     }
@@ -1031,6 +1068,10 @@ impl Chromium {
                 .filter_map(|p| p.get("targetId").and_then(Value::as_str))
             {
                 if asked.insert(id.to_string()) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the next list of tabs shows whether it is closed"
+                    )]
                     let _ = self
                         .conn
                         .send(None, "Target.closeTarget", json!({"targetId": id}));
@@ -1143,8 +1184,8 @@ fn watchdog(
     max: Duration,
     stop: CancelToken,
     timed_out: Arc<AtomicBool>,
-) {
-    let _ = std::thread::Builder::new()
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
         .name("chromium-watchdog".into())
         .spawn(move || {
             if clock.wait(max, &stop).is_ok() && !stop.is_cancelled() {
@@ -1153,7 +1194,8 @@ fn watchdog(
                 // Through the Supervised: the tree and, on Windows, its kill-on-close job.
                 lock(&process).kill().logged("the browser");
             }
-        });
+        })
+        .map(drop)
 }
 
 /// Ends processes that still name the throwaway profile after the tree was ended: a helper that left the browser's process
@@ -1178,14 +1220,19 @@ fn cleanup(dir: &Path, throwaway: bool) {
 /// Removes `dir`, retrying for a moment: Chrome may still be flushing after it ended. Gives up quietly (the next
 /// [`sweep_profiles`] removes it).
 fn cleanup_with(dir: &Path, remove: &dyn Fn(&Path) -> std::io::Result<()>) -> bool {
+    let mut why = String::new();
     for _ in 0..10 {
-        if remove(dir).is_ok() || !dir.exists() {
-            return true;
+        match remove(dir) {
+            Ok(()) => return true,
+            Err(_) if matches!(there(dir.metadata()), There::No) => return true,
+            Err(e) => why = e.to_string(),
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let shown = dir.display();
-    log::warn!("The browser profile {shown} could not be removed (removed at the next start)");
+    log::warn!(
+        "The browser profile {shown} could not be removed (removed at the next start): {why}"
+    );
     false
 }
 
@@ -1231,10 +1278,12 @@ fn process_liveness(process: &Mutex<Supervised>, dir: &Path) -> Liveness {
     if lock(process).is_running() {
         return Liveness::Running;
     }
-    let stderr_tail = std::fs::read(dir.join(STDERR_FILE))
-        .map(|b| stderr_tail(&b))
-        .ok()
-        .filter(|t| !t.is_empty());
+    let stderr_tail = known(
+        "What the browser said on its error output is not known",
+        std::fs::read(dir.join(STDERR_FILE)),
+    )
+    .map(|b| stderr_tail(&b))
+    .filter(|t| !t.is_empty());
     Liveness::Exited(ExitInfo {
         status: None,
         stderr_tail,
@@ -1308,6 +1357,7 @@ impl StartProbe for BrowserProbe<'_> {
         if self.conn.is_some() || self.failed.is_some() {
             return true;
         }
+        // conformance: dropped-error — the browser has not written it yet or is just writing it; the start has its own limit.
         let Ok(s) = std::fs::read_to_string(self.dir.join("DevToolsActivePort")) else {
             return false;
         };

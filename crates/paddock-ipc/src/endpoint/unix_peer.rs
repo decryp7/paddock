@@ -168,10 +168,12 @@ mod os {
             return None;
         }
         let program = (|| {
+            // conformance: dropped-error — the program is for the audit line only, which then says that it is not known
             let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
             let pid = info
                 .lines()
                 .find_map(|l| l.strip_prefix("Pid:")?.trim().parse::<u32>().ok())?;
+            // conformance: dropped-error — as above
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
             // SAFETY: `pidfd_send_signal(fd, 0, NULL, 0)` only asks whether the process behind the descriptor exists.
             let alive = unsafe {
@@ -274,7 +276,14 @@ mod os {
         // SAFETY: all pointers are valid for the sizes passed; `result` points into `pw` or is null.
         let rc =
             unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut result) };
-        if rc != 0 || result.is_null() {
+        if rc != 0 {
+            log::warn!(
+                "the groups of the account {uid} are not known, so it counts as no administrator: {}",
+                std::io::Error::from_raw_os_error(rc)
+            );
+            return None;
+        }
+        if result.is_null() {
             return None;
         }
         // SAFETY: `pw_name` is a NUL-terminated string inside `buf`.

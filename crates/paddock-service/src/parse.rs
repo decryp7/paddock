@@ -136,10 +136,15 @@ impl JobReport {
 
 /// `launchctl <args>` through `sys` (the real one has a timeout that ends the whole tree and reads the output while the
 /// tool runs, so a long listing such as `print-disabled` never blocks on a full pipe). `None` when it cannot be run,
-/// times out or exits non-zero. Output past the system's cap ([`crate::system::MAX_HELPER_OUTPUT`]) comes back truncated.
+/// times out or exits non-zero (the log says why). Output past the system's cap ([`crate::system::MAX_HELPER_OUTPUT`]) comes back truncated.
 pub fn launchctl_output(sys: &mut dyn crate::port::System, args: &[&str]) -> Option<String> {
-    let out = sys.run(crate::paths::LAUNCHCTL, args).ok()?;
-    out.success().then_some(out.stdout)
+    let why = match sys.run(crate::paths::LAUNCHCTL, args) {
+        Ok(out) if out.success() => return Some(out.stdout),
+        Ok(out) => out.reason(),
+        Err(e) => e.to_string(),
+    };
+    log::debug!(args = args.join(" ").as_str(), why = why.as_str(); "launchctl gave no answer");
+    None
 }
 
 /// Reads `label`'s entry in `launchctl print-disabled <domain>`: `"label" => disabled` (older systems print
@@ -468,6 +473,8 @@ pub mod sc_exit {
     pub const MARKED_FOR_DELETE: i32 = 1072;
     /// Exists already.
     pub const EXISTS: i32 = 1073;
+    /// The call to the service manager broke off (`RPC_S_CALL_FAILED`): what it asked for may be done. (1727 says that it was not.)
+    pub const CALL_FAILED: i32 = 1726;
 }
 
 #[cfg(test)]

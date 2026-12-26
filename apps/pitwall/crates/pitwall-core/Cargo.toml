@@ -21,6 +21,8 @@ thiserror.workspace = true
 toml.workspace = true
 # Widget layouts (family ADR 0035): the closed catalogue of the tray popup lives here.
 paddock-widgets = { path = "../../../../crates/paddock-widgets" }
+# How an address is shown in a message, without its login.
+paddock-env = { path = "../../../../crates/paddock-env" }
 # `ItemResult` and `check_batch` (the one bound check of bulk calls, `mgmt::check_bulk`); also `testing::sync_generated` in tests.
 paddock-commands = { path = "../../../../crates/paddock-commands" }
 # TypeScript for the catalogue and value types (generated into the UI's core/generated/widgets.ts).

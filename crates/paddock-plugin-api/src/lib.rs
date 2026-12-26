@@ -30,7 +30,7 @@
 //!
 //! The manifest model (`Manifest`, `Permission`, `Namespace`, ...) lives in `paddock-plugin-package` and is re-exported
 //! here; views are `paddock-view`'s `ViewDoc`.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 pub mod compat;

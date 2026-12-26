@@ -44,7 +44,7 @@ fn named(text: &str, names: &[String]) -> Vec<String> {
 fn files(dir: &Path, all: &mut Vec<std::path::PathBuf>) {
     for item in std::fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
-        if path.is_dir() {
+        if paddock_testkit::path::is_dir(&path) {
             files(&path, all);
         } else {
             all.push(path);

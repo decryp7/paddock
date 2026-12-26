@@ -10,7 +10,7 @@ use std::sync::Arc;
 fn sequential_walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
-        if p.is_dir() {
+        if p.metadata().unwrap().is_dir() {
             sequential_walk(&p, out);
         } else {
             out.push(p);

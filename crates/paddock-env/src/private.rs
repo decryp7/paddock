@@ -30,7 +30,10 @@ pub use error::{PrivateError, PrivateResult};
 /// [`PrivateError::Refused`] with the cause and the next step, or [`PrivateError::Io`].
 pub fn check_named_folder(root: &Path) -> PrivateResult<()> {
     let mut existing = root;
-    while std::fs::symlink_metadata(existing).is_err() {
+    // Any other error is no "not there": the folder is opened then, and says it.
+    while let Err(why) = std::fs::symlink_metadata(existing)
+        && matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    {
         match existing.parent().filter(|p| !p.as_os_str().is_empty()) {
             Some(parent) => existing = parent,
             None => break,
@@ -41,6 +44,7 @@ pub fn check_named_folder(root: &Path) -> PrivateResult<()> {
 
 use crate::error::{EnvError, Result};
 use crate::folder::{FolderFacts, Refusal, current_uid, decide};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// The shared temp folder may hold the fallback only if its contents cannot be renamed or replaced by others: it belongs to this
@@ -260,7 +264,16 @@ mod named_folder_tests {
         if let Err(e) = check_named_folder(&own.join("not").join("yet")) {
             panic!("a missing folder in a private one passes: {e}");
         }
-        assert!(!own.join("not").exists(), "and is not made by the check");
+        assert!(
+            !own.join("not").try_exists().unwrap(),
+            "and is not made by the check"
+        );
+        // A name that this system can't have: no folder is made below it, so the folder above it says nothing.
+        let never = own.join("n".repeat(300)).join("data");
+        assert!(matches!(
+            check_named_folder(&never),
+            Err(PrivateError::Io { .. })
+        ));
     }
 }
 
@@ -314,6 +327,9 @@ mod named_folder_windows_tests {
         if let Err(e) = check_named_folder(&own.join("not").join("yet")) {
             panic!("a missing folder in a private one passes: {e}");
         }
-        assert!(!own.join("not").exists(), "and is not made by the check");
+        assert!(
+            !own.join("not").try_exists().unwrap(),
+            "and is not made by the check"
+        );
     }
 }

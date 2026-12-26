@@ -4,11 +4,12 @@ use crate::error::{JobError, panic_text};
 use crate::job::JobContext;
 use crate::model::JobState;
 use crate::workers::Workers;
+use paddock_env::{known, nobody_waits};
 use std::fmt;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
@@ -23,7 +24,7 @@ type Gate = Arc<(Mutex<usize>, Condvar)>;
 
 type Task = Box<dyn FnOnce() + Send>;
 
-/// The pool no longer accepts work (it was shut down).
+/// The pool takes no work: it was shut down, or none of its threads could be started (the log says so).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolClosed;
 
@@ -64,10 +65,10 @@ impl JobPool {
         let (tx, rx) = mpsc::channel::<Task>();
         let rx = Arc::new(Mutex::new(rx));
         let gate: Gate = Arc::new((Mutex::new(0), Condvar::new()));
-        let threads = (0..workers.get())
+        let threads: Vec<JoinHandle<()>> = (0..workers.get())
             .filter_map(|i| {
                 let (rx, gate) = (rx.clone(), gate.clone());
-                thread::Builder::new()
+                let started = thread::Builder::new()
                     .name(format!("paddock-job-{i}"))
                     .spawn(move || {
                         loop {
@@ -80,17 +81,23 @@ impl JobPool {
                                             .wait_while(held, |h| *h > 0)
                                             .unwrap_or_else(|p| p.into_inner()),
                                     );
-                                    let _ = catch_unwind(AssertUnwindSafe(t));
+                                    if let Err(p) = catch_unwind(AssertUnwindSafe(t)) {
+                                        log::warn!(
+                                            "A task of the job pool panicked: {}",
+                                            panic_text(&*p)
+                                        );
+                                    }
                                 }
                                 Err(_) => return,
                             }
                         }
-                    })
-                    .ok()
+                    });
+                known("A thread for jobs could not be started", started)
             })
             .collect();
         JobPool {
-            tx: Mutex::new(Some(tx)),
+            // Without a thread a job would wait for ever: it is refused.
+            tx: Mutex::new((!threads.is_empty()).then_some(tx)),
             threads: Mutex::new(threads),
             gate,
         }
@@ -127,7 +134,7 @@ impl JobPool {
             } else {
                 ctx.run(body)
             };
-            let _ = tx.send(result);
+            nobody_waits(tx.send(result));
         }))?;
         Ok(JobHandle(rx))
     }
@@ -161,7 +168,9 @@ impl JobPool {
         lock(&self.tx).take();
         let threads = std::mem::take(&mut *lock(&self.threads));
         for t in threads {
-            let _ = t.join();
+            if let Err(p) = t.join() {
+                log::warn!("A thread for jobs panicked: {}", panic_text(&*p));
+            }
         }
     }
 }
@@ -185,9 +194,16 @@ impl<T> JobHandle<T> {
         })
     }
 
-    /// The result if the job already ended.
+    /// The result if the job already ended, once. A job that will never have one is an error.
     pub fn try_result(&self) -> Option<Result<T, JobError>> {
-        self.0.try_recv().ok()
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(JobError::Failed(
+                "there is no result: it was taken already, or the job was dropped before it ran"
+                    .to_string(),
+            ))),
+        }
     }
 }
 
@@ -239,7 +255,7 @@ impl std::error::Error for Blocked {}
 /// Test helper for every command that starts work: runs `handler` while `pool` is held, so no job can start, let alone
 /// finish. A handler that returns did not wait for its job, whatever the machine's load; one that waits for a job never
 /// returns, and after the hang guard [`BLOCKED_AFTER`] the pool is released, the handler finishes, and the result is
-/// `Err(Blocked)`. Nothing is measured: success is structural.
+/// `Err(Blocked)`. A handler that panics makes the caller panic. Nothing is measured: success is structural.
 pub fn assert_nonblocking<T: Send>(
     pool: &JobPool,
     handler: impl FnOnce() -> T + Send,
@@ -257,11 +273,13 @@ pub fn assert_nonblocking_within<T: Send>(
     thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
         let worker = scope.spawn(move || {
-            let _ = tx.send(handler());
+            nobody_waits(tx.send(handler()));
         });
         let returned = rx.recv_timeout(guard);
         drop(hold);
-        let _ = worker.join();
+        if let Err(p) = worker.join() {
+            resume_unwind(p);
+        }
         returned.map_err(|_| Blocked { after: guard })
     })
 }

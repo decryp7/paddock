@@ -218,7 +218,10 @@ impl Applicability {
                 let mut dir: PathBuf = Path::new(manifest_dir).to_path_buf();
                 loop {
                     let candidate = dir.join(FILE);
-                    if candidate.is_file() {
+                    if candidate
+                        .try_exists()
+                        .map_err(|e| format!("{}: {e}", candidate.display()))?
+                    {
                         break candidate;
                     }
                     if !dir.pop() {

@@ -68,8 +68,8 @@ impl System for Launchd {
         Ok(())
     }
     /// Both copies are installed and stay installed.
-    fn is_program(&mut self, _p: &Path) -> bool {
-        true
+    fn is_program(&mut self, _p: &Path) -> Option<bool> {
+        Some(true)
     }
     fn pause(&mut self, _d: Duration) {}
 }
@@ -222,8 +222,8 @@ fn a_registration_whose_program_is_gone_is_taken_over_even_by_an_older_copy() {
         fn remove(&mut self, p: &Path) -> std::io::Result<()> {
             self.0.remove(p)
         }
-        fn is_program(&mut self, p: &Path) -> bool {
-            p != Path::new(NEW_COPY)
+        fn is_program(&mut self, p: &Path) -> Option<bool> {
+            Some(p != Path::new(NEW_COPY))
         }
         fn pause(&mut self, d: Duration) {
             self.0.pause(d);

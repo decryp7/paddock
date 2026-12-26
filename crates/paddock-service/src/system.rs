@@ -9,7 +9,8 @@
     )
 )]
 
-use crate::port::{Output, RunError, System};
+use crate::port::{Output, RunError, System, heard};
+use paddock_env::{RepeatedFailure, There, there};
 use paddock_proc::{Limits, Outcome};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,15 +25,18 @@ pub const MAX_HELPER_OUTPUT: usize = 256 * 1024;
 pub const MAX_FILE: u64 = 1024 * 1024;
 
 /// The OS itself.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RealSystem {
     timeout: Duration,
+    /// Why the last program could not be looked at.
+    unread: RepeatedFailure,
 }
 
 impl Default for RealSystem {
     fn default() -> Self {
         Self {
             timeout: HELPER_TIMEOUT,
+            unread: RepeatedFailure::default(),
         }
     }
 }
@@ -51,13 +55,23 @@ impl RealSystem {
     }
 }
 
+/// The call of `program`, found at `at`. `heard` knows systemctl by its words, so it is told not to translate them: `LC_ALL` wins over every
+/// other setting but `LANGUAGE`. `C.UTF-8` keeps a name with other letters readable; a system without it takes `C`.
+fn helper(program: &str, at: &Path, args: &[&str]) -> std::process::Command {
+    let mut cmd = paddock_proc::command(at);
+    cmd.args(args);
+    if program == crate::paths::SYSTEMCTL {
+        cmd.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+    }
+    cmd
+}
+
 impl System for RealSystem {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
         let resolved = crate::privileged::system_tool(program).map_err(|e| {
             RunError::NotStarted(format!("{program}: the system folder is unknown: {e}"))
         })?;
-        let mut cmd = paddock_proc::command(&resolved);
-        cmd.args(args);
+        let cmd = helper(program, resolved.as_ref(), args);
         let out =
             paddock_proc::run_bounded(cmd, Limits::new(self.timeout).max_output(MAX_HELPER_OUTPUT))
                 .map_err(|e| RunError::NotStarted(format!("{program}: {e}")))?;
@@ -70,11 +84,14 @@ impl System for RealSystem {
         } else {
             None
         };
-        Ok(Output {
-            code,
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
-        })
+        heard(
+            program,
+            Output {
+                code,
+                stdout: out.stdout_text(),
+                stderr: out.stderr_text(),
+            },
+        )
     }
 
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String> {
@@ -113,8 +130,23 @@ impl System for RealSystem {
         std::fs::remove_file(path)
     }
 
-    fn is_program(&mut self, path: &Path) -> bool {
-        path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+    fn is_program(&mut self, path: &Path) -> Option<bool> {
+        let found = match there(path.metadata()) {
+            There::Yes(m) => m.is_file() && m.len() > 0,
+            There::No => false,
+            There::NotKnown(why) => {
+                let why = format!(
+                    "whether {} is a program is not known: {why}",
+                    path.display()
+                );
+                if self.unread.note(&why) {
+                    log::warn!("{why}");
+                }
+                return None;
+            }
+        };
+        self.unread.over();
+        Some(found)
     }
 
     fn pause(&mut self, how_long: Duration) {
@@ -239,6 +271,27 @@ mod tests {
             s.run("/nonexistent/helper", &[]),
             Err(RunError::NotStarted(_))
         ));
+        // Ended by a signal: it says nothing about its work.
+        assert!(matches!(
+            s.run("/bin/sh", &["-c", "echo done; kill -9 $$"]),
+            Err(RunError::NoReply(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn systemctl_answers_untranslated_whatever_language_the_caller_uses() {
+        let mut env = paddock_testkit::env_lock();
+        env.set("LC_ALL", "de_DE.UTF-8");
+        env.set("LANGUAGE", "de");
+        let says = |program| {
+            let args = ["-c", "echo \"$LC_ALL:$LANGUAGE\""];
+            let cmd = helper(program, Path::new("/bin/sh"), &args);
+            let out = paddock_proc::run_bounded(cmd, Limits::new(Duration::from_secs(20))).unwrap();
+            out.stdout_text().trim().to_string()
+        };
+        assert_eq!(says(crate::paths::SYSTEMCTL), "C.UTF-8:");
+        assert_eq!(says(crate::paths::LAUNCHCTL), "de_DE.UTF-8:de");
     }
 
     #[cfg(unix)]
@@ -278,19 +331,31 @@ mod tests {
         s.write(&f, "one").unwrap();
         s.write(&f, "two").unwrap();
         assert_eq!(s.read(&f).unwrap(), "two");
-        assert!(s.is_program(&f));
+        assert_eq!(s.is_program(&f), Some(true));
         s.remove(&f).unwrap();
         assert_eq!(
             s.remove(&f).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
-        assert!(!s.is_program(&f));
+        assert_eq!(s.is_program(&f), Some(false));
         std::fs::write(&f, "").unwrap();
-        assert!(
-            !s.is_program(&f),
+        assert_eq!(
+            s.is_program(&f),
+            Some(false),
             "an empty build placeholder is no program"
         );
-        assert!(!s.is_program(d.path()), "a folder is no program");
+        assert_eq!(
+            s.is_program(d.path()),
+            Some(false),
+            "a folder is no program"
+        );
+        #[cfg(unix)]
+        {
+            // A link to itself: the look fails for an administrator too.
+            let round = d.path().join("round");
+            std::os::unix::fs::symlink(&round, &round).unwrap();
+            assert_eq!(s.is_program(&round), None);
+        }
         s.pause(Duration::ZERO);
         assert!(s.spawn(&d.path().join("missing-program"), &[]).is_err());
     }

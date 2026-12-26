@@ -4,7 +4,7 @@
 use super::model::{
     Check, ItemStatus, ItemView, SetupCommandError, SetupErrorCode, SetupItem, SetupState,
 };
-use paddock_env::VersionedFile;
+use paddock_env::{VersionedFile, known};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -149,6 +149,9 @@ fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, String> {
         .map_err(|_| format!("{what} stopped unexpectedly. Try again, or skip it for now."))
 }
 
+/// What the log says when a step fails to say more about itself.
+const MISSING: &str = "A part of a setup step is not shown";
+
 impl Checklist {
     /// A checklist of `items`, in order. The answers live in `file` (`None`: in memory, for demos and tests); a missing or
     /// damaged file starts fresh (`paddock-env` keeps the damaged copy). `emit` is told after every change and `run`
@@ -226,8 +229,8 @@ impl Checklist {
                 Some(ItemView {
                     skipped: saved.skipped.contains(&id),
                     working: working.contains(&id),
-                    hint: guarded(&item.title(), || item.hint()).unwrap_or(None),
-                    needs_ai: guarded(&item.title(), || item.needs_ai()).unwrap_or(None),
+                    hint: known(MISSING, guarded(&item.title(), || item.hint())).flatten(),
+                    needs_ai: known(MISSING, guarded(&item.title(), || item.needs_ai())).flatten(),
                     action: item.action_label(),
                     title: item.title(),
                     detail: item.detail(),

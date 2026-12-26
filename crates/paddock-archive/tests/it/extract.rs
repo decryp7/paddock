@@ -151,7 +151,7 @@ fn not_an_archive_is_unsupported_and_a_missing_file_is_an_io_error() {
         ),
         Err(ArchiveError::Io { .. })
     ));
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn damaged_and_truncated_archives_are_corrupt_and_leave_nothing() {
         let e = run(&a, &d.path().join("o"), &Options::default()).unwrap_err();
         assert!(matches!(e, ArchiveError::Corrupt(_)), "{name}: {e:?}");
         assert!(e.to_string().contains("damaged"));
-        assert!(!d.path().join("o").exists(), "{name}");
+        assert!(!d.path().join("o").try_exists().unwrap(), "{name}");
         assert_eq!(
             others(
                 d.path(),
@@ -226,7 +226,7 @@ fn path_traversal_and_friends_are_refused_and_nothing_escapes() {
             );
             assert!(e.to_string().contains("refused"));
             assert!(
-                !dest.exists(),
+                !dest.try_exists().unwrap(),
                 "{fmt} {bad}: the destination is not created"
             );
             assert_eq!(
@@ -354,7 +354,7 @@ fn limits_are_enforced_while_writing() {
             "{name}: {e:?}"
         );
     }
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
     let deep = write(
         d.path(),
         "deep.tar",
@@ -460,7 +460,7 @@ fn an_expansion_bomb_is_stopped_by_the_ratio_in_every_format() {
             "{e}"
         );
     }
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
     // The xz reader stops while expanding (it is stored here: the test encoder does not compress), and removes the expanded tar.
     let xz = write(d.path(), "b.tar.xz", &xz(&tar_bytes(&entries)));
     let tight = Options {
@@ -666,7 +666,7 @@ fn links_that_point_out_of_the_tree_are_refused_whatever_the_policy() {
         ),
         Err(ArchiveError::Unsafe { .. })
     ));
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
 }
 
 #[test]
@@ -969,48 +969,49 @@ fn error_messages_say_what_to_do() {
     assert!(matches!(j, paddock_jobs::JobError::Failed(m) if m.contains("damaged")));
 }
 
+/// A crash leaves folders beside the destination; the next extraction there removes them once nobody can still be writing them.
 #[test]
-fn sweep_removes_only_old_leftovers_of_that_destination() {
+fn an_extraction_removes_only_the_old_leftovers_of_its_destination() {
     let d = tempfile::tempdir().unwrap();
+    let a = write(d.path(), "a.zip", &zip_bytes(&[E::File("new", b"n")]));
     let dest = d.path().join("rt");
+    std::fs::create_dir(&dest).unwrap();
     let old = [
-        "rt.paddock-staging-1-0",
-        "rt.paddock-old-1-1",
-        "rt.paddock-expand-1-2",
+        ".rt.paddock-staging-1-0",
+        ".rt.paddock-old-1-1",
+        ".rt.paddock-expand-1-2",
+        ".other.paddock-staging-1-0",
     ];
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
     for n in old {
-        let p = d.path().join(format!(".{n}"));
+        let p = d.path().join(n);
         std::fs::create_dir(&p).unwrap();
-        std::fs::write(p.join("f"), "x").ok();
-    }
-    std::fs::write(d.path().join(".rt.paddock-expand-1-3"), "x").unwrap();
-    std::fs::create_dir(d.path().join(".rt.paddock-staging-9-9")).unwrap();
-    std::fs::create_dir(d.path().join("other")).unwrap();
-    std::fs::create_dir(d.path().join(".other.paddock-staging-1-0")).unwrap();
-    // Nothing is old enough yet.
-    assert_eq!(
-        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600)),
-        0
-    );
-    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-    for n in old.iter().chain(&["rt.paddock-expand-1-3"]) {
-        let p = d.path().join(format!(".{n}"));
+        std::fs::write(p.join("f"), "x").unwrap();
         paddock_testkit::file_time::set_folder_time(&p, ago);
     }
+    std::fs::create_dir(d.path().join(".rt.paddock-staging-9-9")).unwrap();
+    run(&a, &dest, &Options::default()).unwrap();
+    assert_eq!(read(&dest.join("new")), "n");
     assert_eq!(
-        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600)),
-        4
-    );
-    assert_eq!(
-        others(d.path(), &[]),
+        others(d.path(), &["a.zip"]),
         [
             ".other.paddock-staging-1-0",
             ".rt.paddock-staging-9-9",
-            "other"
+            "rt"
         ]
     );
-    assert_eq!(
-        paddock_archive::sweep_stale(&d.path().join("missing/dir"), std::time::Duration::ZERO),
-        0
-    );
+}
+
+/// The crash was between the two renames: what was moved aside is the only copy, however old.
+#[test]
+fn an_extraction_that_fails_leaves_the_only_copy_in_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let a = write(d.path(), "a.zip", &zip_bytes(&[E::File("../out", b"n")]));
+    let aside = d.path().join(".rt.paddock-old-1-1");
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("precious"), "p").unwrap();
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+    paddock_testkit::file_time::set_folder_time(&aside, ago);
+    run(&a, &d.path().join("rt"), &Options::default()).unwrap_err();
+    assert_eq!(read(&aside.join("precious")), "p");
 }

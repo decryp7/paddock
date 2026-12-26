@@ -93,6 +93,7 @@ impl Keys {
         if bytes.len() > MAX_LINE {
             return Err(Refusal::TooLong(bytes.len()));
         }
+        // conformance: dropped-error — text that is no JSON is no object either, and the refusal says that
         let Ok(Value::Object(map)) = serde_json::from_slice(bytes) else {
             return Err(Refusal::NotAnObject);
         };

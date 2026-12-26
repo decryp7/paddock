@@ -8,6 +8,7 @@ use crate::ghost::GHOST_LABEL;
 use crate::wire::PanelsEvent;
 use ::tauri::{AppHandle, Manager, Runtime, Window, WindowEvent};
 use paddock_commands::labels::Label;
+use paddock_env::{known, warned};
 
 /// A pop-out window is gone: remember where it was, forget it and, unless its host is gone too or the app is quitting,
 /// tell the host to dock the panel back.
@@ -51,7 +52,7 @@ pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
         }
         panels.limiter.forget(label);
         if let Some(w) = crate::tauri::window(app, label) {
-            let _ = w.destroy();
+            warned("A pop-out of a window that is gone stays open", w.destroy());
         }
     }
     if !labels.is_empty() {
@@ -67,7 +68,10 @@ pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
     };
     for label in panels.popouts.of_host(host) {
         if let Some(w) = crate::tauri::window(app, &label) {
-            let _ = if visible { w.show() } else { w.hide() };
+            warned(
+                "A pop-out did not follow its window to the tray or back",
+                if visible { w.show() } else { w.hide() },
+            );
         }
     }
 }
@@ -88,13 +92,13 @@ pub(super) fn dragged<R: Runtime>(app: &AppHandle<R>, host: &str, label: &str) {
         return;
     };
     let scale = crate::tauri::window(app, host)
-        .and_then(|w| w.scale_factor().ok())
+        .and_then(|w| known("The scale of a window is not known", w.scale_factor()))
         .unwrap_or(1.0);
-    let Some((x, y)) = app
-        .cursor_position()
-        .ok()
-        .and_then(|p| to_logical(p.x, p.y, scale))
-    else {
+    let Some((x, y)) = known(
+        "The place of the pointer is not known",
+        app.cursor_position(),
+    )
+    .and_then(|p| to_logical(p.x, p.y, scale)) else {
         return;
     };
     notify(
@@ -156,6 +160,9 @@ pub(super) fn end_ghost_without_windows<R: Runtime>(app: &AppHandle<R>, gone: &s
         .any(|l| l != gone && matches!(Label::parse(&l), Some(Label::Main | Label::Window(_))));
     if !others && let Some(w) = crate::tauri::window(app, GHOST_LABEL) {
         hide(app);
-        let _ = w.destroy();
+        warned(
+            "The preview of a dragged panel keeps the app open",
+            w.destroy(),
+        );
     }
 }

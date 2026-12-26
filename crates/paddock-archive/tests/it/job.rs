@@ -59,7 +59,7 @@ fn cancel_ends_the_job_cancelled_and_leaves_nothing() {
         rec.0.lock().unwrap().last().unwrap().state,
         JobState::Cancelled { .. }
     ));
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
     assert_eq!(others(d.path(), &["a.zip"]), Vec::<String>::new());
 }
 

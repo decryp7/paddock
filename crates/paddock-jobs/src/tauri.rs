@@ -52,7 +52,10 @@ impl<R: Runtime> Emit<R> {
 
 impl<R: Runtime> EventSink for Emit<R> {
     fn emit(&self, snapshot: &JobSnapshot) {
-        let _ = self.0.emit(EVENT, snapshot);
+        paddock_env::warned(
+            "The windows did not hear how a job gets on",
+            self.0.emit(EVENT, snapshot),
+        );
     }
 }
 

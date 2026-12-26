@@ -59,7 +59,7 @@ fn a_log_stays_while_another_process_writes_it_and_goes_when_that_one_is_over() 
     let cleaned = clean(dir.path(), later);
     assert_eq!((cleaned.logs, cleaned.folders), (0, 0), "{cleaned:?}");
     assert_eq!(cleaned.failed, []);
-    assert!(log.exists() && record_of(&log).exists());
+    assert!(log.try_exists().unwrap() && record_of(&log).try_exists().unwrap());
     assert_eq!(live(), 1);
     drop(child.stdin.take());
     lines.for_each(drop);
@@ -67,5 +67,5 @@ fn a_log_stays_while_another_process_writes_it_and_goes_when_that_one_is_over() 
     assert_eq!(live(), 0);
     let cleaned = clean(dir.path(), later);
     assert_eq!((cleaned.logs, cleaned.folders), (1, 1), "{cleaned:?}");
-    assert!(!log.exists() && !record_of(&log).exists());
+    assert!(!log.try_exists().unwrap() && !record_of(&log).try_exists().unwrap());
 }
