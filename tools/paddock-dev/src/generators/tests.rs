@@ -60,6 +60,8 @@ struct Fake {
     /// The second word of the command (`argv[1]`) -> what it does; a missing one exits 0.
     answers: BTreeMap<String, Ran>,
     files: BTreeSet<String>,
+    /// Paths that cannot be looked at.
+    unread: BTreeSet<String>,
     started: Mutex<Vec<String>>,
 }
 
@@ -77,9 +79,12 @@ impl Runner for Fake {
             digest: paddock_cli::outcome::Sha256::new("d"),
         }
     }
-    fn exists(&self, path: &Path) -> bool {
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
         let rel = path.strip_prefix("/r").unwrap().to_string_lossy().into_owned();
-        rel.is_empty() || rel == "crates" || self.files.contains(&rel)
+        if self.unread.contains(&rel) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(rel.is_empty() || rel == "crates" || self.files.contains(&rel))
     }
 }
 
@@ -97,8 +102,8 @@ fn every_fast_check_runs_at_once() {
         fn subject(&self, _root: &Path) -> paddock_cli::Subject {
             Fake::default().subject(Path::new("repo"))
         }
-        fn exists(&self, _path: &Path) -> bool {
-            true
+        fn exists(&self, _path: &Path) -> std::io::Result<bool> {
+            Ok(true)
         }
     }
     let entry = |i: usize| {
@@ -246,6 +251,23 @@ fn a_missing_tool_a_timeout_and_a_file_not_on_this_tree_are_not_measured_never_a
         !fake.started.lock().unwrap().iter().any(|s| s.contains("svg-drift")),
         "an entry whose file is missing never starts"
     );
+}
+
+/// A required file that cannot be looked at is said to be that, not missing, and a folder of the check in the same way.
+#[test]
+fn what_cannot_be_looked_at_is_not_called_missing() {
+    let mut fake = Fake::default();
+    fake.unread.extend(["scripts/svg-drift.mjs".to_string(), "crates".to_string()]);
+    let r = run(&fake, &["crates/p/Cargo.toml", "docs/a.drawio"], false, &[]);
+    assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+    for (id, what) in [("svg", "scripts/svg-drift.mjs"), ("hakari", "crates")] {
+        let results = r.data["results"].as_array().unwrap();
+        let detail = results.iter().find(|x| x["id"] == id).unwrap()["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&format!("whether {what} is on this tree is not known")),
+            "{id}: {detail}"
+        );
+    }
 }
 
 #[test]
@@ -446,7 +468,7 @@ mod real {
         );
         assert!(c.contains("env_target=[]"), "{c}");
         assert!(
-            want.is_dir() && want.join(".paddock-dir").exists() || want.is_dir(),
+            paddock_testkit::path::is_dir(&want) && want.join(".paddock-dir").try_exists().unwrap() || paddock_testkit::path::is_dir(&want),
             "kept and recorded"
         );
         assert!(!want.starts_with(&f.repo), "never inside the worktree");
@@ -489,7 +511,7 @@ mod real {
             "the record names the worktree it serves"
         );
         assert_eq!(
-            crate::kept_folders::folders_of(&f.builds, &f.repo),
+            crate::kept_folders::folders_of(&f.builds, &f.repo).folders,
             vec![folder.to_path_buf()],
             "a drop of that worktree finds it"
         );
@@ -720,8 +742,8 @@ impl Runner for Timed {
         self.started.lock().unwrap().push((argv.join(" "), limit));
         self.answers.get(&argv[2]).cloned().unwrap_or(Ran::exit(0, ""))
     }
-    fn exists(&self, _path: &Path) -> bool {
-        true
+    fn exists(&self, _path: &Path) -> std::io::Result<bool> {
+        Ok(true)
     }
     fn subject(&self, _root: &Path) -> paddock_cli::Subject {
         paddock_cli::Subject::Files {
@@ -853,7 +875,7 @@ fn tool_sources() -> Vec<(String, String)> {
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 walk(&path, &format!("{rel}/{name}"), out);
             } else if name.ends_with(".rs") {
                 out.push((format!("{rel}/{name}"), std::fs::read_to_string(&path).unwrap()));

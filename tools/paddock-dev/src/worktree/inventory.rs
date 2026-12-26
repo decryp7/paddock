@@ -5,7 +5,7 @@
 //! mistake in these checks still cannot delete one. Locked ones are listed with their owner note and kept.
 
 use super::expiry::Life;
-use super::git::{Repo, WorkState, WorktreeInfo, git_at, worktrees};
+use super::git::{Folder, Repo, WorkState, WorktreeInfo, git_at, worktrees};
 use super::note::{Note, format_utc, now_secs};
 use super::ops::{git_failure, owner_failure};
 use super::owners::{Entry, OwnerStore};
@@ -57,7 +57,7 @@ pub struct Row {
     pub lock_age: Option<u64>,
     /// Merged into the base.
     pub merged: Merged,
-    /// Uncommitted or untracked files (`None`: the folder is missing).
+    /// Uncommitted or untracked files (`None`: the folder is missing, or git could not tell).
     pub dirty: Option<bool>,
     /// A process has its current folder inside (`None`: not known here).
     pub in_use: Option<bool>,
@@ -108,14 +108,11 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
     let owners = OwnerStore::open(&repo.common_dir).read().map_err(owner_failure)?;
     let now = now_secs();
     let mut out = Vec::new();
-    for (i, mut w) in list.iter().cloned().enumerate() {
-        // git marks a missing folder prunable only when it is not locked; a missing folder is missing either way.
-        if !Path::new(&w.path).exists() {
-            w.prunable = true;
-        }
+    for (i, w) in list.into_iter().enumerate() {
         let k = w.path.replace('\\', "/");
         let note = w.locked.as_deref().and_then(Note::parse);
-        let dirty = if w.prunable {
+        // Elsewhere git would answer for a repository above it, or fail.
+        let dirty = if w.folder != Folder::There {
             None
         } else {
             git_at(Path::new(&w.path))
@@ -124,7 +121,7 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
                 .map(|s| !s.trim().is_empty())
         };
         let in_use = match &folders {
-            Some(Ok(f)) if !w.prunable => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
+            Some(Ok(f)) if w.folder != Folder::Gone => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
             _ => None,
         };
         let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
@@ -162,8 +159,10 @@ fn row_json(r: &Row) -> Value {
         "stale_lock": r.lock_age.is_some_and(|a| a > STALE_LOCK_SECS),
         "merged": r.merged.word(),
         "dirty": r.dirty,
+        "unread": if let Folder::NotKnown(why) = &r.info.folder { Some(why) } else { None },
         "in_use": r.in_use,
-        "prunable": r.info.prunable,
+        // What `git worktree prune` would forget.
+        "prunable": matches!(r.info.folder, Folder::Gone | Folder::NoGit),
     })
 }
 
@@ -175,7 +174,9 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
         let state = match r.dirty {
             Some(true) => "dirty",
             Some(false) => "clean",
-            None => "missing",
+            None if r.info.folder == Folder::Gone => "missing",
+            None if r.info.folder == Folder::NoGit => "no-.git",
+            None => "state?",
         };
         let lock = match (&r.info.locked, &r.note) {
             (None, _) => "unlocked".to_string(),
@@ -223,8 +224,21 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
     if r.primary {
         return Some("the primary checkout".to_string());
     }
-    if r.info.prunable {
-        return Some("its folder is missing (git worktree prune)".to_string());
+    match &r.info.folder {
+        Folder::There => {}
+        Folder::Gone => return Some("its folder is missing (git worktree prune)".to_string()),
+        Folder::NoGit => {
+            return Some(
+                "its folder is there, but the `.git` in it is gone, or a file took its place: look at what is there and delete it by hand, then \
+                 `git worktree prune`"
+                    .to_string(),
+            );
+        }
+        Folder::NotKnown(why) => {
+            return Some(format!(
+                "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
+            ));
+        }
     }
     let expired = !landed && r.life.is_some_and(Life::releasable);
     if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed && !expired) {
@@ -255,8 +269,10 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
             Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
         }
     }
-    if r.dirty != Some(false) {
-        return Some("uncommitted changes".to_string());
+    match r.dirty {
+        Some(false) => {}
+        Some(true) => return Some("uncommitted changes".to_string()),
+        None => return Some("whether it has uncommitted changes is not known: `git status` failed in it".to_string()),
     }
     match r.in_use {
         Some(false) => None,
@@ -593,7 +609,7 @@ mod tests {
                 branch: Some("a".into()),
                 detached: false,
                 locked: None,
-                prunable: false,
+                folder: Folder::There,
             },
             primary: false,
             note: None,
@@ -648,7 +664,7 @@ mod tests {
             (
                 Row {
                     info: WorktreeInfo {
-                        prunable: true,
+                        folder: Folder::Gone,
                         ..row().info
                     },
                     ..row()
@@ -683,7 +699,29 @@ mod tests {
                 },
                 "uncommitted",
             ),
-            (Row { dirty: None, ..row() }, "uncommitted"),
+            (Row { dirty: None, ..row() }, "uncommitted changes is not known"),
+            (
+                Row {
+                    dirty: None,
+                    info: WorktreeInfo {
+                        folder: Folder::NotKnown("no rights".into()),
+                        ..row().info
+                    },
+                    ..row()
+                },
+                "is there is not known (no rights)",
+            ),
+            (
+                Row {
+                    dirty: None,
+                    info: WorktreeInfo {
+                        folder: Folder::NoGit,
+                        ..row().info
+                    },
+                    ..row()
+                },
+                "`.git` in it is gone",
+            ),
         ];
         for (r, want) in cases {
             let why = keep_reason(&r, b, false).unwrap_or_default();
@@ -902,6 +940,98 @@ mod tests {
         assert!(said.contains("is outside the temp folder"), "{said}");
     }
 
+    /// What `list` and `clean` say of the worktree, and what every reader of the list gets.
+    #[cfg(unix)]
+    fn said_of_the_worktree(repo: &Repo) -> (Folder, String, String) {
+        let folder = worktrees(repo).unwrap()[1].folder.clone();
+        let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+        (folder, list(repo, "HEAD").unwrap().text, text)
+    }
+
+    /// A look that failed is not "missing", though git calls it so too: the list and `clean` say that it is not known, and `clean` keeps it. A
+    /// link to itself can be followed by nobody, root included. The controls are a folder that is gone and one without its `.git`.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_that_cannot_be_looked_at_is_not_a_missing_one() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        let (folder, list, clean) = said_of_the_worktree(&repo);
+        assert_eq!(folder, Folder::NoGit);
+        assert!(
+            list.contains("no-.git") && clean.contains("the `.git` in it is gone"),
+            "{list}{clean}"
+        );
+        crate::safe_remove::delete_folder(&wt).unwrap();
+        let (folder, list, clean) = said_of_the_worktree(&repo);
+        assert_eq!(folder, Folder::Gone);
+        assert!(list.contains("missing") && clean.contains("its folder is missing"), "{list}{clean}");
+        std::fs::write(&wt, "somebody's file").unwrap();
+        let (folder, list, clean) = said_of_the_worktree(&repo);
+        assert_eq!(folder, Folder::NoGit);
+        assert!(list.contains("no-.git") && clean.contains("a file took its place"), "{list}{clean}");
+        assert!(super::super::pool::remove(&repo, wt.to_str().unwrap(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&wt).unwrap(), "somebody's file", "it is not ours");
+        std::fs::remove_file(&wt).unwrap();
+        std::os::unix::fs::symlink(&wt, &wt).unwrap();
+        let (folder, list, clean) = said_of_the_worktree(&repo);
+        assert!(matches!(folder, Folder::NotKnown(_)), "{folder:?}");
+        assert!(
+            clean.contains("is there is not known") && !format!("{list}{clean}").contains("missing"),
+            "{list}{clean}"
+        );
+    }
+
+    /// The same with lost rights, on the worktree itself (git then calls it prunable, for it cannot see the `.git` in it) and on the folder
+    /// around it.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_without_the_right_to_look_into_it_is_not_a_missing_one() {
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!("root may look into it", "run it as another user");
+        }
+        let (_d, repo, wt) = repo_with_worktree("other");
+        for (shut, mode) in [(wt.as_path(), 0o000), (wt.parent().unwrap(), 0o600)] {
+            let rights = paddock_testkit::shut_folder(shut, mode);
+            let (folder, list, clean) = said_of_the_worktree(&repo);
+            // The one removal asks before git does: git would forget the worktree and leave its folder.
+            let kept = super::super::pool::remove(&repo, wt.to_str().unwrap(), None).err();
+            drop(rights);
+            assert!(matches!(folder, Folder::NotKnown(_)), "{folder:?}");
+            assert!(
+                clean.contains("is there is not known") && !format!("{list}{clean}").contains("missing"),
+                "{list}{clean}"
+            );
+            assert!(kept.is_some_and(|k| k.0.contains("is not known")), "{}", shut.display());
+            assert_eq!(worktrees(&repo).unwrap()[1].folder, Folder::There);
+        }
+    }
+
+    /// Whether a run holds a slot that cannot be looked at is not known, and the one removal stops there: it asks git nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_slot_that_cannot_be_looked_at_counts_as_held() {
+        let (_d, repo, wt) = repo_with_worktree("land-1");
+        crate::safe_remove::delete_folder(&wt).unwrap();
+        std::os::unix::fs::symlink(&wt, &wt).unwrap();
+        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("it was removed");
+        };
+        assert!(kept.0.contains("whether a run holds it is not known"), "{}", kept.0);
+    }
+
+    /// The pool makes nothing where it could not look: the folder may be a worktree in use.
+    #[cfg(unix)]
+    #[test]
+    fn the_pool_takes_no_worktree_that_it_cannot_look_at() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        std::os::unix::fs::symlink(wt.join(".git"), wt.join(".git")).unwrap();
+        let (root, lock) = (wt.parent().unwrap(), wt.with_extension("lock"));
+        let taken = super::super::pool::take(&repo, root, "other", &lock, "test", "HEAD", &mut || panic!("it is made"));
+        let Err(why) = taken else { panic!("it was taken") };
+        assert!(why.contains("whether other is a worktree is not known"), "{why}");
+    }
+
     #[test]
     fn a_held_slot_or_lane_is_never_removed_an_idle_slot_is_kept_and_an_idle_lane_expires() {
         let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {
@@ -923,10 +1053,14 @@ mod tests {
         let held = hold(lock);
         let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
         let report = clean_free(&repo);
-        assert!(wt.exists(), "a held slot stays: {}", report.text);
+        assert!(wt.try_exists().unwrap(), "a held slot stays: {}", report.text);
         drop(held);
         let report = clean_free(&repo);
-        assert!(wt.exists(), "an idle slot never expires by the age of its lock: {}", report.text);
+        assert!(
+            wt.try_exists().unwrap(),
+            "an idle slot never expires by the age of its lock: {}",
+            report.text
+        );
         assert!(report.text.contains("kept by design"), "{}", report.text);
         // a held lane with an old lock is kept; the same lane idle expires
         let (_d2, repo2, lane) = repo_with_worktree("ready-check-lane-1");
@@ -935,12 +1069,12 @@ mod tests {
         std::fs::create_dir_all(lane_lock.parent().unwrap()).unwrap();
         let held = hold(lane_lock);
         let report = clean_free(&repo2);
-        assert!(lane.exists(), "a held lane stays: {}", report.text);
+        assert!(lane.try_exists().unwrap(), "a held lane stays: {}", report.text);
         drop(held);
         // The controls name the process list (nobody has a folder inside), so they hold on every system, Windows included.
         let report = clean_free(&repo2);
         assert!(
-            !lane.exists(),
+            !lane.try_exists().unwrap(),
             "the control: an idle lane with a released lock expires: {}",
             report.text
         );
@@ -948,7 +1082,7 @@ mod tests {
         let (_d3, repo3, wt3) = repo_with_worktree("other");
         let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
         assert!(
-            !wt3.exists(),
+            !wt3.try_exists().unwrap(),
             "the control: an idle merged worktree of another name goes: {}",
             report.text
         );

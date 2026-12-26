@@ -5,26 +5,33 @@
 #[cfg(test)]
 pub(crate) const SOURCE: &str = include_str!("pathfind.rs");
 
+use paddock_env::{There, there};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Whether `rel` (a path written in a doc or config, `/`-separated) exists below `root` spelled exactly: every component must match a
 /// directory entry byte for byte. `Path::exists` follows the file system, which is case-insensitive on macOS and Windows, so a link
-/// to `docs/RULES.md` would pass beside `docs/rules.md` there and fail only on Linux CI.
-pub fn exists_exact(root: &Path, rel: &str) -> bool {
+/// to `docs/RULES.md` would pass beside `docs/rules.md` there and fail only on Linux CI. `Err`: a folder on the way could not be read.
+pub fn exists_exact(root: &Path, rel: &str) -> std::io::Result<bool> {
     let mut at = root.to_path_buf();
     for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
         if part == ".." {
             at.push(part);
             continue;
         }
-        let listed = std::fs::read_dir(&at).is_ok_and(|mut it| it.any(|e| e.is_ok_and(|e| e.file_name() == part)));
-        if !listed {
-            return false;
+        let names = std::fs::read_dir(&at).and_then(|it| it.map(|e| Ok(e?.file_name())).collect::<std::io::Result<Vec<_>>>());
+        let names = match names {
+            Ok(names) => names,
+            // Nothing lies below a file either.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if !names.iter().any(|n| n == part) {
+            return Ok(false);
         }
         at.push(part);
     }
-    at.exists()
+    at.try_exists()
 }
 
 /// The value of `key` in `vars`: exact on Unix, ignoring case on Windows (the real variable is usually `Path`, and `Env` keeps the
@@ -87,7 +94,9 @@ pub fn find_program(path: &str, name: &str, windows: bool, extensions: &[String]
         } else {
             vec![dir.join(name)]
         };
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file() && (windows || is_executable(p))) {
+        // One that cannot be looked at cannot be run either: the search goes on, as a shell's does.
+        let is_file = |p: &Path| matches!(there(p.metadata()), There::Yes(m) if m.is_file());
+        if let Some(found) = candidates.into_iter().find(|p| is_file(p) && (windows || is_executable(p))) {
             return Some(found);
         }
     }
@@ -120,9 +129,15 @@ mod tests {
         std::fs::create_dir_all(d.path().join("docs")).unwrap();
         std::fs::write(d.path().join("docs/rules.md"), "x").unwrap();
         let r = d.path();
-        assert!(super::exists_exact(r, "docs/rules.md") && super::exists_exact(r, "docs") && super::exists_exact(r, "./docs/../docs"));
         assert!(
-            !super::exists_exact(r, "docs/RULES.md") && !super::exists_exact(r, "DOCS/rules.md") && !super::exists_exact(r, "docs/none.md")
+            super::exists_exact(r, "docs/rules.md").unwrap()
+                && super::exists_exact(r, "docs").unwrap()
+                && super::exists_exact(r, "./docs/../docs").unwrap()
+        );
+        assert!(
+            !super::exists_exact(r, "docs/RULES.md").unwrap()
+                && !super::exists_exact(r, "DOCS/rules.md").unwrap()
+                && !super::exists_exact(r, "docs/none.md").unwrap()
         );
     }
 
@@ -222,7 +237,7 @@ mod tests {
         // against the current folder would find it. Nothing is written anywhere.
         let toml = [".toml".to_string()];
         assert!(
-            Path::new("Cargo.toml").is_file(),
+            paddock_testkit::path::is_file(Path::new("Cargo.toml")),
             "the control: the current folder holds Cargo.toml"
         );
         let sep = if cfg!(windows) { ";" } else { ":" };

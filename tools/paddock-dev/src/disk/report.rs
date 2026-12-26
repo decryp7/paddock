@@ -10,6 +10,7 @@ use crate::worktree::note::{format_utc, now_secs};
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -169,8 +170,13 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
     }
     let mut disks = Vec::new();
     for root in &s.roots {
-        let exists = root.is_dir();
-        let free = if exists { free_bytes(root, &df).ok() } else { None };
+        let missing = match there(root.metadata()) {
+            There::Yes(m) if m.is_dir() => None,
+            There::Yes(_) => Some("it is not a folder".to_string()),
+            There::No => Some("the folder does not exist: is the disk mounted?".to_string()),
+            There::NotKnown(e) => Some(format!("the folder cannot be looked at: {e}")),
+        };
+        let free = if missing.is_none() { free_bytes(root, &df).ok() } else { None };
         let mut rows: Vec<&FolderRow> = snap
             .folders
             .iter()
@@ -179,11 +185,8 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
         rows.sort_by(|x, y| size_of(&snap, y).cmp(&size_of(&snap, x)).then_with(|| x.path.cmp(&y.path)));
         let disk_total: u64 = rows.iter().filter_map(|f| size_of(&snap, f)).sum();
         if !a.summary {
-            if !exists {
-                text.push_str(&format!(
-                    "\n{}  not measured (the folder does not exist: is the disk mounted?)\n",
-                    root.display()
-                ));
+            if let Some(why) = missing {
+                text.push_str(&format!("\n{}  not measured ({why})\n", root.display()));
                 disks.push(json!({"root": root.display().to_string(), "measured": false, "free_bytes": null, "tracked_bytes": null, "folders": []}));
                 continue;
             }

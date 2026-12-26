@@ -199,7 +199,7 @@ fn worktree_ready_never_runs_a_start_entry() {
     use crate::prerequisites::run::{Host, Verdict, ready};
     struct Nothing;
     impl Host for Nothing {
-        fn exists(&self, _: &str) -> bool {
+        fn exists(&self, _: &str) -> Result<bool, String> {
             panic!("a start entry looks at no worktree file")
         }
         fn key_of(&self, _: &[String]) -> Result<String, String> {

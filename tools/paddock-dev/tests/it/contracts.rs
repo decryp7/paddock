@@ -149,7 +149,7 @@ fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_
     for entry in std::fs::read_dir(root().join("apps"))
         .unwrap()
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| paddock_testkit::path::is_dir(e.path()))
     {
         let name = entry.file_name().to_string_lossy().to_string();
         if !tracked.iter().any(|f| f.starts_with(&format!("apps/{name}/"))) {
@@ -162,12 +162,12 @@ fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_
         let app = &cfg.iter().find(|(a, _)| *a == name).unwrap().1;
         if let Some(c) = app["cargo"].as_str().filter(|c| !c.is_empty()) {
             assert!(
-                root().join("apps").join(&name).join(c).join("Cargo.toml").exists(),
+                root().join("apps").join(&name).join(c).join("Cargo.toml").try_exists().unwrap(),
                 "{name}: cargo folder {c} has no Cargo.toml"
             );
         }
         if let Some(n) = app["nextestConfig"].as_str() {
-            assert!(root().join(n).exists(), "{name}: {n} is missing");
+            assert!(root().join(n).try_exists().unwrap(), "{name}: {n} is missing");
         }
         for k in ["prepare", "checks", "ui"] {
             assert!(app.get(k).is_none_or(Value::is_array), "{name}: {k} is a list of commands");
@@ -198,7 +198,7 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
             );
         }
         let release = format!(".gitea/workflows/{name}-release.yml");
-        if root().join(&release).exists() {
+        if root().join(&release).try_exists().unwrap() {
             for c in used.captures_iter(&read(&release)) {
                 let file = c[1].trim_start_matches("../");
                 assert_eq!(file, config, "{name}-release.yml runs a different nextest config than its CI leg");

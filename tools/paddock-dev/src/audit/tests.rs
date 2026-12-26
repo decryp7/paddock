@@ -383,6 +383,27 @@ fn judge_all_audits_the_tree_and_then_the_merge_base_once_and_cleans_up() {
     assert_eq!((base.prepared.get(), base.released.get()), (1, 1), "extracted once, removed once");
 }
 
+/// The merge base cannot be looked at (a name with a zero byte, for root too): its findings are not known, so none is called new.
+#[test]
+fn a_merge_base_that_cannot_be_looked_at_is_not_measured() {
+    let runner = Fake {
+        answers: vec![("head", deny_ran(Some("RUSTSEC-2026-0543")))],
+        ran_in: Mutex::new(vec![]),
+    };
+    let base = FakeBase {
+        prepared: Cell::new(0),
+        released: Cell::new(0),
+        result: Ok("a\0b".into()),
+    };
+    let v = judge_all(&runner, Path::new("head"), &[cargo_target("crates")], &npm(), Some(&base));
+    assert!(v.new.is_empty(), "{:?}", v.new);
+    assert!(
+        format!("{:?}", v.not_measured).contains("whether the merge base has"),
+        "{:?}",
+        v.not_measured
+    );
+}
+
 #[test]
 fn a_lockfile_the_change_adds_has_no_base_so_its_findings_are_new_not_unmeasured() {
     // The base folder holds crates/ only: apps/dyno/Cargo.lock is added by this change.
@@ -817,7 +838,7 @@ fn the_base_folder_is_the_remotes_tip_not_a_stale_main() {
             base: base.to_string(),
         };
         let work = b.prepare().unwrap();
-        assert!(work.join("moved-by-main.toml").is_file(), "base {base}");
+        assert!(paddock_testkit::path::is_file(work.join("moved-by-main.toml")), "base {base}");
         b.release();
     }
 }

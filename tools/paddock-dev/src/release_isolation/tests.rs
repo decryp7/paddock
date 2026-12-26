@@ -29,6 +29,42 @@ fn a_clean_job_passes_and_counts_what_it_saw() {
     assert!(v.summary().contains("2 crate archives match Cargo.lock"), "{}", v.summary());
 }
 
+/// A configuration, a link's folder or an archive that nobody could look at was compared with nothing: that is a finding.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_looked_at_is_a_finding() {
+    let itself = |p: &std::path::Path| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(p, p).unwrap();
+    };
+    let (_d, f) = job();
+    itself(&f.root.join(".cargo").join("config.toml"));
+    let v = f.verify();
+    assert!(
+        lines(&v).contains("whether a configuration is at") && v.findings.iter().any(|x| x.is_broken()),
+        "{}",
+        lines(&v)
+    );
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may read every folder", "run it as another user");
+    }
+    let (_d, f) = job();
+    for (folder, said) in [
+        (f.target.join("shut"), "could not be read, so a link there is not known"),
+        (
+            f.cargo_home.join("registry/cache/index.crates.io-0000000000000000"),
+            "the registry cache could not be read whole",
+        ),
+    ] {
+        std::fs::create_dir_all(&folder).unwrap();
+        let rights = paddock_testkit::shut_folder(&folder, 0o000);
+        let v = f.verify();
+        drop(rights);
+        assert!(lines(&v).contains(said), "{said}: {}", lines(&v));
+    }
+    assert!(f.verify().passed(), "the control");
+}
+
 #[test]
 fn registry_files_with_old_modification_times_pass() {
     let (_d, f) = job();

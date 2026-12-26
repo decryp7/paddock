@@ -25,6 +25,7 @@
 use crate::kept_folders::lanes::{land_lock_path, land_record_path, land_slot_name};
 use crate::worktree::git::{Repo, git_at};
 use crate::worktree::pool::{self, Taken};
+use paddock_env::{There, there};
 use paddock_proc::InstanceLock;
 use std::path::{Path, PathBuf};
 
@@ -278,18 +279,28 @@ pub fn ignored_to_remove(ignored: &[String], provides: &[String]) -> Vec<String>
         .collect()
 }
 
-/// The unfinished operation of a checkout, from the files git keeps in its folder for it.
-fn unfinished_in(git_dir: &Path) -> Option<&'static str> {
-    [
+/// The unfinished operation of a checkout, from the files git keeps in its folder for it. `Err`: one of them could not be looked at.
+fn unfinished_in(git_dir: &Path) -> Result<Option<&'static str>, String> {
+    for (name, what) in [
         ("MERGE_HEAD", "merge"),
         ("rebase-merge", "rebase"),
         ("rebase-apply", "rebase"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
         ("REVERT_HEAD", "revert"),
-    ]
-    .into_iter()
-    .find(|(f, _)| git_dir.join(f).exists())
-    .map(|(_, what)| what)
+    ] {
+        let file = git_dir.join(name);
+        match there(file.metadata()) {
+            There::Yes(_) => return Ok(Some(what)),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}; give this user the right to look at it",
+                    file.display()
+                ));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
@@ -317,7 +328,7 @@ fn read_tree_with(git: &SlotGit) -> Result<Tree, String> {
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.trim().to_string())
             .collect(),
-        unfinished: unfinished_in(Path::new(git_dir.trim())),
+        unfinished: unfinished_in(Path::new(git_dir.trim()))?,
         untracked: untracked_in(git)?,
     })
 }
@@ -451,7 +462,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             let tree = match read_tree_with(&SlotGit::new(&path, cfg.clone())) {
                 Ok(t) => t,
                 Err(e) => {
-                    why.push(format!("{name} could not be read ({e})"));
+                    why.push(format!("{name} could not be read ({e}); repair what this names, then land again"));
                     continue;
                 }
             };

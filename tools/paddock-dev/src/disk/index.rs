@@ -2,6 +2,7 @@
 //! global cache tracker (`cargo clean gc`). It is a cache: the owner records are the source of truth, so a missing or corrupt
 //! index is set aside and rebuilt by the next `scan`, and nothing fails because of it.
 
+use paddock_env::{There, there};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -120,8 +121,13 @@ impl Index {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|err| OpenError::Other(format!("cannot create {}: {err}", parent.display())))?;
         }
-        if path.is_dir() {
-            return Err(OpenError::Damaged(format!("{} is a folder, not a database file", path.display())));
+        match there(path.metadata()) {
+            There::Yes(m) if m.is_dir() => {
+                return Err(OpenError::Damaged(format!("{} is a folder, not a database file", path.display())));
+            }
+            There::Yes(_) | There::No => {}
+            // Not damaged: a damaged one is moved aside.
+            There::NotKnown(e) => return Err(OpenError::Other(format!("{} cannot be looked at: {e}", path.display()))),
         }
         let conn = Connection::open(path).map_err(classify("cannot open the index"))?;
         conn.busy_timeout(timeout).map_err(classify("busy timeout"))?;
@@ -183,23 +189,23 @@ impl Index {
             }
             Err(OpenError::Damaged(first)) => {
                 notes.push(format!("index {} is unusable ({first})", path.display()));
-                if path.exists() {
-                    let mut aside = path.as_os_str().to_owned();
-                    aside.push(format!(".corrupt-{now}"));
-                    match std::fs::rename(path, &aside) {
-                        Ok(()) => {
-                            // Its WAL files belong to the file just moved.
-                            for ext in ["-wal", "-shm"] {
-                                let mut side = path.as_os_str().to_owned();
-                                side.push(ext);
-                                let _ = std::fs::remove_file(side);
-                            }
-                            notes.push(format!("set it aside as {}", std::path::Path::new(&aside).display()));
+                let mut aside = path.as_os_str().to_owned();
+                aside.push(format!(".corrupt-{now}"));
+                match std::fs::rename(path, &aside) {
+                    Ok(()) => {
+                        // Its WAL files belong to the file just moved.
+                        for ext in ["-wal", "-shm"] {
+                            let mut side = path.as_os_str().to_owned();
+                            side.push(ext);
+                            let _ = std::fs::remove_file(side);
                         }
-                        Err(err) => {
-                            notes.push(format!("could not move it aside ({err}); working without the index"));
-                            return (None, notes);
-                        }
+                        notes.push(format!("set it aside as {}", std::path::Path::new(&aside).display()));
+                    }
+                    // Somebody else has moved it by now.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        notes.push(format!("could not move it aside ({err}); working without the index"));
+                        return (None, notes);
                     }
                 }
             }
@@ -460,6 +466,22 @@ mod tests {
         assert_eq!(Index::open_read_only(&old).unwrap().meta("k").unwrap(), None);
     }
 
+    /// An index that cannot be looked at is not a damaged one: nothing is set aside, and the caller works without it.
+    #[cfg(unix)]
+    #[test]
+    fn an_index_that_cannot_be_looked_at_is_left_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let (index, notes) = Index::open_or_recover(&path, 7);
+        assert!(index.is_none() && notes.len() == 1, "{notes:?}");
+        assert!(
+            notes[0].contains("cannot be looked at") && notes[0].contains("left as it is"),
+            "{notes:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn folders_and_sizes_round_trip_and_gone_folders_leave() {
         let dir = tempfile::tempdir().unwrap();
@@ -523,7 +545,7 @@ mod tests {
         let mut index = index.expect("a new index is made");
         assert!(notes.iter().any(|n| n.contains("unusable")), "{notes:?}");
         assert!(
-            dir.path().join("i.sqlite.corrupt-42").exists(),
+            dir.path().join("i.sqlite.corrupt-42").try_exists().unwrap(),
             "the damaged file is kept for a look"
         );
         index.sync_folders(&[folder("/a", "live")]).unwrap();
@@ -537,7 +559,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let (index, notes) = Index::open_or_recover(&path, 1);
         assert!(index.is_some(), "{notes:?}");
-        assert!(dir.path().join("i.sqlite.corrupt-1").is_dir());
+        assert!(paddock_testkit::path::is_dir(dir.path().join("i.sqlite.corrupt-1")));
     }
 
     #[test]
@@ -607,8 +629,8 @@ mod tests {
         let (index, notes) = Index::open_or_recover_timeout(&path, 9, Duration::from_millis(50));
         assert!(index.is_none(), "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("left as it is")), "{notes:?}");
-        assert!(path.exists(), "a busy index is not a damaged one");
-        assert!(!dir.path().join("i.sqlite.corrupt-9").exists());
+        assert!(path.try_exists().unwrap(), "a busy index is not a damaged one");
+        assert!(!dir.path().join("i.sqlite.corrupt-9").try_exists().unwrap());
         holder.execute_batch("ROLLBACK").unwrap();
         assert_eq!(Index::open(&path).unwrap().folders().unwrap().len(), 1, "its rows are still there");
     }
@@ -618,7 +640,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
         assert!(Index::open_read_only(&path).is_err());
-        assert!(!path.exists(), "a read-only open never creates the file");
+        assert!(!path.try_exists().unwrap(), "a read-only open never creates the file");
         let mut i = Index::open(&path).unwrap();
         i.record_sizes(
             &[SizeRow {

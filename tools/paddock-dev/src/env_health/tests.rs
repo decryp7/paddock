@@ -518,12 +518,8 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
     let git = |args: &[&str]| {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(dir.path()).args(args);
-        let out = paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 14),
-        )
-        .unwrap();
-        assert!(out.success(), "{}", out.stderr_text());
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 14)).unwrap();
+        assert!(out.success(), "{}", crate::log_text::describe_output(&out));
     };
     git(&["init", "-q"]);
     git(&["config", "--local", "paddock.health.disk-warn-percent", "55"]);
@@ -606,8 +602,8 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = prune(&mut g, &k).unwrap_err();
         assert!(e.why.contains("another volume is mounted at") && e.freed == 0, "{e:?}");
-        assert!(theirs.exists() && dir.join("debug/keep.rlib").exists());
-        assert!(!dt.join("tt").exists(), "nothing was moved");
+        assert!(theirs.try_exists().unwrap() && dir.join("debug/keep.rlib").try_exists().unwrap());
+        assert!(!dt.join("tt").try_exists().unwrap(), "nothing was moved");
     }
 
     #[test]
@@ -668,8 +664,11 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &old);
         assert!(g.remove_incremental(&k).unwrap() >= 4096);
-        assert!(!old.join("debug/incremental").exists());
-        assert!(old.join("debug/keep.rlib").exists(), "only the incremental caches go first");
+        assert!(!old.join("debug/incremental").try_exists().unwrap());
+        assert!(
+            old.join("debug/keep.rlib").try_exists().unwrap(),
+            "only the incremental caches go first"
+        );
         age(&old, 10 * IN_USE_SECS);
         assert!(g.remove_folder(&k).unwrap() > 0);
         let names = |d: &Path| {
@@ -702,7 +701,7 @@ mod real {
         drop(shut);
         let e = r.unwrap_err();
         assert!(e.why.contains("cannot be moved") && e.freed == 0, "{e:?}");
-        assert!(dir.join("debug/keep.rlib").exists() && dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/keep.rlib").try_exists().unwrap() && dir.join("debug/incremental/x/blob").try_exists().unwrap());
         assert!(std::fs::read_dir(dt.join("tt")).unwrap().next().is_none());
     }
 
@@ -749,7 +748,7 @@ mod real {
         };
         assert!(freed >= 4096, "the first folder went and is reported: {freed}");
         assert!(!why.is_empty());
-        assert!(!dir.join("debug/incremental").exists());
+        assert!(!dir.join("debug/incremental").try_exists().unwrap());
     }
 
     #[test]
@@ -787,13 +786,33 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("git could not be read"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = tmp.path().join("gone").display().to_string();
         record::write(&dir, &r).unwrap();
         age(&dir, 10 * IN_USE_SECS);
         assert!(g.remove_incremental(&k).is_ok());
+    }
+
+    /// A look that failed is not "gone": the build folder of a worktree that nobody can look at (a name with a zero byte, for root too) stays.
+    #[test]
+    fn a_folder_whose_worktree_cannot_be_looked_at_is_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let mut r = record::read(&dir).unwrap().unwrap();
+        r.link = "a\0b".into();
+        record::write(&dir, &r).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        for done in [g.remove_incremental(&k), g.remove_folder(&k)] {
+            let e = done.unwrap_err();
+            assert!(e.why.contains("could not be looked at"), "{}", e.why);
+        }
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -813,7 +832,7 @@ mod real {
         for e in [g.remove_incremental(&k).unwrap_err(), g.remove_folder(&k).unwrap_err()] {
             assert!(e.why.contains("held by a build"), "{}", e.why);
         }
-        assert!(dir.join("debug/incremental/x/blob").exists() && dir.join("debug/keep.rlib").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap() && dir.join("debug/keep.rlib").try_exists().unwrap());
         drop(held);
         assert!(g.remove_incremental(&k).is_ok(), "free once the build ends");
     }
@@ -831,7 +850,7 @@ mod real {
         assert!(record::touch(&dir));
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("was used"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -856,8 +875,8 @@ mod real {
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args);
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)).max_output(1 << 16)).unwrap();
-        assert!(out.success(), "{args:?}: {}", out.stderr_text());
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 16)).unwrap();
+        assert!(out.success(), "{args:?}: {}", crate::log_text::describe_output(&out));
     }
 
     #[test]
@@ -881,7 +900,7 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("worktree it serves is live"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -981,13 +1000,16 @@ mod real {
         );
         let o = run(&super::reading(90), &Config::default(), &mut sim, true, Some(Level::Warn));
         assert!(
-            !own.join("debug/incremental").exists(),
+            !own.join("debug/incremental").try_exists().unwrap(),
             "the incremental data went: {:?}",
             o.removed
         );
-        assert!(own.join("debug/build/x-1/out/generated.rs").exists(), "an old OUT_DIR file stays");
-        assert!(record::path_of(&own).exists(), "the folder's owner record stays");
-        assert!(own.exists(), "the job's own folder is never removed whole");
+        assert!(
+            own.join("debug/build/x-1/out/generated.rs").try_exists().unwrap(),
+            "an old OUT_DIR file stays"
+        );
+        assert!(record::path_of(&own).try_exists().unwrap(), "the folder's owner record stays");
+        assert!(own.try_exists().unwrap(), "the job's own folder is never removed whole");
     }
 }
 
@@ -1009,12 +1031,8 @@ mod schedule {
         let git = |args: &[&str]| {
             let mut cmd = crate::git_env::git();
             cmd.arg("-C").arg(&repo).args(args);
-            let out = paddock_proc::run_bounded(
-                cmd,
-                paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 14),
-            )
-            .unwrap();
-            assert!(out.success(), "{}", out.stderr_text());
+            let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 14)).unwrap();
+            assert!(out.success(), "{}", crate::log_text::describe_output(&out));
         };
         git(&["init", "-q"]);
         git(&["config", "--local", "paddock.worktreeRoot", &dt.join("wt").display().to_string()]);
@@ -1042,6 +1060,9 @@ mod schedule {
         assert_eq!(schedule::due(1_000_000, &index), Ok(()), "no index yet: nothing started before");
         schedule::stamp_started(&index, 1_000_000).unwrap();
         assert_eq!(schedule::read_started(&index), Ok(Some(1_000_000)));
+        // An index that cannot be looked at is no machine that never pruned: nothing is started.
+        let why = schedule::due(1_000_000, std::path::Path::new("a\0b")).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
         assert!(schedule::due(1_000_000 + 3600, &index).is_err(), "an hour later");
         assert!(schedule::due(1_000_000 + 7 * 3600, &index).is_ok(), "seven hours later");
         assert!(STARTED_KEY.starts_with("last_health"), "its own row, not the clean's");
@@ -1258,7 +1279,10 @@ fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
     let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
     let said = said.join("\n");
     assert!(said.contains("the prune is not started: only main's tool starts it"), "{said}");
-    assert!(!tmp.path().join(super::schedule::LOG_FILE).exists(), "nothing was started: {said}");
+    assert!(
+        !tmp.path().join(super::schedule::LOG_FILE).try_exists().unwrap(),
+        "nothing was started: {said}"
+    );
 }
 
 /// A clean that main's tool should have made and did not is said, with who makes it.

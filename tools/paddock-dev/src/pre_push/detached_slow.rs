@@ -669,9 +669,9 @@ mod tests {
         let looks = |e: &Entry| if e.pid == 2 { Presence::Gone } else { Presence::Running };
         let removed = prune(d.path(), 2, &looks);
         assert!(read_entry(d.path(), "refs/heads/live").is_some() && read_entry(d.path(), "refs/heads/dead").is_none());
-        assert!(log(5).exists() && log(4).exists(), "the newest two stay");
-        assert!(log(0).exists(), "a live run's log stays although it is the oldest");
-        assert!(!log(1).exists() && !log(2).exists() && !log(3).exists());
+        assert!(log(5).try_exists().unwrap() && log(4).try_exists().unwrap(), "the newest two stay");
+        assert!(log(0).try_exists().unwrap(), "a live run's log stays although it is the oldest");
+        assert!(!log(1).try_exists().unwrap() && !log(2).try_exists().unwrap() && !log(3).try_exists().unwrap());
         assert_eq!(removed, 4, "the dead entry and three logs");
     }
 

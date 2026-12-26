@@ -7,6 +7,7 @@
 //! project's own data (`cargo`, `os`, `notices`, ...); the conformance project's `conformance` object holds the checks Paddock runs
 //! on itself, the one copy that CI's conformance step, the merge queue's train gates and `./dev check --pre-push` all read.
 
+use paddock_env::{There, there};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -171,10 +172,11 @@ pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Valu
     for n in (1..=parts.len()).rev() {
         let dir = parts[..n].join("/");
         let path = root.join(&dir).join(FILE);
-        if !path.is_file() {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{dir}/{FILE} cannot be read ({e})"))?;
+        let text = match there(std::fs::read_to_string(&path)) {
+            There::Yes(text) => text,
+            There::No => continue,
+            There::NotKnown(e) => return Err(format!("{dir}/{FILE} cannot be read ({e})")),
+        };
         let contract = parse(&format!("{dir}/{FILE}"), &text)?;
         let cargo = match contract.get("cargo").and_then(Value::as_str) {
             None | Some(".") | Some("") => dir.clone(),

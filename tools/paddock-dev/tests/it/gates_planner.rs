@@ -30,7 +30,7 @@ fn graph_a_script_that_answers_differently_does_not_decide_what_c100_reads() {
 fn graph_the_planner_needs_no_script_and_no_node() {
     let (_keep, root) = crate::golden::fixture_repo();
     assert!(
-        !root.join("scripts/affected-marks.mjs").exists(),
+        !root.join("scripts/affected-marks.mjs").try_exists().unwrap(),
         "a positive control: the repository has no script"
     );
     let planner = edge::planner(&root);

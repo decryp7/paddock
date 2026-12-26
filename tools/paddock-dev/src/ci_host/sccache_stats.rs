@@ -12,6 +12,7 @@ use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -369,7 +370,14 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         crate::ci_build_jobs::host_reading()
     ));
     let growth = start_growth(step, GROWTH_LIMIT);
-    if cgroup.is_dir() {
+    let look = there(cgroup.metadata());
+    if let There::NotKnown(e) = &look {
+        step.say(format!(
+            "sccache-stats: the memory of this job is not known: {}: {e}",
+            cgroup.display()
+        ));
+    }
+    if matches!(look, There::Yes(m) if m.is_dir()) {
         for line in memory_end_lines(&cgroup) {
             step.say(line);
         }
@@ -994,7 +1002,7 @@ Multi-level cache levels              2
         assert!(out.contains("statistics are unavailable"), "{out}");
         let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
         assert!(
-            !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
+            !kept.try_exists().unwrap() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
             "no hits are invented"
         );
     }
@@ -1063,7 +1071,7 @@ Multi-level cache levels              2
         };
         let metrics = d.path().join(METRICS_DIR).join(METRICS_FILE);
         let text = said(std::time::Duration::ZERO);
-        assert!(text.contains("not measured to the end") && !metrics.exists(), "{text}");
+        assert!(text.contains("not measured to the end") && !metrics.try_exists().unwrap(), "{text}");
         said(GROWTH_LIMIT);
         assert!(std::fs::read_to_string(metrics).unwrap().contains("build_folder_mb"));
         assert!(

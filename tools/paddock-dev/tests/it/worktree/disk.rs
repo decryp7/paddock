@@ -134,11 +134,14 @@ fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
             let found = r.json[list].as_array().unwrap();
             assert_eq!(found.len(), len, "{list}: {}", r.json);
         }
-        assert_eq!(merged.join("target/debug").exists(), stays);
+        assert_eq!(merged.join("target/debug").try_exists().unwrap(), stays);
     }
-    assert!(locked.join("target/debug/lib.rlib").exists());
+    assert!(locked.join("target/debug/lib.rlib").try_exists().unwrap());
     for wt in [&merged, &locked] {
-        assert!(wt.join("wip.txt").exists() && wt.join(".git").exists(), "{wt:?}");
+        assert!(
+            wt.join("wip.txt").try_exists().unwrap() && wt.join(".git").try_exists().unwrap(),
+            "{wt:?}"
+        );
     }
     assert_eq!(fx.porcelain(), before, "git lists the same worktrees, with the same locks");
     fx.git(&fx.primary, &["rev-parse", "--verify", "merged-one"]);
@@ -201,8 +204,8 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
             cmd.env("GIT_CEILING_DIRECTORIES", outside.path());
         }
         let r = super::run_of(cmd.output().unwrap());
-        assert!(build.join("debug/data").exists(), "{args:?}: {} {}", r.json, r.err);
-        assert!(!index.exists(), "{args:?}: {} {}", r.json, r.err);
+        assert!(build.join("debug/data").try_exists().unwrap(), "{args:?}: {} {}", r.json, r.err);
+        assert!(!index.try_exists().unwrap(), "{args:?}: {} {}", r.json, r.err);
         assert_eq!(std::fs::read_dir(&targets).unwrap().count(), 1, "{args:?}: {} {}", r.json, r.err);
         assert!(
             format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
@@ -282,7 +285,7 @@ fn adopt_records_existing_worktrees_and_build_folders_named_after_them_and_leave
 
     let dry = disk(&fx, &["adopt", "--dry-run"]);
     assert_eq!(dry.code, 0, "{} {}", dry.json, dry.err);
-    assert!(!raw.join(".paddock-owner.toml").exists(), "a dry run writes nothing");
+    assert!(!raw.join(".paddock-owner.toml").try_exists().unwrap(), "a dry run writes nothing");
 
     let r = disk(&fx, &["adopt"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
@@ -297,7 +300,7 @@ fn adopt_records_existing_worktrees_and_build_folders_named_after_them_and_leave
         b_rec.contains("kind = \"build\"") && b_rec.contains(&format!("link = \"{}\"", raw.display())),
         "{b_rec}"
     );
-    assert!(!mystery.join(".paddock-owner.toml").exists());
+    assert!(!mystery.join(".paddock-owner.toml").try_exists().unwrap());
 
     let rep = disk(&fx, &["report"]);
     assert_eq!(state_of(&rep, &mystery), "orphan");
@@ -472,7 +475,7 @@ fn safe_remove_refuses_a_locked_or_claimed_worktree_even_with_an_old_record() {
     fx.git(&fx.primary, &["worktree", "unlock", s(&wt)]);
     let e = paddock_dev::safe_remove::check_with(&wt, &roots, Ok(vec![])).unwrap_err();
     assert!(e.contains("claimed"), "{e}");
-    assert!(wt.is_dir());
+    assert!(paddock_testkit::path::is_dir(&wt));
 }
 
 #[test]

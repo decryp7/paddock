@@ -151,6 +151,26 @@ fn the_site_variables_and_the_keys_are_written_with_mode_600() {
     assert_eq!(m.worktree_root, Some(home.targets().join("wt")));
 }
 
+/// The key file is written whole, so one that cannot be read as text stops the command: nothing of the person's is lost.
+#[test]
+fn a_key_file_that_cannot_be_read_is_left_as_it_is() {
+    let g = gitea();
+    let home = Home::new();
+    let theirs = b"export THEIRS=\xff\n";
+    std::fs::create_dir_all(home.file().parent().unwrap()).unwrap();
+    std::fs::write(home.file(), theirs).unwrap();
+    let mut m = Fake::new(g.url());
+    let Err(refused) = run(&home.opts(false), &home.env(), &mut m) else {
+        panic!("the file was taken for an empty one")
+    };
+    assert!(
+        refused.message.contains("cannot be read") && refused.message.contains("nothing is written"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(std::fs::read(home.file()).unwrap(), theirs);
+}
+
 #[test]
 fn what_the_file_already_holds_is_kept() {
     let g = gitea();
@@ -237,10 +257,10 @@ fn check_writes_nothing_and_names_the_next_step_of_each_missing_item() {
     let mut m = Fake::new(g.url());
     let out = run(&home.opts(true), &home.env(), &mut m).unwrap();
     assert!(!out.ok);
-    assert!(!home.file().exists(), "--check wrote the key file");
+    assert!(!home.file().try_exists().unwrap(), "--check wrote the key file");
     assert_eq!((m.n("keys"), m.n("set_worktree_root"), m.n("install_hooks")), (0, 0, 0));
     assert!(m.worktree_root.is_none() && !m.hooks);
-    assert!(!home.dir.path().join("home").exists(), "--check made a folder");
+    assert!(!home.dir.path().join("home").try_exists().unwrap(), "--check made a folder");
     for item in ["site settings", "S3 keys", "worktree root", "git hooks"] {
         assert!(
             out.text.lines().any(|l| l.starts_with("MISSING") && l.contains(item)),
@@ -296,7 +316,7 @@ fn an_unreadable_api_is_a_clear_error_and_nothing_is_written() {
     let none = paddock_testkit::ci_server::serve(TOKEN, &[]);
     let e = run(&home.opts(false), &home.env(), &mut Fake::new(none.url())).expect_err("a 404 is an error");
     assert!(e.hint.contains("Next step"), "{} / {}", e.message, e.hint);
-    assert!(!home.file().exists() && !home.dir.path().join("home").exists());
+    assert!(!home.file().try_exists().unwrap() && !home.dir.path().join("home").try_exists().unwrap());
 }
 
 #[test]

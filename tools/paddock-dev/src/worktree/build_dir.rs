@@ -9,6 +9,7 @@ use super::git::{Repo, git_at, key};
 use super::ops::{check_name, dev_targets, git_failure};
 use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -64,11 +65,13 @@ pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Opt
 
 fn record_named_in(typed: &[String], worktree: &Path, dev_targets: &Path) -> Result<(), String> {
     // The main checkout has a folder there: nobody builds in it, and nothing of it is ever dropped.
-    if !worktree.join(".git").is_file() {
-        return Ok(());
+    match there(worktree.join(".git").metadata()) {
+        There::Yes(m) if m.is_file() => {}
+        There::Yes(_) | There::No => return Ok(()),
+        There::NotKnown(e) => return Err(format!("whether {} is a worktree is not known ({e})", worktree.display())),
     }
     for dir in paddock_run::build_dirs(None, None, typed) {
-        if let Some(dir) = own_build_folder(Path::new(dir.trim_matches(['"', '\''])), dev_targets) {
+        if let Some(dir) = own_build_folder(Path::new(dir.trim_matches(['"', '\''])), dev_targets)? {
             crate::kept_folders::record_owner(&dir, "run", worktree)?;
         }
     }
@@ -76,15 +79,23 @@ fn record_named_in(typed: &[String], worktree: &Path, dev_targets: &Path) -> Res
 }
 
 /// The build folder that a build in `dir` belongs to: `dir`, or the folder around it when `dir` is that of the Windows lint. Only one directly in
-/// `dev_targets` that is new or that cargo made: everything else there has another owner, and a record would let the clean-up take it.
-fn own_build_folder(dir: &Path, dev_targets: &Path) -> Option<PathBuf> {
-    let folder = match dir.file_name()? == crate::kept_folders::WINDOWS_LINT {
-        true => dir.parent()?,
-        false => dir,
+/// `dev_targets` that is new or that cargo made: everything else there has another owner, and a record would let the clean-up take it. `Err`:
+/// whether it is new is not known.
+fn own_build_folder(dir: &Path, dev_targets: &Path) -> Result<Option<PathBuf>, String> {
+    let folder = match dir.parent() {
+        Some(parent) if dir.ends_with(crate::kept_folders::WINDOWS_LINT) => parent,
+        _ => dir,
     };
+    if folder.parent() != Some(dev_targets) {
+        return Ok(None);
+    }
+    let there_is = folder
+        .try_exists()
+        .map_err(|e| format!("whether {} is new is not known ({e})", folder.display()))?;
+    // A tag that cannot be read proves nothing: then the folder has another owner.
     let is_cargos = |d: &Path| std::fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|t| t.contains("created by cargo"));
-    let ours = folder.parent()? == dev_targets && (!folder.exists() || is_cargos(folder) || is_cargos(dir));
-    ours.then(|| folder.to_path_buf())
+    let ours = !there_is || is_cargos(folder) || is_cargos(dir);
+    Ok(ours.then(|| folder.to_path_buf()))
 }
 
 /// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
@@ -113,6 +124,15 @@ mod tests {
         let b = folder_for(&targets, &two, "crates");
         assert_ne!(a, b, "two worktrees never share a folder");
         assert!(a.to_string_lossy().ends_with("-crates") && a.starts_with(&targets), "{a:?}");
+    }
+
+    /// A folder that cannot be looked at (a name with a zero byte, for root too) is not a new one.
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_not_a_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(own_build_folder(&d.path().join("new"), d.path()).unwrap().is_some());
+        let why = own_build_folder(&d.path().join("a\0b"), d.path()).unwrap_err();
+        assert!(why.contains("is new is not known"), "{why}");
     }
 
     /// A build folder that somebody names by hand gets a record; a folder with another owner, or none that cargo knows, never does: a record
@@ -154,7 +174,7 @@ mod tests {
         let main = d.path().join("main");
         std::fs::create_dir_all(main.join(".git")).unwrap();
         named("mains", &main);
-        assert!(!targets.join("mains").exists());
+        assert!(!targets.join("mains").try_exists().unwrap());
         crate::kept_folders::record_owner(&targets.join("theirs"), "another", &wt).unwrap();
         named("theirs", &wt);
         assert_eq!(owner("theirs").unwrap().0, "another");

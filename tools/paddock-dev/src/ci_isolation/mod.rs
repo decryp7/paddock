@@ -33,6 +33,7 @@ pub mod volume;
 
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_TABLES};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -187,7 +188,8 @@ pub fn find_tables(flag: Option<PathBuf>, env: &HashMap<String, String>, cwd: &s
     let mut at = Some(cwd);
     while let Some(d) = at {
         let c = d.join("conformance/ci");
-        if c.join("kept-folders.txt").is_file() {
+        // One that cannot be looked at is taken too: reading it says why, where the table of a folder above would be another one.
+        if !matches!(there(c.join("kept-folders.txt").metadata()), There::No) {
             return c;
         }
         at = d.parent();

@@ -158,7 +158,6 @@ fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
 /// `job_record::RETENTION_DAYS` says, reads no context a composite action does not get (C184), and calls `./dev ci job-record write`
 /// with flags the command has.
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_it_has() {
     use paddock_ci_config::yaml::{Node, parse};
     let ci = parse(&ci_text()).unwrap();

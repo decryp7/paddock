@@ -210,7 +210,8 @@ pub fn is_executable(p: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        p.is_file()
+        // What cannot be looked at cannot be started either.
+        matches!(paddock_env::there(p.metadata()), paddock_env::There::Yes(m) if m.is_file())
     }
 }
 

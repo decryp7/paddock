@@ -14,11 +14,8 @@ fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts the program under test (git, sh, bash); nothing here ends a process by pid"
-)]
 pub(crate) fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let st = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -108,7 +105,7 @@ impl Fixture {
         cmd.env("PADDOCK_DEV_HOME", self.cargo_home.path().join("dev-home"));
         let out = cmd.output().unwrap();
         assert!(
-            !self.cargo_home.path().join("dev-home").exists(),
+            !self.cargo_home.path().join("dev-home").try_exists().unwrap(),
             "--wrapper-hash must not create the cache"
         );
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -567,7 +564,7 @@ fn a_cached_binary_that_does_not_run_is_replaced_and_a_good_one_is_used_as_it_is
     std::fs::remove_dir_all(f.cargo_home.path().join("target")).unwrap();
     let (code, out, err) = run_wrapper(&f, &home, &env);
     assert_eq!((code, out.trim(), err.as_str()), (0, "built-by-shim", ""));
-    assert!(!f.cargo_home.path().join("target").exists(), "no second build");
+    assert!(!f.cargo_home.path().join("target").try_exists().unwrap(), "no second build");
 }
 
 /// Git Bash on Windows: the build folder reaches cargo inside `--config build.target-dir='...'`, where MSYS does not turn a
@@ -967,7 +964,11 @@ fn a_broken_toolchain_is_an_error_naming_the_manual_repair_and_is_never_uninstal
         assert!(!log.contains("uninstall"), "{what}: CI never uninstalls: {log}");
         assert_eq!(log.matches("toolchain install").count(), 1, "{what}: {log}");
         assert!(
-            !f.cargo_home.path().join("rustup/.paddock-install-1.90.0.lock").exists(),
+            !f.cargo_home
+                .path()
+                .join("rustup/.paddock-install-1.90.0.lock")
+                .try_exists()
+                .unwrap(),
             "{what}: the lock is released on failure too"
         );
     }
@@ -1096,7 +1097,10 @@ fn a_source_only_cache_keeps_the_five_newest_tools_and_leaves_bin_alone() {
     assert_eq!(code, 0, "{err}");
     let kept = std::fs::read_dir(home.join("bin-source")).unwrap().count();
     assert_eq!(kept, 5);
-    assert!(!home.join("bin").exists(), "a run that never downloads writes only its own cache");
+    assert!(
+        !home.join("bin").try_exists().unwrap(),
+        "a run that never downloads writes only its own cache"
+    );
 }
 
 #[cfg(unix)]
@@ -1195,7 +1199,7 @@ fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_st
         .join("home/.paddock-dev/bin")
         .join(&hash)
         .join("paddock-dev-test-host");
-    assert!(cached.exists(), "the tool is in the job's own home: {cached:?}");
+    assert!(cached.try_exists().unwrap(), "the tool is in the job's own home: {cached:?}");
     assert_eq!(
         std::fs::read_dir(&mount).unwrap().count(),
         0,
@@ -1204,7 +1208,7 @@ fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_st
     // An explicit home is used as given.
     let own = scratch.path().join("own");
     assert_eq!(run(&[("PADDOCK_DEV_HOME", own.as_path())]).0, 0);
-    assert!(own.join("bin").join(&hash).exists());
+    assert!(own.join("bin").join(&hash).try_exists().unwrap());
 }
 
 /// The programs `./dev --wrapper-hash` may start. The child's `PATH` holds only counting shims of these, so a program missing here
@@ -1245,7 +1249,7 @@ fn a_wrapper_hash_costs_a_bounded_number_of_starts_whatever_the_folder_depth() {
         let real = path
             .iter()
             .map(|d| d.join(name))
-            .find(|p| p.is_file())
+            .find(|p| paddock_testkit::path::is_file(p))
             .unwrap_or_else(|| panic!("{name} is not on PATH"));
         shim(name, &real);
     }
@@ -1416,13 +1420,10 @@ fn rustcs(dir: &Path) -> (String, String) {
     )
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts the program under test (git, sh, bash); nothing here ends a process by pid"
-)]
 #[cfg(unix)]
 fn assert_cached(mount: &Path, hash: &str) {
     let bin = mount.join("paddock-dev/bin").join(hash);
+    #[expect(clippy::disallowed_methods, reason = "the cached binary under test; the test waits for it")]
     let out = Command::new(bin.join("paddock-dev-test-host"))
         .args(["self", "hash"])
         .output()
@@ -1556,19 +1557,28 @@ fn a_cache_hit_counts_as_use_and_an_orphaned_legacy_build_folder_goes() {
     }
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc.clone())]);
     assert_eq!(code, 0, "{err}");
-    assert!(home.join("bin").join(&hash).exists(), "a hit refreshed it, so it is not the oldest");
+    assert!(
+        home.join("bin").join(&hash).try_exists().unwrap(),
+        "a hit refreshed it, so it is not the oldest"
+    );
     // A second run that misses (another compiler) prunes with the hit's refreshed time in place.
     let other = fake_rustc(scratch.path(), "rustc2", "1.91.0", "bbbb", "test-host");
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", other)]);
     assert_eq!(code, 0, "{err}");
-    assert!(home.join("bin").join(&hash).exists(), "the tool in use is kept over older ones");
     assert!(
-        !home.join("target-orphan-old").exists(),
+        home.join("bin").join(&hash).try_exists().unwrap(),
+        "the tool in use is kept over older ones"
+    );
+    assert!(
+        !home.join("target-orphan-old").try_exists().unwrap(),
         "an old build folder with no tool is removed"
     );
-    assert!(home.join("target-orphan-new").exists(), "a fresh one may be a build in progress");
     assert!(
-        home.join(&kept_target).exists(),
+        home.join("target-orphan-new").try_exists().unwrap(),
+        "a fresh one may be a build in progress"
+    );
+    assert!(
+        home.join(&kept_target).try_exists().unwrap(),
         "a legacy build folder whose tool was published is the tool's"
     );
 }
@@ -1687,7 +1697,7 @@ fn print_binary_names_the_cached_tool_without_running_it() {
         out,
         home.join("bin").join(&hash).join("paddock-dev-test-host").display().to_string()
     );
-    assert!(Path::new(&out).exists(), "built and cached, not run");
+    assert!(Path::new(&out).try_exists().unwrap(), "built and cached, not run");
 }
 
 #[cfg(unix)]
@@ -1829,7 +1839,7 @@ fn a_compiler_that_changes_again_during_the_second_build_is_a_clear_error() {
     assert!(err.contains("::error::./dev: the Rust compiler changed again"), "{err}");
     assert!(err.contains("rustup show"), "{err}");
     assert!(
-        !scratch.path().join("home/bin").exists(),
+        !scratch.path().join("home/bin").try_exists().unwrap(),
         "nothing is published from a build the compiler changed under"
     );
 }
@@ -1848,11 +1858,11 @@ fn an_uncommitted_input_builds_in_a_folder_of_its_own_compiler() {
     }
     let target = f.cargo_home.path().join("target");
     assert!(
-        target.join("rustc-aaaa1111bbbb/release/paddock-dev").exists(),
+        target.join("rustc-aaaa1111bbbb/release/paddock-dev").try_exists().unwrap(),
         "{:?}",
         std::fs::read_dir(&target).map(|r| r.flatten().count())
     );
-    assert!(target.join("rustc-cccc3333dddd/release/paddock-dev").exists());
+    assert!(target.join("rustc-cccc3333dddd/release/paddock-dev").try_exists().unwrap());
 }
 
 /// The steps of a `cargo` that builds a tool printing `what` (a template the tool fills when it runs), after running `pre`.
@@ -1941,10 +1951,13 @@ fn build_folders_of_old_compilers_go_after_a_week_and_the_one_in_use_never() {
     }
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
-    assert!(!target.join("rustc-old").exists(), "another compiler's folder, a month unused");
-    assert!(target.join("rustc-recent").exists());
     assert!(
-        target.join("rustc-aaaa").exists(),
+        !target.join("rustc-old").try_exists().unwrap(),
+        "another compiler's folder, a month unused"
+    );
+    assert!(target.join("rustc-recent").try_exists().unwrap());
+    assert!(
+        target.join("rustc-aaaa").try_exists().unwrap(),
         "the compiler in use keeps its folder whatever its age"
     );
 }
@@ -1986,7 +1999,11 @@ fn a_timed_out_install_is_uninstalled_so_no_half_toolchain_is_left() {
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("toolchain uninstall 1.90.0"), "{log}");
     assert!(
-        !f.cargo_home.path().join("rustup/.paddock-install-1.90.0.lock").exists(),
+        !f.cargo_home
+            .path()
+            .join("rustup/.paddock-install-1.90.0.lock")
+            .try_exists()
+            .unwrap(),
         "the lock is released"
     );
 }
@@ -2007,9 +2024,9 @@ fn an_install_waits_for_a_live_holder_of_the_lock_and_never_runs_beside_it() {
     );
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("holds") && err.contains(&me.to_string()), "{err}");
-    assert!(lock.exists(), "a live holder's lock is not taken");
+    assert!(lock.try_exists().unwrap(), "a live holder's lock is not taken");
     assert!(
-        !log.exists() || !std::fs::read_to_string(log).unwrap().contains("toolchain install"),
+        !log.try_exists().unwrap() || !std::fs::read_to_string(log).unwrap().contains("toolchain install"),
         "no install beside the holder"
     );
 }
@@ -2068,7 +2085,7 @@ fn after_a_failed_install_earlier_in_the_job_no_second_install_is_tried() {
     let (code, _, err) = run_wrapper(&f, &scratch.path().join("home"), &[("PADDOCK_TOOLCHAIN_FAILED", "1".to_string())]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("an earlier step of this job failed to"), "{err}");
-    assert!(!log.exists(), "rustup was not run at all");
+    assert!(!log.try_exists().unwrap(), "rustup was not run at all");
 }
 
 /// Seven cached tools of three days ago: past the keep count and past the day a tool is kept for.
@@ -2096,7 +2113,10 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
-    assert!(home.join("bin/old-0").exists(), "a held tool is kept, whatever its age: {err}");
+    assert!(
+        home.join("bin/old-0").try_exists().unwrap(),
+        "a held tool is kept, whatever its age: {err}"
+    );
     assert!(
         err.contains("kept 1 cached tools held by live runs; stale holds not swept"),
         "the kept entry is said once, and a tool without the sweep says it was not measured (ER-27, ER-33): {err}"
@@ -2131,13 +2151,16 @@ fn a_cached_tool_held_by_a_copy_in_its_entrys_folder_is_never_pruned_and_a_prune
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        home.join("bin/old-0").exists(),
+        home.join("bin/old-0").try_exists().unwrap(),
         "a tool held by a copy is kept, whatever its age: {err}"
     );
     assert!(err.contains("kept 1 cached tools held by live runs"), "{err}");
-    assert!(!home.join("bin/old-1").exists(), "an entry nobody holds goes: {err}");
-    assert!(!home.join("held/old-1").exists(), "with its empty folder under held/: {err}");
-    assert!(home.join("held/old-0/paddock-dev-1-1").exists());
+    assert!(!home.join("bin/old-1").try_exists().unwrap(), "an entry nobody holds goes: {err}");
+    assert!(
+        !home.join("held/old-1").try_exists().unwrap(),
+        "with its empty folder under held/: {err}"
+    );
+    assert!(home.join("held/old-0/paddock-dev-1-1").try_exists().unwrap());
 }
 
 /// Five held tools past the five newest make ONE summary line, not one line each, and the number the tool's `self sweep-holds` reports
@@ -2194,18 +2217,18 @@ fn other_tools_in_the_cache_are_not_counted_as_the_wrappers_own_and_keep_five_of
     assert_eq!(code, 0, "{err}");
     for n in &mine {
         assert!(
-            home.join("bin").join(n).exists(),
+            home.join("bin").join(n).try_exists().unwrap(),
             "{n}: four of paddock-dev's own, all within its five"
         );
     }
-    assert!(home.join("bin").join(&hash).exists());
-    let heavy_left = heavy.iter().filter(|n| home.join("bin").join(n).exists()).count();
+    assert!(home.join("bin").join(&hash).try_exists().unwrap());
+    let heavy_left = heavy.iter().filter(|n| home.join("bin").join(n).try_exists().unwrap()).count();
     assert_eq!(heavy_left, 5, "heavy keeps its own five newest");
     assert!(
-        !home.join("bin").join(&heavy[0]).exists() && !home.join("bin").join(&heavy[1]).exists(),
+        !home.join("bin").join(&heavy[0]).try_exists().unwrap() && !home.join("bin").join(&heavy[1]).try_exists().unwrap(),
         "its two oldest go"
     );
-    assert!(home.join(format!("target-{}", heavy[0])).exists());
+    assert!(home.join(format!("target-{}", heavy[0])).try_exists().unwrap());
 }
 
 #[cfg(unix)]
@@ -2229,7 +2252,7 @@ fn a_cached_tool_that_fails_its_probe_is_replaced_never_removed_first() {
     let (code, _, err) = run_wrapper_with_cargo(&f, &home, &env, |c| c.exit(1));
     assert_ne!(code, 0, "{err}");
     assert!(
-        cached.is_file(),
+        paddock_testkit::path::is_file(&cached),
         "the cached file is replaced by the rebuild's rename, never removed before it: {err}"
     );
 }
@@ -2269,13 +2292,18 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
     let held = |home: &Path| {
         let files = |dir: &Path| {
             std::fs::read_dir(dir)
-                .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
+                .map(|d| d.flatten().filter(|e| paddock_testkit::path::is_file(e.path())).count())
                 .unwrap_or(0)
         };
         let folders: Vec<_> = std::fs::read_dir(home.join("held"))
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        files(&home.join("held")) + folders.iter().filter(|p| p.is_dir()).map(|p| files(p)).sum::<usize>()
+        files(&home.join("held"))
+            + folders
+                .iter()
+                .filter(|p| paddock_testkit::path::is_dir(p))
+                .map(|p| files(p))
+                .sum::<usize>()
     };
     let mut err = std::io::BufReader::new(run.stderr.take().unwrap());
     let mut first = String::new();
@@ -2285,7 +2313,10 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
     let waits = repo.join(".git/paddock/waits");
     // The per-target lock is a file here; the worktree's lock is in the `worktrees` folder beside it.
     let locks = std::fs::read_dir(&waits)
-        .map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count())
+        .map(|d| {
+            d.filter(|e| e.as_ref().is_ok_and(|e| paddock_testkit::path::is_file(e.path())))
+                .count()
+        })
         .unwrap_or(0);
     assert_eq!(
         locks,
@@ -2329,8 +2360,11 @@ fn empty_cache_folders_are_a_group_of_their_own_and_never_take_the_cache_with_th
     let (hash, _) = f.both(&[("RUSTC", rustc.clone())]);
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
-    assert!(home.join("bin").join(&hash).is_dir(), "the tool just built is still cached: {err}");
-    let empty_left = (0..7).filter(|i| home.join(format!("bin/empty-{i}")).exists()).count();
+    assert!(
+        paddock_testkit::path::is_dir(home.join("bin").join(&hash)),
+        "the tool just built is still cached: {err}"
+    );
+    let empty_left = (0..7).filter(|i| home.join(format!("bin/empty-{i}")).try_exists().unwrap()).count();
     assert_eq!(empty_left, 5, "the empty folders keep five, like any tool");
 }
 
@@ -2546,7 +2580,10 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "ran");
     let home = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
-    assert!(home.join("bin").exists(), "the tool is in the CI home's tools folder: {err}");
+    assert!(
+        home.join("bin").try_exists().unwrap(),
+        "the tool is in the CI home's tools folder: {err}"
+    );
     assert_eq!(
         github_env(scratch.path()),
         format!(
@@ -2577,7 +2614,10 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
             !github_env(scratch.path()).contains("PADDOCK_DEV_HOME"),
             "{what}: no folder is told to the later steps"
         );
-        assert!(!scratch.path().join("home/.paddock-ci").exists(), "{what}: no CI home is made");
+        assert!(
+            !scratch.path().join("home/.paddock-ci").try_exists().unwrap(),
+            "{what}: no CI home is made"
+        );
     }
 }
 
@@ -2601,7 +2641,7 @@ fn a_job_without_a_read_token_builds_from_source_and_the_tool_it_starts_never_se
     assert_eq!(out.trim(), "dl=.", "the tool sees what the workflow set: nothing");
     let tools = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
     assert!(
-        tools.join("bin-source").exists() && !tools.join("bin").exists(),
+        tools.join("bin-source").try_exists().unwrap() && !tools.join("bin").try_exists().unwrap(),
         "built from source, kept apart: {err}"
     );
     assert!(
@@ -2614,7 +2654,10 @@ fn a_job_without_a_read_token_builds_from_source_and_the_tool_it_starts_never_se
     let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
     assert_eq!(code, 0, "{err}");
     let tools = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
-    assert!(tools.join("bin").exists() && !tools.join("bin-source").exists(), "{err}");
+    assert!(
+        tools.join("bin").try_exists().unwrap() && !tools.join("bin-source").try_exists().unwrap(),
+        "{err}"
+    );
     assert!(github_env(scratch.path()).contains("PADDOCK_DEV_JOB_DOWNLOAD=yes"));
     // A later step of that job without the token reads the answer and stays on `bin`.
     let (code, _, err) = run_ci(
@@ -2626,7 +2669,7 @@ fn a_job_without_a_read_token_builds_from_source_and_the_tool_it_starts_never_se
     );
     assert_eq!(code, 0, "{err}");
     assert!(
-        !tools.join("bin-source").exists(),
+        !tools.join("bin-source").try_exists().unwrap(),
         "it did not decide again and build from source: {err}"
     );
 }

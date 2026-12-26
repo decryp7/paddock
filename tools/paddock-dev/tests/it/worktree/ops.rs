@@ -110,7 +110,7 @@ fn add_names_the_branch_after_the_folder_by_default_and_refuses_branch_with_deta
         "a:b",
     ]);
     assert_eq!(both.code, 2, "{}", both.err);
-    assert!(!fx.path("x").exists());
+    assert!(!fx.path("x").try_exists().unwrap());
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn add_refuses_a_bad_owner_and_an_unknown_base_and_makes_nothing() {
     let r = fx.dev(&["worktree", "add", "w", "-b", "w", "origin/nope", "--owner", "a:b"]);
     assert_eq!(r.code, 2, "{}", r.err);
     assert!(r.err.contains("origin/nope"), "{}", r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(!fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/w"]));
 }
 
@@ -304,7 +304,7 @@ fn add_refuses_a_branch_that_is_already_merged_into_the_base_and_says_how_far_be
         r.err
     );
     assert!(r.err.contains("new branch name"), "{}", r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert_eq!(fx.owner_of(&path), None);
 }
 
@@ -321,7 +321,7 @@ fn add_refuses_a_local_branch_that_is_behind_its_remote_and_gives_the_fast_forwa
     assert_eq!(r.code, 4, "{}", r.err);
     assert!(r.err.contains("1 commit(s) behind origin/work"), "{}", r.err);
     assert!(r.err.contains("git branch -f work origin/work"), "{}", r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn add_refuses_a_branch_another_worktree_has_checked_out_and_leaves_no_entry() {
     let r = add_branch(&fx, "two", "shared", &[]);
     assert_ne!(r.code, 0);
     assert!(r.err.contains("shared"), "{}", r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert_eq!(fx.owner_of(&path), None);
 }
 
@@ -393,7 +393,7 @@ fn add_without_a_profile_is_a_full_checkout_and_the_gates_profile_is_the_same() 
     for (name, extra) in [("plain", &[][..]), ("gates", &["--profile", "gates"][..])] {
         let r = add_branch(&fx, name, name, extra);
         assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-        assert!(fx.path(name).join("other/b.txt").exists());
+        assert!(fx.path(name).join("other/b.txt").try_exists().unwrap());
         assert!(!fx.git_ok(&fx.path(name), &["config", "--get", "core.sparseCheckout"]));
     }
 }
@@ -405,7 +405,7 @@ fn add_refuses_sparse_for_a_branch_worktree_and_says_what_to_use() {
     let r = add_branch(&fx, "sp", "sp", &["--sparse", "keep"]);
     assert_eq!(r.code, 2, "{}", r.err);
     assert!(r.err.contains("--detach") && r.err.contains("full checkout"), "{}", r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert_eq!(fx.owner_of(&path), None);
     assert_eq!(add_branch(&fx, "sp2", "sp2", &["--profile", "gates", "--sparse", "keep"]).code, 2);
 }
@@ -435,9 +435,9 @@ fn add_with_sparse_makes_a_cone_review_copy_without_changing_the_primary() {
         "keep",
     ]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(path.join("keep/a.txt").exists());
-    assert!(!path.join("other/b.txt").exists());
-    assert!(fx.primary.join("other/b.txt").exists());
+    assert!(path.join("keep/a.txt").try_exists().unwrap());
+    assert!(!path.join("other/b.txt").try_exists().unwrap());
+    assert!(fx.primary.join("other/b.txt").try_exists().unwrap());
     assert!(fx.lock_reason(&path).is_some());
     // The primary stays a full checkout, which the probe also checks.
     assert!(
@@ -452,7 +452,7 @@ fn claim_and_drop_name_the_next_step_when_git_lost_the_worktree_but_its_folder_i
     let fx = Fixture::new();
     let path = fx.add("w1");
     std::fs::remove_dir_all(fx.primary.join(".git/worktrees/w1")).unwrap();
-    assert!(path.join(".git").is_file());
+    assert!(paddock_testkit::path::is_file(path.join(".git")));
     for r in [
         fx.claim(&path, "agent-A"),
         fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]),
@@ -568,7 +568,7 @@ fn release_unlocks_for_the_owner_or_the_coordinator_only() {
     assert_eq!(owner.code, 0, "{} {}", owner.json, owner.err);
     assert_eq!(fx.lock_reason(&path), None);
     assert_eq!(fx.owner_of(&path), None);
-    assert!(path.exists(), "release never removes the folder");
+    assert!(path.try_exists().unwrap(), "release never removes the folder");
     let again = fx.dev(&["worktree", "release", p(&path), "--agent", "agent-A"]);
     assert_eq!(again.code, 4, "an unlocked worktree cannot be released: {}", again.err);
     // The coordinator can release another's, and an unclaimed one is the coordinator's alone.
@@ -605,7 +605,7 @@ fn drop_removes_the_owners_clean_review_copy_with_its_lock_and_entry() {
     let path = add_copy(&fx, "copy", "agent-R");
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(!fx.porcelain().contains(p(&path)));
     assert_eq!(fx.owner_of(&path), None);
 }
@@ -634,14 +634,14 @@ fn drop_removes_the_build_folders_recorded_for_that_worktree_and_no_others() {
     let unrecorded = record_for("copy-unrecorded", None);
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
-        !mine.exists() && !mine_top.exists(),
+        !mine.try_exists().unwrap() && !mine_top.try_exists().unwrap(),
         "the dropped worktree's own folders go: {}",
         r.json
     );
-    assert!(theirs.exists(), "another worktree's folder stays");
-    assert!(unrecorded.exists(), "a folder with no owner record is never touched");
+    assert!(theirs.try_exists().unwrap(), "another worktree's folder stays");
+    assert!(unrecorded.try_exists().unwrap(), "a folder with no owner record is never touched");
     assert_eq!(r.json["evicted"]["removed"].as_array().unwrap().len(), 2, "{}", r.json);
     assert!(r.json["evicted"]["bytes"].as_u64().unwrap() >= 2 * 8192, "{}", r.json);
 }
@@ -661,9 +661,9 @@ fn drop_refuses_what_it_does_not_own() {
     let unclaimed = fx.add("w1");
     let r = fx.dev(&["worktree", "drop", p(&unclaimed), "--agent", "agent-R"]);
     assert_eq!(r.code, 4, "{}", r.err);
-    assert!(unclaimed.exists() && mine.exists());
+    assert!(unclaimed.try_exists().unwrap() && mine.try_exists().unwrap());
     assert_eq!(fx.dev(&["worktree", "drop", p(&fx.primary), "--agent", "agent-R"]).code, 4);
-    assert!(fx.primary.join("README.md").exists());
+    assert!(fx.primary.join("README.md").try_exists().unwrap());
 }
 
 /// A branch worktree that is pushed and clean, claimed by `agent`.
@@ -695,7 +695,7 @@ fn release_then_drop_works_for_the_owner_and_for_the_coordinator() {
     assert_eq!(fx.dev(&["worktree", "release", p(&mine), "--agent", "agent-A"]).code, 0);
     let r = fx.dev(&["worktree", "drop", p(&mine), "--agent", "agent-A"]);
     assert_eq!(r.code, 0, "agents run release and then drop: {} {}", r.json, r.err);
-    assert!(!mine.exists() && fx.owner_of(&mine).is_none());
+    assert!(!mine.try_exists().unwrap() && fx.owner_of(&mine).is_none());
     let theirs = pushed_branch(&fx, "w2", "agent-B");
     assert_eq!(fx.dev(&["worktree", "release", p(&theirs), "--agent", "agent-B"]).code, 0);
     let r = fx.dev(&["worktree", "drop", p(&theirs)]);
@@ -704,7 +704,7 @@ fn release_then_drop_works_for_the_owner_and_for_the_coordinator() {
         "the coordinator drops a free worktree without an agent id: {} {}",
         r.json, r.err
     );
-    assert!(!theirs.exists() && fx.owner_of(&theirs).is_none());
+    assert!(!theirs.try_exists().unwrap() && fx.owner_of(&theirs).is_none());
 }
 
 #[test]
@@ -734,7 +734,7 @@ fn drop_of_a_free_worktree_still_refuses_unpushed_and_uncommitted_work() {
     std::fs::write(path.join("new.txt"), "x").unwrap();
     let dirty = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]);
     assert_eq!(dirty.code, 4, "{}", dirty.err);
-    assert!(path.join("new.txt").exists());
+    assert!(path.join("new.txt").try_exists().unwrap());
 }
 
 #[cfg(unix)]
@@ -752,7 +752,7 @@ fn drop_of_a_free_worktree_refuses_while_a_process_works_in_it() {
     child.wait().unwrap();
     assert_eq!(refused.code, 4, "pushed and clean is not unused: {} {}", refused.json, refused.err);
     assert!(refused.err.contains("current folder"), "{}", refused.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
     assert_eq!(fx.dev(&["worktree", "drop", p(&path)]).code, 0, "dropped once nothing runs in it");
 }
 
@@ -762,7 +762,7 @@ fn drop_refuses_a_locked_unowned_worktree_even_for_the_coordinator() {
     let locked = fx.add("w1");
     let r = fx.dev(&["worktree", "drop", p(&locked)]);
     assert_eq!(r.code, 4, "{}", r.err);
-    assert!(locked.exists() && fx.lock_reason(&locked).is_some());
+    assert!(locked.try_exists().unwrap() && fx.lock_reason(&locked).is_some());
 }
 
 #[test]
@@ -773,7 +773,7 @@ fn drop_refuses_uncommitted_changes_and_untracked_files() {
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]);
     assert_eq!(r.code, 4, "{}", r.err);
     assert!(r.err.contains("uncommitted"), "{}", r.err);
-    assert!(path.join("README.md").exists());
+    assert!(path.join("README.md").try_exists().unwrap());
     fx.git(&path, &["checkout", "--", "README.md"]);
     std::fs::write(path.join("new.txt"), "x").unwrap();
     assert_eq!(fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]).code, 4);
@@ -797,7 +797,7 @@ fn drop_refuses_staged_modified_and_untracked_work_and_counts_each_kind() {
     assert_eq!(r.code, 4, "{}", r.err);
     assert!(r.err.contains("1 staged, 1 modified, 1 untracked"), "{}", r.err);
     for f in ["staged.txt", "README.md", "new.txt"] {
-        assert!(path.join(f).exists(), "{f} survives");
+        assert!(path.join(f).try_exists().unwrap(), "{f} survives");
     }
     assert!(fx.lock_reason(&path).is_some() && fx.owner_of(&path).as_deref() == Some("agent-R"));
 }
@@ -824,11 +824,11 @@ fn drop_refuses_commits_that_are_on_no_remote_and_allows_them_once_pushed() {
     let refused = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]);
     assert_eq!(refused.code, 4, "{}", refused.err);
     assert!(refused.err.contains("no remote"), "{}", refused.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
     fx.git(&path, &["push", "-q", "origin", "w1"]);
     let ok = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]);
     assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
         fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/w1"]),
         "drop keeps the branch"
@@ -883,11 +883,11 @@ fn drop_with_kept_in_accepts_commits_that_only_a_bundle_holds() {
         "--dry-run",
     ]);
     assert_eq!(plan.code, 0, "{} {}", plan.json, plan.err);
-    assert!(path.exists(), "a dry run removes nothing");
+    assert!(path.try_exists().unwrap(), "a dry run removes nothing");
     assert_eq!(plan.json["removed"], false, "{}", plan.json);
     let ok = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
     assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert_eq!(ok.json["kept_in"]["commits"], 1, "{}", ok.json);
     assert!(
         ok.json["kept_in"]["covered"][0].as_str().unwrap().starts_with(&tip[..12]),
@@ -917,7 +917,7 @@ fn drop_with_kept_in_still_refuses_a_bundle_that_lacks_the_commit() {
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
     assert_eq!(r.code, 4, "{} {}", r.json, r.err);
     assert!(r.err.contains("bundle"), "{}", r.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
 }
 
 #[test]
@@ -930,7 +930,7 @@ fn drop_with_kept_in_refuses_a_bundle_that_is_not_one_and_a_path_that_is_not_a_f
     for (what, b) in [("junk", &junk), ("missing", &missing), ("a folder", &fx.root)] {
         let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(b)]);
         assert_eq!(r.code, 4, "{what}: {} {}", r.json, r.err);
-        assert!(path.exists(), "{what}");
+        assert!(path.try_exists().unwrap(), "{what}");
     }
 }
 
@@ -957,7 +957,7 @@ fn drop_with_kept_in_takes_a_thin_bundle_only_when_a_remote_holds_its_prerequisi
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&leaning)]);
     assert_eq!(r.code, 4, "{} {}", r.json, r.err);
     assert!(r.err.contains("prerequisite"), "{}", r.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
     // The thin bundle that holds both local commits works for the longer branch.
     let both = bundle_of(&fx, &path, "both", &["w1", "^origin/main"]);
     let done = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&both)]);
@@ -974,13 +974,13 @@ fn drop_with_kept_in_keeps_every_other_refusal() {
     let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
     assert_eq!(r.code, 4, "{} {}", r.json, r.err);
     assert!(r.err.contains("uncommitted"), "{}", r.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
     // A commit made after the bundle was written is not in it.
     std::fs::remove_file(path.join("dirty.txt")).unwrap();
     fx.commit_in(&path, "later.txt");
     let late = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
     assert_eq!(late.code, 4, "{} {}", late.json, late.err);
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
 }
 
 #[test]
@@ -1014,9 +1014,9 @@ fn the_owner_map_file_is_versioned_and_lives_in_the_common_dir_under_the_adrs_na
     assert_eq!(m["version"], 1);
     assert!(m["owners"][p(&path)]["claimed"].as_str().unwrap().ends_with('Z'));
     assert!(m["pending"].as_object().unwrap().is_empty(), "no reservation is left behind");
-    assert!(fx.primary.join(".git/paddock-worktree-owners.lock").exists());
+    assert!(fx.primary.join(".git/paddock-worktree-owners.lock").try_exists().unwrap());
     assert!(
-        !fx.primary.join(".git/paddock-worktree-owners.holder").exists(),
+        !fx.primary.join(".git/paddock-worktree-owners.holder").try_exists().unwrap(),
         "the holder file is removed when the command ends"
     );
     assert!(
@@ -1190,7 +1190,7 @@ fn add_without_any_root_fails_with_the_fix() {
     for fix in ["--root", "paddock.worktreeRoot", "PADDOCK_WORKTREE_ROOT"] {
         assert!(err.contains(fix), "{fix} in {err}");
     }
-    assert!(!fx.path("w").exists());
+    assert!(!fx.path("w").try_exists().unwrap());
 }
 
 #[test]
@@ -1260,7 +1260,11 @@ fn add_refuses_a_path_inside_the_primary_or_inside_any_worktree_and_makes_nothin
         assert_eq!(r.code, 4, "a symlink into the primary is still the primary: {}", r.err);
     }
     for n in ["n1", "n2", "n3", "n4"] {
-        assert!(!fx.primary.join(n).exists() && !other.join(n).exists() && !other.join("sub").join(n).exists());
+        assert!(
+            !fx.primary.join(n).try_exists().unwrap()
+                && !other.join(n).try_exists().unwrap()
+                && !other.join("sub").join(n).try_exists().unwrap()
+        );
         assert!(
             !fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", &format!("refs/heads/{n}")]),
             "{n}: no branch"
@@ -1300,7 +1304,7 @@ fn drop_says_so_when_the_lock_could_not_be_put_back() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("could NOT be put back") && err.contains("git worktree lock"), "{err}");
     assert!(
-        path.exists() && fx.owner_of(&path).as_deref() == Some("agent-R"),
+        path.try_exists().unwrap() && fx.owner_of(&path).as_deref() == Some("agent-R"),
         "nothing was removed, the entry stays"
     );
 }
@@ -1351,7 +1355,7 @@ fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     assert!(around.err.contains("around"), "{}", around.err);
     held.release();
     assert!(slow.wait_with_output().unwrap().status.success());
-    assert!(fx.path("a").exists() && !fx.path("a").join("b").exists());
+    assert!(fx.path("a").try_exists().unwrap() && !fx.path("a").join("b").try_exists().unwrap());
     // Once made, the same nesting is refused against the real worktree.
     let after = fx.dev(&[
         "worktree",
@@ -1414,7 +1418,7 @@ fn add_warns_naming_the_other_worktree_its_owner_and_the_shared_files_and_still_
             && warn.contains("nothing was refused"),
         "{warn}"
     );
-    assert!(fx.path("second").is_dir(), "a warning never blocks");
+    assert!(paddock_testkit::path::is_dir(fx.path("second")), "a warning never blocks");
 }
 
 #[test]

@@ -154,7 +154,7 @@ fn test_files() -> Vec<PathBuf> {
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 files.push(p);

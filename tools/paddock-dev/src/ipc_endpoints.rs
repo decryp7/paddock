@@ -18,6 +18,7 @@
 //! macro whose tokens do not parse as expressions but name a listen identifier is reported as a site of its own kind.
 
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use proc_macro2::Span;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -496,7 +497,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// committed is checked too), without the folders of [`skipped_dir`]; where `root` is not a git checkout (a fixture tree, an
 /// archive of `HEAD`) the files on disk.
 fn source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
-    if !root.join(".git").exists() {
+    if matches!(there(root.join(".git").metadata()), There::No) {
         let mut files = Vec::new();
         walk(root, &mut files).map_err(|e| format!("{}: {e}", root.display()))?;
         return Ok(files);
@@ -532,7 +533,12 @@ fn source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
                 .is_some_and(|d| d.components().any(|c| skipped_dir(&c.as_os_str().to_string_lossy())))
         })
         .map(|l| root.join(l))
-        .filter(|p| p.is_file())
+        .filter(|p| match there(p.metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            // It stays in the list: reading it says why.
+            There::NotKnown(_) => true,
+        })
         .collect();
     files.sort();
     files.dedup();

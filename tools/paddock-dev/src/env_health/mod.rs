@@ -28,6 +28,7 @@ use check::{Ground, Outcome, lines};
 use clap::{Args, Subcommand};
 use config::Config;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use read::RealMachine;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -129,7 +130,11 @@ pub fn build_folder_disk(folder: &Path) -> (PathBuf, Option<String>) {
 /// `PermissionDenied` here, because a real unreadable folder cannot be made for a process that is root (CI's Linux jobs) or on Windows.
 pub fn build_folder_disk_with(folder: &Path, stat: &dyn Fn(&Path) -> std::io::Result<()>) -> (PathBuf, Option<String>) {
     match stat(folder) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match folder.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match folder
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty() && !matches!(there(p.metadata()), There::No))
+        {
+            // One that cannot be looked at is measured too: the measure then says why it cannot.
             Some(parent) => (
                 parent.to_path_buf(),
                 Some(format!("measured on {}: {} is not made yet", parent.display(), folder.display())),

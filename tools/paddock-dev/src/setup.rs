@@ -26,6 +26,7 @@ use clap::Args;
 use paddock_ci_config::settings::PADDOCK_SCCACHE_ENV_FILE;
 use paddock_ci_config::settings::declared::{Scope, declaration};
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fmt;
@@ -317,7 +318,18 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
     let have_endpoint = site.iter().any(|(k, _)| k == endpoint_name);
 
     // 2. The key file: settings, keys, mode, in one merge and one write.
-    let existing = std::fs::read_to_string(&file).unwrap_or_default();
+    // The file may hold more than our keys, and it is written whole: one that cannot be read stops here.
+    let (existing, file_exists) = match there(std::fs::read_to_string(&file)) {
+        There::Yes(text) => (text, true),
+        There::No => (String::new(), false),
+        There::NotKnown(e) => {
+            return Err(
+                CliError::failure(format!("the key file {} cannot be read ({e}); nothing is written.", file.display())).with_hint(
+                    "Give this user the right to read it (`chmod 600`), or move it away when it is no text file, then run ./dev setup again.",
+                ),
+            );
+        }
+    };
     let (mut text, changes) = merge(&existing, &site);
     let settings_changed = changes.iter().any(|(_, c)| *c != Change::Same);
     let keys_there = has_value(&existing, KEY_ID) && has_value(&existing, KEY_SECRET);
@@ -348,7 +360,6 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
             }
         }
     }
-    let file_exists = file.exists();
     let loose = file_exists && others_can_read(&file);
     // A key file is written when something in it changes; one that holds nothing yet is not created for nothing.
     let will_write = apply && (settings_changed || new_keys);

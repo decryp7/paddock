@@ -1,6 +1,6 @@
 //! `inputs.txt` lists exactly what decides the binary: the tool's folder, the folders of its path dependencies (normal and
 //! build dependencies only; dev-dependencies change the hash only through Cargo.lock) and the files that configure the build.
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_testkit::TestCommand;
 use serde_json::Value;
 use std::collections::BTreeSet;

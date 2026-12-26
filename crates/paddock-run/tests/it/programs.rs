@@ -529,6 +529,31 @@ fn a_step_is_read_from_its_file() {
     );
 }
 
+/// The word came later than the others. A reader that doesn't know it refuses that line by its number and keeps the rest.
+#[test]
+fn a_store_that_could_not_be_read_is_a_reason_of_its_own() {
+    let facts = include_str!("../fixtures/programs/facts.clef");
+    let unread = facts.replace("\"no record\"", "\"could not be read\"");
+    let read = read_facts(unread.as_bytes());
+    assert_eq!(read.refused, Vec::<String>::new());
+    assert!(read.facts.iter().any(|l| matches!(
+        &l.fact,
+        Fact::Reuse(Reuse {
+            answer: ReuseAnswer::Miss(MissReason::Unread),
+            ..
+        })
+    )));
+    let later = read_facts(
+        facts
+            .replace("\"no record\"", "\"a later word\"")
+            .as_bytes(),
+    );
+    assert_eq!(
+        (later.facts.len(), later.refused.len()),
+        (read.facts.len() - 1, 1)
+    );
+}
+
 #[test]
 fn an_unknown_key_event_or_word_is_refused_by_name() {
     let key = changed(LINUX, 0, |o| {

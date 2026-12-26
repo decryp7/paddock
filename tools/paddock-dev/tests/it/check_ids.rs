@@ -5,9 +5,8 @@ use paddock_dev::input_hash::{Exec, Real};
 use serde_json::Value;
 use std::path::Path;
 
-// Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
         .args(args)
@@ -17,8 +16,8 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[allow(clippy::disallowed_methods)]
 fn git_out(dir: &Path, args: &[&str]) -> String {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -110,8 +109,6 @@ fn repo() -> tempfile::TempDir {
     built("ids-repo", &[])
 }
 
-// Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
-#[allow(clippy::disallowed_methods)]
 fn dev(root: &Path, args: &[&str]) -> (i32, Value, String) {
     let out = crate::dev_bin::command()
         .args(["--json", "check", "new-id", "--root"])
@@ -354,7 +351,10 @@ fn a_refusing_server_is_an_error_and_writes_no_file() {
     let (code, _, err) = dev(&a, &["--reserve", "feat/nope"]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("::error::") && err.contains("no id was taken"), "{err}");
-    assert!(!a.join(RESERVED_DIR).exists(), "no reservation file without a reservation");
+    assert!(
+        !a.join(RESERVED_DIR).try_exists().unwrap(),
+        "no reservation file without a reservation"
+    );
 }
 
 /// The hand-numbered files of branches that never used the server (C130 and C131 on 2026-11-16) still count, with no ref on origin.

@@ -32,9 +32,11 @@ fn finished(fx: &Fixture, name: &str, merged: bool) -> std::path::PathBuf {
 /// A process whose current folder is `dir`, ended when dropped.
 pub(super) struct Inside(Child);
 impl Inside {
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     pub(super) fn at(dir: &Path) -> Inside {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a child stands for a live process; it is ended by its handle in Drop"
+        )]
         Inside(
             Command::new("sleep")
                 .arg("120")
@@ -137,7 +139,10 @@ fn list_flags_a_lock_older_than_seven_days_and_clean_keeps_it_while_its_work_is_
     // commit no remote has it is listed and kept.
     fx.commit_in(&path, "mine.txt");
     assert_eq!(fx.dev(&["worktree", "clean"]).code, 0);
-    assert!(path.exists(), "an old lock over unpushed work is reported, never removed");
+    assert!(
+        path.try_exists().unwrap(),
+        "an old lock over unpushed work is reported, never removed"
+    );
 }
 
 #[test]
@@ -163,7 +168,7 @@ fn clean_removes_only_unlocked_merged_clean_unused_worktrees_and_their_branch() 
         .map(|v| v["path"].as_str().unwrap())
         .collect();
     assert_eq!(removed, vec![p(&gone)], "{}", r.json);
-    assert!(!gone.exists());
+    assert!(!gone.try_exists().unwrap());
     assert!(
         !fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/gone"]),
         "its merged branch goes with it"
@@ -175,7 +180,7 @@ fn clean_removes_only_unlocked_merged_clean_unused_worktrees_and_their_branch() 
         (&fresh, "no commits yet"),
         (&busy, "current folder"),
     ] {
-        assert!(kept.exists(), "{kept:?} must stay");
+        assert!(kept.try_exists().unwrap(), "{kept:?} must stay");
         let entry = r.json["kept"]
             .as_array()
             .unwrap()
@@ -184,7 +189,7 @@ fn clean_removes_only_unlocked_merged_clean_unused_worktrees_and_their_branch() 
             .unwrap_or_else(|| panic!("{kept:?} not in kept: {}", r.json));
         assert!(entry["reason"].as_str().unwrap().contains(why), "{kept:?}: {entry}");
     }
-    assert!(dirty.join("wip.txt").exists(), "uncommitted work survives");
+    assert!(dirty.join("wip.txt").try_exists().unwrap(), "uncommitted work survives");
     assert!(fx.lock_reason(&locked).is_some());
 }
 
@@ -218,9 +223,9 @@ fn clean_keeps_staged_untracked_and_unpushed_work_and_says_which() {
     assert!(reason(&untracked).contains("1 untracked"), "{}", reason(&untracked));
     assert!(reason(&local).contains("1 commit(s) on no remote branch"), "{}", reason(&local));
     for kept in [&staged, &untracked, &local] {
-        assert!(kept.exists(), "{kept:?} must stay");
+        assert!(kept.try_exists().unwrap(), "{kept:?} must stay");
     }
-    assert!(staged.join("s.txt").exists() && untracked.join("u.txt").exists());
+    assert!(staged.join("s.txt").try_exists().unwrap() && untracked.join("u.txt").try_exists().unwrap());
 }
 
 #[test]
@@ -247,7 +252,7 @@ fn clean_dry_run_changes_nothing() {
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(r.json["dry_run"], true);
     assert_eq!(r.json["removed"][0]["path"], p(&gone));
-    assert!(gone.exists());
+    assert!(gone.try_exists().unwrap());
     assert!(fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/gone"]));
 }
 
@@ -263,7 +268,7 @@ fn clean_keeps_a_worktree_whose_folder_is_missing_and_never_touches_the_primary(
         .unwrap()
         .to_string();
     assert!(reason.contains("prune"), "{reason}");
-    assert!(fx.primary.join("README.md").exists());
+    assert!(fx.primary.join("README.md").try_exists().unwrap());
 }
 
 #[test]
@@ -287,7 +292,7 @@ fn clean_removes_a_released_detached_copy_at_the_base() {
     assert_eq!(fx.dev(&["worktree", "release", p(&copy)]).code, 0);
     let r = fx.dev(&["worktree", "clean"]);
     assert_eq!(r.json["removed"][0]["path"], p(&copy), "{}", r.json);
-    assert!(!copy.exists());
+    assert!(!copy.try_exists().unwrap());
 }
 
 #[test]
@@ -296,7 +301,7 @@ fn clean_with_an_unknown_base_keeps_everything() {
     let gone = finished(&fx, "gone", true);
     let r = fx.dev(&["worktree", "clean", "--base", "origin/nope"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    assert!(gone.exists());
+    assert!(gone.try_exists().unwrap());
     assert!(r.json["removed"].as_array().unwrap().is_empty());
 }
 
@@ -325,7 +330,7 @@ fn clean_deletes_a_branch_only_at_the_head_it_looked_at() {
     );
     let r = run_with_path(&fx, &["worktree", "clean"], &path_env);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(!gone.exists(), "the worktree itself was removed");
+    assert!(!gone.try_exists().unwrap(), "the worktree itself was removed");
     assert_eq!(
         fx.git(&fx.primary, &["rev-parse", "refs/heads/gone"]),
         moved_to,

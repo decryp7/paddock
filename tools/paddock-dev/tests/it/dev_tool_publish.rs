@@ -477,7 +477,10 @@ fn the_upload_never_starts_what_it_uploads_and_the_build_refuses_the_write_token
     });
     assert!(r.out.status.success(), "{}", r.stderr());
     assert_eq!(store.order.lock().unwrap().len(), 2);
-    assert!(!path.exists(), "the job with the write token started the tool it uploads");
+    assert!(
+        !path.try_exists().unwrap(),
+        "the job with the write token started the tool it uploads"
+    );
 
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()

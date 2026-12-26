@@ -23,7 +23,7 @@ use crate::env_health::folders::{CargoLocks, hold_locks};
 use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, lanes};
 use crate::worktree::git::git_at;
 use crate::worktree::{expiry, procs};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -300,13 +300,17 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
     let Some(name) = output.strip_prefix(&tree).ok().filter(|n| !n.as_os_str().is_empty()) else {
         return not("it is not in its worktree");
     };
-    if output
-        .ancestors()
-        .skip(1)
-        .take_while(|a| *a != tree)
-        .any(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        return not("it is in a repository inside the worktree");
+    for dir in output.ancestors().skip(1).take_while(|a| *a != tree) {
+        match there(dir.join(".git").symlink_metadata()) {
+            There::Yes(_) => return not("it is in a repository inside the worktree"),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(Stays::Kept(format!(
+                    "whether {} is a repository of its own is not known ({e})",
+                    dir.display()
+                )));
+            }
+        }
     }
     // npm owns the name `node_modules`; `target` is a word that people use too.
     let last = output.file_name().unwrap_or_default();
@@ -427,8 +431,10 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
 fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     let mut temp: Vec<PathBuf> = roots.iter().map(|r| r.join(TEST_TMP_CONTAINER)).collect();
     temp.extend(["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].map(PathBuf::from));
-    // It asks where the system's temp folder is; nothing is made there.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it asks where the system's temp folder is; nothing is made there"
+    )]
     temp.push(std::env::temp_dir());
     let base = git.parent().unwrap_or(git);
     let inside = |p: &str| {
@@ -447,7 +453,8 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     };
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{} cannot be read ({e})", p.display()));
     let leads = |what: &str, to: &str| (!inside(to)).then(|| format!("{what} {to}"));
-    if !git.is_dir() {
+    let kind = git.metadata().map_err(|e| format!("{} cannot be looked at ({e})", git.display()))?;
+    if !kind.is_dir() {
         let text = read(git)?;
         let to = text.trim().strip_prefix("gitdir:").ok_or("its `.git` file names no repository")?;
         return Ok(leads("it belongs to", to.trim()));

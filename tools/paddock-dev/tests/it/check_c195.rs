@@ -23,8 +23,8 @@ fn write(root: &Path, text: &str) {
     std::fs::write(to, text).unwrap();
 }
 
-#[allow(clippy::disallowed_methods, reason = "a test spawns git; it ends it itself")]
 fn git(root: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let st = Command::new("git")
         .args([
             "-c",

@@ -8,6 +8,7 @@ use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
+use paddock_env::{There, there};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -54,7 +55,11 @@ fn largest(s: &Settings) -> Vec<String> {
             s.unlocated.as_deref().unwrap_or("none was given")
         )];
     };
-    if !index.exists() {
+    let look = there(index.metadata());
+    if let There::NotKnown(e) = &look {
+        return vec![format!("the size index {} cannot be looked at: {e}", index.display())];
+    }
+    if matches!(look, There::No) {
         return vec![format!(
             "no size index at {} yet: run ./dev disk scan to see the largest folders",
             index.display()

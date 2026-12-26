@@ -19,6 +19,7 @@
 
 use crate::ci_tool::ToolCall;
 use clap::{Args as ClapArgs, Subcommand};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -142,7 +143,7 @@ pub fn boot_volume_temp(probe: &dyn Probe, folder: Option<&str>, tmpdir: Option<
     }
     let user = probe.user_temp(&mut notes).unwrap_or_default();
     let user = user.strip_suffix('/').unwrap_or(&user).to_string();
-    if user.starts_with('/') && probe.is_dir(&user) && !volume_is_external(probe, &user, &mut notes) {
+    if user.starts_with('/') && probe.is_dir(&user) && probe.physical(&user).is_some() && !volume_is_external(probe, &user, &mut notes) {
         notes.push(format!(
             "boot-volume: using {user} instead of {dir}: {dir} is on an external volume, where macOS (TCC, Removable Volumes) prompts for or denies programs that are their own responsible process"
         ));
@@ -179,7 +180,12 @@ impl RealProbe<'_> {
 
 impl Probe for RealProbe<'_> {
     fn is_dir(&self, p: &str) -> bool {
-        Path::new(p).is_dir()
+        match there(Path::new(p).metadata()) {
+            There::Yes(m) => m.is_dir(),
+            There::No => false,
+            // The climb ends here: a folder above it may lie on another volume. `physical` then says that it cannot be entered.
+            There::NotKnown(_) => true,
+        }
     }
 
     fn physical(&self, p: &str) -> Option<String> {

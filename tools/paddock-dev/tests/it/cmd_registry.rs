@@ -26,7 +26,7 @@ fn tree(files: &[&str]) -> tempfile::TempDir {
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             rust_files(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
@@ -223,8 +223,8 @@ fn has_mod_line(text: &str) -> bool {
 }
 
 /// What rustfmt visits from `entry` (its own parser, `-v`), with `--check`'s verdict: `(visited files, check passed)`.
-#[allow(clippy::disallowed_methods)] // a test starts the pinned toolchain's rustfmt in a folder it owns (ER-14: no user data)
 fn rustfmt_walk(dir: &Path, entries: &[&str]) -> (Vec<PathBuf>, bool) {
+    #[expect(clippy::disallowed_methods, reason = "the pinned toolchain's rustfmt reads a folder of the test")]
     let mut cmd = std::process::Command::new("rustfmt");
     cmd.args(["--edition", "2024", "--check", "-v"]).args(entries).current_dir(dir);
     let out = cmd.output().expect("rustfmt starts");

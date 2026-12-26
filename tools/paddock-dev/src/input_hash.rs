@@ -9,6 +9,7 @@
 
 use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -191,7 +192,13 @@ pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pa
     let tool = root.join("tools/paddock-dev");
     let mut out: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
-        if p.is_file() && !out.contains(&p) {
+        // One that cannot be looked at is an input all the same: reading it says why.
+        let may_be = match there(p.metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            There::NotKnown(_) => true,
+        };
+        if may_be && !out.contains(&p) {
             out.push(p);
         }
     };

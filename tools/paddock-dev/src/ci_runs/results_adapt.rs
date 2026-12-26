@@ -260,7 +260,9 @@ pub fn collect_with(a: &CollectArgs, runner_temp: Option<&std::path::Path>) -> R
             ));
         }
     }
-    Ok(Report::new(json!({"collected": a.to.is_file()}), text))
+    let collected = a.to.try_exists();
+    let collected = collected.map_err(|e| CliError::failure(format!("whether {} was written is not known: {e}", a.to.display())))?;
+    Ok(Report::new(json!({"collected": collected}), text))
 }
 
 /// Arguments of `dev ci test-results keep`.
@@ -308,7 +310,7 @@ pub fn keep_in(dirs: &[PathBuf], profile: &str, label: &str) -> Result<Report, C
         let from = dir.join("nextest").join(profile).join("junit.xml");
         // One folder named twice (the build folder is `./target`) is kept once.
         let key = paddock_env::winpath::real(&from).unwrap_or_else(|_| from.clone());
-        if !from.is_file() || !seen.insert(key) {
+        if !seen.insert(key) {
             continue;
         }
         let to = from.with_file_name(format!("junit-{label}.xml"));
@@ -317,6 +319,7 @@ pub fn keep_in(dirs: &[PathBuf], profile: &str, label: &str) -> Result<Report, C
                 lines.push_str(&format!("test-results: kept {} as {}\n", from.display(), to.display()));
                 kept.push(to.display().to_string());
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => lines.push_str(&format!(
                 "::warning::test-results: {} could not be kept as {} ({e}); the next nextest run writes over it, so this job's results lack that run's tests\n",
                 from.display(),
@@ -647,13 +650,17 @@ mod tests {
         };
         // Stale: nothing is written, and the report says which file was left out.
         let r = write(&args(vec![old.clone()], Some(marker.clone()), "o1")).unwrap();
-        assert!(!d.join("o1").exists());
+        assert!(!d.join("o1").try_exists().unwrap());
         assert!(r.text.contains("older than the job's start"), "{}", r.text);
         // Fresh: read. No marker: not provable, so not read.
         write(&args(vec![new.clone()], Some(marker), "o2")).unwrap();
-        assert!(d.join("o2").join(RESULTS_FILE).exists());
+        assert!(d.join("o2").join(RESULTS_FILE).try_exists().unwrap());
         let r = write(&args(vec![new], Some(d.join("no-such-marker")), "o3")).unwrap();
-        assert!(!d.join("o3").exists() && r.text.contains("no job start marker"), "{}", r.text);
+        assert!(
+            !d.join("o3").try_exists().unwrap() && r.text.contains("no job start marker"),
+            "{}",
+            r.text
+        );
     }
 
     #[test]
@@ -705,7 +712,7 @@ mod tests {
             output: Some(outputs.clone()),
         };
         write(&none).unwrap();
-        assert!(!dir.join("o2").exists());
+        assert!(!dir.join("o2").try_exists().unwrap());
     }
 
     /// The marker path is the job's start step's own (`ci_build_jobs::job_start_marker`): a job that passed it has the marker, new reports are
@@ -742,14 +749,14 @@ mod tests {
             output: None,
         };
         let r = write_with(&args(vec![old.clone(), new.clone()], "both"), Some(&temp)).unwrap();
-        assert!(d.join("both").join(RESULTS_FILE).exists(), "the new report is read");
+        assert!(d.join("both").join(RESULTS_FILE).try_exists().unwrap(), "the new report is read");
         assert!(
             r.text.contains("older than the job's start") && !r.text.contains("::warning::"),
             "{}",
             r.text
         );
         let r = write_with(&args(vec![old], "none"), Some(&temp)).unwrap();
-        assert!(!d.join("none").exists());
+        assert!(!d.join("none").try_exists().unwrap());
         assert!(
             r.text.contains("::warning::test-results: every native report was left out"),
             "{}",
@@ -759,7 +766,7 @@ mod tests {
         let bare = tempfile::tempdir().unwrap();
         let r = write_with(&args(vec![new], "nomarker"), Some(bare.path())).unwrap();
         assert!(
-            !d.join("nomarker").exists() && r.text.contains("::warning::") && r.text.contains("no job start marker"),
+            !d.join("nomarker").try_exists().unwrap() && r.text.contains("::warning::") && r.text.contains("no job start marker"),
             "{}",
             r.text
         );
@@ -952,7 +959,7 @@ mod tests {
             none.text
         );
         assert!(
-            !tmp.path().join("none").join(RESULTS_FILE).exists(),
+            !tmp.path().join("none").join(RESULTS_FILE).try_exists().unwrap(),
             "a job with no report has no results file"
         );
         // A nextest report beside it: nextest is broken by the unknown folder, vitest (which did not run) has no lines at all.
@@ -1012,7 +1019,7 @@ mod tests {
             if keep {
                 let r = keep_in(std::slice::from_ref(&target), "ci", "main").unwrap();
                 assert!(r.text.contains("kept"), "{}", r.text);
-                assert!(ci.join("junit-main.xml").is_file());
+                assert!(paddock_testkit::path::is_file(ci.join("junit-main.xml")));
             }
             std::fs::write(ci.join("junit.xml"), quiet).unwrap();
             let mut reports: Vec<PathBuf> = std::fs::read_dir(&ci)
@@ -1182,11 +1189,15 @@ mod tests {
         };
         // An earlier job's report on the kept checkout is left out.
         let r = collect_with(&args, Some(&temp)).unwrap();
-        assert!(!to.exists() && r.text.contains("older than the job's start"), "{}", r.text);
+        assert!(
+            !to.try_exists().unwrap() && r.text.contains("older than the job's start"),
+            "{}",
+            r.text
+        );
         // This job's report, in the workspace's own target, is collected.
         std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
         let r = collect_with(&args, Some(&temp)).unwrap();
-        assert!(to.is_file() && r.text.contains("collected"), "{}", r.text);
+        assert!(paddock_testkit::path::is_file(&to) && r.text.contains("collected"), "{}", r.text);
         // A second fresh report (the build folder's) is a warning and nothing is copied over the first.
         std::fs::remove_file(&to).unwrap();
         std::fs::create_dir_all(bf.join("nextest/ci")).unwrap();
@@ -1197,18 +1208,18 @@ mod tests {
         .unwrap();
         let r = collect_with(&args, Some(&temp)).unwrap();
         assert!(
-            !to.exists() && r.text.contains("::warning::") && r.text.contains("2 fresh junit.xml"),
+            !to.try_exists().unwrap() && r.text.contains("::warning::") && r.text.contains("2 fresh junit.xml"),
             "{}",
             r.text
         );
         // No marker proves nothing: nothing is taken.
         let bare = tempfile::tempdir().unwrap();
         let r = collect_with(&args, Some(bare.path())).unwrap();
-        assert!(!to.exists() && r.text.contains("no job start marker"), "{}", r.text);
+        assert!(!to.try_exists().unwrap() && r.text.contains("no job start marker"), "{}", r.text);
         // No runner temp folder at all: no relative fallback, a warning.
         let r = collect_with(&args, None).unwrap();
         assert!(
-            !to.exists() && r.text.contains("::warning::") && r.text.contains("RUNNER_TEMP is not set"),
+            !to.try_exists().unwrap() && r.text.contains("::warning::") && r.text.contains("RUNNER_TEMP is not set"),
             "{}",
             r.text
         );
@@ -1237,7 +1248,7 @@ mod tests {
             expect_report: true,
         };
         let r = collect_with(&args, Some(&temp)).unwrap();
-        assert!(!to.exists(), "a kept report is not the run's report");
+        assert!(!to.try_exists().unwrap(), "a kept report is not the run's report");
         assert!(
             r.text.contains("::warning::") && r.text.contains("although the tests ran"),
             "{}",
@@ -1254,7 +1265,7 @@ mod tests {
         args.discover = odd;
         let r = collect_with(&args, Some(&temp)).unwrap();
         assert!(
-            !to.exists() && r.text.contains("cannot be listed") && r.text.contains("no report is collected"),
+            !to.try_exists().unwrap() && r.text.contains("cannot be listed") && r.text.contains("no report is collected"),
             "{}",
             r.text
         );

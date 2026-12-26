@@ -15,6 +15,20 @@ Conventional Commits; one semver tag for the whole repo.
   is named in the log and not cut in silence. The `PATH` of the login shell still counts once its end mark came.
 - Dyno, Debrief and Pitwall ask the same way for what their tools print.
 
+### Developer tool: "could not look" is not "not there" (roadmap 1791)
+
+- A folder, a lock, a record or a mark that can't be looked at is never taken for a missing one: nothing is deleted, ended, replaced or let through
+  because of it. `./dev worktree list` says `state?` and why, and `no-.git` for a folder that lost its `.git`; before, both were `missing`.
+  `./dev worktree drop` and the push's own clean-up ask before git does: git forgets a worktree it may not look at and leaves its folder.
+- `./dev setup` leaves a key file that can't be read as it is; before, it was written again without what else stood in it. `./dev hooks install`
+  saves a foreign hook that is no text; before, it was lost.
+- `./dev ci release-isolation verify` has a finding for a configuration, a folder or an archive that nobody could read; before, it was passed by.
+- A job's temporary folder: an owner file whose folder is gone goes with the next sweep. `./dev deps`: an entry that can't be removed stops no
+  eviction and fails no fetch.
+- The owner record of a kept folder keeps a control character of a path; before, it became a space, and the folder counted as an orphan.
+- `tools/paddock-dev/clippy.toml` bans `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included and without exceptions.
+- `paddock-run`: `MissReason::Unread`, "could not be read". An older reader refuses the line with the new word, names it and reads the others.
+
 ### Shared crates: nothing is ended or removed for an answer that is not known (roadmap 1799 and 1793)
 
 - `paddock-proc`: on Linux a program whose first thread has ended still runs while it has other threads. Before, it counted as gone, so what it held

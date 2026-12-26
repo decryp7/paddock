@@ -22,7 +22,7 @@ fn collect(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) -> Resu
     for entry in std::fs::read_dir(dir).map_err(|e| failed(dir, e))? {
         let path = entry.map_err(|e| failed(dir, e))?.path();
         let name = format!("{prefix}{}", path.file_name().unwrap_or_default().to_string_lossy());
-        if path.is_dir() {
+        if path.metadata().map_err(|e| failed(&path, e))?.is_dir() {
             collect(&path, &format!("{name}/"), out)?;
         } else if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
             let text = std::fs::read_to_string(&path).map_err(|e| failed(&path, e))?;

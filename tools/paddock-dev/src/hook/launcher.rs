@@ -166,6 +166,6 @@ mod tests {
         assert!(e.to_string().contains("cannot be read"), "{e}");
         let e = install(&Real, &root, "main", false, &home).unwrap_err();
         assert!(e.to_string().contains("shebang"), "{e}");
-        assert!(!dest_of(&home).exists());
+        assert!(!dest_of(&home).try_exists().unwrap());
     }
 }

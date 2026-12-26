@@ -48,7 +48,7 @@ pub fn line(e: &Entry) -> String {
 
 /// Appends `entries` to the log at `path`, a new one behind its header. Pushes of one machine share the log.
 pub fn append(path: &std::path::Path, entries: &[Entry]) -> std::io::Result<()> {
-    if !path.exists() {
+    if !path.try_exists()? {
         paddock_env::append_line(path, HEADER)?;
     }
     entries.iter().try_for_each(|e| paddock_env::append_line(path, line(e)))

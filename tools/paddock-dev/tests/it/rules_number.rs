@@ -17,7 +17,6 @@ const RUST_CHECK: &str = "/// The rule field: rule NEW-alpha until the train num
 const JS_CHECK: &str = "export default {\n  id: 'C900',\n  rule: 0, // rule NEW-beta\n};\n";
 const NUMBERED_CHECK: &str = "const RULE: u32 = 0;\n";
 
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
     let out = TestCommand::new("git")
         .current_dir(dir)

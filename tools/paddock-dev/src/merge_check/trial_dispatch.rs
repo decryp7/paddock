@@ -456,7 +456,7 @@ mod tests {
             git(&work, &["rev-parse", "HEAD"])
         );
         assert!(
-            scratch.join("askpass.sh").exists(),
+            scratch.join("askpass.sh").try_exists().unwrap(),
             "the credentials come through the shared askpass program"
         );
         // The child's environment: the token only through the askpass pair, never as GITEA_TOKEN.

@@ -70,7 +70,7 @@ fn copy_of_the_lists() -> tempfile::TempDir {
         std::fs::create_dir_all(to).unwrap();
         for e in std::fs::read_dir(from).unwrap().flatten() {
             let (p, t) = (e.path(), to.join(e.file_name()));
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 copy_rs(&p, &t);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 std::fs::copy(&p, &t).unwrap();

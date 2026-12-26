@@ -672,7 +672,15 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         use std::io::Write as _;
         // The program records of this job's own steps go up with it; what an earlier job left in the folder does not. The upload keeps the
         // paths below the folder they share, so the record stays at the top.
-        let programs = super::step::trace(get).ok().map(|t| a.dir.join(t.as_str())).filter(|d| d.is_dir());
+        let programs = super::step::trace(get)
+            .ok()
+            .map(|t| a.dir.join(t.as_str()))
+            .filter(|d| match there(d.metadata()) {
+                There::Yes(m) => m.is_dir(),
+                There::No => false,
+                // It is named all the same: the upload says why it cannot read it.
+                There::NotKnown(_) => true,
+            });
         let paths = match programs {
             Some(folder) => format!("path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n", file.display(), folder.display()),
             None => format!("path={}\n", file.display()),
@@ -1063,7 +1071,7 @@ mod tests {
             ..a
         };
         assert!(write(&bad).is_err());
-        assert!(!d.path().join("bad").exists());
+        assert!(!d.path().join("bad").try_exists().unwrap());
     }
 
     #[test]

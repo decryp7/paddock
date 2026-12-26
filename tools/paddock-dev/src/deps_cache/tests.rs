@@ -69,7 +69,10 @@ fn the_second_tree_gets_a_clone_and_no_install_runs() {
     let c = cache(d.path());
     assert_eq!(c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap(), Fetched::Built);
     assert_eq!(c.fetch("node-modules-k", MARK, &b, never).unwrap(), Fetched::Hit);
-    assert!(b.join("node_modules/pkg/index.js").is_file() && b.join("ui/node_modules/own/x.js").is_file());
+    assert!(
+        paddock_testkit::path::is_file(b.join("node_modules/pkg/index.js"))
+            && paddock_testkit::path::is_file(b.join("ui/node_modules/own/x.js"))
+    );
     let meta = std::fs::symlink_metadata(b.join("node_modules")).unwrap();
     assert!(
         meta.is_dir() && !meta.file_type().is_symlink(),
@@ -119,7 +122,7 @@ fn a_hit_replaces_what_the_tree_already_has() {
     std::fs::create_dir_all(b.join("node_modules/old")).unwrap();
     std::fs::write(b.join("node_modules/old/partial.js"), "partial").unwrap();
     c.fetch("node-modules-k", MARK, &b, never).unwrap();
-    assert!(!b.join("node_modules/old").exists() && b.join("node_modules/pkg/index.js").is_file());
+    assert!(!b.join("node_modules/old").try_exists().unwrap() && paddock_testkit::path::is_file(b.join("node_modules/pkg/index.js")));
 }
 
 #[test]
@@ -156,7 +159,7 @@ fn concurrent_builders_of_one_key_build_once() {
                         fake_install(&tree)
                     })
                     .unwrap();
-                assert!(tree.join("node_modules/pkg/index.js").is_file());
+                assert!(paddock_testkit::path::is_file(tree.join("node_modules/pkg/index.js")));
                 r
             })
         })
@@ -205,6 +208,51 @@ fn a_damaged_or_partial_entry_is_rebuilt() {
     }
 }
 
+/// A look that failed is not "damaged": the entry stays as it is, the tree gets its build and nothing is stored. The marker, a root and the
+/// entry's own file are each a link to itself, which nobody can follow, root included. With the thing back the entry hits again.
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_be_looked_at_stays_and_the_tree_is_built() {
+    for hidden in ["payload/node_modules/.package-lock.json", "payload/ui/node_modules", "entry.json"] {
+        let (d, a, b) = trees();
+        let c = cache(d.path());
+        c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
+        let entry = d.path().join("cache/node-modules-k");
+        let (at, aside) = (entry.join(hidden), d.path().join("aside"));
+        std::fs::rename(&at, &aside).unwrap();
+        std::os::unix::fs::symlink(&at, &at).unwrap();
+        let how = c.fetch("node-modules-k", MARK, &b, || fake_install(&b)).unwrap();
+        assert!(entry.join("payload/node_modules/pkg/index.js").try_exists().unwrap(), "{hidden}");
+        assert!(at.symlink_metadata().unwrap().is_symlink(), "{hidden}: the entry is as it was");
+        assert_eq!(how, Fetched::BuiltOnly, "{hidden}");
+        assert!(b.join("node_modules/pkg/index.js").try_exists().unwrap(), "{hidden}");
+        assert!(c.try_hit("node-modules-k", MARK, &b).is_err(), "{hidden}");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        let third = d.path().join("c");
+        std::fs::create_dir_all(&third).unwrap();
+        assert_eq!(c.fetch("node-modules-k", MARK, &third, never).unwrap(), Fetched::Hit, "{hidden}");
+    }
+}
+
+/// A folder in the entry that cannot be read is not a missing file.
+#[cfg(unix)]
+#[test]
+fn an_entry_whose_files_cannot_be_counted_stays() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may read it", "run it as another user");
+    }
+    let (d, a, b) = trees();
+    let c = cache(d.path());
+    c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
+    let pkg = d.path().join("cache/node-modules-k/payload/node_modules/pkg");
+    let shut = paddock_testkit::shut_folder(&pkg, 0o000);
+    let how = c.fetch("node-modules-k", MARK, &b, || fake_install(&b));
+    drop(shut);
+    assert!(pkg.join("index.js").try_exists().unwrap());
+    assert_eq!(how.unwrap(), Fetched::BuiltOnly);
+}
+
 #[test]
 fn a_build_that_leaves_no_marker_is_not_stored_and_leaves_no_staging() {
     let (d, a, _) = trees();
@@ -215,7 +263,7 @@ fn a_build_that_leaves_no_marker_is_not_stored_and_leaves_no_staging() {
         Ok(vec!["node_modules".into()])
     });
     assert!(r.unwrap_err().contains("incomplete"));
-    assert!(!d.path().join("cache/node-modules-k").exists());
+    assert!(!d.path().join("cache/node-modules-k").try_exists().unwrap());
     let left: Vec<_> = std::fs::read_dir(d.path().join("cache"))
         .unwrap()
         .flatten()
@@ -229,7 +277,7 @@ fn a_failed_build_stores_nothing() {
     let (d, a, _) = trees();
     let c = cache(d.path());
     assert!(c.fetch("node-modules-k", MARK, &a, || Err("npm ci failed".into())).is_err());
-    assert!(!d.path().join("cache/node-modules-k").exists());
+    assert!(!d.path().join("cache/node-modules-k").try_exists().unwrap());
 }
 
 fn age(dir: &Path, secs_ago: u64) {
@@ -260,10 +308,31 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     age(&d.path().join("cache/node-modules-old"), 3000);
     age(&d.path().join("cache/node-modules-mid"), 2000);
     big_entry(&c, d.path(), "node-modules-new", 100); // 300 KiB in all: over the cap by one entry
-    let there = |n: &str| d.path().join("cache").join(n).is_dir();
+    let there = |n: &str| paddock_testkit::path::is_dir(d.path().join("cache").join(n));
     assert!(!there("node-modules-old"), "the least recently used goes");
     assert!(there("node-modules-mid") && there("node-modules-new"));
-    assert!(!d.path().join("cache/node-modules-old.lock").exists());
+    assert!(!d.path().join("cache/node-modules-old.lock").try_exists().unwrap());
+}
+
+/// One entry that stays is the oldest from then on: the next ones go all the same, and the fetch that stored its result ends well.
+#[cfg(unix)]
+#[test]
+fn eviction_passes_by_an_entry_that_cannot_be_removed() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may remove it", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, paddock_testkit::HANG_GUARD);
+    big_entry(&c, d.path(), "node-modules-old", 100);
+    big_entry(&c, d.path(), "node-modules-mid", 100);
+    let at = |n: &str| d.path().join("cache").join(n);
+    age(&at("node-modules-old"), 3000);
+    age(&at("node-modules-mid"), 2000);
+    let _shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
+    big_entry(&c, d.path(), "node-modules-new", 100);
+    let there = |n: &str| at(n).try_exists().unwrap();
+    assert!(there("node-modules-old") && there("node-modules-new"));
+    assert!(!there("node-modules-mid"), "the next one goes instead");
 }
 
 #[test]
@@ -280,18 +349,21 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     let holder = HeldLock::try_lock(holder, Mode::Shared).unwrap().expect("free"); // another run is cloning it out
     big_entry(&c, d.path(), "node-modules-fresh", 10);
     assert!(
-        d.path().join("cache/node-modules-fresh").is_dir(),
+        paddock_testkit::path::is_dir(d.path().join("cache/node-modules-fresh")),
         "the entry just built stays though it is over the cap"
     );
-    assert!(d.path().join("cache/node-modules-held").is_dir(), "a locked entry stays");
+    assert!(
+        paddock_testkit::path::is_dir(d.path().join("cache/node-modules-held")),
+        "a locked entry stays"
+    );
     drop(holder);
     // evict reads the lock once by design; the test waits until the dropped handle reads free (lessons.md, "A just-released lock can look held").
     paddock_testkit::lock::await_free("the entry's lock is free once its holder lets go", || {
         paddock_proc::is_held_now(&d.path().join("cache/node-modules-held.lock"))
     });
     c.evict("node-modules-fresh").unwrap();
-    assert!(!d.path().join("cache/node-modules-held").exists(), "once free it goes");
-    assert!(d.path().join("cache/node-modules-fresh").is_dir());
+    assert!(!d.path().join("cache/node-modules-held").try_exists().unwrap(), "once free it goes");
+    assert!(paddock_testkit::path::is_dir(d.path().join("cache/node-modules-fresh")));
 }
 
 #[test]
@@ -307,13 +379,13 @@ fn try_hit_never_waits_and_never_builds() {
         .unwrap();
     let builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free"); // someone holds it exclusively
     assert!(!c.try_hit("node-modules-k", MARK, &b).unwrap());
-    assert!(!b.join("node_modules").exists());
+    assert!(!b.join("node_modules").try_exists().unwrap());
     drop(builder);
     paddock_testkit::lock::await_free("the entry's lock is free once its builder lets go", || {
         paddock_proc::is_held_now(&d.path().join("cache/node-modules-k.lock"))
     });
     assert!(c.try_hit("node-modules-k", MARK, &b).unwrap());
-    assert!(b.join("node_modules/pkg/index.js").is_file());
+    assert!(paddock_testkit::path::is_file(b.join("node_modules/pkg/index.js")));
 }
 
 #[test]
@@ -366,6 +438,18 @@ fn workspace_folders_come_from_package_json() {
     );
 }
 
+/// A folder that cannot be looked at stays in the list, so that its copy fails and says why. Without it, the entry would count as whole.
+#[cfg(unix)]
+#[test]
+fn a_workspace_folder_that_cannot_be_looked_at_stays_in_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("package.json"), r#"{"workspaces": ["ui", "gone"]}"#).unwrap();
+    std::fs::create_dir(d.path().join("ui")).unwrap();
+    let modules = d.path().join("ui/node_modules");
+    std::os::unix::fs::symlink(&modules, &modules).unwrap();
+    assert_eq!(node_roots(d.path()), ["ui/node_modules"]);
+}
+
 #[test]
 fn clone_tree_keeps_links_and_refuses_nothing_it_can_copy() {
     let d = tempfile::tempdir().unwrap();
@@ -380,5 +464,5 @@ fn clone_tree_keeps_links_and_refuses_nothing_it_can_copy() {
     #[cfg(unix)]
     assert_eq!(std::fs::read_link(dest.join("l")).unwrap(), Path::new("sub/f"));
     assert!(clone_tree(d.path(), &d.path().join("missing"), &d.path().join("dest2")).is_err());
-    assert!(!d.path().join("dest2").exists());
+    assert!(!d.path().join("dest2").try_exists().unwrap());
 }

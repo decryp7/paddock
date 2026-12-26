@@ -75,9 +75,15 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
         if seen.state == State::Live {
             return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
         }
+        if let Some(why) = seen.unread {
+            return Err(format!(
+                "{why}; give this user the right to look at it, or delete {} by hand",
+                k.path.display()
+            ));
+        }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
-        if !rec.link.is_empty() && Path::new(&rec.link).is_dir() && !seen.facts.git_ok {
+        if !seen.facts.no_git_work && !seen.facts.git_ok {
             return Err(format!("git could not be read for the worktree it serves ({})", rec.link));
         }
     }

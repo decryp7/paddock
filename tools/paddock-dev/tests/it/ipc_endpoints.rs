@@ -98,7 +98,7 @@ fn copy_tree(from: &Path, to: &Path, without: &str) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let (src, name) = (entry.path(), entry.file_name().to_string_lossy().to_string());
-        if src.is_dir() {
+        if paddock_testkit::path::is_dir(&src) {
             std::fs::create_dir_all(to.join(&name)).unwrap();
             copy_tree(&src, &to.join(&name), without);
         } else if name != without {

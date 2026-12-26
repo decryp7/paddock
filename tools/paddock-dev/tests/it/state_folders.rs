@@ -50,6 +50,6 @@ fn a_test_command_gets_every_state_folder_inside_its_own_private_folder() {
             "{name} = {} is outside the private folder",
             path.display()
         );
-        assert!(path.is_dir(), "{name} = {} does not exist", path.display());
+        assert!(paddock_testkit::path::is_dir(path), "{name} = {} does not exist", path.display());
     }
 }

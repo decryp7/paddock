@@ -435,7 +435,10 @@ fn a_later_run_of_other_apps_adds_to_the_record_and_a_start_never_overwrites_a_f
         "what was finished still holds"
     );
     record::finish(dir.path(), TIP, &[row("pitcrew", Verdict::Accepted("226".into()))]).unwrap();
-    assert!(!record::running_path(dir.path(), TIP).exists(), "the running file is gone");
+    assert!(
+        !record::running_path(dir.path(), TIP).try_exists().unwrap(),
+        "the running file is gone"
+    );
     let all = record::entries(dir.path(), TIP).unwrap().unwrap();
     assert_eq!(all.keys().collect::<Vec<_>>(), ["dyno", "pitcrew"], "merged per app, not replaced");
     assert_eq!(record::read(dir.path(), TIP, &both), S::Green);

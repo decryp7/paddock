@@ -33,7 +33,7 @@ fn bare_deny_lines(text: &str) -> Vec<String> {
 fn files(dir: &Path, name: &str, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             files(&p, name, out);
         } else if p.file_name().is_some_and(|f| f == name) {
             out.push(p);

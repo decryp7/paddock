@@ -1,6 +1,7 @@
 //! The git side of `./dev worktree`: running git, finding the repository and reading `git worktree list --porcelain`.
 
 use crate::git::{Git, GitError};
+use paddock_env::{There, there};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -103,11 +104,46 @@ pub struct WorktreeInfo {
     pub detached: bool,
     /// Locked (with the reason, possibly empty).
     pub locked: Option<String>,
-    /// The folder is gone (`git worktree prune` would remove the entry).
-    pub prunable: bool,
+    /// What is at `path`.
+    pub folder: Folder,
 }
 
-/// Parses `git worktree list --porcelain`; the first entry is the primary checkout.
+/// What is at the path of a linked worktree, asked of the file system: git calls a folder that it may not look at gone as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Folder {
+    /// The folder with its `.git`.
+    There,
+    /// Nothing.
+    Gone,
+    /// The folder, but no `.git` in it, or a file in the folder's place: git takes it for no worktree any more.
+    NoGit,
+    /// That could not be looked at, and why.
+    NotKnown(String),
+}
+
+impl Folder {
+    /// Looks at the linked worktree `dir`.
+    pub fn of(dir: &Path) -> Folder {
+        let checkout = there(dir.join(".git").metadata());
+        match checkout {
+            There::Yes(_) => Folder::There,
+            There::NotKnown(e) if e.kind() != std::io::ErrorKind::NotADirectory => Folder::NotKnown(e.to_string()),
+            // Nothing is below a file (Windows says so at once).
+            There::No | There::NotKnown(_) => match there(dir.metadata()) {
+                There::Yes(_) => Folder::NoGit,
+                There::No => Folder::Gone,
+                There::NotKnown(e) => Folder::NotKnown(e.to_string()),
+            },
+        }
+    }
+
+    /// Whether a checkout is or may be there.
+    pub fn may_be_a_checkout(&self) -> bool {
+        matches!(self, Folder::There | Folder::NotKnown(_))
+    }
+}
+
+/// Parses `git worktree list --porcelain`; the first entry is the primary checkout. It looks at no folder ([`worktrees`] does).
 pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
     let mut out: Vec<WorktreeInfo> = Vec::new();
     for line in text.lines() {
@@ -118,7 +154,7 @@ pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
                 branch: None,
                 detached: false,
                 locked: None,
-                prunable: false,
+                folder: Folder::NotKnown("nobody looked".into()),
             });
             continue;
         }
@@ -133,8 +169,6 @@ pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
             w.locked = Some(String::new());
         } else if let Some(r) = line.strip_prefix("locked ") {
             w.locked = Some(r.to_string());
-        } else if line == "prunable" || line.starts_with("prunable ") {
-            w.prunable = true;
         }
     }
     out
@@ -142,7 +176,17 @@ pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
 
 /// The worktrees of the repository, primary first.
 pub fn worktrees(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
-    Ok(parse_worktrees(&repo.git().text(&["worktree", "list", "--porcelain"])?))
+    worktrees_of(&repo.git())
+}
+
+/// [`worktrees`] of the repository `git` runs in.
+pub fn worktrees_of(git: &Git) -> Result<Vec<WorktreeInfo>, GitError> {
+    let mut list = parse_worktrees(&git.text(&["worktree", "list", "--porcelain"])?);
+    for (i, w) in list.iter_mut().enumerate() {
+        // The first is the repository itself, which git has just read.
+        w.folder = if i == 0 { Folder::There } else { Folder::of(Path::new(&w.path)) };
+    }
+    Ok(list)
 }
 
 /// The real path of `p` (on Windows in the verbatim form `canonicalize` gives: compare it through [`key`], hand it to git through
@@ -279,7 +323,7 @@ mod tests {
         assert_eq!(w[1].branch.as_deref(), Some("feat/x"));
         assert_eq!(w[1].locked.as_deref(), Some("owner=x:y"));
         assert!(w[2].detached && w[2].locked.as_deref() == Some("") && w[2].branch.is_none());
-        assert!(w[3].prunable && w[3].locked.is_none());
+        assert!(w[3].detached && w[3].locked.is_none());
     }
 
     #[test]

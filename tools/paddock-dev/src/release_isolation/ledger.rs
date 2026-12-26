@@ -277,7 +277,10 @@ pub fn append(ledger_path: &Path, kind: Kind, mode: Mode, path: Option<&Path>) -
             let given = path.ok_or_else(|| format!("`{kind}` with mode `{}` needs a path.", mode.name()))?;
             let canonical = paddock_env::winpath::real_verbatim(given)
                 .map_err(|e| format!("`{kind}`: {} is not an existing folder: {e}", given.display()))?;
-            if !canonical.is_dir() {
+            let folder = canonical
+                .metadata()
+                .map_err(|e| format!("`{kind}`: {} cannot be looked at: {e}", canonical.display()))?;
+            if !folder.is_dir() {
                 return Err(format!("`{kind}`: {} is not a folder.", canonical.display()));
             }
             let id =

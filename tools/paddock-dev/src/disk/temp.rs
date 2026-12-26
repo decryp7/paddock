@@ -485,9 +485,9 @@ mod tests {
             "x9-fixture-notours",
             "someone-elses-file",
         ] {
-            assert!(root.join(stays).exists(), "{stays} must stay");
+            assert!(root.join(stays).try_exists().unwrap(), "{stays} must stay");
         }
-        assert!(!root.join("x9-fixture-old001").exists() && !root.join("x9-fixture-old002").exists());
+        assert!(!root.join("x9-fixture-old001").try_exists().unwrap() && !root.join("x9-fixture-old002").try_exists().unwrap());
         assert_eq!(v["entries"], 7);
         assert_eq!(v["warn"], true);
         assert!(notes.iter().any(|n| n.starts_with("::warning::disk temp:")), "{notes:?}");
@@ -506,13 +506,13 @@ mod tests {
         };
         let r = run_with(&dry, &decl(0, 100, 24), &|_| None, Err("no list".into()), &mut |_| {}).unwrap();
         assert_eq!(r.json()["removed"][0]["removed"], false);
-        assert!(p.exists());
+        assert!(p.try_exists().unwrap());
         let apply = TempArgs {
             apply: true,
             dry_run: false,
             root: Some(dir.path().to_path_buf()),
         };
         assert!(run_with(&apply, &decl(0, 100, 24), &|_| None, Err("no list".into()), &mut |_| {}).is_err());
-        assert!(p.exists());
+        assert!(p.try_exists().unwrap());
     }
 }

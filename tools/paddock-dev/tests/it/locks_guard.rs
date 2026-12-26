@@ -9,8 +9,8 @@ use paddock_dev::locks_guard::{self, Mode, PINS_FILE, Part, RealMetadata, parse_
 use std::path::Path;
 use std::process::Command;
 
-#[allow(clippy::disallowed_methods)] // git and cargo on a scratch repository
 fn sh(dir: &Path, program: &str, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git or cargo on a scratch repository; the test waits for it")]
     let o = Command::new(program)
         .args(args)
         .current_dir(dir)

@@ -787,7 +787,7 @@ fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if paddock_testkit::path::is_dir(&p) {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "log" || x == "txt") {
                     files.push(p);

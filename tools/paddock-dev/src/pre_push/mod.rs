@@ -63,12 +63,13 @@ use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
 use crate::run_step::ROW_CAP;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
+use crate::worktree::git::Folder;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
 use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -185,6 +186,12 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
     if let Err(why) = crate::safe_remove::only_a_tests_own(main) {
         return vec![format!("{p} stays: {why}")];
     }
+    // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
+    if let Folder::NotKnown(why) = Folder::of(tree) {
+        return vec![format!(
+            "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to look at it; a later push looks again"
+        )];
+    }
     let _ = git_text(main, &["worktree", "unlock", &p]);
     let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
@@ -280,11 +287,20 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
             continue;
         }
         said.extend(remove_tree(main, &wt, builds));
-        if !wt.exists()
-            && entry.path().exists()
-            && let Err(e) = crate::safe_remove::delete_folder(&entry.path())
-        {
-            said.push(format!("git's entry {} stays: {e}", entry.path().display()));
+        let of_git = entry.path();
+        let stays = match there(wt.metadata()) {
+            There::Yes(_) => None,
+            There::No => match there(of_git.symlink_metadata()) {
+                There::No => None,
+                There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
+            },
+            There::NotKnown(e) => Some(format!(
+                "whether its folder {} is gone is not known ({e}). Next step: give this user the right to look at it; a later push looks again",
+                wt.display()
+            )),
+        };
+        if let Some(why) = stays {
+            said.push(format!("git's entry {} stays: {why}", of_git.display()));
         }
         swept += 1;
     }
@@ -326,7 +342,7 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
     }
     // Resolve the nearest ancestor that exists (symlinks followed) and put the rest of the path on it: the check runs before
     // anything is created, so a refused folder is never made.
-    let ancestor = path.ancestors().find(|a| a.exists()).unwrap_or(path);
+    let ancestor = path.ancestors().find(|a| !matches!(there(a.metadata()), There::No)).unwrap_or(path);
     let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
     let resolved = winpath::real(ancestor)
         .map_err(|e| CliError::failure(format!("{} cannot be resolved: {e}.", ancestor.display())))?
@@ -368,7 +384,8 @@ impl Detached {
         #[cfg(unix)]
         {
             let nm = main.join("node_modules");
-            if nm.exists() {
+            // One that cannot be looked at is linked too: what reads through the link says why.
+            if !matches!(there(nm.metadata()), There::No) {
                 let _ = std::os::unix::fs::symlink(&nm, this.path.join("node_modules"));
             }
         }
@@ -1192,7 +1209,10 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
         return;
     };
     let folders = crate::kept_folders::folders_of(&targets, root);
-    for f in crate::disk::grown::measure(&folders, LIMIT) {
+    for (path, why) in &folders.unread {
+        eprintln!("pre-push: how much {} grew is not known: {why}", path.display());
+    }
+    for f in crate::disk::grown::measure(&folders.folders, LIMIT) {
         eprintln!("pre-push: {}", f.text());
     }
 }

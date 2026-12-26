@@ -7,6 +7,7 @@ use super::measure::{Size, folder_size_on, par_map};
 use super::record::{self, Kind, Measured, Record};
 use crate::looked::Looked;
 use crate::worktree::note::{format_utc, now_secs};
+use paddock_env::There;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,13 @@ pub struct Grown {
 
 /// Measures `folders` that are there, for `limit` each at most, and keeps every whole size in its folder's record.
 pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
-    let there: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
+    let may_be_folder = |f: &&PathBuf| match paddock_env::there(f.metadata()) {
+        There::Yes(m) => m.is_dir(),
+        There::No => false,
+        // Its size is then not whole, and only a whole size is kept.
+        There::NotKnown(_) => true,
+    };
+    let there: Vec<PathBuf> = folders.iter().filter(may_be_folder).cloned().collect();
     let found = par_map(&there, JOBS, |f| {
         let start = Instant::now();
         (folder_size_on(f, limit, THREADS / there.len().clamp(1, JOBS)), start.elapsed())

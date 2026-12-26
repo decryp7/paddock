@@ -181,7 +181,7 @@ impl Setup {
     }
 
     fn built(&self) -> bool {
-        self.f.cargo_home.path().join("target").exists()
+        self.f.cargo_home.path().join("target").try_exists().unwrap()
     }
 
     fn cached(&self) -> std::path::PathBuf {
@@ -346,9 +346,9 @@ fn a_download_never_touches_the_source_only_cache() {
     let server = Server::start(s.published(&body, &sha));
     let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
     assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
-    assert!(s.cached().exists());
+    assert!(s.cached().try_exists().unwrap());
     assert!(
-        !s.scratch.path().join("home/bin-source").exists(),
+        !s.scratch.path().join("home/bin-source").try_exists().unwrap(),
         "release runs' cache is written by builds only"
     );
 }
@@ -362,7 +362,7 @@ fn a_run_that_never_downloads_builds_into_its_own_cache_whatever_bin_holds() {
     let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "0")]);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
-    assert!(source.exists(), "built into bin-source: {err}");
+    assert!(source.try_exists().unwrap(), "built into bin-source: {err}");
     assert!(server.requests().is_empty());
     // The shared cache is untouched, and the source cache serves the next release run without a build.
     let kept = TestCommand::new(s.cached()).output().unwrap();
@@ -478,9 +478,9 @@ fn a_tool_the_main_store_lacks_is_downloaded_from_the_ci_tier_verified_and_logge
         ci.requests()
     );
     assert!(!err.contains("read-tok"));
-    assert!(s.cached().exists());
+    assert!(s.cached().try_exists().unwrap());
     assert!(
-        !s.scratch.path().join("home/bin-source").exists(),
+        !s.scratch.path().join("home/bin-source").try_exists().unwrap(),
         "a CI-tier download never reaches bin-source"
     );
 }
@@ -694,7 +694,7 @@ fn local_reads_the_shared_cache_and_asks_no_server_even_with_a_job_token() {
     assert!(server.requests().is_empty(), "no request, no token: {:?}", server.requests());
     assert!(!err.contains("job-token-must-not-be-sent"));
     assert!(
-        !s.scratch.path().join("home/bin-source").exists(),
+        !s.scratch.path().join("home/bin-source").try_exists().unwrap(),
         "local does not use the release folder"
     );
 }
@@ -708,8 +708,11 @@ fn local_on_a_miss_builds_into_the_shared_cache_and_asks_no_server() {
     let (code, out, err) = run_with(&s, &server, "local");
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(server.requests().is_empty(), "no request, no token: {:?}", server.requests());
-    assert!(s.cached().exists(), "built into bin, where the other jobs of the host look: {err}");
-    assert!(!s.scratch.path().join("home/bin-source").exists());
+    assert!(
+        s.cached().try_exists().unwrap(),
+        "built into bin, where the other jobs of the host look: {err}"
+    );
+    assert!(!s.scratch.path().join("home/bin-source").try_exists().unwrap());
 }
 
 #[test]
@@ -732,7 +735,7 @@ fn zero_and_every_unknown_value_stay_on_the_strict_side() {
             server.requests()
         );
         let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
-        assert!(source.exists(), "{value}: built into bin-source: {err}");
+        assert!(source.try_exists().unwrap(), "{value}: built into bin-source: {err}");
     }
 }
 
@@ -764,6 +767,6 @@ fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
         );
         assert!(server.requests().is_empty(), "{what}: no request: {:?}", server.requests());
         let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
-        assert!(source.exists(), "{what}: built into bin-source: {err}");
+        assert!(source.try_exists().unwrap(), "{what}: built into bin-source: {err}");
     }
 }

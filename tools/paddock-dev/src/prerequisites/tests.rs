@@ -83,6 +83,8 @@ struct Fake {
     effects: Mutex<BTreeMap<String, Vec<String>>>,
     /// Commands that fail.
     failing: Mutex<BTreeSet<String>>,
+    /// Paths that cannot be looked at.
+    unread: Mutex<BTreeSet<String>>,
     setups: Mutex<Vec<String>>,
     probe_answer: Mutex<Option<Result<String, String>>>,
     probes: Mutex<Vec<Vec<String>>>,
@@ -108,8 +110,11 @@ impl Fake {
 }
 
 impl Host for Fake {
-    fn exists(&self, path: &str) -> bool {
-        self.has(path)
+    fn exists(&self, path: &str) -> Result<bool, String> {
+        match self.unread.lock().unwrap().contains(path) {
+            true => Err("permission denied".into()),
+            false => Ok(self.has(path)),
+        }
     }
     fn key_of(&self, _keys: &[String]) -> Result<String, String> {
         match self.key_error.lock().unwrap().clone() {
@@ -348,6 +353,20 @@ fn a_key_that_cannot_be_read_is_not_measured_and_runs_nothing() {
     );
     assert!(host.setups().is_empty());
     assert_eq!(run::exit_of(&lines), paddock_cli::Exit::NotMeasured);
+}
+
+/// A file that cannot be looked at is not a missing one: nothing is made in its place.
+#[test]
+fn a_file_that_cannot_be_looked_at_is_not_measured_and_runs_nothing() {
+    let host = Fake::new();
+    host.unread.lock().unwrap().insert("out/base.txt".into());
+    let lines = go(&host, &["base"]);
+    assert!(
+        matches!(&lines[0].verdict, Verdict::NotMeasured(w) if w.contains("out/base.txt") && w.contains("permission denied")),
+        "{:?}",
+        lines[0].verdict
+    );
+    assert!(host.setups().is_empty());
 }
 
 #[test]

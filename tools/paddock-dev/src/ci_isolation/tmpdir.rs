@@ -12,8 +12,9 @@
 use super::home::job_temp;
 use super::{Ctx, R, Sinks, Stop};
 use paddock_ci_config::settings::{PADDOCK_INTERNAL_TMP_ROOT, PADDOCK_JOB_TEMP, PADDOCK_SOCKET_BASE, PADDOCK_SOCKET_ROOT};
+use paddock_env::{There, there};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn die(msg: impl AsRef<str>) -> Stop {
     Stop::die_as("job-tmpdir", msg)
@@ -182,16 +183,15 @@ fn set_private(p: &str) -> std::io::Result<()> {
 /// `setup`: the lines of the job's temp and socket folders for `$GITHUB_ENV`.
 pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     let t = job_temp(ctx)?;
-    if !Path::new(&t).is_dir() {
+    match there(Path::new(&t).metadata()) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Err(die(format!("the per-job temp folder {t} of the runner does not exist"))),
         // macOS: a lost Removable Volumes grant makes the folder look missing; say that first, as job-tmpdir.sh does (this runs before
         // job-isolation's acquire, which used to be the first to look).
-        if ctx.get("RUNNER_OS") == Some("macOS")
-            && let Err(e) = std::fs::metadata(&t)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
+        There::NotKnown(e) if ctx.get("RUNNER_OS") == Some("macOS") => {
             return Err(super::volume::lost(&format!("cannot look at {t}"), &e.to_string()));
         }
-        return Err(die(format!("the per-job temp folder {t} of the runner does not exist")));
+        There::NotKnown(e) => return Err(die(format!("the per-job temp folder {t} of the runner cannot be looked at: {e}"))),
     }
     let os = ctx.get("RUNNER_OS").unwrap_or("");
     let env_file = ctx.need("GITHUB_ENV", "GITHUB_ENV is not set")?;
@@ -254,12 +254,24 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 /// Stops the sccache server that listens on the socket a job left in its socket folder (`paddock-sccache.sock`, user decision 677), before the
 /// folder is deleted: a server whose socket is gone keeps running and cannot be reached again. Best effort and bounded; the pinned copy of the
-/// tool cache first, else the one on `PATH`. A folder without that file has nothing to stop.
-fn stop_sccache_in(ctx: &Ctx, folder: &str) {
+/// tool cache first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: whether it has one is not known, so the
+/// folder has to stay.
+fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
+    match there(socket.metadata()) {
+        There::Yes(_) => {}
+        There::No => return Ok(()),
+        There::NotKnown(e) => {
+            return Err(not_looked_at(
+                folder,
+                &format!("a compile cache server listens on {}", socket.display()),
+                &e,
+            ));
+        }
+    }
     // A folder that a test run may not delete keeps its server too; the delete that follows says why.
-    if !socket.exists() || crate::safe_remove::only_a_tests_own(Path::new(folder)).is_err() {
-        return;
+    if crate::safe_remove::only_a_tests_own(Path::new(folder)).is_err() {
+        return Ok(());
     }
     // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
     let pinned = ctx.get("RUNNER_TOOL_CACHE").and_then(|t| {
@@ -267,7 +279,8 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) {
             .ok()?
             .flatten()
             .map(|e| e.path().join("sccache"))
-            .filter(|p| p.is_file())
+            // One that cannot be looked at cannot be started either; then the one on `PATH` is asked.
+            .filter(|p| matches!(there(p.metadata()), There::Yes(m) if m.is_file()))
             .collect();
         found.sort();
         found.into_iter().next()
@@ -275,6 +288,14 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) {
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
     let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
+    Ok(())
+}
+
+/// That `folder` stays because whether `what` could not be found out, and what to do next.
+fn not_looked_at(folder: &str, what: &str, e: &std::io::Error) -> String {
+    format!(
+        "{folder} stays: whether {what} is not known ({e}). Next step: on the runner, give this user the right to look at it, or delete the folder by hand; each job's sweep tries again"
+    )
 }
 
 /// Deletes an internal job folder and then its owner file, which a folder that stays keeps: by it the next sweep finds the folder. `Err`
@@ -316,9 +337,14 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     let base = ctx.get(PADDOCK_SOCKET_BASE.name).unwrap_or("");
     let j = ctx.get(PADDOCK_JOB_TEMP.name).unwrap_or("");
     let iroot = internal_root(ctx);
+    // One that cannot be looked at goes the same way: `remove_internal` then says why it stays.
     let is_internal = !j.is_empty()
         && ctx.get("RUNNER_OS") == Some("macOS")
-        && std::fs::symlink_metadata(j).is_ok_and(|m| m.is_dir())
+        && match there(std::fs::symlink_metadata(j)) {
+            There::Yes(m) => m.is_dir(),
+            There::No => false,
+            There::NotKnown(_) => true,
+        }
         && Path::new(j).parent().is_some_and(|p| p.to_string_lossy() == iroot)
         && Some(j) != ctx.get("RUNNER_TEMP");
     let internal = if is_internal {
@@ -334,8 +360,13 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 }
 
 fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
-    if base.is_empty() || std::fs::symlink_metadata(base).is_err() {
+    if base.is_empty() {
         return Ok(());
+    }
+    match there(std::fs::symlink_metadata(base)) {
+        There::Yes(_) => {}
+        There::No => return Ok(()),
+        There::NotKnown(e) => return Err(die(not_looked_at(base, "it is there", &e))),
     }
     if !ours(ctx, base) {
         return Err(die(format!(
@@ -343,66 +374,98 @@ fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
             socket_root(ctx)
         )));
     }
-    stop_sccache_in(ctx, base);
+    stop_sccache_in(ctx, base).map_err(die)?;
     crate::safe_remove::delete_folder(Path::new(base)).map_err(|e| die(format!("cannot remove {base}: {e}")))
 }
 
-fn first_line(path: &Path) -> String {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| t.lines().next().map(str::to_string))
-        .unwrap_or_default()
+/// The runner folder that `owner_file` names, when it is gone: then nobody needs `folder` any more. `None`: it is there, or no folder is
+/// named. `Err`: that is not known, so `folder` stays.
+fn owner_that_is_gone(folder: &str, owner_file: &Path) -> Result<Option<String>, String> {
+    let text = match there(std::fs::read_to_string(owner_file)) {
+        There::Yes(text) => text,
+        There::No => return Ok(None),
+        There::NotKnown(e) => return Err(not_looked_at(folder, &format!("its job is gone (by {})", owner_file.display()), &e)),
+    };
+    let owner = text.lines().next().unwrap_or_default();
+    if owner.is_empty() {
+        return Ok(None);
+    }
+    match there(Path::new(owner).metadata()) {
+        There::Yes(_) => Ok(None),
+        There::No => Ok(Some(owner.to_string())),
+        There::NotKnown(e) => Err(not_looked_at(folder, &format!("its runner folder {owner} is gone"), &e)),
+    }
+}
+
+/// The paths in `dir`, sorted; none when it is not there. What cannot be read is said: the sweep goes on without it.
+fn listed(dir: &str, io: &mut Sinks<'_>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    match there(std::fs::read_dir(dir)) {
+        There::Yes(entries) => {
+            for e in entries {
+                match e {
+                    Ok(e) => found.push(e.path()),
+                    Err(e) => io.say(format!("::warning::job-tmpdir: not everything in {dir} is swept: it cannot be listed ({e})")),
+                }
+            }
+        }
+        There::No => {}
+        There::NotKnown(e) => io.say(format!(
+            "::warning::job-tmpdir: nothing in {dir} is swept: it cannot be listed ({e}). Next step: `ls -led {}` on the runner shows its rights",
+            crate::ci_tool::quote(dir)
+        )),
+    }
+    found.sort();
+    found
 }
 
 /// `sweep`: socket folders whose owner folder is gone (a job killed before its remove) and internal job folders whose runner folder is gone.
+/// A folder of an earlier job that stays is a warning: this job goes on, and each sweep tries and says it again.
 pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
         return super::git_copies::sweep(ctx, io);
     }
-    let iroot = internal_root(ctx);
-    if let Ok(entries) = std::fs::read_dir(&iroot) {
-        let mut files: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "owner") && p.is_file())
-            .collect();
-        files.sort();
-        for f in files {
-            let owner = first_line(&f);
-            let d = f.with_extension("");
-            if !owner.is_empty() && !Path::new(&owner).exists() {
-                // An earlier job's folder: this job goes on, and each sweep tries and says it again.
-                if let Err(e) = remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io) {
-                    io.say(format!("::warning::job-tmpdir: {e}"));
-                }
+    for f in listed(&internal_root(ctx), io) {
+        if f.extension().is_none_or(|x| x != "owner") {
+            continue;
+        }
+        let d = f.with_extension("");
+        // The folder is made before its owner file, so an owner file alone is a left-over: of a folder that somebody deleted by hand.
+        if matches!(there(d.symlink_metadata()), There::No) {
+            if let Err(e) = remove_internal(&d, " (only its owner file was left)", io) {
+                io.say(format!("::warning::job-tmpdir: {e}"));
             }
+            continue;
+        }
+        let done = match owner_that_is_gone(&d.display().to_string(), &f) {
+            Ok(Some(owner)) => remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io),
+            Ok(None) => Ok(()),
+            Err(why) => Err(why),
+        };
+        if let Err(e) = done {
+            io.say(format!("::warning::job-tmpdir: {e}"));
         }
     }
     let root = socket_root(ctx);
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        let mut dirs: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with("pd-"))
-            .map(|n| format!("{root}/{n}"))
-            .collect();
-        dirs.sort();
-        for b in dirs {
-            if !ours(ctx, &b) {
-                continue;
-            }
-            let owner_file = Path::new(&b).join(".owner");
-            if !owner_file.is_file() {
-                continue;
-            }
-            let owner = first_line(&owner_file);
-            if !owner.is_empty() && !Path::new(&owner).exists() {
-                stop_sccache_in(ctx, &b);
-                match crate::safe_remove::delete_folder(Path::new(&b)) {
-                    Ok(()) => io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)")),
-                    Err(e) => io.say(format!("::warning::job-tmpdir: cannot remove {b}: {e}")),
-                }
-            }
+    for b in listed(&root, io) {
+        let Some(b) = b.file_name().and_then(|n| n.to_str()).filter(|n| n.starts_with("pd-")) else {
+            continue;
+        };
+        let b = format!("{root}/{b}");
+        if !ours(ctx, &b) {
+            continue;
+        }
+        let owner = match owner_that_is_gone(&b, &Path::new(&b).join(".owner")) {
+            Ok(Some(owner)) => stop_sccache_in(ctx, &b).map(|()| owner),
+            Ok(None) => continue,
+            Err(why) => Err(why),
+        };
+        match owner {
+            Ok(owner) => match crate::safe_remove::delete_folder(Path::new(&b)) {
+                Ok(()) => io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)")),
+                Err(e) => io.say(format!("::warning::job-tmpdir: cannot remove {b}: {e}")),
+            },
+            Err(why) => io.say(format!("::warning::job-tmpdir: {why}")),
         }
     }
     Ok(())
@@ -521,8 +584,11 @@ mod tests {
             lines.contains(&format!("TMPDIR={temp}")) && lines.contains(&format!("PADDOCK_JOB_TEMP={temp}")),
             "{lines}"
         );
-        assert!(base.starts_with(&format!("{sockets}/pd-")) && Path::new(&base).is_dir());
-        assert_eq!(first_line(&Path::new(&base).join(".owner")), temp);
+        assert!(base.starts_with(&format!("{sockets}/pd-")) && paddock_testkit::path::is_dir(Path::new(&base)));
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&base).join(".owner")).unwrap(),
+            format!("{temp}\n")
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -535,7 +601,7 @@ mod tests {
             ("PADDOCK_SOCKET_BASE", &base),
         ]);
         assert_eq!(go(&c2, &["tmpdir", "remove"]).0, 0);
-        assert!(!Path::new(&base).exists());
+        assert!(!Path::new(&base).try_exists().unwrap());
     }
 
     /// A folder that a test left undeletable turns the job red and is named, the socket folder still goes, and the sweep of a later job
@@ -566,9 +632,9 @@ mod tests {
         let red = go(&c, &["release"]);
         let swept = go(&c, &["tmpdir", "sweep"]);
         let left = (
-            mine.join("ok/in").exists(),
-            mine.with_extension("owner").exists(),
-            Path::new(&base).exists(),
+            mine.join("ok/in").try_exists().unwrap(),
+            mine.with_extension("owner").try_exists().unwrap(),
+            Path::new(&base).try_exists().unwrap(),
         );
         drop(shut);
         assert_eq!(red.0, 1, "{}", red.2);
@@ -582,7 +648,9 @@ mod tests {
         std::fs::create_dir(&base).unwrap();
         let green = go(&c, &["release"]);
         assert_eq!(green.0, 0, "{}", green.2);
-        assert!(!mine.exists() && !mine.with_extension("owner").exists() && !Path::new(&base).exists());
+        assert!(
+            !mine.try_exists().unwrap() && !mine.with_extension("owner").try_exists().unwrap() && !Path::new(&base).try_exists().unwrap()
+        );
     }
 
     #[test]
@@ -615,7 +683,7 @@ mod tests {
         let (code, _, err) = go(&c, &["tmpdir", "remove"]);
         assert_eq!(code, 1);
         assert!(err.contains("will not remove"), "{err}");
-        assert!(other.is_dir());
+        assert!(paddock_testkit::path::is_dir(&other));
     }
 
     #[test]
@@ -633,7 +701,83 @@ mod tests {
         let c = ctx(&[("RUNNER_OS", "Linux"), ("RUNNER_TEMP", &temp), ("PADDOCK_SOCKET_ROOT", &sockets)]);
         let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
-        assert!(!Path::new(&dead).exists() && Path::new(&live).exists() && Path::new(&no_owner).exists());
+        assert!(
+            !Path::new(&dead).try_exists().unwrap() && Path::new(&live).try_exists().unwrap() && Path::new(&no_owner).try_exists().unwrap()
+        );
+    }
+
+    /// A look that failed is not "gone": the folder stays and the job's log says so. A name with a zero byte can be looked at by nobody, root
+    /// included. The folders of a job that is gone go in the same sweep.
+    #[test]
+    fn sweep_keeps_what_belongs_to_a_job_folder_that_cannot_be_looked_at_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _, sockets) = job(d.path());
+        let gone = d.path().join("long-gone").display().to_string();
+        let internal = d.path().join("internal");
+        let mut folders = Vec::new();
+        for (name, owner) in [("a", "a\0b"), ("b", gone.as_str())] {
+            let (inner, socket) = (internal.join(name), Path::new(&sockets).join(format!("pd-{name}")));
+            std::fs::create_dir_all(&inner).unwrap();
+            std::fs::write(inner.with_extension("owner"), format!("{owner}\n")).unwrap();
+            std::fs::create_dir(&socket).unwrap();
+            std::fs::write(socket.join(".owner"), format!("{owner}\n")).unwrap();
+            folders.extend([inner, socket]);
+        }
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_INTERNAL_TMP_ROOT", &internal.display().to_string()),
+        ]);
+        let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
+        let left: Vec<bool> = folders.iter().map(|f| f.try_exists().unwrap()).collect();
+        assert_eq!(left, [true, true, false, false], "{err}");
+        assert_eq!(code, 0, "{err}");
+        for kept in &folders[..2] {
+            let name = kept.file_name().unwrap().to_str().unwrap();
+            assert!(err.contains(&format!("{name} stays: whether its runner folder")), "{err}");
+            // What the warning says to do ends the warning.
+            crate::safe_remove::delete_folder(kept).unwrap();
+        }
+        let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
+        assert!(!err.contains("::warning::") && code == 0, "{err}");
+        assert_eq!(
+            std::fs::read_dir(&internal).unwrap().count(),
+            0,
+            "the owner file goes with its folder"
+        );
+    }
+
+    /// Without its socket file nobody can reach a compile cache server any more, so a folder whose socket cannot be looked at stays: in the
+    /// sweep with a warning, in the job's own `remove` as an error. A link to itself can be followed by nobody, root included.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_server_cannot_be_looked_for_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _, sockets) = job(d.path());
+        let (tools, calls) = fake_sccache(d.path());
+        let base = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(format!("{base}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
+        let socket = format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE);
+        std::os::unix::fs::symlink(&socket, &socket).unwrap();
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_SOCKET_BASE", &base),
+            ("RUNNER_TOOL_CACHE", &tools),
+        ]);
+        for (mode, code) in [("sweep", 0), ("remove", 1)] {
+            let (ended, _, err) = go(&c, &["tmpdir", mode]);
+            assert!(Path::new(&base).try_exists().unwrap(), "{mode}: {err}");
+            assert_eq!(ended, code, "{mode}: {err}");
+            assert!(
+                err.contains(&format!("{base} stays: whether a compile cache server")),
+                "{mode}: {err}"
+            );
+        }
+        assert!(!calls.try_exists().unwrap(), "no server was asked to stop");
     }
 
     /// A fake pinned sccache that records the socket it was told to stop the server of.
@@ -673,7 +817,7 @@ mod tests {
             ("RUNNER_TOOL_CACHE", &tools),
         ]);
         assert_eq!(go(&c, &["tmpdir", "sweep"]).0, 0);
-        assert!(!Path::new(&dead).exists() && !Path::new(&bare).exists());
+        assert!(!Path::new(&dead).try_exists().unwrap() && !Path::new(&bare).try_exists().unwrap());
         assert_eq!(
             std::fs::read_to_string(&calls).unwrap(),
             format!("--stop-server uds={dead}/{}\n", crate::sccache_endpoint::SOCKET_FILE),
@@ -702,7 +846,7 @@ mod tests {
             ("RUNNER_TOOL_CACHE", &tools),
         ]);
         assert_eq!(go(&c, &["tmpdir", "remove"]).0, 0);
-        assert!(!Path::new(&base).exists());
+        assert!(!Path::new(&base).try_exists().unwrap());
         assert!(
             std::fs::read_to_string(&calls)
                 .unwrap()

@@ -311,7 +311,7 @@ fn no_other_workflow_or_shared_action_names_the_write_token() {
     fn read(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 read(&p, out);
             } else if let Ok(text) = std::fs::read_to_string(&p) {
                 out.push((p.to_string_lossy().replace('\\', "/"), text));

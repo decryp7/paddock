@@ -5,6 +5,7 @@
 use super::registry::{Cost, Generator};
 use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
+use paddock_env::{There, there};
 use paddock_proc::command;
 use paddock_run::launch::{By, Target};
 use paddock_run::program::{Around, Job};
@@ -79,8 +80,8 @@ pub struct Spec<'a> {
 pub trait Runner: Sync {
     /// Runs `argv` in `dir`, ending it after `limit`.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
-    /// Whether `path` exists (the `requires` of an entry).
-    fn exists(&self, path: &Path) -> bool;
+    /// Whether `path` exists (the `requires` of an entry). `Err`: not known.
+    fn exists(&self, path: &Path) -> std::io::Result<bool>;
     /// What a check of the tree at `root` is about: its head and a digest of the working tree the checks read.
     fn subject(&self, root: &Path) -> Subject;
 }
@@ -200,9 +201,7 @@ impl Real {
         // `./dev disk clean` finds it once the worktree is gone (crate::kept_folders; `docs/kept-folders.toml`, entry `gen-check`).
         crate::kept_folders::record_owner(&key_dir, "dev:gen-check", &self.root)
             .map_err(|e| format!("cannot record the owner of the build folder {}: {e}", key_dir.display()))?;
-        if !dir.exists() {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
-        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
         Ok(dir)
     }
 
@@ -215,7 +214,8 @@ impl Real {
             .filter(|d| !d.is_empty())
             .map(PathBuf::from);
         let base = configured
-            .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
+            // One that cannot be looked at is taken too: making a folder in it says why.
+            .or_else(|| self.default_roots.iter().find(|r| !matches!(there(r.metadata()), There::No)).cloned())
             .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
         if let Some(home) = self.env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) {
             let inside = paddock_env::home_guard::inside_home(&base.to_string_lossy(), &home, &self.root).map_err(|why| {
@@ -355,8 +355,8 @@ impl Runner for Real {
         ran_from(&over, kept.text(), kept.full.load(Ordering::SeqCst))
     }
 
-    fn exists(&self, path: &Path) -> bool {
-        path.exists()
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
+        path.try_exists()
     }
 
     fn subject(&self, root: &Path) -> Subject {
@@ -501,7 +501,15 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         built,
         needs: g.needs.clone(),
     };
-    if let Some(missing) = g.requires.iter().find(|r| !runner.exists(&root.join(r))) {
+    let dir = root.join(&g.cwd);
+    let looked = g.requires.iter().map(|r| (r, root.join(r))).chain([(&g.cwd, dir.clone())]);
+    if let Some((what, e)) = looked.into_iter().find_map(|(r, p)| Some((r, runner.exists(&p).err()?))) {
+        let why = format!("whether {what} is on this tree is not known: {e}");
+        log(&format!("gen {}: NOT MEASURED, {why}", g.id));
+        return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);
+    }
+    let is_missing = |p: &Path| matches!(runner.exists(p), Ok(false));
+    if let Some(missing) = g.requires.iter().find(|r| is_missing(&root.join(r))) {
         let c = done(
             Outcome::NotMeasured(Reason::new(format!(
                 "not on this tree: {missing} is missing (the check needs it: install or build what provides it, or merge the branch that adds it)"
@@ -512,8 +520,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         log(&format!("gen {}: NOT MEASURED, not on this tree ({missing} is missing)", g.id));
         return c;
     }
-    let dir = root.join(&g.cwd);
-    if !runner.exists(&dir) {
+    if is_missing(&dir) {
         let why = format!("the folder {} does not exist on this tree", g.cwd);
         log(&format!("gen {}: NOT MEASURED, {why}", g.id));
         return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);

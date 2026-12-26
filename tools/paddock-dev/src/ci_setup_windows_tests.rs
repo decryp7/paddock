@@ -21,6 +21,7 @@
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, ValueEnum};
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -578,6 +579,8 @@ impl Machine for Real {
     }
 
     fn remove_dir(&self, dir: &Path) -> bool {
+        // One that cannot be looked at is not proven gone.
+        let gone = || matches!(there(dir.metadata()), There::No);
         // `rmdir /s /q`, as the tests' own clean-up does: it removes a junction or a link inside without following it.
         for _ in 0..REMOVE_TRIES {
             let _ = self
@@ -586,12 +589,12 @@ impl Machine for Real {
                 .args([dir.display().to_string()])
                 .timeout(Duration::from_secs(60))
                 .run(&self.env, &mut std::io::sink());
-            if !dir.exists() {
+            if gone() {
                 return true;
             }
             std::thread::sleep(REMOVE_EVERY); // conformance: hang-guard — a scanner may hold a just-started program's folder; 24 tries x 0.5 s bound the wait to 12 s
         }
-        !dir.exists()
+        gone()
     }
 
     fn run_values(&self) -> Vec<String> {

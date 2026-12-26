@@ -30,8 +30,6 @@ fn the_pinned_oracle_names_its_source_commit() {
     assert_eq!(text.lines().nth(1), Some("#!/bin/bash"), "the script follows its header line");
 }
 
-// Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-#[allow(clippy::disallowed_methods)]
 fn sh(fx: &Fixture, args: &[&str]) -> String {
     let out = TestCommand::new("bash")
         .arg(script())
@@ -138,8 +136,8 @@ fn clean_removes_the_same_worktrees_as_worktree_sh() {
     }
     let real = fx.dev(&["worktree", "clean", "--base", "main"]);
     assert_eq!(real.code, 0, "{} {}", real.json, real.err);
-    assert!(!made["merged"].exists());
-    assert!(["unmerged", "empty", "dirtymerged"].iter().all(|n| made[n].exists()));
+    assert!(!made["merged"].try_exists().unwrap());
+    assert!(["unmerged", "empty", "dirtymerged"].iter().all(|n| made[n].try_exists().unwrap()));
 }
 
 #[test]

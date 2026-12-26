@@ -9,7 +9,7 @@
 //!   `tests/golden/ci-cases.json`, recorded into `tests/golden/expected/cli/`.
 //! - `the_ci_jobs_table_*`: `plan_gitea::CI_JOBS` against `tests/golden/ci-jobs.json`.
 //! - The narrowing tests: edits to a copy of this repository, answered by the planner alone, with positive controls.
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::plan::{Request, planned, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
 use paddock_testkit::TestCommand;
@@ -122,7 +122,7 @@ fn copy_tree(from: &Path, to: &Path) {
 fn files_below(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        if paddock_testkit::path::is_dir(&path) {
             files_below(&path, base, out);
         } else {
             out.push(path.strip_prefix(base).unwrap().to_path_buf());
@@ -131,6 +131,7 @@ fn files_below(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let st = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -175,7 +176,10 @@ pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
         copy_tree(&golden_dir().join("fixture"), &root);
         let mut overlay = Vec::new();
         files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
-        for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
+        for rel in overlay
+            .into_iter()
+            .filter(|r| !golden_dir().join("fixture").join(r).try_exists().unwrap())
+        {
             std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
         }
         git(&root, &["add", "-A"]);
@@ -366,6 +370,7 @@ fn the_recorded_cases_cover_what_the_review_asked_for() {
 /// What a caller of the planner sees of one run, with commit ids masked (they differ per run). Its shape is the one the first recording (made with `scripts/affected.mjs`) used.
 fn run_cli(program: &mut TestCommand, root: &Path, case: &Value) -> Value {
     let dir = tempfile::tempdir().unwrap();
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let head = String::from_utf8(
         Command::new("git")
             .arg("-C")
@@ -1229,6 +1234,7 @@ fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
 #[test]
 fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
     let (_keep, root) = fixture_with_origin();
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let base = String::from_utf8(
         Command::new("git")
             .arg("-C")
@@ -1301,6 +1307,7 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     let all = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"z\"]")).unwrap();
     git(&root, &["commit", "-qam", "x and y inactive"]);
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let base = String::from_utf8(
         Command::new("git")
             .arg("-C")
@@ -1365,6 +1372,7 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     std::fs::write(root.join("docs/ci-rule54.toml"), phase).unwrap();
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "x and y inactive, foundation phase"]);
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let head = Command::new("git")
         .arg("-C")
         .arg(&root)
@@ -1456,6 +1464,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     assert!(all.contains("active = [\"x\", \"y\", \"z\"]"), "the fixture plans every app: {all}");
     std::fs::write(&file, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"y\", \"z\"]")).unwrap();
     git(&root, &["commit", "-qam", "x inactive"]);
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let inactive_at = String::from_utf8(
         Command::new("git")
             .arg("-C")

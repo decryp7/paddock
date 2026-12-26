@@ -308,7 +308,7 @@ fn no_step_leads_in_a_circle(part: usize) {
             "{state}: {steps:#?}"
         );
         assert_eq!(steps.is_empty(), state == "all is well", "{state}");
-        if gone.exists() {
+        if gone.try_exists().unwrap() {
             std::fs::rename(&gone, &tree).unwrap();
         }
         git(&tree, &["checkout", "-q", "--detach", "origin/main"]);

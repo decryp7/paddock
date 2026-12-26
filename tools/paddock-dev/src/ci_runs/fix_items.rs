@@ -368,7 +368,10 @@ mod tests {
         let held = crate::waiting_lock::lock_file(&file.with_extension("lock"), std::time::Duration::ZERO, || {}, String::new).unwrap();
         let e = record_note_waiting(&file, "ci.yml", 8610, SHA, &items, std::time::Duration::ZERO).unwrap_err();
         assert!(e.contains("fix-items.lock") && e.contains("another landing holds"), "{e}");
-        assert!(!file.exists(), "nothing was written while another landing held the lock");
+        assert!(
+            !file.try_exists().unwrap(),
+            "nothing was written while another landing held the lock"
+        );
         held.release().unwrap();
         assert_eq!(
             record_note_waiting(&file, "ci.yml", 8610, SHA, &items, std::time::Duration::ZERO),

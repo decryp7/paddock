@@ -365,12 +365,15 @@ mod tests {
             let written = std::fs::read_to_string(d.path().join("github-env")).unwrap();
             assert!(written.contains("npm-cache-tag-77"), "{os}: {written}");
             assert!(!written.contains(".paddock-ci"), "{os}: no slot folder: {written}");
-            assert!(d.path().join("tmp/npm-cache-tag-77").is_dir(), "{os}");
+            assert!(paddock_testkit::path::is_dir(d.path().join("tmp/npm-cache-tag-77")), "{os}");
             assert!(
                 std::fs::symlink_metadata(d.path().join("ws/tagged/.angular/cache")).is_err(),
                 "{os}: the kept link is gone"
             );
-            assert!(kept.is_dir(), "{os}: what the link pointed at is never touched");
+            assert!(
+                paddock_testkit::path::is_dir(&kept),
+                "{os}: what the link pointed at is never touched"
+            );
             assert!(links.made.lock().unwrap().is_empty(), "{os}: nothing is linked on a tag");
         }
     }
@@ -386,9 +389,9 @@ mod tests {
         let kept_text = paddock_testkit::path::text(&kept);
         assert_eq!(written, format!("npm_config_cache={kept_text}/npm-s1\n"));
         let ng = format!("{kept_text}/angular/e2e_1-s1");
-        assert!(Path::new(&ng).is_dir(), "the kept Angular folder exists");
+        assert!(paddock_testkit::path::is_dir(Path::new(&ng)), "the kept Angular folder exists");
         assert!(
-            !d.path().join("ws/ui/.angular/cache").exists(),
+            !d.path().join("ws/ui/.angular/cache").try_exists().unwrap(),
             "the stale cache of the workspace is gone"
         );
         assert_eq!(
@@ -413,7 +416,7 @@ mod tests {
             .join(crate::ci_host::sccache_stats::METRICS_DIR)
             .join(CACHES_FILE);
         go(&env, false, "ui", &RecordingLinks::default());
-        assert!(!notes.exists());
+        assert!(!notes.try_exists().unwrap());
         env.insert(paddock_run::programs::RECORD_VAR.into(), "1".into());
         std::fs::create_dir_all(d.path().join("home/.paddock-ci/npm-s1/_cacache")).unwrap();
         go(&env, false, "ui", &RecordingLinks::default());
@@ -430,8 +433,11 @@ mod tests {
         let (code, _) = go(&env, false, "", &links);
         assert_eq!(code, 0);
         assert!(links.made.lock().unwrap().is_empty());
-        assert!(d.path().join("ws/ui/.angular/cache/stale").exists(), "the workspace is not touched");
-        assert!(!d.path().join("home/.paddock-ci/angular").exists());
+        assert!(
+            d.path().join("ws/ui/.angular/cache/stale").try_exists().unwrap(),
+            "the workspace is not touched"
+        );
+        assert!(!d.path().join("home/.paddock-ci/angular").try_exists().unwrap());
     }
 
     #[test]

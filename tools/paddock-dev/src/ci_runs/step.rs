@@ -7,6 +7,7 @@ use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
+use paddock_env::{There, there};
 use paddock_run::boot;
 use paddock_run::clock::SystemClock;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
@@ -119,7 +120,8 @@ impl Recorder {
             work: Some(work),
             words,
             threads: None,
-            settled: done.exists(),
+            // One that cannot be looked at costs one more look for room, never a step.
+            settled: matches!(there(done.metadata()), There::Yes(_)),
             alone: (!self.shared).then_some("this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR"),
         };
         let admission = Admission::of(self.run.as_ref(), &asks, stopped);

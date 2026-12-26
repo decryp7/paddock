@@ -1,5 +1,12 @@
 # The family's clippy preset (lint/clippy.toml): programs start through paddock-proc.
 disallowed-methods = [
+    # Roadmap 1719 and 1791: a look that failed is not "nothing there". Each says `false` for a folder that can't be read, and somebody then deletes,
+    # starts or replaces. A test asks paddock_testkit::path, or `path.try_exists().unwrap()`. Positive control:
+    # `safe_remove::tests::the_silent_looks_are_what_the_clippy_ban_catches`.
+    { path = "std::path::Path::exists", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
+    { path = "std::path::Path::is_file", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
+    { path = "std::path::Path::is_dir", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
+    { path = "std::path::Path::is_symlink", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
     # A detached child keeps its environment for as long as it lives, where any process of the same user can read it: it is started
     # through paddock_proc::spawn_detached, whose caller names what it may see (DetachedEnv). These two are the raw ways to detach one; a
     # child its starter holds and ends carries #[expect(clippy::disallowed_methods, reason = "...")], which is unfulfilled when the ban is gone.

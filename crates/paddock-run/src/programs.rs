@@ -288,6 +288,8 @@ words! {
     MissReason {
         /// Nothing is stored for this key.
         NoRecord = "no record",
+        /// Whether something is stored, or whether it is whole, could not be read.
+        Unread = "could not be read",
         /// The inputs could not be named, so there is no safe key.
         InputsUnknown = "inputs unknown",
         /// The stored result is past its age limit.

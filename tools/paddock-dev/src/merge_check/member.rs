@@ -362,7 +362,7 @@ mod tests {
     impl JoinRows for Conformance {
         fn run(&self, root: &Path, base: &str) -> Result<GateRun, String> {
             self.bases.borrow_mut().push(base.to_string());
-            let both = root.join("flagged.rs").exists() && root.join("blocking.toml").exists();
+            let both = root.join("flagged.rs").try_exists().unwrap() && root.join("blocking.toml").try_exists().unwrap();
             let (code, row) = if both {
                 (
                     1,

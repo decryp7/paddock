@@ -419,7 +419,7 @@ mod tests {
             .unwrap();
         let (code, out) = go(&sc, &PIN);
         assert_eq!((code, out.as_str()), (0, format!("cargo-nextest {}\n", PIN.version).as_str()));
-        assert!(!sc.d.path().join("github-path").exists());
+        assert!(!sc.d.path().join("github-path").try_exists().unwrap());
         std::fs::remove_file(sc.d.path().join("bin/cargo-nextest")).unwrap();
         let (code, out) = go(&sc, &PIN);
         assert_eq!(code, 1);
@@ -520,7 +520,7 @@ mod tests {
             out.contains("::error::cargo-nextest 9.9.8 checksum mismatch for universal-apple-darwin.tar.gz (got "),
             "{out}"
         );
-        assert!(!sc.d.path().join("home/.paddock-ci/tools/cargo-nextest/9.9.8").exists());
+        assert!(!sc.d.path().join("home/.paddock-ci/tools/cargo-nextest/9.9.8").try_exists().unwrap());
     }
 
     #[test]

@@ -60,7 +60,7 @@ impl Fake {
 impl Steps for Fake {
     fn fetch(&self, script: &Path, cache: &Path) -> Result<String, String> {
         self.fetches.set(self.fetches.get() + 1);
-        assert!(script.is_file(), "the pin script is the real worktree's");
+        assert!(paddock_testkit::path::is_file(script), "the pin script is the real worktree's");
         if self.fetch_fails {
             return Err("the download failed".into());
         }
@@ -183,7 +183,7 @@ fn a_failed_build_leaves_no_stamp_so_the_next_run_builds() {
     let mut fake = Fake::new(NEW);
     fake.build_makes = false;
     setup(&places, &fake, false).unwrap_err();
-    assert!(!places.stamp().exists());
+    assert!(!places.stamp().try_exists().unwrap());
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn a_fetch_that_yields_another_version_fails_and_writes_nothing() {
     let err = setup(&places, &wrong, false).unwrap_err();
     assert!(format!("{err:?}").contains("not the pinned"), "{err:?}");
     assert_eq!(wrong.0.builds.get(), 0, "nothing is built against another DuckDB");
-    assert!(!places.config().exists());
+    assert!(!places.config().try_exists().unwrap());
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_failed_download_is_an_error_with_the_next_step_and_no_config() {
     );
     assert_eq!(fake.builds.get(), 0);
     assert!(
-        !places.config().exists(),
+        !places.config().try_exists().unwrap(),
         "a setup that cannot confirm itself leaves no config (ER-33)"
     );
 }
@@ -284,14 +284,14 @@ fn a_build_that_makes_no_binary_is_an_error_not_a_pass() {
     fake.build_makes = false;
     let err = setup(&places, &fake, false).unwrap_err();
     assert!(format!("{err:?}").contains("is missing"), "{err:?}");
-    assert!(!places.config().exists());
+    assert!(!places.config().try_exists().unwrap());
 }
 
 #[test]
 fn print_writes_no_config_and_names_the_three_variables() {
     let (_d, places) = worktree(NEW);
     let o = setup(&places, &Fake::new(NEW), true).unwrap();
-    assert!(!o.config_written && !places.config().exists());
+    assert!(!o.config_written && !places.config().try_exists().unwrap());
     let keys: Vec<&str> = o.env.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["DUCKDB_LIB_DIR", "DUCKDB_INCLUDE_DIR", "DEBRIEF_PLUGINS"]);
 }

@@ -21,7 +21,7 @@ fn production_files(dir: &Path, out: &mut Vec<PathBuf>) {
     entries.sort();
     for p in entries {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             if name != "tests" {
                 production_files(&p, out);
             }

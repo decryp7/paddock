@@ -18,6 +18,7 @@ use crate::ci_runs::client::{Client, RunInfo};
 use crate::wait::CurlHttp;
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -245,8 +246,10 @@ pub fn read_load() -> Result<(f64, f64), String> {
 
 /// Free bytes on the volume of `path`, through the one reader ([`crate::env_health::read::free_bytes`]).
 pub fn free_bytes(path: &str) -> Result<u64, String> {
-    if !Path::new(path).exists() {
-        return Err("the path does not exist".into());
+    match there(Path::new(path).metadata()) {
+        There::Yes(_) => {}
+        There::No => return Err("the path does not exist".into()),
+        There::NotKnown(e) => return Err(format!("the path cannot be looked at: {e}")),
     }
     crate::env_health::read::free_bytes(Path::new(path), "df")
 }

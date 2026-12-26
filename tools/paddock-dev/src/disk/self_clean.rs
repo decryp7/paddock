@@ -226,7 +226,10 @@ pub fn lock_is_free(dir: &Path) -> bool {
 /// Reads the stamps from the index file: none when there is no index yet (a machine that never cleaned), `Err` when it exists and
 /// cannot be read.
 pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
-    if !index.exists() {
+    if !index
+        .try_exists()
+        .map_err(|e| format!("whether {} is there is not known ({e})", index.display()))?
+    {
         return Ok(Stamps::default());
     }
     let i = Index::open_read_only(index)?;
@@ -392,6 +395,15 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    /// An index that cannot be looked at (a name with a zero byte, for root too) is not a machine that never cleaned.
+    #[test]
+    fn stamps_that_cannot_be_looked_at_are_not_known() {
+        let why = read_stamps(Path::new("a\0b")).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(read_stamps(&d.path().join("none")).unwrap().done, None);
     }
 
     /// Once a day, and not again within six hours of a start; how full the disk is plays no part (it is not among the facts).
@@ -705,7 +717,7 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(why.contains("only main's tool starts it"), "{why}");
-        assert!(!d.path().join(LOG_FILE).exists(), "nothing was started");
+        assert!(!d.path().join(LOG_FILE).try_exists().unwrap(), "nothing was started");
     }
 
     /// A checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts nothing while that is

@@ -21,7 +21,7 @@ fn entries(text: &str) -> BTreeSet<String> {
 fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             sources(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);

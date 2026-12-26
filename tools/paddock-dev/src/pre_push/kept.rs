@@ -164,8 +164,8 @@ mod tests {
         let old = crate_folder(&ws, "dyno_app-1111", STALE + Duration::from_secs(3600));
         let fresh = crate_folder(&ws, "dyno_app-2222", Duration::from_secs(3600));
         let out = run(&ws, 1_000_000);
-        assert!(!old.exists(), "{out}");
-        assert!(fresh.exists(), "{out}");
+        assert!(!old.try_exists().unwrap(), "{out}");
+        assert!(fresh.try_exists().unwrap(), "{out}");
         assert!(out.contains("removed 1 incremental folder(s)"), "{out}");
     }
 
@@ -182,7 +182,7 @@ mod tests {
             .unwrap();
         let build = HeldLock::lock(build, Mode::Exclusive).unwrap();
         let out = run(&ws, 0);
-        assert!(old.exists(), "{out}");
+        assert!(old.try_exists().unwrap(), "{out}");
         assert!(out.contains("is in use") && out.contains(".cargo-build-lock"), "{out}");
         build.release().unwrap();
     }
@@ -194,7 +194,7 @@ mod tests {
         let artifact = OpenOptions::new().read(true).open(ws.join("debug/.cargo-lock")).unwrap();
         let artifact = HeldLock::lock(artifact, Mode::Shared).unwrap();
         let out = run(&ws, 0);
-        assert!(old.exists(), "{out}");
+        assert!(old.try_exists().unwrap(), "{out}");
         assert!(out.contains("is in use"), "{out}");
         artifact.release().unwrap();
     }
@@ -206,7 +206,7 @@ mod tests {
         std::fs::write(fresh.join("big"), vec![7u8; 64 * 1024]).unwrap();
         let out = run(&ws, 16);
         assert!(out.contains("removing incremental caches"), "{out}");
-        assert!(!fresh.exists(), "{out}");
+        assert!(!fresh.try_exists().unwrap(), "{out}");
     }
 
     #[test]
@@ -224,7 +224,10 @@ mod tests {
         // GiB units: the 20 GiB cap is far away, so only the age rule acts.
         prune_all(&HashMap::new(), &d.path().join("ci/targets"), SystemTime::now(), &mut out);
         let out = String::from_utf8(out).unwrap();
-        assert!(!old.exists() && !other.join("debug/incremental/b-1").exists(), "{out}");
+        assert!(
+            !old.try_exists().unwrap() && !other.join("debug/incremental/b-1").try_exists().unwrap(),
+            "{out}"
+        );
     }
 
     #[test]
@@ -235,11 +238,11 @@ mod tests {
         let now = SystemTime::now();
         let mut out = Vec::new();
         prune_all(&HashMap::new(), &targets, now, &mut out);
-        assert!(!first.exists(), "the first pass runs");
+        assert!(!first.try_exists().unwrap(), "the first pass runs");
         let second = crate_folder(&ws, "a-2", STALE + Duration::from_secs(3600));
         prune_all(&HashMap::new(), &targets, now + Duration::from_secs(59 * 60), &mut out);
-        assert!(second.exists(), "a pass 59 minutes after the last one does nothing");
+        assert!(second.try_exists().unwrap(), "a pass 59 minutes after the last one does nothing");
         prune_all(&HashMap::new(), &targets, now + MIN_INTERVAL + Duration::from_secs(60), &mut out);
-        assert!(!second.exists(), "a pass an hour later runs again");
+        assert!(!second.try_exists().unwrap(), "a pass an hour later runs again");
     }
 }

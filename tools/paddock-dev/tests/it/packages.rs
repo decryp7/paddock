@@ -963,8 +963,8 @@ fn an_npm_package_is_published_with_a_private_throw_away_config_that_is_removed_
         "a package's own scripts never run beside the credential"
     );
     let file = procs.seen[0].1.last().unwrap();
-    assert!(!Path::new(file).exists(), "the throw-away config file is removed");
-    assert!(ui.path().join("dist").exists());
+    assert!(!Path::new(file).try_exists().unwrap(), "the throw-away config file is removed");
+    assert!(ui.path().join("dist").try_exists().unwrap());
     assert!(!out.join("\n").contains("c2VjcmV0"));
     assert_eq!(out.last().unwrap(), "published @decryp7/paddock-ui@0.2.0");
     let tokened = MapVars::new().with("PACKAGE_TOKEN", "tkn");
@@ -1149,7 +1149,7 @@ fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_fo
         assert_eq!(out.status.success(), exit == "0", "{text}");
         assert!(text.contains("here.crate"), "the downloads are there: {text}");
         // Control: in CI the container's own home is used, so the stand-in's write is seen there.
-        assert_eq!(at("home/.cargo/registry/src").exists(), in_ci, "{text}");
+        assert_eq!(at("home/.cargo/registry/src").try_exists().unwrap(), in_ci, "{text}");
         assert_eq!(
             std::fs::read_dir(at("temp/of-the-worktree")).unwrap().count(),
             0,

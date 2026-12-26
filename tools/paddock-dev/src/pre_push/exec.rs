@@ -1734,9 +1734,12 @@ mod tests {
         let running = |_: u32, _: i64| paddock_proc::Presence::Running;
         let alive = |_: u32| paddock_proc::Presence::Running;
         prune_run_logs_with(root.path(), &keep, &running, &alive, false, now);
-        assert!(oldest.exists(), "its owner still runs: never removed");
-        assert!(!b.exists() && !c.exists(), "the next oldest went to fit the limit");
-        assert!(newest.exists(), "the newest always stays");
+        assert!(oldest.try_exists().unwrap(), "its owner still runs: never removed");
+        assert!(
+            !b.try_exists().unwrap() && !c.try_exists().unwrap(),
+            "the next oldest went to fit the limit"
+        );
+        assert!(newest.try_exists().unwrap(), "the newest always stays");
         // Control: the same folders with no owner file lose the oldest too.
         let again = tempfile::tempdir().unwrap();
         let d = again.path().join("a-oldest");
@@ -1747,7 +1750,7 @@ mod tests {
         std::fs::create_dir(&n).unwrap();
         std::fs::write(n.join("events.clef"), vec![b'x'; 60]).unwrap();
         prune_run_logs_with(again.path(), &keep, &running, &alive, false, now);
-        assert!(!d.exists() && n.exists());
+        assert!(!d.try_exists().unwrap() && n.try_exists().unwrap());
     }
 
     #[test]
@@ -2601,7 +2604,7 @@ mod tests {
                     linux,
                     std::time::SystemTime::now(),
                 );
-                old.exists()
+                old.try_exists().unwrap()
             };
             assert!(run(6 * day, true, &running), "Linux, under a week: kept");
             assert!(!run(8 * day, true, &running), "Linux, over a week: pruned");
@@ -2680,7 +2683,7 @@ mod tests {
             };
             let row = std::thread::scope(|s| {
                 let row = s.spawn(|| decide(&g, &ex, &test_subject()));
-                paddock_testkit::wait::wait_until("the row runs", || d.path().join("on").exists());
+                paddock_testkit::wait::wait_until("the row runs", || d.path().join("on").try_exists().unwrap());
                 ex.stop.store(true, Ordering::SeqCst);
                 row.join().unwrap()
             });

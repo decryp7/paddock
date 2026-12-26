@@ -116,7 +116,8 @@ pub fn holder_of(status: &serde_json::Value) -> Option<String> {
 
 impl Held for LockSlots {
     fn holder(&mut self) -> Result<Option<String>, String> {
-        if !self.root.exists() {
+        let made = self.root.try_exists();
+        if !made.map_err(|e| format!("whether {} is there is not known ({e})", self.root.display()))? {
             return Ok(None); // never taken
         }
         let me = crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?;
@@ -175,6 +176,17 @@ mod tests {
         fn sleep(&mut self, d: Duration) {
             self.0 += d;
         }
+    }
+
+    /// The folder of the reservation cannot be looked at (a name with a zero byte, for root too): that is no free reservation, and nothing is
+    /// dispatched. One that is not there was never taken.
+    #[test]
+    fn a_reservation_that_cannot_be_looked_at_is_not_free() {
+        let of = |root: PathBuf| wait_free(&mut LockSlots::new(root), &mut Fake(Duration::ZERO), MAX, EVERY, &mut Vec::new());
+        let why = of("a\0b".into()).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(of(d.path().join("never")), Ok(Free::Yes { .. })));
     }
 
     const MAX: Duration = Duration::from_secs(600);

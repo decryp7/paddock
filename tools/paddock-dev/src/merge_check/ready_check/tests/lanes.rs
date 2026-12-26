@@ -54,7 +54,7 @@ fn no_state_of_the_previous_branch_leaks_into_the_next() {
     let r = repo();
     let seen = Mutex::new(Vec::new());
     let rows = Fake(|root: &Path| {
-        let has = |f: &str| root.join(f).exists();
+        let has = |f: &str| root.join(f).try_exists().unwrap();
         seen.lock()
             .unwrap()
             .push((has("clean.txt"), has("uses.txt"), has("leak.txt"), has("nested")));
@@ -292,4 +292,16 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     assert_eq!(report.exit, Exit::Interrupted, "{}", report.text);
     assert_eq!(spawns.per_branch, [0, 0]);
     assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
+}
+
+/// Build folders that cannot be looked for (a name with a zero byte, for root too) are not none: the lane's log says that they were not cut.
+#[test]
+fn build_folders_that_cannot_be_looked_for_are_named() {
+    let said = scratch::cap_builds_of(Path::new("a\0b"), 0, None);
+    assert_eq!(said.len(), 3, "crates, tools and apps: {said:?}");
+    assert!(
+        said.iter()
+            .all(|l| l.starts_with("::warning::") && l.contains("is not cut to its cap")),
+        "{said:?}"
+    );
 }

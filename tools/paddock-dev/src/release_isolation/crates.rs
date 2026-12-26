@@ -7,6 +7,7 @@
 use super::ledger::Kind;
 use super::verify::{Ctx, Probe};
 use paddock_ci_config::settings::PADDOCK_RELEASE_MODE;
+use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -91,6 +92,24 @@ fn listed(items: &[String]) -> String {
     }
 }
 
+/// The entries of `dir`, none when it is not there. What cannot be read goes to `unread` with its reason.
+pub(super) fn entries(dir: &Path, unread: &mut Vec<String>) -> Vec<std::fs::DirEntry> {
+    let mut found = Vec::new();
+    match there(std::fs::read_dir(dir)) {
+        There::Yes(all) => {
+            for e in all {
+                match e {
+                    Ok(e) => found.push(e),
+                    Err(e) => unread.push(format!("{} ({e})", dir.display())),
+                }
+            }
+        }
+        There::No => {}
+        There::NotKnown(e) => unread.push(format!("{} ({e})", dir.display())),
+    }
+    found
+}
+
 pub(crate) fn crates_probe(ctx: &mut Ctx) {
     if !ctx.opts.expect.contains(&Kind::CargoHome) {
         ctx.verdict
@@ -131,13 +150,20 @@ pub(crate) fn crates_probe(ctx: &mut Ctx) {
     let sources = union.sources();
     let mut archives: Vec<(PathBuf, String)> = Vec::new(); // (file, index folder name)
     let (mut links, mut strays, mut orphan_indexes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unread: Vec<String> = Vec::new();
     let cache = home.join("registry").join("cache");
     if std::fs::symlink_metadata(&cache).is_ok_and(|m| m.file_type().is_symlink()) {
         links.push(cache.display().to_string());
-    } else if let Ok(indexes) = std::fs::read_dir(&cache) {
-        for index in indexes.flatten() {
+    } else {
+        for index in entries(&cache, &mut unread) {
             let name = index.file_name().to_string_lossy().into_owned();
-            let Ok(t) = index.file_type() else { continue };
+            let t = match index.file_type() {
+                Ok(t) => t,
+                Err(e) => {
+                    unread.push(format!("{} ({e})", index.path().display()));
+                    continue;
+                }
+            };
             if t.is_symlink() {
                 links.push(index.path().display().to_string());
                 continue;
@@ -151,23 +177,26 @@ pub(crate) fn crates_probe(ctx: &mut Ctx) {
             {
                 orphan_indexes.push(name.clone());
             }
-            if let Ok(files) = std::fs::read_dir(index.path()) {
-                for f in files.flatten() {
-                    let p = f.path();
-                    let Ok(ft) = f.file_type() else { continue };
-                    if ft.is_symlink() {
-                        links.push(p.display().to_string());
-                    } else if p.extension().is_some_and(|e| e == "crate") && ft.is_file() {
-                        archives.push((p, name.clone()));
-                    } else {
-                        strays.push(p.display().to_string());
-                    }
+            for f in entries(&index.path(), &mut unread) {
+                let p = f.path();
+                match f.file_type() {
+                    Err(e) => unread.push(format!("{} ({e})", p.display())),
+                    Ok(ft) if ft.is_symlink() => links.push(p.display().to_string()),
+                    Ok(ft) if ft.is_file() && p.extension().is_some_and(|e| e == "crate") => archives.push((p, name.clone())),
+                    Ok(_) => strays.push(p.display().to_string()),
                 }
             }
         }
     }
     archives.sort();
-    if archives.is_empty() && links.is_empty() {
+    if !unread.is_empty() {
+        ctx.add(
+            Probe::Crates,
+            format!("check broken: the registry cache could not be read whole: {}.", listed(&unread)),
+            "Give the job's user the right to read it: an archive there was compared with nothing.",
+        );
+    }
+    if archives.is_empty() && links.is_empty() && unread.is_empty() {
         ctx.add(
             Probe::Crates,
             format!(
@@ -207,7 +236,8 @@ pub(crate) fn crates_probe(ctx: &mut Ctx) {
         );
     }
     let git = home.join("git");
-    if git.exists() || std::fs::symlink_metadata(&git).is_ok() {
+    // One that cannot be looked at is not proven absent: it counts as there.
+    if !matches!(there(std::fs::symlink_metadata(&git)), There::No) {
         if union.has_git {
             ctx.verdict
                 .notices

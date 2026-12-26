@@ -101,7 +101,7 @@ fn control_merging_the_train_into_the_pulled_branch_takes_its_work_out() {
     let (_s, root) = copy();
     ok(&root, &["merge", "-q", "--no-edit", "train/t"]);
     assert!(
-        !root.join("x.txt").exists(),
+        !root.join("x.txt").try_exists().unwrap(),
         "the pull-out revert must reach the branch, or the fixture shows nothing (ER-33)"
     );
 }
@@ -201,7 +201,10 @@ fn a_default_git_revert_of_the_train_merge_is_found_and_reland_restores_every_co
     copy_tree(&template_default_revert(), &root);
     let old_tip = ok(&root, &["rev-parse", "HEAD"]);
     ok(&root, &["merge", "-q", "--no-edit", "train/t"]);
-    assert!(!root.join("y.txt").exists(), "the control: the revert reaches the branch (ER-33)");
+    assert!(
+        !root.join("y.txt").try_exists().unwrap(),
+        "the control: the revert reaches the branch (ER-33)"
+    );
     ok(&root, &["reset", "-q", "--hard", &old_tip]);
     let out = reland(&root, &[]);
     assert!(

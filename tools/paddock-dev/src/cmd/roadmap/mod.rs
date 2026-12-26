@@ -8,6 +8,7 @@ use devkit_roadmap::{
     Written, board, find, overview,
 };
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -514,7 +515,20 @@ pub(super) fn repo() -> Result<Repo, CliError> {
 pub(super) fn existing(store: &Store, name: &str) -> Result<String, CliError> {
     let inside: PathBuf = store.folder().join(name);
     let given = PathBuf::from(name);
-    let found = [inside, given].into_iter().find(|p| p.is_file());
+    let mut found = None;
+    for p in [inside, given] {
+        match there(p.metadata()) {
+            There::Yes(m) if m.is_file() => {
+                found = Some(p);
+                break;
+            }
+            There::Yes(_) | There::No => {}
+            There::NotKnown(e) => {
+                return Err(CliError::usage(format!("{} cannot be looked at: {e}.", p.display()))
+                    .with_hint("Name the review as a path, or as a file of the roadmap's folder."));
+            }
+        }
+    }
     let found = found.ok_or_else(|| {
         CliError::usage(format!("There is no file {name}.")).with_hint("Name the review as a path, or as a file of the roadmap's folder.")
     })?;

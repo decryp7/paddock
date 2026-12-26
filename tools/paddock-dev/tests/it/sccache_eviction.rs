@@ -349,10 +349,10 @@ fn a_cargo_file_under_the_sccache_folder_is_evicted_once_the_cache_is_over_its_c
     let mount = scratch.path().join("mount");
     big_file(&mount.join(RLIB));
     let cache = Cache::start(&mount, &scratch.path().join("work"));
-    assert!(mount.join(RLIB).exists(), "nothing evicts before an insert");
+    assert!(mount.join(RLIB).try_exists().unwrap(), "nothing evicts before an insert");
     cache.compile_one_crate();
     assert!(
-        !mount.join(RLIB).exists(),
+        !mount.join(RLIB).try_exists().unwrap(),
         "sccache kept the 3 MiB cargo file under its folder with a 1 MiB cap: the premise of ADR 0111 is gone"
     );
 }
@@ -365,7 +365,10 @@ fn control_the_same_file_beside_the_sccache_folder_survives() {
     // The lane's own folder, one level down: what setup-rust gives a Linux job (ADR 0111).
     let cache = Cache::start(&mount.join("sccache-s1"), &scratch.path().join("work"));
     cache.compile_one_crate();
-    assert!(mount.join(RLIB).exists(), "a file outside sccache's folder is never its to evict");
+    assert!(
+        mount.join(RLIB).try_exists().unwrap(),
+        "a file outside sccache's folder is never its to evict"
+    );
     assert!(
         std::fs::read_dir(mount.join("sccache-s1")).unwrap().next().is_some(),
         "the cache itself holds the entry"

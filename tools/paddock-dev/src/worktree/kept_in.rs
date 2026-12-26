@@ -58,7 +58,14 @@ pub fn bundle_file(given: &Path) -> Result<PathBuf, CliError> {
         CliError::refused(format!("--kept-in {}: {e}; nothing was removed.", given.display()))
             .with_hint("Give the path of an existing git bundle file (`git bundle create <file> <refs>`).")
     })?;
-    if !real.is_file() {
+    let file = real.metadata().map_err(|e| {
+        CliError::refused(format!(
+            "--kept-in {} cannot be looked at ({e}); nothing was removed.",
+            real.display()
+        ))
+        .with_hint("Give this user the right to read it, then run the command again.")
+    })?;
+    if !file.is_file() {
         return Err(
             CliError::refused(format!("--kept-in {} is not a file; nothing was removed.", real.display()))
                 .with_hint("Give the path of a git bundle file, not a folder."),

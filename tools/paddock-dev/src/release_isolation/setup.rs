@@ -186,7 +186,7 @@ mod tests {
         let read = ledger::Ledger::read(&ledger).unwrap();
         assert_eq!(read.entries.len(), 6);
         for (kind, path) in &made.folders {
-            assert!(path.is_dir(), "{kind}");
+            assert!(paddock_testkit::path::is_dir(path), "{kind}");
             assert!(read.get(*kind).unwrap().id.is_some());
         }
         let tauri = &made.folders[5].1;

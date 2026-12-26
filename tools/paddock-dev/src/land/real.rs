@@ -19,6 +19,7 @@ use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
 use crate::wait::CurlHttp;
+use paddock_env::{There, there};
 use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -469,7 +470,8 @@ impl Real {
             .lines()
             .rev()
             .map(str::trim)
-            .find(|l| !l.is_empty() && Path::new(l).is_file())
+            // A program that cannot be looked at could not be run either.
+            .find(|l| !l.is_empty() && matches!(there(Path::new(l).metadata()), There::Yes(m) if m.is_file()))
             .map(PathBuf::from)
             .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
         let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
@@ -528,11 +530,24 @@ impl Real {
         }
         let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
         let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
-        let found = std::fs::read_dir(&dir).ok().and_then(|d| {
-            d.filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-")) && p.is_file())
-        });
+        let listed = std::fs::read_dir(&dir).and_then(|d| d.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+        let listed = match there(listed) {
+            There::Yes(listed) => listed,
+            There::No => Vec::new(),
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "whether main's tool {} is built here is not known: {}: {e}",
+                    h.hash,
+                    dir.display()
+                ));
+            }
+        };
+        let is_tool = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-"));
+        // One that cannot be looked at stays the found one: running it says why.
+        let found = listed
+            .into_iter()
+            .filter(is_tool)
+            .find(|p| !matches!(there(p.metadata()), There::No));
         found.map(|p| (p, h.hash.clone())).ok_or_else(|| {
             format!(
                 "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
@@ -1612,7 +1627,7 @@ mod tests {
             said.contains("prune:") && said.contains("crates/target"),
             "what the cut removed is in the report: {said}"
         );
-        assert!(slot_dir.join("saved-during-the-wait.txt").exists());
+        assert!(slot_dir.join("saved-during-the-wait.txt").try_exists().unwrap());
         assert!(p.slot.is_none(), "the lock is let go");
     }
 
@@ -1628,7 +1643,11 @@ mod tests {
             std::fs::write(&p.tool, text).unwrap();
             std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
-            assert_eq!(p.tool.exists(), then == "exit 0", "the second call had its tool or not");
+            assert_eq!(
+                p.tool.try_exists().unwrap(),
+                then == "exit 0",
+                "the second call had its tool or not"
+            );
         }
     }
 
@@ -2457,7 +2476,11 @@ a7\trefs/heads/main
         r.tool = dir.join("stand-in-tool");
         let err = r.prerequisites_ready(&base, &head).unwrap_err();
         assert!(err.contains("could not be read") && err.contains("gen check"), "{err}");
-        assert!(!calls.exists(), "nothing was made: {:?}", std::fs::read_to_string(&calls));
+        assert!(
+            !calls.try_exists().unwrap(),
+            "nothing was made: {:?}",
+            std::fs::read_to_string(&calls)
+        );
     }
 
     /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):
@@ -2491,7 +2514,7 @@ a7\trefs/heads/main
         let mut r = ports_at(dir, logs.path());
         let err = r.tree_tool_ready(&head).unwrap_err();
         assert!(err.contains("named no binary"), "{err}");
-        assert!(!calls.exists(), "no tool was started");
+        assert!(!calls.try_exists().unwrap(), "no tool was started");
         // A wrapper that names the stand-in: made once, then `worktree ready` through it.
         write_exec(&dir.join("dev"), &format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display()));
         let mut r = ports_at(dir, logs.path());
@@ -2566,7 +2589,7 @@ a7\trefs/heads/main
         r.front = Some(front.clone());
         assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
         assert!(matches!(r.renew_front(&other, &rules).unwrap(), Front::NotThere(_)));
-        assert!(!calls.exists());
+        assert!(!calls.try_exists().unwrap());
         // The disk behind the folder is away: not "nothing is installed".
         std::os::unix::fs::symlink(logs.path().join("away"), &front).unwrap();
         for (from, to) in [(&old, &other), (&other, &rules)] {
@@ -2626,8 +2649,11 @@ a7\trefs/heads/main
         let mine = root.path().join("land-new");
         std::fs::create_dir(&mine).unwrap();
         claim_and_prune(&mine);
-        assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
-        assert!(mine.exists());
+        assert!(
+            made.iter().all(|d| d.try_exists().unwrap()),
+            "no folder under 14 days old is removed: {made:?}"
+        );
+        assert!(mine.try_exists().unwrap());
     }
 
     /// A clone with a local bare `origin` (ER-14: never a real service): `main` moved twice after `fix/a` left it, and `fix/a` merged main

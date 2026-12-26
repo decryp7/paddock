@@ -23,6 +23,7 @@ use crate::safe_remove;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_env::{There, there};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -197,9 +198,14 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
     if !is_hash(hash) {
         return Err(format!("{hash:?} is not an input hash (40 lowercase hex digits)"));
     }
-    match store.parent() {
-        Some(p) if !p.as_os_str().is_empty() && p.is_dir() => {}
-        _ => return Ok(Published::NoStore),
+    let not_known = |p: &Path, e: std::io::Error| format!("whether {} is there is not known ({e})", p.display());
+    let Some(volume) = store.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(Published::NoStore);
+    };
+    match there(volume.metadata()) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Ok(Published::NoStore),
+        There::NotKnown(e) => return Err(not_known(volume, e)),
     }
     let size = size_of(from).map_err(|e| format!("cannot read the tool entry {}: {e}", from.display()))?;
     if size == 0 {
@@ -215,7 +221,13 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
     fs::create_dir_all(store).map_err(|e| format!("cannot make the store {}: {e}", store.display()))?;
     let _lock = WriterLock::take(store, limits.lock_wait, owner)?;
     let entry = store.join(hash);
-    if entry.is_dir() && !replace {
+    // The lock is held: what is there now is there until the end.
+    let there_is = match there(entry.metadata()) {
+        There::Yes(m) => m.is_dir(),
+        There::No => false,
+        There::NotKnown(e) => return Err(not_known(&entry, e)),
+    };
+    if there_is && !replace {
         touch(&entry);
         return Ok(Published::Present);
     }
@@ -226,7 +238,7 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         format!("cannot copy the tool into {}: {e}", tmp.display())
     })?;
     let gone = store.join(format!(".gone-{hash}-{}", std::process::id()));
-    if entry.is_dir() {
+    if there_is {
         // A reader that opened a file of the old entry keeps reading it: the folder is renamed away, deleted after the new one is in.
         fs::rename(&entry, &gone).map_err(|e| format!("cannot move the old entry {} away: {e}", entry.display()))?;
     }
@@ -389,7 +401,30 @@ mod tests {
         let store = t.path().join("missing-volume").join("paddock-dev-tools");
         let from = tool(t.path(), b"x");
         assert_eq!(publish(&store, H1, &from, false, lim(), "o").unwrap(), Published::NoStore);
-        assert!(!t.path().join("missing-volume").exists());
+        assert!(!t.path().join("missing-volume").try_exists().unwrap());
+    }
+
+    /// A volume that cannot be looked at (a name with a zero byte, for root too) is not a runner without one: the tool is not kept, and the job
+    /// says so.
+    #[test]
+    fn a_store_that_cannot_be_looked_at_is_an_error() {
+        let t = tempfile::tempdir().unwrap();
+        let from = tool(t.path(), b"x");
+        let why = publish(&t.path().join("a\0b/tools"), H1, &from, false, lim(), "o").unwrap_err();
+        assert!(why.contains("is there is not known"), "{why}");
+    }
+
+    /// An entry that cannot be looked at (a link to itself) is not a missing one: nothing is put in its place.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_that_cannot_be_looked_at_is_not_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, from) = (t.path().join("tools"), tool(t.path(), b"x"));
+        fs::create_dir(&store).unwrap();
+        std::os::unix::fs::symlink(H1, store.join(H1)).unwrap();
+        let why = publish(&store, H1, &from, true, lim(), "o").unwrap_err();
+        assert!(why.contains("is there is not known"), "{why}");
+        assert!(store.join(H1).symlink_metadata().unwrap().is_symlink());
     }
 
     #[test]
@@ -415,7 +450,7 @@ mod tests {
                 .unwrap_err()
                 .contains("over the entry limit")
         );
-        assert!(!store.join(H1).exists(), "a refused entry leaves nothing");
+        assert!(!store.join(H1).try_exists().unwrap(), "a refused entry leaves nothing");
     }
 
     #[test]
@@ -432,12 +467,12 @@ mod tests {
             panic!("written")
         };
         assert_eq!(ev, vec![H1.to_string()]);
-        assert!(!store.join(H1).exists() && store.join(H2).exists() && store.join(H3).exists());
+        assert!(!store.join(H1).try_exists().unwrap() && store.join(H2).try_exists().unwrap() && store.join(H3).try_exists().unwrap());
         // Positive control of the rule: with room for three, nothing goes.
         let roomy = Limits { entries: 3, ..lim() };
         let from2 = tool(t.path(), b"binary");
         publish(&store, H1, &from2, false, roomy, "o").unwrap();
-        assert!(store.join(H1).exists() && store.join(H2).exists() && store.join(H3).exists());
+        assert!(store.join(H1).try_exists().unwrap() && store.join(H2).try_exists().unwrap() && store.join(H3).try_exists().unwrap());
     }
 
     #[test]
@@ -456,7 +491,7 @@ mod tests {
             panic!("written")
         };
         assert_eq!(ev, vec![H1.to_string()]);
-        assert!(store.join(H2).exists());
+        assert!(store.join(H2).try_exists().unwrap());
     }
 
     #[test]
@@ -474,11 +509,17 @@ mod tests {
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         assert!(
-            store.join("someone-elses-folder").exists(),
+            store.join("someone-elses-folder").try_exists().unwrap(),
             "a folder this command did not make stays"
         );
-        assert!(!store.join(format!(".tmp-{H2}-1")).exists(), "a day-old temp folder goes");
-        assert!(store.join(format!(".tmp-{H3}-1")).exists(), "a young temp folder stays");
+        assert!(
+            !store.join(format!(".tmp-{H2}-1")).try_exists().unwrap(),
+            "a day-old temp folder goes"
+        );
+        assert!(
+            store.join(format!(".tmp-{H3}-1")).try_exists().unwrap(),
+            "a young temp folder stays"
+        );
     }
 
     /// The mark the eviction order reads: a publish of a present entry renews its folder's time, on every OS (on Windows a plain
@@ -508,7 +549,7 @@ mod tests {
         let from = tool(t.path(), b"b");
         let e = publish(&store, H1, &from, false, lim(), "o").unwrap_err();
         assert!(e.contains("held the store lock"), "{e}");
-        assert!(!store.join(H1).exists());
+        assert!(!store.join(H1).try_exists().unwrap());
         assert_eq!(
             fs::read_to_string(store.join(".lock-owner")).unwrap(),
             "holder",

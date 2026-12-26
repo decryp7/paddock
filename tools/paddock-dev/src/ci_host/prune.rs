@@ -22,6 +22,7 @@ use super::Step;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
+use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -300,7 +301,8 @@ pub fn agent_candidates(home: &Path, repo: &Path, app: &str) -> Vec<(PathBuf, Pa
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_dir())
+            // What cannot be looked at is no candidate, so it stays.
+            .filter(|e| matches!(there(e.path().metadata()), There::Yes(m) if m.is_dir()))
             .map(|e| e.path())
             .collect();
         v.sort();
@@ -457,7 +459,7 @@ mod tests {
         big(&dir, "debug/incremental", 100);
         let (code, out, _) = prune(&dir, "100000");
         assert_eq!((code, out.as_str()), (0, ""));
-        assert!(dir.join("debug/incremental/blob").exists());
+        assert!(dir.join("debug/incremental/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -468,8 +470,8 @@ mod tests {
         let (code, out, _) = prune(&dir, "300");
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("removing incremental caches"), "{out}");
-        assert!(!dir.join("debug/incremental").exists());
-        assert!(dir.join("debug/deps/blob").exists());
+        assert!(!dir.join("debug/incremental").try_exists().unwrap());
+        assert!(dir.join("debug/deps/blob").try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -484,7 +486,7 @@ mod tests {
         let (code, out, _) = prune(&dir, "300");
         assert_eq!(code, 0);
         assert!(out.contains("removing incremental caches"), "{out}");
-        assert!(!dir.join("debug/incremental").exists());
+        assert!(!dir.join("debug/incremental").try_exists().unwrap());
     }
 
     #[test]
@@ -494,7 +496,7 @@ mod tests {
         big(&dir, "debug/deps", 400);
         let (_, out, _) = prune(&dir, "300");
         assert!(out.contains("prune: still ") && out.contains("; removing "), "{out}");
-        assert!(!dir.exists());
+        assert!(!dir.try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -506,7 +508,10 @@ mod tests {
         let link = d.path().join("ci/link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
         assert_eq!(prune(&link, "1").0, 0);
-        assert!(dir.join("incremental/blob").exists(), "the target of a link is left alone");
+        assert!(
+            dir.join("incremental/blob").try_exists().unwrap(),
+            "the target of a link is left alone"
+        );
         for bad in ["many", "-1", "+5", ""] {
             let (code, _, err) = prune(&dir, bad);
             assert_eq!(code, 2, "{bad}");
@@ -535,7 +540,7 @@ mod tests {
         assert_eq!(code, 0, "a prune never fails the job");
         assert!(String::from_utf8(o).unwrap().contains("::warning::prune:"), "the refusal is said");
         assert!(
-            dir.join("debug/deps/blob").exists(),
+            dir.join("debug/deps/blob").try_exists().unwrap(),
             "the folder whose parent is the home folder stays"
         );
     }
@@ -592,15 +597,15 @@ mod tests {
         big(&dir, "dist/bundle", 10);
         let (code, out) = ci_prune(&c, &dir.display().to_string(), "s1", true);
         assert_eq!(code, 0, "{out}");
-        assert!(!dir.join("debug/incremental").exists(), "{out}");
-        assert!(!dir.join("dist/bundle").exists());
+        assert!(!dir.join("debug/incremental").try_exists().unwrap(), "{out}");
+        assert!(!dir.join("dist/bundle").try_exists().unwrap());
         // Another job's folder (another slot) is never pruned, even by name.
         let theirs = c.home.join(".paddock-ci/target-app-app-s2");
         big(&theirs, "debug/incremental", 3000);
         let (_, out) = ci_prune(&c, &theirs.display().to_string(), "s1", false);
         assert!(out.contains("leaving it alone"), "{out}");
         assert!(
-            theirs.join("debug/incremental/blob").exists(),
+            theirs.join("debug/incremental/blob").try_exists().unwrap(),
             "the other slot's build folder stays"
         );
         assert!(
@@ -619,11 +624,14 @@ mod tests {
         big(&dir, "dist/bundle", 10);
         let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", true, true);
         assert_eq!(code, 0, "{out}");
-        assert!(dir.join("debug/incremental/blob").exists(), "{out}");
-        assert!(!dir.join("dist/bundle").exists(), "the uploaded installers still go: {out}");
+        assert!(dir.join("debug/incremental/blob").try_exists().unwrap(), "{out}");
+        assert!(
+            !dir.join("dist/bundle").try_exists().unwrap(),
+            "the uploaded installers still go: {out}"
+        );
         let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", false, true);
         assert_eq!(code, 0, "{out}");
-        assert!(dir.join("debug/incremental/blob").exists(), "{out}");
+        assert!(dir.join("debug/incremental/blob").try_exists().unwrap(), "{out}");
     }
 
     #[cfg(unix)]
@@ -673,7 +681,7 @@ mod tests {
         for (name, dir, canary) in cases {
             let (code, out) = ci_prune(&c, &dir, "s1", false);
             assert_eq!(code, 0, "{name}: {out}");
-            assert!(canary.exists(), "{name} must not delete {}", canary.display());
+            assert!(canary.try_exists().unwrap(), "{name} must not delete {}", canary.display());
             assert!(
                 out.contains("nothing to prune") || out.contains("leaving it alone"),
                 "{name}: {out}"
@@ -732,17 +740,17 @@ mod tests {
         assert_eq!(code, 0, "{err}");
         assert!(out.contains("kept") && out.contains("removing"), "{out}");
         assert!(
-            home.join(".debrief-target-6c").exists()
-                && home.join(".debrief-target-6c2").exists()
-                && home.join(".debrief-target-sdk").exists()
+            home.join(".debrief-target-6c").try_exists().unwrap()
+                && home.join(".debrief-target-6c2").try_exists().unwrap()
+                && home.join(".debrief-target-sdk").try_exists().unwrap()
         );
-        assert!(repo.join("target/agent-6c1").exists(), "kept by suffix");
-        assert!(!repo.join("target/agent-7d").exists());
+        assert!(repo.join("target/agent-6c1").try_exists().unwrap(), "kept by suffix");
+        assert!(!repo.join("target/agent-7d").try_exists().unwrap());
         for stays in [".other-target-1", "plain"] {
-            assert!(home.join(stays).exists(), "{stays}");
+            assert!(home.join(stays).try_exists().unwrap(), "{stays}");
         }
         for protected in ["debug", "release", "rust-analyzer", "doc", "tmp", "flycheck0"] {
-            assert!(repo.join("target").join(protected).exists(), "{protected}");
+            assert!(repo.join("target").join(protected).try_exists().unwrap(), "{protected}");
         }
     }
 

@@ -104,7 +104,7 @@ mod tests {
         while let Some(dir) = stack.pop() {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if paddock_testkit::path::is_dir(&p) {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "json") {
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p).unwrap_or_default()) else {

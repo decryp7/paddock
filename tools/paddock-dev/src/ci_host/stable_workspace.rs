@@ -27,6 +27,7 @@ use crate::ci_tool::ToolCall;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::PADDOCK_STABLE_WORKSPACE_TIMEOUT;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -115,7 +116,12 @@ impl Ops for RealOps {
     }
 
     fn is_dir(&self, p: &Path) -> bool {
-        p.is_dir()
+        match there(p.metadata()) {
+            There::Yes(m) => m.is_dir(),
+            There::No => false,
+            // What may be a kept clone is not removed for a new one: the fetch into it fails and says why.
+            There::NotKnown(_) => true,
+        }
     }
 
     fn git(&self, args: &[String], held: &Arc<Held>) -> Result<String, String> {
@@ -604,6 +610,23 @@ mod tests {
             "{}/.paddock-ci/src/decryp7_paddock-crate-s1",
             paddock_testkit::path::text(sc.dir.path().join("home"))
         )
+    }
+
+    /// What may be a kept clone is not removed for a new one: a `.git` that cannot be looked at (a link to itself, for root too) counts as
+    /// there.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_counts_as_there() {
+        let d = tempfile::tempdir().unwrap();
+        let real = RealOps {
+            env: HashMap::new(),
+            windows: false,
+            git_limit: Duration::MAX,
+        };
+        let git = d.path().join(".git");
+        assert!(!real.is_dir(&git));
+        std::os::unix::fs::symlink(&git, &git).unwrap();
+        assert!(real.is_dir(&git));
     }
 
     #[test]

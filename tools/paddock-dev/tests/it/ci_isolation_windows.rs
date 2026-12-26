@@ -8,7 +8,6 @@
 use std::path::Path;
 use std::process::Output;
 
-#[allow(clippy::disallowed_methods)]
 fn run(home: &Path, tables: &Path, args: &[&str]) -> Output {
     crate::dev_bin::command()
         .args(["ci", "isolation"])
@@ -51,7 +50,7 @@ fn a_slots_port_and_kept_folder_on_a_windows_host() {
     assert!(tools.status.success(), "{}", text(&tools.stderr));
     let shown = paddock_testkit::path::text(Path::new(text(&tools.stdout).trim()));
     assert!(shown.ends_with("/ci/tools"), "{shown}");
-    assert!(Path::new(shown.as_str()).is_dir());
+    assert!(paddock_testkit::path::is_dir(Path::new(shown.as_str())));
 }
 
 #[test]

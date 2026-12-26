@@ -2,9 +2,10 @@
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
-use super::git::Repo;
+use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
 use crate::kept_folders::lanes;
+use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -50,15 +51,30 @@ pub fn take(
         Err(e) => return Err(e.to_string()),
     };
     let wanted = root.join(name);
-    if wanted.join(".git").exists() {
-        return Ok(Taken::Ready {
-            lock,
-            path: wanted,
-            made: false,
-        });
+    let git = wanted.join(".git");
+    // Nothing is below a file, so that answer is a plain no.
+    let below_a_file = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotADirectory;
+    match there(git.metadata()) {
+        There::Yes(_) => {
+            return Ok(Taken::Ready {
+                lock,
+                path: wanted,
+                made: false,
+            });
+        }
+        There::NotKnown(e) if !below_a_file(&e) => {
+            return Err(format!(
+                "whether {name} is a worktree is not known: {} cannot be looked at ({e}); give this user the right to look at it",
+                git.display()
+            ));
+        }
+        There::No | There::NotKnown(_) => {}
     }
-    if std::fs::symlink_metadata(&wanted).is_ok() {
-        return Ok(Taken::Foreign(format!("{} exists and is no worktree", wanted.display())));
+    match there(std::fs::symlink_metadata(&wanted)) {
+        There::No => {}
+        There::NotKnown(e) if below_a_file(&e) => {}
+        // What is not proven absent is somebody's.
+        There::Yes(_) | There::NotKnown(_) => return Ok(Taken::Foreign(format!("{} exists and is no worktree", wanted.display()))),
     }
     before_make()?;
     let owner = format!("{kind}:{name}");
@@ -118,6 +134,12 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
         Ok(lanes::Hold::Taken(l)) => Some(l),
         Ok(lanes::Hold::NotALane) => None,
     };
+    // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
+    if let Folder::NotKnown(why) = Folder::of(Path::new(path)) {
+        return Err(Kept(format!(
+            "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
+        )));
+    }
     let git = repo.git();
     if locked.is_some()
         && let Err(e) = git.text(&["worktree", "unlock", path])
@@ -146,7 +168,7 @@ mod tests {
     fn rs(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 rs(&p, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);

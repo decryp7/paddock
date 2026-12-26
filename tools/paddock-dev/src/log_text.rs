@@ -2,6 +2,7 @@
 //! one writer of a whole log line ([`write_line`], [`eline`], [`oline`]); and the one wording of a failure
 //! line ([`error_line`]) and of how a process ended ([`describe_status`], [`describe_code`]), which every layer prints.
 
+use paddock_proc::{Outcome, Output};
 use regex::Regex;
 use std::io::Write;
 use std::process::ExitStatus;
@@ -61,6 +62,22 @@ pub fn describe_status(s: ExitStatus) -> String {
     "ended without an exit code".to_string()
 }
 
+/// What a bounded program did, for the message of a failed call: how it ended, then what it wrote on both streams. A program that our own
+/// limit or hang detector ended often wrote nothing, and `git commit` says "nothing to commit" on standard output: an error text alone
+/// would be an empty reason.
+pub fn describe_output(out: &Output) -> String {
+    let how = match out.outcome {
+        Outcome::Exited(s) => describe_status(s),
+        Outcome::TimedOut => "ended by our own limit or hang detector".to_string(),
+        Outcome::OutputCap => "ended by us at the output cap".to_string(),
+    };
+    format!(
+        "{how}; stdout: {:?}; stderr: {:?}",
+        out.stdout_text().trim_end(),
+        out.stderr_text().trim_end()
+    )
+}
+
 /// An exit code for a person: Windows reports a crash as an NTSTATUS (0xC0000005 is an access violation, 0xC0000409 a fast
 /// fail), which reads as a huge or negative number in decimal.
 pub fn describe_code(code: i32) -> String {
@@ -99,6 +116,31 @@ mod tests {
         m.extend(out.concat());
         m.extend(err[1..].concat());
         String::from_utf8_lossy(&m).into_owned()
+    }
+
+    #[test]
+    fn a_program_ended_by_our_limit_has_a_reason_although_it_wrote_none() {
+        use paddock_proc::{Limits, run_bounded};
+        let dir = tempfile::tempdir().unwrap();
+        let slow = paddock_testkit::StandIn::new(dir.path(), "slow")
+            .sleeps(std::time::Duration::from_secs(40))
+            .install()
+            .unwrap();
+        // clock: expires — the stand-in that sleeps longer than the limit
+        let limit = std::time::Duration::from_millis(500);
+        let out = run_bounded(paddock_proc::command(slow.program()), Limits::new(limit)).unwrap();
+        assert_eq!(out.stderr_text(), "", "nothing of the program's own explains the failure");
+        assert_eq!(
+            describe_output(&out),
+            "ended by our own limit or hang detector; stdout: \"\"; stderr: \"\""
+        );
+        let ends = paddock_testkit::StandIn::new(dir.path(), "ends")
+            .stdout("nothing to commit")
+            .exit(1)
+            .install()
+            .unwrap();
+        let out = run_bounded(paddock_proc::command(ends.program()), Limits::hang_guarded()).unwrap();
+        assert_eq!(describe_output(&out), "exit 1; stdout: \"nothing to commit\"; stderr: \"\"");
     }
 
     #[test]

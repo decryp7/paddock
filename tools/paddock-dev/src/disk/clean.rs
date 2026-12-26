@@ -22,6 +22,7 @@ use crate::worktree::note::now_secs;
 use crate::worktree::procs;
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -48,9 +49,10 @@ const DEPTH: usize = 7;
 
 /// The build output below `worktree`, sorted: folders named `node_modules`, and folders named `target` with cargo's mark. Links are not
 /// followed, neither `.git` nor a repository inside is entered, and an output is not looked into.
-/// `idle_worktree` has read every folder before; one that cannot be read has kept the worktree by now.
-fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// `idle_worktree` has read every folder before; one that cannot be read has kept the worktree by now. Second: the folders that may be a
+/// repository, with why that is not known; they are not entered either.
+fn build_outputs(worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut stack = vec![(worktree.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -58,16 +60,21 @@ fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let (path, name) = (e.path(), e.file_name());
-            let cargo = || ["CACHEDIR.TAG", ".rustc_info.json"].iter().any(|m| path.join(m).is_file());
-            if name == "node_modules" || (name == "target" && cargo()) {
+            // A mark that cannot be looked at proves nothing: then the folder is not taken for cargo's, and stays.
+            let marked = |m: &str| matches!(there(path.join(m).metadata()), There::Yes(m) if m.is_file());
+            if name == "node_modules" || (name == "target" && ["CACHEDIR.TAG", ".rustc_info.json"].into_iter().any(marked)) {
                 out.push(path);
-            } else if name != ".git" && depth < DEPTH && !path.join(".git").exists() {
-                stack.push((path, depth + 1));
+            } else if name != ".git" && depth < DEPTH {
+                match there(path.join(".git").symlink_metadata()) {
+                    There::Yes(_) => {}
+                    There::No => stack.push((path, depth + 1)),
+                    There::NotKnown(e) => unread.push((path, format!("whether it is a repository of its own is not known ({e})"))),
+                }
             }
         }
     }
     out.sort();
-    out
+    (out, unread)
 }
 
 /// What a clean did so far.
@@ -193,7 +200,11 @@ impl Tally<'_> {
             Err(why) => return self.keep(path, &why),
         };
         let mut bytes = Some(bytes);
-        for output in build_outputs(path) {
+        let (outputs, unread) = build_outputs(path);
+        for (dir, why) in unread {
+            self.keep(&dir, &why);
+        }
+        for output in outputs {
             let freed = self.one(What::InWorktree(path), "build output in a worktree", &output, true);
             bytes = bytes.zip(freed).map(|(b, f)| b.saturating_sub(f));
         }
@@ -328,7 +339,11 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         unfinished: Vec::new(),
         empty: 0,
     };
-    for f in discover(&s) {
+    let found = discover(&s);
+    for (path, why) in &found.unread {
+        t.keep(path, why);
+    }
+    for f in found.folders {
         let test_tmp = f.path.parent().is_some_and(|p| p.ends_with(TEST_TMP_CONTAINER));
         match (&f.record, &f.record_error) {
             (_, Some(why)) => t.keep(&f.path, why),
@@ -462,7 +477,29 @@ mod tests {
     const ALL: [&str; 5] = ["old-build/debug", "tt/keyed", "old-build", "new-build", "somebodys"];
 
     fn there(a: &CleanArgs) -> Vec<&'static str> {
-        ALL.into_iter().filter(|n| a.common.roots[0].join(n).is_dir()).collect()
+        ALL.into_iter()
+            .filter(|n| paddock_testkit::path::is_dir(a.common.roots[0].join(n)))
+            .collect()
+    }
+
+    /// Whether a folder is a repository of its own is not known: it is not entered, and the clean says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_be_a_repository_is_not_entered() {
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!("root may look into it", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        for shut in ["open", "shut"] {
+            std::fs::create_dir_all(d.path().join(shut).join("node_modules")).unwrap();
+        }
+        // Its names can be read, and nothing in it can be looked at.
+        let shut = paddock_testkit::shut_folder(&d.path().join("shut"), 0o400);
+        let (outputs, unread) = build_outputs(d.path());
+        drop(shut);
+        assert_eq!(outputs, [d.path().join("open/node_modules")]);
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        assert!(unread[0].0.ends_with("shut") && unread[0].1.contains("is not known"), "{unread:?}");
     }
 
     /// Only `--apply` removes, and only a finished real clean moves the next scheduled one.
@@ -612,7 +649,7 @@ mod tests {
         assert!(none.data["temp"]["skipped"].is_string(), "{}", none.data);
         let dry = run(&a, &env, &mut |_| {}).unwrap();
         assert_eq!(dry.data["temp"]["entries"], limit + 3, "{}", dry.data);
-        assert!(planted.iter().all(|p| p.exists()), "a dry run removes nothing");
+        assert!(planted.iter().all(|p| p.try_exists().unwrap()), "a dry run removes nothing");
         a.apply = true;
         let applied = run(&a, &env, &mut |_| {}).unwrap();
         let gone: Vec<&str> = applied.data["temp"]["removed"]
@@ -622,8 +659,8 @@ mod tests {
             .map(|x| x["name"].as_str().unwrap())
             .collect();
         assert_eq!(gone, ["x9-fixture-000000", "x9-fixture-000001"], "{}", applied.data);
-        assert!(!planted[0].exists() && !planted[1].exists() && planted[2].exists());
-        assert!(tmp.join("not-ours").exists());
+        assert!(!planted[0].try_exists().unwrap() && !planted[1].try_exists().unwrap() && planted[2].try_exists().unwrap());
+        assert!(tmp.join("not-ours").try_exists().unwrap());
     }
 
     /// Reading what other processes use is not implemented on Windows (ADR 0083 §1), so a dry run would remove nothing and `--apply` is refused: no folder is ever

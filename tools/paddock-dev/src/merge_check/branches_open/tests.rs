@@ -8,7 +8,6 @@ const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
 
 /// A git of the fixture; `date` is the committer and author date of what it writes.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, date: u64, args: &[&str]) -> String {
     let when = format!("{date} +0000");
     let out = crate::git_env::git()

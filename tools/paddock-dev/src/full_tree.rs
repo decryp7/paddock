@@ -4,6 +4,7 @@
 //! `dev ci kept-clone`) set that key with a non-cone pattern and still have `tools/`, `conformance/` and `.gitea/`, so the key says
 //! nothing about what a test needs.
 
+use paddock_env::{There, there};
 use std::path::Path;
 
 /// The one line printed when the tree is sparse.
@@ -18,7 +19,10 @@ const NEEDED: [&str; 3] = [
 
 /// `Some(SPARSE_MESSAGE)` when a folder the tests need is missing from `root`.
 pub fn sparse_problem(root: &Path) -> Option<&'static str> {
-    NEEDED.iter().any(|p| !root.join(p).exists()).then_some(SPARSE_MESSAGE)
+    NEEDED
+        .iter()
+        .any(|p| matches!(there(root.join(p).metadata()), There::No))
+        .then_some(SPARSE_MESSAGE)
 }
 
 #[cfg(test)]

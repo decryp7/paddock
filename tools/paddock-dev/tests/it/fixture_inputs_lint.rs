@@ -325,7 +325,7 @@ fn scan(file: &str, text: &str, in_src: bool) -> (usize, Vec<(usize, String)>) {
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             rust_files(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);

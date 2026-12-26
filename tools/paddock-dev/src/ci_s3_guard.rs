@@ -137,6 +137,9 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         stop_job_cache(&plain, &mut out);
-        assert!(!d.path().join("calls").exists(), "no sccache call without the S3 level");
+        assert!(
+            !d.path().join("calls").try_exists().unwrap(),
+            "no sccache call without the S3 level"
+        );
     }
 }

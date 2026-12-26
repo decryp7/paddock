@@ -2359,7 +2359,7 @@ fn a_dry_run_writes_no_record() {
     let mut ev = ev.with_records(path.clone());
     let mut f = Fake::default();
     land_queue(&mut f, &mut ev, &["a".to_string()], true);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
 }
 
 #[test]

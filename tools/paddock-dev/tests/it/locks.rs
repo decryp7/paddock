@@ -119,14 +119,13 @@ fn a_failing_sync_step_is_reported_and_stops_that_target_only() {
 
 // ---- the real tools on temporary workspaces -------------------------------------------------------------------------------
 
-#[allow(clippy::disallowed_methods)] // git on a scratch repository
 fn run(dir: &Path, program: &str, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git or cargo on a scratch repository; the test waits for it")]
     let s = Command::new(program).args(args).current_dir(dir).output().unwrap();
     assert!(s.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&s.stderr));
 }
 
 /// `./dev --json locks <sub>` in `root`, with cargo and npm kept away from the user's homes.
-#[allow(clippy::disallowed_methods)] // the binary under test
 fn dev(root: &Path, home: &Path, sub: &str) -> (i32, Value, String) {
     let out = crate::dev_bin::command()
         .args(["--json", "locks", sub, "--root"])
@@ -197,9 +196,12 @@ fn a_folder_without_lockfiles_is_an_error_that_says_what_to_do() {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)] // git on this repository
 fn every_tracked_lockfile_outside_the_golden_fixture_is_a_target() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "git lists the files of this repository; the test waits for it"
+    )]
     let out = Command::new("git")
         .args(["-C"])
         .arg(root)

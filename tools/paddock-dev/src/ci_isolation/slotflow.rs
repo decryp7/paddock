@@ -239,8 +239,17 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             ctx.get(PADDOCK_CI_HOME.name).unwrap_or(""),
         ],
     )?;
-    if !Path::new(&temp).is_dir() {
-        return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
+    match Path::new(&temp).metadata() {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(Stop::die(format!("the runner's per-job temp folder {temp} is not a folder"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
+        }
+        Err(e) => {
+            return Err(Stop::die(format!(
+                "the runner's per-job temp folder {temp} cannot be looked at: {e}"
+            )));
+        }
     }
     let max = max_slots(ctx)?;
     if let Some(held) = ctx.get(PADDOCK_CI_SLOT.name).filter(|s| valid_slot(s)) {

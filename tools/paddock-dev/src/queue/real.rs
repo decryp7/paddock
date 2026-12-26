@@ -342,7 +342,8 @@ impl GitTrain {
             gitea_look: real_gitea_look,
             clone_hold: Some(hold),
         };
-        if !g.root.join(".git").exists() {
+        let cloned = g.root.join(".git").try_exists();
+        if !cloned.map_err(|e| format!("whether {} is a clone is not known: {e}", g.root.display()))? {
             let kind = if authed_fetch { Child::Authed } else { Child::Local };
             let (ok, out) = g.run_in(
                 Some(scratch),
@@ -556,7 +557,8 @@ impl GitTrain {
             .trusted
             .clone()
             .ok_or_else(|| "this train has no checkout of main for the planner".to_string())?;
-        if !dir.join(".git").exists() {
+        let there = dir.join(".git").try_exists();
+        if !there.map_err(|e| format!("whether {} is a checkout is not known: {e}", dir.display()))? {
             self.ok(&["worktree", "add", "--force", "--detach", &dir.display().to_string(), main])?;
         } else {
             let (ok, out) = self.run_in(Some(&dir), Child::Local, &["checkout", "--quiet", "--force", "--detach", main])?;
