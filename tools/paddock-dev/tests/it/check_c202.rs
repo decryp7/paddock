@@ -208,6 +208,7 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "match (a(), b()) { (Ok(a), Ok(b)) => a, (Err(e), _) | (_, Err(e)) => say(e) }",
         "match look() { whole @ Ok(1) => say(whole), rest @ _ => say(rest) }",
         "match look() { Ok(n) => n, #[cfg(test)] Err(_) => 0, Err(why) => say(why) }",
+        "match next() { Some(Ok(n)) => n, Some(other) => say(other), _ => 0 }",
         "match never() { Ok(n) => n }",
         "let a = Err(why);",
         "say!(Err(why));",
