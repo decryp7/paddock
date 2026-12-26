@@ -35,5 +35,5 @@ pub use options::{
     DEFAULT_MAX_RATIO, DEFAULT_MAX_TOTAL_BYTES, Filter, Layout, Limits, Links, Modes, Options,
 };
 pub use readers::Format;
-pub use stage::{extract, sweep_stale};
+pub use stage::extract;
 pub use writer::Report;

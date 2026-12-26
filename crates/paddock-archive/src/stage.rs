@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+/// How old a leftover beside a destination is before it is removed: older than any extraction that may still run in another process.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 3600);
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A staging name for `dest`, unique per process and call: `.<name>.paddock-<kind>-<pid>-<n>` beside it.
@@ -54,11 +57,12 @@ impl Drop for Cleanup {
 /// Unpacks `archive` into the folder `dest`, all or nothing: the entries are written to a staging folder beside `dest`
 /// (same disk, so the final step is a rename), and only when every entry was written is `dest` replaced by it. A failure, a
 /// limit or a cancel removes the staging folder and leaves an existing `dest` exactly as it was (rule 11: build new data,
-/// then swap). The format is recognised from the file's content.
+/// then swap). The format is recognised from the file's content. What a crash left beside `dest` more than a day ago is removed first.
 pub fn extract(archive: &Path, dest: &Path, opts: &Options, ctl: &dyn Control) -> Result<Report> {
     let format = Format::sniff(archive)?;
     let parent = parent_of(dest);
     std::fs::create_dir_all(&parent).map_err(io("create folder", &parent))?;
+    sweep_stale(dest, LEFT_BEHIND);
     let staging = sibling(dest, "staging");
     std::fs::create_dir(&staging).map_err(io("create folder", &staging))?;
     let mut cleanup = Cleanup(Some(staging.clone()));
@@ -135,7 +139,7 @@ fn still_needed(old: &Path, dest: &Path, found: std::io::Result<Metadata>) -> Op
 /// Removes staging, expansion and moved-aside leftovers of `dest` that a crash left in its parent folder and that are older
 /// than `older_than` (so a run in another process is not touched). Returns how many were removed. A folder that was moved aside stays while
 /// `dest` is not there: it is then the only copy. What can't be read or removed stays too, and the log says so.
-pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
+fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
     sweep(dest, older_than, &mut |dest| dest.metadata())
 }
 
