@@ -40,7 +40,7 @@ pub enum AiState {
         /// What the app asked for.
         needs: Caps,
     },
-    /// Connected and something else is wrong; the text says what.
+    /// Something else is wrong, or whether Pitwall runs is not known; the text says what.
     #[serde(rename_all = "camelCase")]
     Unavailable {
         /// The reason, one sentence.
@@ -73,6 +73,12 @@ impl AiState {
                     .clone()
                     .unwrap_or_else(|| "Pitwall speaks another connection version.".into()),
                 update_app: view.problem.as_deref().is_some_and(|p| p.contains("newer")),
+            },
+            FoundKind::Unclear => AiState::Unavailable {
+                message: view
+                    .problem
+                    .clone()
+                    .unwrap_or_else(|| "Whether Pitwall runs is not known.".into()),
             },
             FoundKind::Running if !view.paired => AiState::NeedsPairing,
             FoundKind::Running if view.usable => AiState::Ready {
