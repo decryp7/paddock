@@ -11,6 +11,7 @@
 
 use crate::discover::{Browser, this_os};
 use paddock_download::Downloader;
+use paddock_env::{There, known, there};
 use paddock_jobs::JobContext;
 use paddock_proc::{Limits, Outcome};
 use paddock_runtime::{Catalogue, OsKind, RuntimeKind, RuntimeStore};
@@ -98,10 +99,16 @@ impl RuntimeKind for ChromeForTesting {
 /// exit cleanly with a document.
 fn windows_self_test(executable: &Path, version: &str) -> std::result::Result<String, String> {
     let dir = executable.parent().unwrap_or(Path::new("."));
-    if !dir.join(format!("{version}.manifest")).is_file() {
-        return Err(format!(
-            "it is not version {version} (no {version}.manifest beside it)"
-        ));
+    match there(dir.join(format!("{version}.manifest")).metadata()) {
+        There::Yes(found) if found.is_file() => {}
+        There::NotKnown(why) => {
+            return Err(format!("{version}.manifest cannot be looked at: {why}"));
+        }
+        _ => {
+            return Err(format!(
+                "it is not version {version} (no {version}.manifest beside it)"
+            ));
+        }
     }
     let profile =
         std::env::temp_dir().join(format!("paddock-cft-self-test-{}", std::process::id()));
@@ -115,7 +122,7 @@ fn windows_self_test(executable: &Path, version: &str) -> std::result::Result<St
     .arg(format!("--user-data-dir={}", profile.display()))
     .arg(crate::launch::START_PAGE);
     let out = paddock_proc::run_bounded(cmd, Limits::new(SELF_TEST_LIMIT).max_output(64 * 1024));
-    let _ = std::fs::remove_dir_all(&profile);
+    paddock_proc::cleanup::remove_dir_all_warn(&profile);
     let out = out.map_err(|e| e.to_string())?;
     check_dump(
         out.outcome == Outcome::TimedOut,
@@ -173,12 +180,15 @@ pub fn locate(root: &Path, os: OsKind) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut found: Vec<PathBuf> = Vec::new();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
+        let unread = "A part of the unpacked browser could not be read";
+        let Some(rd) = known(unread, std::fs::read_dir(&d)) else {
             continue;
         };
-        for e in rd.flatten() {
+        for e in rd.filter_map(|e| known(unread, e)) {
             let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
+            let Some(ft) = known(unread, e.file_type()) else {
+                continue;
+            };
             if ft.is_dir() {
                 stack.push(p);
             } else if ft.is_file()
@@ -506,5 +516,16 @@ mod tests {
             Ok("Chromium 9.9 --version".into())
         );
         assert!(k.self_test(&d.path().join("missing"), "9.9").is_err());
+    }
+
+    /// A link that leads to itself can be looked at by nobody.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_nobody_can_look_at_is_not_called_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("1.2.3.4.manifest");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let said = windows_self_test(&dir.path().join("chrome.exe"), "1.2.3.4").unwrap_err();
+        assert!(said.contains("cannot be looked at"), "{said}");
     }
 }
