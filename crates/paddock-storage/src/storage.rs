@@ -1135,6 +1135,16 @@ mod tests {
         assert!(fx.root.join("cache/dir/b.bin").try_exists().unwrap());
     }
 
+    /// What a preview offers was measured whole, and the re-check can measure as much.
+    #[test]
+    fn the_re_check_of_an_item_reaches_as_far_as_the_scan() {
+        let s = Storage::new(Arc::new(Vec::<Category>::new()));
+        let (mut scan, mut item) = (s.budget(), s.item_budget());
+        while scan.take() {
+            assert!(item.take(), "a scan measures more than a re-check");
+        }
+    }
+
     /// The items of the category are all measured whole: only that there are more makes the numbers lower bounds.
     #[test]
     fn a_category_with_more_items_than_are_listed_says_so() {
