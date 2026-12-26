@@ -116,7 +116,7 @@ fn execute(a: &Args, quiet: bool, err: &mut dyn Write) -> Result<Report, CliErro
                 Ok(r) => Some(r),
                 Err(e) => {
                     if !quiet {
-                        let _ = writeln!(err, "note: no regression check, {e}");
+                        paddock_cli::note(err, &format!("note: no regression check, {e}"));
                     }
                     None
                 }
@@ -154,12 +154,11 @@ fn execute(a: &Args, quiet: bool, err: &mut dyn Write) -> Result<Report, CliErro
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Exit {
     let (flags, rest) = CommonFlags::extract(args);
     if flags.help {
-        let _ = write!(out, "{}", help().render());
-        return Exit::Ok;
+        return paddock_cli::print(out, err, &help().render());
     }
     if flags.version {
-        let _ = writeln!(out, "{}", version_line(NAME, env!("CARGO_PKG_VERSION")));
-        return Exit::Ok;
+        let version = version_line(NAME, env!("CARGO_PKG_VERSION"));
+        return paddock_cli::print(out, err, &format!("{version}\n"));
     }
     let result = parse(&rest).and_then(|a| execute(&a, flags.quiet, err));
     // `propose` prints TOML, which JSON mode would wrap; it is TOML in both, so it bypasses `Format::Json`.

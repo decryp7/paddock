@@ -187,7 +187,9 @@ fn starts_a_named_grandchild_beside_it_and_writes_its_pid() {
     );
     let pid: u32 = text.trim().parse().unwrap();
     assert!(pid > 0);
-    wait_until("the grandchild wrote its marker", || marker.exists());
+    wait_until("the grandchild wrote its marker", || {
+        marker.try_exists().unwrap()
+    });
 }
 
 #[test]
@@ -661,7 +663,7 @@ fn writes_atomically_and_makes_folders() {
     let pid = std::fs::read_to_string(&f).unwrap();
     assert!(pid.trim().parse::<u32>().is_ok(), "{pid:?}");
     assert!(
-        !f.with_file_name("pid.part").exists(),
+        !f.with_file_name("pid.part").try_exists().unwrap(),
         "no half-written file is left"
     );
 }
@@ -710,7 +712,10 @@ fn installs_a_second_stand_in_that_answers_for_itself() {
     std::fs::copy(&made, &copied).unwrap();
     assert_eq!(out(&run(&copied, &["--version"])), "0\n");
     assert!(
-        !out_dir.join("paddock-dev.stand-in.json").exists(),
+        !out_dir
+            .join("paddock-dev.stand-in.json")
+            .try_exists()
+            .unwrap(),
         "no script is left beside it"
     );
 }
@@ -734,7 +739,7 @@ fn a_named_pipe_hands_one_stand_in_to_another_and_the_reader_blocks_until_it_is_
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    wait_until("the named pipe exists", || fifo.exists());
+    wait_until("the named pipe exists", || fifo.try_exists().unwrap());
     // clock: absence — the reader blocks on a pipe nobody writes; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(150));
     assert!(
@@ -766,7 +771,7 @@ fn a_stand_in_that_ignores_term_survives_it_and_dies_of_kill() {
         .install()
         .unwrap();
     let mut child = TestCommand::new(p.program()).spawn().unwrap();
-    wait_until("it is up", || ready.exists());
+    wait_until("it is up", || ready.try_exists().unwrap());
     // conformance: pid-kill — the pid is of a child this test spawned and still holds (not reaped), so it cannot have been handed on
     let term = paddock_env::command::command("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -821,10 +826,10 @@ fn a_stand_in_that_stops_itself_goes_on_after_sigcont() {
         .install()
         .unwrap();
     let mut child = TestCommand::new(p.program()).spawn().unwrap();
-    wait_until("it wrote before stopping", || before.exists());
+    wait_until("it wrote before stopping", || before.try_exists().unwrap());
     // clock: absence — the child stops itself; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!after.exists(), "it did not stop");
+    assert!(!after.try_exists().unwrap(), "it did not stop");
     let id = child.id().to_string();
     assert!(
         // conformance: pid-kill — the pid is of a child this test spawned and still holds (not reaped), so it cannot have been handed on
@@ -835,7 +840,7 @@ fn a_stand_in_that_stops_itself_goes_on_after_sigcont() {
             .success()
     );
     assert!(child.wait().unwrap().success());
-    assert!(after.exists());
+    assert!(after.try_exists().unwrap());
 }
 
 /// A program the OS killed: the caller sees signal 9 and no exit code, after what it printed before.
@@ -1201,7 +1206,7 @@ fn a_bundled_install_runs_under_any_name_it_is_copied_to() {
         .unwrap();
     assert!(run(maker.program(), &[]).status.success());
     // No script beside it, and a copy under another name: it still answers.
-    assert!(!s.work().join("made.stand-in.json").exists());
+    assert!(!s.work().join("made.stand-in.json").try_exists().unwrap());
     let other = s
         .work()
         .join(format!("other{}", std::env::consts::EXE_SUFFIX));
@@ -1390,7 +1395,7 @@ fn a_stand_in_replaced_while_it_starts_still_reads_its_own_script() {
         .unwrap();
     let mut publisher = TestCommand::new(publisher.program()).spawn().unwrap();
     wait_until("the publisher's first install", || {
-        s.work().join("ready").exists()
+        s.work().join("ready").try_exists().unwrap()
     });
     let (mut starts, mut failed) = (0, Vec::new());
     // Start the tool while the publisher replaces it, and once more after it has ended.

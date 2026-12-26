@@ -86,7 +86,7 @@ fn masking_free_text() {
 #[test]
 fn a_cargo_configuration_that_cannot_be_read_is_not_known() {
     let rig = Rig::new();
-    let file = rig.root().join(".cargo/config.toml");
+    let file = rig.root().join(".cargo").join("config.toml");
     fs::create_dir_all(&file).unwrap();
     let why = paddock_run::testing::config_target_dirs(rig.root(), None).unwrap_err();
     assert!(why.contains(&*file.to_string_lossy()), "{why}");

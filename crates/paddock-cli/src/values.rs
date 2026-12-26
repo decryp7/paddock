@@ -5,6 +5,7 @@ use jiff::tz::TimeZone;
 /// Epoch milliseconds of a civil time read as UTC.
 fn utc_ms(d: DateTime) -> Option<i64> {
     d.to_zoned(TimeZone::UTC)
+        // conformance: dropped-error — a time outside of the calendar is no time, and `parse_time` says that with the text
         .ok()
         .map(|z| z.timestamp().as_millisecond())
 }
@@ -22,12 +23,14 @@ pub fn parse_time(text: &str) -> Result<i64, String> {
         "%Y-%m-%d %H:%M",
         "%Y-%m-%dT%H:%M",
     ] {
+        // conformance: dropped-error — the next form is tried, and the refusal at the end names all of them
         if let Ok(d) = DateTime::strptime(fmt, t)
             && let Some(ms) = utc_ms(d)
         {
             return Ok(ms);
         }
     }
+    // conformance: dropped-error — as above
     if let Ok(d) = Date::strptime("%Y-%m-%d", t)
         && let Some(ms) = utc_ms(d.at(0, 0, 0, 0))
     {

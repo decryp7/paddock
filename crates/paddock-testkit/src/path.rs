@@ -24,6 +24,30 @@ pub fn is_dir(path: impl AsRef<Path>) -> bool {
     kind_at(path.as_ref()).is_some_and(|k| k.is_dir())
 }
 
+/// Whether a file is at `path`, for a search through folders that the kit did not choose (`PATH`): a place that cannot be looked at is no
+/// hit, as for a shell, and is said on the errors.
+pub(crate) fn finds_file(path: &Path) -> bool {
+    found(path).is_some_and(|k| k.is_file())
+}
+
+/// [`finds_file`] for a folder.
+pub(crate) fn finds_dir(path: &Path) -> bool {
+    found(path).is_some_and(|k| k.is_dir())
+}
+
+fn found(path: &Path) -> Option<std::fs::FileType> {
+    match there(path.metadata()) {
+        There::Yes(found) => Some(found.file_type()),
+        There::No => None,
+        // A part of the way is a file: then nothing is below it.
+        There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => None,
+        There::NotKnown(why) => {
+            eprintln!("{} could not be looked at: {why}", path.display());
+            None
+        }
+    }
+}
+
 #[track_caller]
 fn kind_at(path: &Path) -> Option<std::fs::FileType> {
     match there(path.metadata()) {

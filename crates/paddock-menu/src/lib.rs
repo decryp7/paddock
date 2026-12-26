@@ -33,6 +33,7 @@
 //! assert_eq!(paddock_menu::item_ids(&spec), ["pw.view.sidebar"]);
 //! assert_eq!(diff(Some(&spec), &spec), Update::Unchanged);
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod accelerator;
 pub mod manifest;

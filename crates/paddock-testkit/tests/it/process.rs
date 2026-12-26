@@ -250,14 +250,17 @@ fn home_and_temp_are_the_commands_private_folders_never_the_machines() {
 fn the_private_folder_goes_with_the_command_and_a_given_one_stays() {
     let c = TestCommand::new("env");
     let own = c.private_dir().to_path_buf();
-    assert!(own.is_dir());
+    assert!(paddock_testkit::path::is_dir(&own));
     drop(c);
-    assert!(!own.exists(), "the private folder was not removed");
+    assert!(
+        !own.try_exists().unwrap(),
+        "the private folder was not removed"
+    );
     let d = paddock_testkit::tempdir();
     let c = TestCommand::new_in("env", &d.path().join("mine"));
     assert_eq!(c.private_dir(), d.path().join("mine"));
     drop(c);
-    assert!(d.path().join("mine/home").is_dir());
+    assert!(paddock_testkit::path::is_dir(d.path().join("mine/home")));
 }
 
 #[test]
@@ -370,7 +373,8 @@ fn a_build_child_gets_the_runs_target_folder_and_build_variables_but_a_plain_one
     assert_eq!(get("RUSTFLAGS").as_deref(), Some("-Cinstrument-coverage"));
     assert_eq!(get("RUSTC_WRAPPER").as_deref(), Some("sccache"));
     assert!(
-        get("CARGO_TARGET_DIR").is_some_and(|t| std::path::Path::new(&t).is_dir()),
+        get("CARGO_TARGET_DIR")
+            .is_some_and(|t| paddock_testkit::path::is_dir(std::path::Path::new(&t))),
         "{built:?}"
     );
 }
@@ -403,9 +407,12 @@ fn a_dropped_test_childs_private_folder_goes_with_it() {
         .spawn()
         .unwrap();
     let private = child.private_dir().to_path_buf();
-    assert!(private.is_dir());
+    assert!(paddock_testkit::path::is_dir(&private));
     drop(child);
-    assert!(!private.exists(), "the private folder outlived the child");
+    assert!(
+        !private.try_exists().unwrap(),
+        "the private folder outlived the child"
+    );
 }
 
 #[test]
@@ -626,7 +633,7 @@ fn git_for_windows_found_through_mingw64_brings_its_usr_bin() {
         .child
         .iter()
         .map(|d| d.join("git.exe"))
-        .find(|p| p.is_file())
+        .find(|p| paddock_testkit::path::is_file(p))
         .map(|p| p.to_string_lossy().replace('/', "\\").to_lowercase());
     let real = git
         .join("mingw64\\bin\\git.exe")
@@ -764,7 +771,10 @@ fn a_link_folder_removed_under_a_process_is_made_again_on_its_next_command() {
         !again.toolchain.is_empty(),
         "the next command has no toolchain links: {again}"
     );
-    assert!(again.toolchain.iter().all(|l| l.exists()), "{again}");
+    assert!(
+        again.toolchain.iter().all(|l| l.try_exists().unwrap()),
+        "{again}"
+    );
 }
 
 /// The sweep removes, once they are an hour old, the staging folders (`.`) a crashed process left and the link folders whose
@@ -798,20 +808,25 @@ fn the_sweep_removes_only_hour_old_staging_folders_and_folders_of_gone_programs(
     .unwrap();
     sweep_toolchain_folders(root.path(), SystemTime::now());
     assert!(
-        live.is_dir() && gone.is_dir() && staging.is_dir(),
+        paddock_testkit::path::is_dir(&live)
+            && paddock_testkit::path::is_dir(&gone)
+            && paddock_testkit::path::is_dir(&staging),
         "a young folder was removed"
     );
     sweep_toolchain_folders(
         root.path(),
         SystemTime::now() + Duration::from_secs(2 * 3600), // clock: data — a date two hours on, given to a pure sweep
     );
-    assert!(!staging.exists(), "an old staging folder stayed");
     assert!(
-        !gone.exists(),
+        !staging.try_exists().unwrap(),
+        "an old staging folder stayed"
+    );
+    assert!(
+        !gone.try_exists().unwrap(),
         "an old folder whose programs are all gone stayed"
     );
     assert!(
-        live.is_dir(),
+        paddock_testkit::path::is_dir(&live),
         "a folder whose programs are there was removed"
     );
 }
@@ -997,7 +1012,7 @@ fn every_redirected_folder_exists_inside_the_private_folder() {
             "{name}={folder:?} is outside the private folder {private:?}"
         );
         assert!(
-            folder.is_dir(),
+            paddock_testkit::path::is_dir(folder),
             "{name}={folder:?} does not exist, so a known-folder lookup through it fails"
         );
         checked += 1;

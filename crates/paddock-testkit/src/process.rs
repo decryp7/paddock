@@ -38,6 +38,8 @@
 //! starts below it is not the testkit's to end (it has no `paddock_proc`): start the command through
 //! `paddock_testkit_start::Reaper::spawn_test` when it does (ADR 0100 D8, ADR 0103).
 
+use crate::path::{finds_dir, finds_file};
+use paddock_env::{There, there};
 use std::ffi::{OsStr, OsString};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -283,7 +285,7 @@ impl TestCommand {
         // Only when the home has none, and whole: written to a temporary file, then linked into place, which never replaces a
         // file (a test that prepared a `new_in` home keeps its own; children sharing one home never see half a file).
         let config = home.join(".gitconfig");
-        if !config.exists()
+        if matches!(there(config.metadata()), There::No)
             && let Ok(mut staged) = tempfile::NamedTempFile::new_in(&home)
             && std::io::Write::write_all(&mut staged, GITCONFIG.as_bytes()).is_ok()
         {
@@ -337,7 +339,7 @@ impl TestCommand {
                     .home
                     .as_ref()
                     .map(|h| h.join(folder))
-                    .filter(|p| p.is_dir())
+                    .filter(|p| finds_dir(p))
             {
                 cmd.env(k, real);
             }
@@ -856,7 +858,7 @@ pub(crate) fn log_once(line: &str) {
 fn linked_program(dir: &Path, program: &OsStr) -> Option<PathBuf> {
     let mut name = program.to_os_string();
     name.push(std::env::consts::EXE_SUFFIX);
-    Some(dir.join(name)).filter(|p| p.exists())
+    Some(dir.join(name)).filter(|p| finds_file(p))
 }
 
 /// The first line of a link folder's [`LINKS`] record: a folder without it, or with another, is made again.
@@ -872,7 +874,7 @@ fn folder_is_valid(dir: &Path) -> bool {
     lines.next() == Some(LINKS_HEADER)
         && lines.all(|l| {
             l.split_once('\t')
-                .is_some_and(|(name, _)| dir.join(name).exists())
+                .is_some_and(|(name, _)| finds_file(&dir.join(name)))
         })
 }
 
@@ -909,7 +911,7 @@ fn toolchain_sources(machine: &Ambient) -> Vec<(PathBuf, String)> {
             };
             (source, format!("{name}{}", std::env::consts::EXE_SUFFIX))
         })
-        .filter(|(p, _)| p.is_absolute() && p.is_file())
+        .filter(|(p, _)| p.is_absolute() && finds_file(p))
         .collect()
 }
 
@@ -1013,7 +1015,7 @@ fn link_folder(toolchain: &Toolchain, root: &Path) -> std::io::Result<Option<Pat
         return Err(e);
     }
     // A folder of an older format, or one missing a link, is replaced.
-    if dir.is_dir() && !folder_is_valid(&dir) {
+    if finds_dir(&dir) && !folder_is_valid(&dir) {
         let _ = std::fs::remove_dir_all(&dir);
     }
     match std::fs::rename(&staging, &dir) {
@@ -1073,7 +1075,10 @@ fn sweep(root: &Path, now: std::time::SystemTime) {
                     .filter_map(|l| l.split_once('\t'))
                     .map(|(_, src)| src)
                     .collect();
-                !targets.is_empty() && targets.iter().all(|src| !Path::new(src).exists())
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|src| matches!(there(Path::new(src).metadata()), There::No))
             })
         };
         if staging || all_gone() {
@@ -1205,7 +1210,7 @@ const EXEC_PATH_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// `cmd/git.exe` or `bin/git.exe`; either way only a folder with a `usr/bin` is Git's.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn git_root_from(exec_path: Option<&Path>, git: &Path) -> Option<PathBuf> {
-    let is_git = |r: &Path| r.join("usr").join("bin").is_dir();
+    let is_git = |r: &Path| finds_dir(&r.join("usr").join("bin"));
     if let Some(root) = exec_path
         .and_then(|e| e.ancestors().nth(3))
         .filter(|r| is_git(r))
@@ -1217,8 +1222,8 @@ fn git_root_from(exec_path: Option<&Path>, git: &Path) -> Option<PathBuf> {
         .take(3)
         .find(|r| {
             is_git(r)
-                && (r.join("cmd").join("git.exe").is_file()
-                    || r.join("bin").join("git.exe").is_file())
+                && (finds_file(&r.join("cmd").join("git.exe"))
+                    || finds_file(&r.join("bin").join("git.exe")))
         })
         .map(Path::to_path_buf)
 }
@@ -1260,7 +1265,7 @@ fn tail_dirs(machine: &Ambient, links: Option<&Path>, git_root: Option<&Path>) -
         if *tool == "git"
             && let Some(usr_bin) = git_root
                 .map(|root| root.join("usr").join("bin"))
-                .filter(|d| d.is_dir())
+                .filter(|d| finds_dir(d))
         {
             dirs.push(usr_bin);
         }
@@ -1378,7 +1383,7 @@ pub(crate) fn resolve_all(
                 }
                 let candidate = dir.join(&name);
                 count_look();
-                if candidate.is_file() {
+                if finds_file(&candidate) {
                     out[i] = Some(candidate.into_os_string());
                     break;
                 }
@@ -1423,7 +1428,7 @@ mod tests {
                 let mut name = program.to_os_string();
                 name.push(ext);
                 let candidate = dir.join(&name);
-                if candidate.is_file() {
+                if finds_file(&candidate) {
                     return candidate.into_os_string();
                 }
             }

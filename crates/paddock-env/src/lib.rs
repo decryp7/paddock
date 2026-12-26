@@ -67,6 +67,7 @@ pub mod test_fixture;
 pub mod text_busy;
 mod there;
 mod versioned;
+mod warned;
 pub mod winpath;
 
 pub use address::{Login, login_of, shown_address, shown_host};
@@ -94,3 +95,4 @@ pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,
     VersionedFile,
 };
+pub use warned::warned;

@@ -608,7 +608,10 @@ mod tests {
             "the child {} outlived its TestChild",
             id.pid()
         );
-        assert!(!private.exists(), "the private folder outlived the child");
+        assert!(
+            !private.try_exists().unwrap(),
+            "the private folder outlived the child"
+        );
     }
 
     /// What a `TestCommand` child started below it ends with the test when the child was started through the reaper

@@ -79,7 +79,7 @@ fn saves_and_reads_a_layout_from_the_main_window_and_a_pop_out() {
         invoke(&main, "layout_get", json!({ "key": "main" })),
         Ok(Value::Null)
     );
-    assert!(dir.path().join(FILE_NAME).exists());
+    assert!(dir.path().join(FILE_NAME).try_exists().unwrap());
 }
 
 #[test]

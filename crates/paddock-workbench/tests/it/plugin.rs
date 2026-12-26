@@ -301,7 +301,12 @@ fn layouts_are_saved_through_the_plugin_and_a_pop_out_reads_them() {
         invoke(&popout, "layout_get", json!({ "key": "main" })).unwrap(),
         json!({ "version": 1 })
     );
-    assert!(dir.path().join("workbench-layout.json").exists());
+    assert!(
+        dir.path()
+            .join("workbench-layout.json")
+            .try_exists()
+            .unwrap()
+    );
     assert!(
         text(
             &invoke(

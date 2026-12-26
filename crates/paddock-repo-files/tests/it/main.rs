@@ -75,7 +75,11 @@ fn walk_is_bounded_and_refuses_a_non_folder() {
     let err = walk(&d.path().join("a"), WalkLimits::default()).unwrap_err();
     assert!(matches!(err, RepoFilesError::NotAFolder(_)));
     assert!(err.to_string().contains("repository root"));
-    assert!(walk(&d.path().join("nope"), WalkLimits::default()).is_err());
+    let err = walk(&d.path().join("nope"), WalkLimits::default()).unwrap_err();
+    assert!(matches!(err, RepoFilesError::NotAFolder(_)), "{err}");
+    // A name that no system takes: whether the folder is there is not known.
+    let err = walk(&d.path().join("no\0name"), WalkLimits::default()).unwrap_err();
+    assert!(matches!(err, RepoFilesError::Io { .. }), "{err}");
     assert_eq!(WalkLimits::default().max_depth, 64);
 }
 

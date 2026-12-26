@@ -21,7 +21,9 @@
 //!
 //! Everything but [`Build::run`] is a pure function of an injected environment and is tested on every OS; `run` (feature
 //! `tauri-build`) is the thin call into tauri-build.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_env::{There, there};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -322,13 +324,15 @@ pub fn create_placeholders_noted(
     let mut created = Vec::new();
     let mut notes = Vec::new();
     for file in files {
-        if file.exists() {
-            continue;
-        }
         let io = |source| BuildError::Io {
             path: file.clone(),
             source,
         };
+        match there(file.metadata()) {
+            There::Yes(_) => continue,
+            There::No => {}
+            There::NotKnown(why) => return Err(io(why)),
+        }
         fs::create_dir_all(file.parent().unwrap_or(Path::new(""))).map_err(io)?;
         fs::write(file, b"").map_err(io)?;
         if let Err(e) = stamp(file) {

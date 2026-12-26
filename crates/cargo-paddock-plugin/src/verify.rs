@@ -13,7 +13,8 @@ use std::path::Path;
 /// A public key given as key text, or as a file holding it (at most 4 KiB).
 fn trusted_key(cwd: &Path, given: &str) -> Result<PublicKey, CliError> {
     let file = cwd.join(given);
-    let text = if file.is_file() {
+    let seen = crate::project::is_file(&file);
+    let text = if matches!(seen, Ok(true)) {
         let meta = std::fs::metadata(&file).map_err(|e| package(&PackageError::from(e)))?;
         if meta.len() > 4096 {
             return Err(CliError::failure(format!(
@@ -26,7 +27,8 @@ fn trusted_key(cwd: &Path, given: &str) -> Result<PublicKey, CliError> {
     } else {
         given.to_string()
     };
-    PublicKey::parse(&text).map_err(|e| package(&e))
+    // Text that is no key and names a file nobody can look at: the file is what was meant.
+    PublicKey::parse(&text).map_err(|e| seen.err().unwrap_or_else(|| package(&e)))
 }
 
 /// `verify`.

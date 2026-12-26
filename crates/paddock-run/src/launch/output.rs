@@ -216,7 +216,9 @@ impl Stream {
                 Ok(n) => &buf[..n],
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    let _ = cut_by(&e).map(|why| self.cut.set(why));
+                    if let Some(why) = cut_by(&e) {
+                        self.cut.get_or_init(|| why);
+                    }
                     break;
                 }
             };
@@ -226,7 +228,9 @@ impl Stream {
             self.bytes.fetch_add(piece.len() as u64, Ordering::SeqCst);
             self.writing.store(false, Ordering::SeqCst);
             if let Err(e) = written {
-                let _ = cut_by(&e).map(|why| self.cut.set(why));
+                if let Some(why) = cut_by(&e) {
+                    self.cut.get_or_init(|| why);
+                }
                 break;
             }
         }

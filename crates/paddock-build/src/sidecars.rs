@@ -26,6 +26,7 @@ pub fn any_placeholder(files: &[PathBuf]) -> bool {
 /// object is replaced (Tauri would refuse it anyway).
 pub fn hide_external_bin(current: Option<&str>) -> String {
     let mut patch = current
+        // conformance: dropped-error — text that is no JSON is replaced like every value that is no object: Tauri would refuse it anyway
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));

@@ -54,6 +54,7 @@
 //!     Query [MAIN] limit 10 => a::summary,
 //! }
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod error;
 pub mod guard;

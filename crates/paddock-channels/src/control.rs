@@ -309,8 +309,14 @@ impl ChannelsControl {
                 .channel(&old.id)
                 .is_some_and(|c| c.secret_name().is_some());
             if !still_needed {
-                // A secret that cannot be deleted now is deleted by the next save; the settings are already right.
-                let _ = old.forget_secret(self.secrets.as_ref());
+                // The settings are right already, so the save stands.
+                paddock_env::warned(
+                    &format!(
+                        "The secret of the removed channel {} stays in the credential store",
+                        old.id
+                    ),
+                    old.forget_secret(self.secrets.as_ref()),
+                );
             }
         }
         self.view(settings)

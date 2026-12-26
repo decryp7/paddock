@@ -13,7 +13,7 @@
 //! The caller passes the `git` command to use ([`Reader::new`]): the program, the repository (`-C <root>`) and the environment are
 //! its policy (paddock-dev removes the repository-selecting variables a hook sets; ADR 0100). Reading is all a reader does: it never
 //! writes to the repository.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 use paddock_proc::{Session, SessionError, SessionLimits};
@@ -502,6 +502,7 @@ const MAX_PEELS: usize = 16;
 
 impl Gix {
     fn open(root: &std::path::Path) -> Option<Gix> {
+        // conformance: dropped-error — git is asked instead, and says what is wrong with the folder
         let mut repo = gix::open(root).ok()?;
         repo.object_cache_size_if_unset(16 * 1024 * 1024);
         Some(Gix {
@@ -516,6 +517,7 @@ impl Gix {
             && hex
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        // conformance: dropped-error — `None` is "no whole id", and git is asked for the name as it stands
         .then(|| gix::ObjectId::from_hex(hex.as_bytes()).ok())
         .flatten()
     }
@@ -531,6 +533,7 @@ impl Gix {
 
     /// The object `id` names: its header first, and its content only when `data` and the header says it is at most `max` bytes.
     fn fetch(&self, id: gix::ObjectId, data: bool, max: usize) -> Said {
+        // conformance: dropped-error — git is asked for the same object, and says what is wrong with it
         let Ok(Some(h)) = self.repo.try_find_header(id) else {
             return Said::AskGit;
         };

@@ -40,8 +40,18 @@ fn io_error(path: &Path, e: &ignore::Error) -> RepoFilesError {
 /// skipped, hidden files are kept and symbolic links are not followed (a link is listed as a file only when it points to
 /// one; a link to a folder is skipped).
 pub fn walk(root: &Path, limits: WalkLimits) -> Result<Vec<RepoFile>, RepoFilesError> {
-    if !root.is_dir() {
-        return Err(RepoFilesError::NotAFolder(root.to_path_buf()));
+    match std::fs::metadata(root) {
+        Ok(of) if of.is_dir() => {}
+        Ok(_) => return Err(RepoFilesError::NotAFolder(root.to_path_buf())),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+            return Err(RepoFilesError::NotAFolder(root.to_path_buf()));
+        }
+        Err(source) => {
+            return Err(RepoFilesError::Io {
+                path: root.to_path_buf(),
+                source,
+            });
+        }
     }
     let mut out = Vec::new();
     let walker = WalkBuilder::new(root)

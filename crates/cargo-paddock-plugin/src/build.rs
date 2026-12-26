@@ -2,7 +2,7 @@
 
 use crate::Context;
 use crate::args::BuildArgs;
-use crate::project::Project;
+use crate::project::{Project, is_file};
 use paddock_cli::{CliError, Report};
 use paddock_plugin_package::manifest::{host_target, valid_target};
 use serde_json::json;
@@ -89,7 +89,7 @@ pub fn run_steps(
             }
         })?;
         let path = project.built(&step.target, step.explicit);
-        if !path.is_file() {
+        if !is_file(&path)? {
             return Err(CliError::failure(format!("cargo did not make {}.", path.display()))
                 .with_hint(format!(
                     "The program is named after `binary = \"{0}\"` in manifest.toml; make that the crate's binary (name = \"{0}\" in Cargo.toml or a [[bin]]).",

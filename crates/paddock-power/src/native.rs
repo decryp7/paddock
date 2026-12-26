@@ -164,6 +164,24 @@ mod imp {
         }
     }
 
+    /// Tells the subscriber how the start went.
+    fn answer(to: &mpsc::Sender<Result<usize, PowerError>>, how: Result<usize, PowerError>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it waits for this answer; when it is gone, nobody does"
+        )]
+        let _ = to.send(how);
+    }
+
+    /// Waits for the power thread, which has been told to end.
+    fn ended(thread: JoinHandle<()>) {
+        if thread.join().is_err() {
+            log::warn!(
+                "The power thread ended with a panic: its registration with the system may stay until this program ends"
+            );
+        }
+    }
+
     struct Watch {
         stop: Arc<AtomicBool>,
         run_loop: usize,
@@ -178,7 +196,7 @@ mod imp {
             // SAFETY: CFRunLoopStop is thread-safe; the run loop belongs to the thread joined just below.
             unsafe { CFRunLoopStop(self.run_loop as CfRef) };
             if let Some(t) = self.thread.take() {
-                let _ = t.join();
+                ended(t);
             }
         }
     }
@@ -205,11 +223,14 @@ mod imp {
                         IORegisterForSystemPower(refcon, &raw mut port, on_power, &raw mut notifier)
                     };
                     if root == 0 {
-                        let _ = tx.send(Err(PowerError::Os {
-                            call: "IORegisterForSystemPower",
-                            code: 0,
-                            detail: "returned no connection".into(),
-                        }));
+                        answer(
+                            &tx,
+                            Err(PowerError::Os {
+                                call: "IORegisterForSystemPower",
+                                code: 0,
+                                detail: "returned no connection".into(),
+                            }),
+                        );
                         return;
                     }
                     ctx.root.store(root, Ordering::SeqCst);
@@ -223,7 +244,7 @@ mod imp {
                         );
                         rl
                     };
-                    let _ = tx.send(Ok(run_loop as usize));
+                    answer(&tx, Ok(run_loop as usize));
                     while !stop_thread.load(Ordering::SeqCst) {
                         // Polls the stop flag every half second; CFRunLoopStop wakes it earlier.
                         // SAFETY: plain run loop call on this thread.
@@ -247,7 +268,7 @@ mod imp {
                     thread: Some(thread),
                 })),
                 Ok(Err(e)) => {
-                    let _ = thread.join();
+                    ended(thread);
                     Err(e)
                 }
                 Err(_) => Err(PowerError::Unavailable {
@@ -472,30 +493,31 @@ mod imp {
     impl Drop for Inhibitor {
         fn drop(&mut self) {
             if let Some((conn, cookie)) = self.screen.take() {
-                let _ = conn.call_method(
+                let given_back = conn.call_method(
                     Some("org.freedesktop.ScreenSaver"),
                     "/org/freedesktop/ScreenSaver",
                     Some("org.freedesktop.ScreenSaver"),
                     "UnInhibit",
                     &(cookie,),
                 );
+                if let Err(why) = given_back {
+                    log::warn!("The screen may stay on until this program ends: {why}");
+                }
             }
         }
     }
 
-    fn screen_inhibit(who: &str, why: &str) -> Option<(Connection, u32)> {
-        let conn = Connection::session().ok()?;
-        let reply = conn
-            .call_method(
-                Some("org.freedesktop.ScreenSaver"),
-                "/org/freedesktop/ScreenSaver",
-                Some("org.freedesktop.ScreenSaver"),
-                "Inhibit",
-                &(who, why),
-            )
-            .ok()?;
-        let cookie: u32 = reply.body().deserialize().ok()?;
-        Some((conn, cookie))
+    fn screen_inhibit(who: &str, why: &str) -> zbus::Result<(Connection, u32)> {
+        let conn = Connection::session()?;
+        let reply = conn.call_method(
+            Some("org.freedesktop.ScreenSaver"),
+            "/org/freedesktop/ScreenSaver",
+            Some("org.freedesktop.ScreenSaver"),
+            "Inhibit",
+            &(who, why),
+        )?;
+        let cookie: u32 = reply.body().deserialize()?;
+        Ok((conn, cookie))
     }
 
     impl PowerOs for System {
@@ -524,9 +546,13 @@ mod imp {
                 code: 0,
                 detail: e.to_string(),
             })?;
-            let screen = (request.scope == Scope::SystemAndDisplay)
-                .then(|| screen_inhibit(&request.who, &request.why))
-                .flatten();
+            let mut screen = None;
+            if request.scope == Scope::SystemAndDisplay {
+                match screen_inhibit(&request.who, &request.why) {
+                    Ok(held) => screen = Some(held),
+                    Err(why) => log::warn!("The desktop does not keep the screen on: {why}"),
+                }
+            }
             Ok(Box::new(Inhibitor { _fd: fd, screen }))
         }
     }
@@ -544,7 +570,9 @@ mod imp {
             // for every clone of the connection to be dropped, and the stream (on the thread) holds one: it cannot return.
             let closing = connection.inner().clone();
             let closer = Box::new(move || {
-                let _ = zbus::block_on(closing.close());
+                if let Err(why) = zbus::block_on(closing.close()) {
+                    log::warn!("The connection for sleep and wake could not be closed: {why}");
+                }
                 drop(connection);
             });
             let watch = EventThread::start(
@@ -557,7 +585,9 @@ mod imp {
                         match message.body().deserialize::<bool>() {
                             Ok(true) => deliver(PowerEvent::Sleeping),
                             Ok(false) => deliver(PowerEvent::Woke),
-                            Err(_) => {}
+                            Err(why) => {
+                                log::warn!("A message about sleep or wake could not be read: {why}")
+                            }
                         }
                     }
                 },

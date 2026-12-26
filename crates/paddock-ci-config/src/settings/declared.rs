@@ -255,6 +255,7 @@ impl Decl {
 pub fn declaration(name: &str) -> Option<&'static Decl> {
     DECLARED
         .binary_search_by(|d| d.name.cmp(name))
+        // conformance: dropped-error — it only says where the name would stand
         .ok()
         .map(|i| &DECLARED[i])
 }

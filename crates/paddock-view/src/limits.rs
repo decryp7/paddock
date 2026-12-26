@@ -29,6 +29,7 @@ impl ViewError {
     pub fn limit(&self) -> Option<LimitExceeded> {
         let make = |row: &LimitRow, reached: Option<Quantity>| {
             let base = LimitExceeded::new(row.id, row.default, Scope::Plugin);
+            // conformance: dropped-error — a number of another kind cannot stand beside this limit, which is then told without it
             reached.and_then(|r| base.reaching(r).ok()).unwrap_or(base)
         };
         match *self {

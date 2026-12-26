@@ -21,6 +21,7 @@
 //!
 //! Everything is blocking and bounded: apps call it from a worker thread (Paddock rule 10). Tests never use the real
 //! Pitwall, its port, its folder or the credential store.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod client;
 pub mod discovery;
@@ -36,6 +37,7 @@ pub mod service;
 pub mod status;
 pub mod stream;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
 pub mod testing;
 #[cfg(test)]
 mod ts;

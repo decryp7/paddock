@@ -169,7 +169,7 @@ pub fn scan(roots: &[&Path]) -> io::Result<Vec<FoundCommand>> {
             .collect::<io::Result<_>>()?;
         entries.sort();
         for path in entries {
-            if path.is_dir() {
+            if fs::metadata(&path)?.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 found.extend(commands_in(&path, &fs::read_to_string(&path)?));

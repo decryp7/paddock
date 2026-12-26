@@ -213,6 +213,7 @@ impl ChannelConfig {
 /// The credential store name of the token or password of channel `id` (scope `channel:<id>`, key `secret`); `None` when the id
 /// does not make a valid name. Used where only the id is known (the secret dialog).
 pub fn secret_name_of(id: &str) -> Option<Name> {
+    // conformance: dropped-error — `None` says that the id makes no name, and the caller refuses it with that
     Name::new(&format!("channel:{id}"), "secret").ok()
 }
 

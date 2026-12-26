@@ -3,6 +3,7 @@
 //! Versioned; a missing, damaged or newer record is an empty list (with a warning), a damaged message is skipped.
 
 use super::centre::Notice;
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io;
@@ -60,6 +61,7 @@ impl NoticesRecord {
         };
         let notices: Vec<Notice> = list
             .iter()
+            // conformance: dropped-error — the ones left out are counted, and the warning says how many
             .filter_map(|n| serde_json::from_value(n.clone()).ok())
             .collect();
         let warning = (notices.len() < list.len()).then(|| {
@@ -74,27 +76,33 @@ impl NoticesRecord {
 
 /// Reads the app file; missing, oversized or damaged gives an empty list (logged).
 pub fn load_file(path: &Path) -> Vec<Notice> {
-    let read = || -> Result<Value, String> {
-        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let read = || -> Result<Option<Value>, String> {
+        let meta = match there(std::fs::metadata(path)) {
+            There::Yes(meta) => meta,
+            There::No => return Ok(None),
+            There::NotKnown(why) => return Err(why.to_string()),
+        };
         if meta.len() > MAX_FILE_BYTES {
             return Err("the file is too large".into());
         }
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| e.to_string())
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| e.to_string())
     };
     match read() {
-        Ok(v) => {
+        Ok(None) => Vec::new(),
+        Ok(Some(v)) => {
             let (notices, warning) = NoticesRecord::from_value(Some(&v));
             if let Some(w) = warning {
                 log::warn!(target: "paddock_health", "Notifications file: {w}");
             }
             notices
         }
-        Err(e) if path.exists() => {
+        Err(e) => {
             log::warn!(target: "paddock_health", "The notifications file could not be read and starts empty: {e}");
             Vec::new()
         }
-        Err(_) => Vec::new(),
     }
 }
 
@@ -201,7 +209,10 @@ mod tests {
         save_file(&path, &notices()).unwrap();
         assert_eq!(load_file(&path), notices());
         assert!(
-            !tmp.path().join("data/notifications.json.tmp").exists(),
+            !tmp.path()
+                .join("data/notifications.json.tmp")
+                .try_exists()
+                .unwrap(),
             "no temporary file left"
         );
         std::fs::write(&path, "{ not json").unwrap();
@@ -211,6 +222,11 @@ mod tests {
         std::fs::write(&path, vec![b' '; (MAX_FILE_BYTES + 1) as usize]).unwrap();
         assert!(load_file(&path).is_empty(), "too large");
         assert!(load_file(tmp.path()).is_empty(), "a folder cannot be read");
+        // A name that no system takes: whether the file is there is not known, so its loss is said.
+        crate::tests::capture_logs();
+        let said = || crate::tests::logged(log::Level::Warn, "NUL byte");
+        assert!(load_file(&tmp.path().join("none.json")).is_empty() && !said());
+        assert!(load_file(&tmp.path().join("no\0name.json")).is_empty() && said());
         // Writing into a file where the folder should be fails cleanly.
         let blocked = tmp.path().join("data/notifications.json/x.json");
         assert!(save_file(&blocked, &notices()).is_err());
@@ -218,7 +234,7 @@ mod tests {
         let folder = tmp.path().join("folder");
         std::fs::create_dir_all(folder.join("inside")).unwrap();
         assert!(write_atomic(&folder, b"x").is_err());
-        assert!(!tmp.path().join("folder.tmp").exists());
+        assert!(!tmp.path().join("folder.tmp").try_exists().unwrap());
         assert!(write_atomic(Path::new("/"), b"x").is_err(), "no file name");
     }
 }

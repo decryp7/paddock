@@ -7,6 +7,7 @@
 //! `PITWALL_HOME` names the data folder itself (Pitwall ADR 0009) and replaces the others.
 
 use paddock_env::{AppDirs, AppId, Os, ProcessVars, Vars};
+use paddock_env::{There, there};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,7 +159,12 @@ impl Locator {
 
     /// Reads the discovery files (bounded) and decides where Pitwall may be.
     pub fn look(&self) -> Found {
-        let installed = self.dirs.iter().any(|d| d.is_dir());
+        // One that cannot be looked at may be there.
+        let installed = self.dirs.iter().any(|d| match there(d.metadata()) {
+            There::Yes(of) => of.is_dir(),
+            There::No => false,
+            There::NotKnown(_) => true,
+        });
         let mut note = None;
         for dir in &self.dirs {
             let text = match read_bounded(&dir.join(FILE_NAME)) {

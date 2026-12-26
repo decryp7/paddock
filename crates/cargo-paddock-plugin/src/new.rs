@@ -4,6 +4,7 @@ use crate::Context;
 use crate::args::NewArgs;
 use crate::template::{Api, Template};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 
 /// `new <name>`: makes `<dir>/<name>` and writes the project into it.
@@ -25,7 +26,18 @@ pub fn new(ctx: &Context, a: &NewArgs) -> Result<Report, CliError> {
     }
     let files = template.files()?;
     let root = ctx.dir(a.parent.as_deref()).join(&a.name);
-    if root.exists() {
+    let taken = match there(root.symlink_metadata()) {
+        There::Yes(_) => true,
+        There::No => false,
+        There::NotKnown(why) => {
+            return Err(CliError::failure(format!(
+                "{} could not be written: nobody can look at it ({why}).",
+                root.display()
+            ))
+            .with_hint("Choose another --dir; nothing was written."));
+        }
+    };
+    if taken {
         return Err(
             CliError::refused(format!("{} already exists.", root.display()))
                 .with_hint("Choose another name or --dir; nothing was written."),
@@ -40,11 +52,15 @@ pub fn new(ctx: &Context, a: &NewArgs) -> Result<Report, CliError> {
         Ok(())
     };
     if let Err(e) = write() {
-        let _ = std::fs::remove_dir_all(&root);
-        return Err(
-            CliError::failure(format!("{} could not be written ({e}).", root.display()))
-                .with_hint("Check that you may write there, or choose another --dir."),
-        );
+        let left = match there(std::fs::remove_dir_all(&root)) {
+            There::Yes(()) | There::No => String::new(),
+            There::NotKnown(why) => format!(" What was written stays there: {why}."),
+        };
+        return Err(CliError::failure(format!(
+            "{} could not be written ({e}).{left}",
+            root.display()
+        ))
+        .with_hint("Check that you may write there, or choose another --dir."));
     }
     let names: Vec<String> = files
         .iter()
@@ -96,9 +112,11 @@ mod tests {
             "tests/conformance.rs",
             ".gitignore",
         ] {
-            assert!(root.join(f).is_file(), "{f}");
+            assert!(paddock_testkit::path::is_file(root.join(f)), "{f}");
         }
-        assert!(root.join(".cargo/config.toml").is_file());
+        assert!(paddock_testkit::path::is_file(
+            root.join(".cargo/config.toml")
+        ));
         let project = crate::project::Project::load(&root).unwrap();
         assert_eq!(project.manifest.id.as_str(), "com.example.hello");
         assert_eq!(project.manifest.publisher, "Me");
@@ -132,6 +150,6 @@ mod tests {
             e.message.contains("could not be written") && e.hint.contains("--dir"),
             "{e:?}"
         );
-        assert!(!dir.path().join("afile/hello").exists());
+        assert!(paddock_testkit::path::is_file(dir.path().join("afile")));
     }
 }

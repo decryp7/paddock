@@ -44,6 +44,7 @@ impl Host {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
             cpus: std::thread::available_parallelism()
+                // conformance: dropped-error — `None` says that the number is not known
                 .ok()
                 .and_then(|n| u32::try_from(n.get()).ok()),
         }
@@ -247,7 +248,10 @@ mod tests {
         let mut r = sample();
         r.measurements[0].value = -1.0;
         assert!(matches!(r.save(&p), Err(BenchError::Invalid(m)) if m.contains("import")));
-        assert!(!p.exists(), "nothing is written for an invalid run");
+        assert!(
+            !p.try_exists().unwrap(),
+            "nothing is written for an invalid run"
+        );
         let mut r = sample();
         r.measurements[0].value = f64::NAN;
         assert!(r.validate().is_err());

@@ -24,6 +24,7 @@
 //! and `paddock-workbench:dialog` to `d-*`. Tauri's ACL is the coarse boundary; the guard is the fine one (a dialog
 //! reaches only what its contract declares). The drag ghost's window label (`paddock_panels::ghost::GHOST_LABEL`)
 //! matches none of them: the ghost is a page without commands.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod layout;
 pub mod permissions;
