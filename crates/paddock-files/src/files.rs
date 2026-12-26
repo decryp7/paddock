@@ -190,7 +190,7 @@ impl Files {
     /// that would run (a script, a program, an installer) is refused.
     pub fn open(&self, window: &str, raw: &str) -> Result<()> {
         let granted = self.grants.check(window, raw, Access::Read, &[])?;
-        if !granted.path().is_dir() && open::runs_on_open(granted.path()) {
+        if !crate::path::is_folder(granted.path()) && open::runs_on_open(granted.path()) {
             return Err(CommandError::denied(format!(
                 "{} could run a program, so it is not opened from here",
                 crate::path::file_name(granted.path())
@@ -223,7 +223,7 @@ impl Files {
             .field("line"));
         }
         let granted = self.grants.check(window, raw, Access::Read, &[])?;
-        if !granted.path().is_file() {
+        if !crate::path::metadata(granted.path())?.is_file() {
             return Err(CommandError::invalid(format!(
                 "{} is not a file",
                 granted.path().display()
