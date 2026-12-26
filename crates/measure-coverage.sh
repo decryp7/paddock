@@ -12,7 +12,7 @@ df -h . | tail -1 | sed 's/^/COV disk /'
 judge() {
   local s; s=$(stat -c %s "$1")
   if [ "$s" = 0 ]; then echo empty; return; fi
-  if "$tool" merge -sparse "$1" -o "$1.out" 2>"$1.err"; then echo good; else sed -n 's/.*(\(.*\)).*/damaged: \1/p;' "$1.err" | head -1; fi
+  if "$tool" merge -sparse "$1" -o "$1.out" 2>"$1.err"; then echo good; else sed -n 's/.*(\(.*\)).*/damaged: \1/p;' "$1.err" | sed -n '1,1p'; fi
   rm -f "$1.out" "$1.err"
 }
 export -f judge
@@ -52,8 +52,8 @@ for arm in none early exit; do
   find "$T/$arm" -name '*.profraw' | while read -r f; do judge "$f"; done | sort | uniq -c > "$T/$arm.sum"
   say "stand-in, $arm: 300 starts, $(find "$T/$arm" -name '*.profraw' | wc -l) files: $(tr '\n' ';' < "$T/$arm.sum")"
 done
-find "$T/none" -name '*.profraw' | head -1 | xargs stat -c 'COV a whole file has %s bytes'
-find "$T/exit" -name '*.profraw' | while read -r f; do echo "$(judge "$f") at $(stat -c %s "$f") bytes"; done | grep damaged | sort | uniq -c | sort -rn | head -12 | sed 's/^/COV /'
+find "$T/none" -name '*.profraw' | sed -n '1,1p' | xargs stat -c 'COV a whole file has %s bytes'
+find "$T/exit" -name '*.profraw' | while read -r f; do echo "$(judge "$f") at $(stat -c %s "$f") bytes"; done | grep damaged | sort | uniq -c | sort -rn | sed -n '1,12p' | sed 's/^/COV /'
 find "$T/exit" -name '*.profraw' > "$T/list"
 for m in any all; do "$tool" merge -sparse --failure-mode=$m -f "$T/list" -o "$T/m.$m" > "$T/m.log" 2>&1; say "merge --failure-mode=$m: exit $?, $(grep -c '^warning' "$T/m.log") warnings, $(stat -c %s "$T/m.$m" 2>/dev/null || echo no) bytes; last: $(tail -1 "$T/m.log" | cut -c1-160)"; done
 
@@ -63,7 +63,7 @@ export CARGO_TERM_COLOR=never
 cargo llvm-cov nextest --profile ci --workspace --all-features --no-run --no-report > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
 say "the build with the nightly's own command, without running"
 target=$PWD/target/llvm-cov-target
-[ -d "$target" ] || { say "no $target"; ls target | head; exit 1; }
+[ -d "$target" ] || { say "no $target"; find target -maxdepth 1; exit 1; }
 find "$target" -type f -perm -u+x ! -name '*.so' ! -name '*.d' ! -path '*/build/*build-script*' -size +100k > "$T/bins"
 say "$(wc -l < "$T/bins") programs"
 mkdir -p "$T/sig"
@@ -72,7 +72,7 @@ while read -r b; do
 done < "$T/bins"
 say "$(find "$T/sig" -name '*.profraw' | wc -l) profiles for their signatures"
 find "$T/sig" -name "*@${want}_*" | sed 's/^/COV THE PROGRAM: /'
-find "$T/sig" -name '*.profraw' | sed 's/.*\///' | sort | sed 's/^/SIG /' | grep -E 'proc|run|stand|ipc|chromium|slots|testkit|^SIG it|^SIG program' | head -60
+find "$T/sig" -name '*.profraw' | sed 's/.*\///' | sort | sed 's/^/SIG /' | grep -E 'proc|run|stand|ipc|chromium|slots|testkit|^SIG it|^SIG program' | sed -n '1,60p'
 
 # Every test of a program alone in its own folder, as nextest starts it, many at once: whose profile is missing, empty or damaged.
 one() {
@@ -83,7 +83,7 @@ one() {
 export -f one
 rounds=${ROUNDS:-10}
 while read -r name; do
-  b=$(grep -E "/${name}" "$T/bins" | head -1)
+  b=$(grep -E "/${name}" "$T/bins" | sed -n '1,1p')
   [ -n "$b" ] || { say "no program for $name"; continue; }
   "$b" --list 2>/dev/null | sed -n 's/: test$//p' > "$T/tests"
   # Cargo's build folder names the package: .../build/<package>/<hash>/out/<program>.
@@ -95,5 +95,5 @@ find "$T/t" -name '*.profraw' > "$T/all" 2>/dev/null
 say "$(wc -l < "$T/all") files of real tests"
 while read -r f; do j=$(judge "$f"); [ "$j" = good ] || echo "$j | $(basename "$(dirname "$f")")"; done < "$T/all" > "$T/bad"
 say "not good: $(wc -l < "$T/bad")"
-sort "$T/bad" | uniq -c | sort -rn | head -60 | sed 's/^/COV /'
+sort "$T/bad" | uniq -c | sort -rn | sed -n '1,60p' | sed 's/^/COV /'
 exit 0

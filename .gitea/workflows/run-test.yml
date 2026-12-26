@@ -198,7 +198,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           # PROBE, this measuring branch only.
-          if [ "$FILTER" = "test(coverage-probe)" ]; then bash ./measure-coverage.sh; exit $?; fi
+          if [ "$FILTER" = "test(coverage-probe)" ]; then bash "$GITHUB_WORKSPACE/crates/measure-coverage.sh"; exit $?; fi
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
           mkdir -p "$RUNNER_TEMP/run-test-results"
           # The workspace's build flags and nextest configuration from its contract (`nextestArgs`, `nextestConfig`), the ones CI's leg of
