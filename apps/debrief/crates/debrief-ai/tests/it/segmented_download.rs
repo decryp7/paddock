@@ -22,6 +22,8 @@ struct Fake {
     delay: Option<Delay>,
     reject: Option<Reject>,
     on_data: Option<Box<dyn Fn(u64) + Send + Sync>>,
+    /// The connection drops after each buffer.
+    one_buffer: bool,
     /// The first this-many requests are held until that many are open at once, so overlap is observed, not hoped for.
     rendezvous: usize,
     opened: (Mutex<()>, Condvar),
@@ -39,6 +41,7 @@ impl Fake {
             delay: None,
             reject: None,
             on_data: None,
+            one_buffer: false,
             rendezvous: 0,
             opened: (Mutex::new(()), Condvar::new()),
             calls: AtomicUsize::new(0),
@@ -125,6 +128,9 @@ impl ModelSource for Fake {
                 f(total);
             }
             at = to;
+            if self.one_buffer {
+                return Err(AiError::Network("reset".into()));
+            }
         }
         Ok(())
     }
@@ -285,6 +291,123 @@ fn throttling_lowers_the_connections() {
     assert!(log.iter().take(4).any(|l| l.2 > 1), "it started with several connections");
     let late = &log[log.len() - log.len() / 5..];
     assert!(late.iter().all(|l| l.2 == 1), "the last requests ran one at a time: {late:?}");
+}
+
+fn slow_down(retry_after: &str) -> AiError {
+    AiError::Connection(
+        debrief_ai::net::NetError::new(debrief_ai::net::NetKind::Http(429), "h", "slow down").with_retry_after(Some(retry_after)),
+    )
+}
+
+#[test]
+fn refusals_spread_over_a_download_that_goes_on_do_not_end_it() {
+    // Twenty refusals (24 in a row are allowed), then one buffer of 16 KiB and a dropped connection, over and over: 80 refusals
+    // for one block of 64 KiB.
+    let mut src = Fake::new(blob(256 * 1024));
+    src.one_buffer = true;
+    src.reject = Some(Box::new(|_, call, _| (call % 21 != 20).then(|| slow_down("0"))));
+    let dir = tempfile::tempdir().unwrap();
+    let mut o = opts();
+    o.segment_threshold = 1;
+    o.connections = 2;
+    let path = download(&src, dir.path(), o, &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    let calls = src.calls.load(Ordering::SeqCst);
+    assert!(calls >= 16 * 21, "{calls} requests: every buffer came after 20 refusals");
+}
+
+#[test]
+fn a_host_that_only_refuses_ends_the_download_with_its_answer() {
+    let mut src = Fake::new(blob(SIZE));
+    src.reject = Some(Box::new(|_, _, _| Some(slow_down("0"))));
+    let dir = tempfile::tempdir().unwrap();
+    let e = download(&src, dir.path(), opts(), &Progress::new()).unwrap_err();
+    assert!(e.throttle().is_some(), "{e:?}");
+}
+
+#[test]
+fn a_cancel_while_a_refused_connection_waits_ends_the_download() {
+    let mut src = Fake::new(blob(SIZE));
+    src.reject = Some(Box::new(|_, _, _| Some(slow_down("30"))));
+    let src = Arc::new(src);
+    let dir = tempfile::tempdir().unwrap();
+    let p = Arc::new(Progress::new());
+    let (s2, p2, d2) = (src.clone(), p.clone(), dir.path().to_path_buf());
+    let started = Instant::now();
+    let h = std::thread::spawn(move || download(&*s2, &d2, opts(), &p2));
+    paddock_testkit::wait_until("a connection was refused", || src.calls.load(Ordering::SeqCst) >= 1);
+    p.cancel();
+    let r = h.join().unwrap();
+    assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
+    // The host asked for 30 s: an end before that did not wait them out.
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+}
+
+/// One connection, so the file comes as one stream.
+fn one_stream() -> DownloadOptions {
+    DownloadOptions { connections: 1, ..opts() }
+}
+
+#[test]
+fn dropped_connections_spread_over_one_stream_that_goes_on_do_not_end_it() {
+    // Three failures in a row are allowed; here the connection drops after each of the 16 buffers.
+    let mut src = Fake::new(blob(256 * 1024));
+    src.one_buffer = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = download(&src, dir.path(), one_stream(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    assert_eq!(src.calls.load(Ordering::SeqCst), 16);
+}
+
+#[test]
+fn refusals_spread_over_one_stream_that_goes_on_do_not_end_it() {
+    // Twenty refusals (24 in a row are allowed) before each of the 16 buffers.
+    let mut src = Fake::new(blob(256 * 1024));
+    src.one_buffer = true;
+    src.reject = Some(Box::new(|_, call, _| (call % 21 != 20).then(|| slow_down("0"))));
+    let dir = tempfile::tempdir().unwrap();
+    let path = download(&src, dir.path(), one_stream(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    assert_eq!(src.calls.load(Ordering::SeqCst), 16 * 21);
+}
+
+#[test]
+fn a_host_that_only_refuses_one_stream_ends_the_download_after_24_refusals_in_a_row() {
+    let mut src = Fake::new(blob(256 * 1024));
+    src.reject = Some(Box::new(|_, _, _| Some(slow_down("0"))));
+    let dir = tempfile::tempdir().unwrap();
+    let e = download(&src, dir.path(), one_stream(), &Progress::new()).unwrap_err();
+    assert!(e.throttle().is_some(), "{e:?}");
+    assert_eq!(src.calls.load(Ordering::SeqCst), 25);
+}
+
+#[test]
+fn a_refused_stream_waits_as_long_as_the_host_asked() {
+    let mut src = Fake::new(blob(256 * 1024));
+    src.reject = Some(Box::new(|_, call, _| (call == 0).then(|| slow_down("1"))));
+    let dir = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    download(&src, dir.path(), one_stream(), &Progress::new()).unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_cancel_while_a_refused_stream_waits_ends_the_download() {
+    let mut src = Fake::new(blob(256 * 1024));
+    src.reject = Some(Box::new(|_, _, _| Some(slow_down("30"))));
+    let src = Arc::new(src);
+    let dir = tempfile::tempdir().unwrap();
+    let p = Arc::new(Progress::new());
+    let (s2, p2, d2) = (src.clone(), p.clone(), dir.path().to_path_buf());
+    let started = Instant::now();
+    let h = std::thread::spawn(move || download(&*s2, &d2, one_stream(), &p2));
+    paddock_testkit::wait_until("the stream was refused", || src.calls.load(Ordering::SeqCst) >= 1);
+    p.cancel();
+    let r = h.join().unwrap();
+    assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
+    // The host asked for 30 s: an end before that did not wait them out.
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert_eq!(src.calls.load(Ordering::SeqCst), 1, "nothing was asked after the cancel");
 }
 
 #[test]

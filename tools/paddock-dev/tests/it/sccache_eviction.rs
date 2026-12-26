@@ -166,14 +166,45 @@ impl Cache {
 
     /// How many compiles this cache's server was asked for since it started; `None` when nobody listens on its port. Asking starts nothing.
     pub(crate) fn asked(&self) -> Option<u64> {
+        self.ask().unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    fn ask(&self) -> Result<Option<u64>, String> {
+        if !self.is_listened_on()? {
+            return Ok(None);
+        }
+        let out = self
+            .command("sccache")
+            .arg("--show-stats")
+            .output()
+            .map_err(|e| format!("sccache: {e}"))?;
+        // A server that ends lets the question go unanswered. When it was gone before the question, sccache makes up a count of 0, with the
+        // folder of whoever asks.
+        if !self.is_listened_on()? {
+            return Ok(None);
+        }
+        let (text, why) = (String::from_utf8_lossy(&out.stdout), tail(&out.stderr));
+        if !out.status.success() {
+            return Err(format!("port {} answers and its server does not: {}, {why}", self.port, out.status));
+        }
+        if !self.is_named_in(&out.stdout) {
+            return Err(format!("another server: {}, {why}", tail(&out.stdout)));
+        }
+        let count = text.lines().find_map(|l| l.strip_prefix("Compile requests ")?.trim().parse().ok());
+        count.map(Some).ok_or_else(|| format!("no count in {text}, {why}"))
+    }
+
+    /// Whether somebody listens on the port.
+    fn is_listened_on(&self) -> Result<bool, String> {
+        use std::io::ErrorKind::{ConnectionRefused, ConnectionReset};
         let at = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
         // clock: expires — a port of this machine that nobody listens on
-        std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_secs(5)).ok()?;
-        let stats = self.command("sccache").arg("--show-stats").output().unwrap();
-        assert!(self.is_named_in(&stats.stdout), "another server: {}", tail(&stats.stdout));
-        let text = String::from_utf8_lossy(&stats.stdout).into_owned();
-        let count = text.lines().find_map(|l| l.strip_prefix("Compile requests ")?.trim().parse().ok());
-        Some(count.unwrap_or_else(|| panic!("no count in {text}")))
+        match std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_secs(5)) {
+            Ok(_) => Ok(true),
+            // Reset: the listener went while it took the connection.
+            Err(e) if matches!(e.kind(), ConnectionRefused | ConnectionReset) => Ok(false),
+            Err(e) => Err(format!("whether somebody listens on port {} is not known: {e}", self.port)),
+        }
     }
 
     /// Ends the server.
@@ -271,6 +302,58 @@ fn location_names(line: &str, dir: &Path, os: Os) -> bool {
         printed.to_string()
     };
     winpath::same(Path::new(&printed), dir, os)
+}
+
+/// A cache whose port `listener` holds: nobody's server is asked or stopped.
+fn cache_at(listener: &std::net::TcpListener, scratch: &Path) -> std::mem::ManuallyDrop<Cache> {
+    std::mem::ManuallyDrop::new(Cache {
+        cache_dir: scratch.join("mount"),
+        port: listener.local_addr().unwrap().port(),
+        work: scratch.join("work"),
+    })
+}
+
+/// A server that ends takes the connection of whoever asks and never answers; or it is gone between the look at its port and the question.
+#[test]
+fn a_server_that_goes_while_it_is_asked_is_nobody() {
+    let scratch = tempfile::tempdir().unwrap();
+    for connections in [1, 2] {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let cache = cache_at(&listener, scratch.path());
+        let server = std::thread::spawn(move || {
+            let taken: Vec<_> = (0..connections).map(|_| listener.accept().unwrap()).collect();
+            // As sccache's own server ends: first it listens no more, then its connections close.
+            drop(listener);
+            drop(taken);
+        });
+        assert_eq!(cache.ask(), Ok(None), "gone after {connections}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn a_server_that_listens_and_does_not_answer_is_an_error_with_what_sccache_said() {
+    let scratch = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cache = cache_at(&listener, scratch.path());
+    // Until this test's process ends: how often it is asked is not counted on.
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    let why = cache.ask().unwrap_err();
+    assert!(why.starts_with("port ") && why.contains("failed to get stats from server"), "{why}");
+}
+
+#[test]
+fn the_server_of_another_folder_is_refused() {
+    let scratch = tempfile::tempdir().unwrap();
+    let own = Cache::start(&scratch.path().join("own"), &scratch.path().join("work"));
+    let other = std::mem::ManuallyDrop::new(Cache {
+        cache_dir: scratch.path().join("other"),
+        port: own.port,
+        work: own.work.clone(),
+    });
+    let why = other.ask().unwrap_err();
+    assert!(why.starts_with("another server: "), "{why}");
+    assert_eq!(own.ask(), Ok(Some(0)));
 }
 
 #[test]

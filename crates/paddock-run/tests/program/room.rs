@@ -15,8 +15,11 @@ const ROOM: [(&str, &str); 3] = [
     ("DEVKIT_RUN_WAIT_MEMORY_GB", "0"),
 ];
 
-/// A program with the name of a test runner: it makes the file `at.<name>`, keeps its words, and works until the world is released.
-fn runner(w: &World) -> String {
+/// A world with a program that has the name of a test runner: it makes the file `at.<name>`, keeps its words, and works until the world is
+/// released. The program is written here and never again: a run that starts it while it is written gets an empty script, which ends well and
+/// has done nothing.
+fn world() -> (World, String) {
+    let w = World::new();
     let tool = w.path("vitest");
     let script = format!(
         "#!/bin/sh\nname=$1; [ $# -gt 3 ] && name=$2\necho \"$DEVKIT_RUN_ROOM $*\" > \"${{0%/*}}/at.$name\"\n{}\n",
@@ -25,7 +28,8 @@ fn runner(w: &World) -> String {
     std::fs::write(&tool, script).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     std::fs::set_permissions(&tool, mode).unwrap();
-    tool.to_str().unwrap().into()
+    let tool = tool.to_str().unwrap().into();
+    (w, tool)
 }
 
 /// When the runner `name` started; `None`: not yet.
@@ -35,14 +39,34 @@ fn started(w: &World, name: &str) -> Option<SystemTime> {
         .ok()
 }
 
-fn start(w: &World, name: &str, env: &[(&str, &str)]) -> Guard {
-    let tool = runner(w);
-    run_env(w, &["--name", name, "--", &tool, name, "b", "c"], env)
+fn start(w: &World, tool: &str, name: &str, env: &[(&str, &str)]) -> Guard {
+    run_env(w, &["--name", name, "--", tool, name, "b", "c"], env)
+}
+
+/// Waits until the command of each of these runs has made its file. A run that ended before that fails the test at once, with what it said.
+fn wait_until_started(w: &World, runs: &mut [(&str, Guard)]) {
+    wait_until("all runs have started their commands", || {
+        let mut all = true;
+        for (name, run) in &mut *runs {
+            let ended = run.child.ended();
+            if started(w, name).is_some() {
+                continue;
+            }
+            all = false;
+            if let Some(status) = ended {
+                panic!(
+                    "{name} ended ({status}) before its command made its file. It said: {}",
+                    run.said()
+                );
+            }
+        }
+        all
+    });
 }
 
 #[test]
 fn three_that_start_together_start_one_after_the_other() {
-    let w = World::new();
+    let (w, tool) = world();
     // The long look, which a step that waited takes, is kept short: else it alone holds the starts apart and nothing shows the place kept.
     let env = [
         &ROOM[..],
@@ -53,17 +77,11 @@ fn three_that_start_together_start_one_after_the_other() {
     ]
     .concat();
     let before = std::time::SystemTime::now();
-    let mut all: Vec<Guard> = ["A", "B", "C"].map(|n| start(&w, n, &env)).into();
-    let mut at = Vec::new();
-    wait_until("all three have started", || {
-        at = ["A", "B", "C"]
-            .iter()
-            .filter_map(|n| started(&w, n))
-            .collect();
-        at.len() == 3
-    });
+    let mut all = ["A", "B", "C"].map(|n| (n, start(&w, &tool, n, &env)));
+    wait_until_started(&w, &mut all);
+    let mut at = all.each_ref().map(|(n, _)| started(&w, n).unwrap());
     w.release();
-    for g in &mut all {
+    for (_, g) in &mut all {
         assert!(g.finish().success());
     }
     at.sort();
@@ -83,7 +101,7 @@ fn three_that_start_together_start_one_after_the_other() {
 
 #[test]
 fn work_that_goes_first_starts_before_those_who_wait() {
-    let w = World::new();
+    let (w, tool) = world();
     std::fs::create_dir_all(w.root()).unwrap();
     let line = Files::of(&w.root());
     let Front::Mine(Some(front)) = line.front() else {
@@ -99,7 +117,10 @@ fn work_that_goes_first_starts_before_those_who_wait() {
     ]
     .concat();
     let first = [&env[..], &[("DEVKIT_RUN_FIRST", "1")]].concat();
-    let mut all = vec![start(&w, "A", &env), start(&w, "B", &env)];
+    let mut all = vec![
+        ("A", start(&w, &tool, "A", &env)),
+        ("B", start(&w, &tool, "B", &env)),
+    ];
     // Both wait before the third one comes.
     let log = |n: &str| {
         w.path(&format!("dev-targets/runs/{n}"))
@@ -107,16 +128,14 @@ fn work_that_goes_first_starts_before_those_who_wait() {
             .unwrap()
     };
     wait_until("both are there", || log("A") && log("B"));
-    all.push(start(&w, "L", &first));
+    all.push(("L", start(&w, &tool, "L", &first)));
     wait_until("the third one waits too", || line.first_waits());
     drop(front);
-    wait_until("all three have started", || {
-        ["A", "B", "L"].iter().all(|n| started(&w, n).is_some())
-    });
+    wait_until_started(&w, &mut all);
     let at = |n: &str| started(&w, n).unwrap();
     let (a, b, l) = (at("A"), at("B"), at("L"));
     w.release();
-    for g in &mut all {
+    for (_, g) in &mut all {
         assert!(g.finish().success());
     }
     assert!(l < a && l < b, "{l:?} is after {a:?} or {b:?}");
@@ -127,9 +146,8 @@ fn work_that_goes_first_starts_before_those_who_wait() {
 fn a_full_machine_ends_in_a_start_and_the_options_say_otherwise() {
     let full = [("DEVKIT_RUN_ROOM", UNSET), FULL];
     let run = |options: &[&str], env: &[(&str, &str)]| {
-        let w = World::new();
+        let (w, tool) = world();
         w.release();
-        let tool = runner(&w);
         let line = [options, &["--name", "A", "--", &tool, "A", "b", "c"]].concat();
         let (code, _, e) = run_out(&w, &line, env);
         assert_eq!(code, 0, "{e}");
@@ -168,14 +186,14 @@ fn a_look_says_yes_or_no() {
 /// The memory that a good run of a step used is kept: the next one needs it, in the place of the machine's number.
 #[test]
 fn what_a_step_used_is_known_the_next_time() {
-    let w = World::new();
+    let (w, tool) = world();
     let env = [
         ("CI", UNSET),
         ("DEVKIT_RECORD", "1"),
         ("DEVKIT_RUN_ROW", "A"),
     ];
     let env = [&ROOM[..], &env].concat();
-    let mut a = start(&w, "A", &env);
+    let mut a = start(&w, &tool, "A", &env);
     // A program is written down at the second look at it.
     wait_until("the launcher has looked at the program", || {
         crate::capture::below(&w.path("dev-targets"))
@@ -197,10 +215,10 @@ fn what_a_step_used_is_known_the_next_time() {
 /// A step that waited too long gets one thread; one whose command takes no number runs as typed, and its record says so.
 #[test]
 fn a_late_step_without_a_thread_count_is_in_the_record() {
-    let w = World::new();
+    let (w, vitest) = world();
     w.release();
     let tool = w.path("npm");
-    std::fs::rename(runner(&w), &tool).unwrap();
+    std::fs::rename(vitest, &tool).unwrap();
     let env = [("DEVKIT_RUN_ROOM", UNSET), FULL, ("DEVKIT_RECORD", "1")];
     let (code, _, e) = run_out(
         &w,

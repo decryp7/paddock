@@ -30,9 +30,12 @@ pub struct Config {
     pub backoff: Duration,
     /// Longest wait after a failure or for a `Retry-After`.
     pub max_wait: Duration,
-    /// Throttled answers (429/503) on the last remaining connection before the download gives up.
+    /// Throttled answers (429/503) in a row before the download gives up, counted only while nothing moves: on the last
+    /// remaining connection, with no other one open and no byte arrived in between. A host that sends one byte between
+    /// refusals can keep a download going for long; the person can cancel it.
     pub max_throttles: u32,
-    /// No byte for this long (outside a deliberate wait) ends the download as stalled; the partial file is kept.
+    /// No byte for this long ends the download as stalled; the partial file is kept. A deliberate wait (after a failure or a
+    /// 429/503) doesn't count as silence; a wait after a 429/503 does while another connection is open and sends nothing.
     pub stall_timeout: Duration,
     /// Longest time one range request may take to deliver its body.
     pub range_timeout: Duration,
