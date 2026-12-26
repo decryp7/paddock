@@ -14,6 +14,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         session_start: None,
         main_instance: true,
         previous_crash: false,
+        bundle_sources: Ok(Vec::new()),
     }
 }
 
@@ -157,6 +158,29 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
     damage(&saved);
     let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
     (d, life, store)
+}
+
+/// Which bundle a damaged session needs nobody can say, so the bundle of a healthy one is not in danger either.
+#[test]
+fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
+    let (d, life, _) = data_with_a_named_store("storage-bundles", damaged);
+    let bundle = d.0.join("bundles").join("old");
+    write(&bundle.join("manifest.json"), 40);
+    let mut f = log_folders(&d.0);
+    f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+    f.bundle_sources = life.session_sources();
+    let ids = [CategoryId::BundleExtracts];
+    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {});
+    let why = r.categories[0].error.clone().unwrap();
+    assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
+    assert!(bundle.join("manifest.json").try_exists().unwrap());
+    // The way out.
+    for folder in ["sessions", "recovered"] {
+        std::fs::remove_dir_all(d.0.join(folder)).unwrap();
+    }
+    f.bundle_sources = life.session_sources();
+    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
 }
 
 fn damaged(file: &std::path::Path) {

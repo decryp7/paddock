@@ -3,6 +3,8 @@
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
 use super::walk::{confined, reason, remove, size_of, Budget};
+use crate::lifecycle::SessionUnread;
+use crate::paths::resolved;
 use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +29,8 @@ pub struct Folders {
     pub main_instance: bool,
     /// The previous run crashed: its sessions are kept so they can be restored.
     pub previous_crash: bool,
+    /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
+    pub bundle_sources: Result<Vec<PathBuf>, SessionUnread>,
 }
 
 /// One top-level thing in a category.
@@ -213,17 +217,49 @@ pub fn categories(f: &Folders) -> Vec<Category> {
 fn bundle_extracts(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::BundleExtracts, f.bundles.clone(), f.bundles.clone());
     if let Some(root) = &f.bundles {
-        c.items = c
-            .listed(root)
+        let found = c.listed(root);
+        let named = match named_bundles(root, &f.bundle_sources) {
+            Ok(named) => named,
+            Err(why) => {
+                c.clearable = c.clearable.and(Err(why));
+                Vec::new()
+            }
+        };
+        c.items = found
             .into_iter()
             .map(|p| {
-                let keep = from_this_run(&p, f.session_start, "opened");
-                Item::path(p).protected(keep)
+                let by_session = match resolved(&p) {
+                    Ok(real) => named.contains(&real).then(|| "a saved session opens it again".to_string()),
+                    Err(why) => Some(not_looked_at(&why)),
+                };
+                let keep = marked_in_this_run(&p, f.session_start).or_else(|| from_this_run(&p, f.session_start, "opened"));
+                Item::path(p).protected(by_session).protected(keep)
             })
             .collect();
-        c.note = Some("Bundles opened in this session are kept.".into());
+        c.note = Some("Bundles opened in this session or needed by a saved one are kept.".into());
     }
     c
+}
+
+/// The bundle folders that saved sessions name; an error with the reason when that is not known.
+fn named_bundles(root: &Path, sources: &Result<Vec<PathBuf>, SessionUnread>) -> Result<Vec<PathBuf>, String> {
+    let sources = sources.as_ref().map_err(ToString::to_string)?;
+    sources
+        .iter()
+        .filter_map(|source| crate::share::bundle_folder_of(root, source))
+        .map(|folder| {
+            resolved(&folder).map_err(|why| format!("Debrief could not look at a bundle that a saved session needs ({})", reason(&why)))
+        })
+        .collect()
+}
+
+/// A bundle folder's own time is the mark of its last use (`share::touch_bundle_folder`), while the files in it keep their old times.
+fn marked_in_this_run(bundle: &Path, start: Option<SystemTime>) -> Option<String> {
+    match (start, bundle.symlink_metadata().and_then(|m| m.modified())) {
+        (_, Err(why)) => Some(not_looked_at(&why)),
+        (Some(start), Ok(used)) if used < start => None,
+        _ => Some("opened in this session".to_string()),
+    }
 }
 
 fn webview_cache(f: &Folders) -> Category {

@@ -43,7 +43,13 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         session_start: start,
         main_instance: true,
         previous_crash: false,
+        bundle_sources: Ok(Vec::new()),
     }
+}
+
+/// The bundle folder `name` was last marked as in use at `when`.
+fn marked(root: &Path, name: &str, when: SystemTime) {
+    crate::app_dirs::set_folder_mtime(&root.join(name), when).unwrap();
 }
 
 fn find(cats: &[Category], id: CategoryId) -> &Category {
@@ -89,6 +95,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         session_start: None,
         main_instance: true,
         previous_crash: false,
+        bundle_sources: Ok(Vec::new()),
     };
     let cats = categories(&f);
     assert_eq!(cats.len(), 5);
@@ -195,6 +202,9 @@ fn bundles_opened_in_this_run_are_kept() {
     let root = d.0.join("tmp").join("debrief-bundles");
     file_at(&root.join("old-1").join("project.debriefproj"), 50, t.old);
     file_at(&root.join("open-now").join("project.debriefproj"), 70, t.new);
+    for name in ["old-1", "open-now"] {
+        marked(&root, name, t.old);
+    }
     let f = folders(&d.0, Some(t.start));
     let cats = categories(&f);
     let row = usage(find(&cats, CategoryId::BundleExtracts), &mut Budget::standard());
@@ -204,6 +214,40 @@ fn bundles_opened_in_this_run_are_kept() {
     assert!(!root.join("old-1").exists());
     assert!(root.join("open-now").join("project.debriefproj").is_file());
     assert_eq!(r.skipped[0].reason, "opened in this session");
+}
+
+/// The files of an unpacked bundle keep their old times: the folder's own is the mark of its last use, whatever lies on top.
+#[test]
+fn a_bundle_marked_as_used_in_this_run_is_kept() {
+    let d = TempDir::new("storage-plan-marked");
+    let t = clock();
+    let root = d.0.join("tmp").join("debrief-bundles");
+    file_at(&root.join("used").join("manifest.json"), 50, t.old);
+    marked(&root, "used", t.new);
+    let r = clear_one(&folders(&d.0, Some(t.start)), CategoryId::BundleExtracts);
+    assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
+    assert_eq!(r.skipped[0].reason, "opened in this session");
+}
+
+#[test]
+fn a_bundle_that_a_saved_session_names_is_kept() {
+    let d = TempDir::new("storage-plan-named");
+    let t = clock();
+    let root = d.0.join("tmp").join("debrief-bundles");
+    for name in ["named", "linked", "nobody"] {
+        file_at(&root.join(name).join("manifest.json"), 50, t.old);
+        marked(&root, name, t.old);
+    }
+    let mut sources = vec![root.join("named").join("logs.zip!").join("a.log"), d.0.join("elsewhere")];
+    let link = d.0.join("link");
+    let linked = link_dir(&root.join("linked"), &link);
+    sources.push(if linked { link } else { root.join("linked") }.join("manifest.json"));
+    let mut f = folders(&d.0, Some(t.start));
+    f.bundle_sources = Ok(sources);
+    let r = clear_one(&f, CategoryId::BundleExtracts);
+    assert_eq!((r.freed_bytes, r.skipped_count), (50, 2), "{r:?}");
+    assert!(r.skipped.iter().all(|s| s.reason.contains("saved session")), "{r:?}");
+    assert!(!root.join("nobody").try_exists().unwrap());
 }
 
 #[test]
@@ -374,7 +418,9 @@ fn a_folder_that_cannot_be_listed_is_kept_and_named() {
     file_at(&old.join("project.debriefproj"), 50, t.old);
     file_at(&shut.join("project.debriefproj"), 70, t.new);
     // The folder's own time is old: the only thing that an empty-looking folder has to tell.
-    std::fs::File::open(&shut).unwrap().set_modified(t.old).unwrap();
+    for name in ["shut", "old"] {
+        marked(&root, name, t.old);
+    }
     // It may be written and entered, so a delete would succeed for a file whose name is known.
     let _rights = paddock_testkit::shut_folder(&shut, 0o300);
     if std::fs::read_dir(&shut).is_ok() {
@@ -437,6 +483,7 @@ fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
     file_at(&item.join("project.debriefproj"), 50, t.old);
     let shut = item.join("logs").join("shut");
     std::fs::create_dir_all(&shut).unwrap();
+    marked(&d.0.join("tmp").join("debrief-bundles"), "old", t.old);
     let _rights = paddock_testkit::shut_folder(&shut, 0o300);
     if std::fs::read_dir(&shut).is_ok() {
         paddock_testkit::not_measured!("this user (root) reads what nobody may read");

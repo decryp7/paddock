@@ -90,8 +90,8 @@ fn touch_session_sources(root: &Path, sources: &[PathBuf], now: std::time::Syste
     Ok(touched)
 }
 
-/// [`touch_bundle_folder`] for a given root and time; true when a folder was touched.
-fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> std::io::Result<bool> {
+/// The bundle folder in `root` that holds `path`; `None` when it is elsewhere.
+pub(crate) fn bundle_folder_of(root: &Path, path: &Path) -> Option<PathBuf> {
     let below = |root: &Path, path: &Path| {
         path.strip_prefix(root)
             .ok()
@@ -100,7 +100,12 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
     // By name as well: a source that is gone, or an entry of an archive, has no real path. A source elsewhere that cannot be resolved,
     // such as one on a disk that is not connected, is none of ours.
     let real = || below(&std::fs::canonicalize(root).ok()?, &std::fs::canonicalize(path).ok()?);
-    let Some(folder) = below(root, path).or_else(real) else {
+    below(root, path).or_else(real)
+}
+
+/// [`touch_bundle_folder`] for a given root and time; true when a folder was touched.
+fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> std::io::Result<bool> {
+    let Some(folder) = bundle_folder_of(root, path) else {
         return Ok(false);
     };
     match there(crate::app_dirs::set_folder_mtime(&folder, now)) {

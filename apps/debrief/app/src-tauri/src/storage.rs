@@ -53,6 +53,10 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
         // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
         previous_crash: app.try_state::<crate::lifecycle::Lifecycle>().is_none_or(|l| l.previous_crash),
+        // As in [`kept_stores`].
+        bundle_sources: app
+            .try_state::<crate::lifecycle::Lifecycle>()
+            .map_or_else(|| Ok(Vec::new()), |l| l.session_sources()),
     }
 }
 
