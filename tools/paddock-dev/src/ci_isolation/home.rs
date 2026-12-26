@@ -3,7 +3,7 @@
 use super::table::Layout;
 use super::{Ctx, R, Sinks, Stop};
 use paddock_ci_config::settings::{PADDOCK_CI_HOME, PADDOCK_CI_SLOT};
-use paddock_env::{Os, winpath};
+use paddock_env::{Os, There, there, winpath};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -213,10 +213,14 @@ pub fn cmd_path(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     let target = Path::new(&home).join(&rel);
     // One-time migration: the folder of the old layout (before slots) becomes slot s1's, so it stays warm and is not kept twice.
     // A layout keyed by its source has no old layout: an old folder cannot be attributed to a root.
-    if lay.is_slot() && slot_name == "s1" && !target.exists() && !lay.layout.contains("{src}") {
+    let made = target
+        .try_exists()
+        .map_err(|e| Stop::die(format!("whether {} is there is not known: {e}", target.display())))?;
+    if lay.is_slot() && slot_name == "s1" && !made && !lay.layout.contains("{src}") {
         let old = lay.layout.replace("-{slot}", "").replace("{name}", name);
         let from = Path::new(&home).join(&old);
-        let is_plain_dir = std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
+        // One that cannot be looked at stays where it is; this job then starts with a cold folder.
+        let is_plain_dir = matches!(there(from.symlink_metadata()), There::Yes(m) if m.is_dir());
         if old != rel && is_plain_dir {
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -338,6 +342,28 @@ mod tests {
         assert_eq!(code, 0, "{err}");
         assert!(!err.contains("moved"), "{err}");
         assert!(ci.join("target-x-0123456789").is_dir() && Path::new(p.trim()).is_dir());
+    }
+
+    /// A folder that cannot be looked at (a link to itself, for root too) is not a new one: the job stops there, and the old folder stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_folder_that_cannot_be_looked_at_is_not_a_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (tables, ci) = (d.path().join("tables"), d.path().join("ci"));
+        std::fs::create_dir(&tables).unwrap();
+        std::fs::write(tables.join("kept-folders.txt"), "target target-{name}-{slot} slot\n").unwrap();
+        std::fs::create_dir_all(ci.join("target-x")).unwrap();
+        std::os::unix::fs::symlink("target-x-s1", ci.join("target-x-s1")).unwrap();
+        let mut c = ctx(&[
+            ("PADDOCK_CI_HOME", ci.to_str().unwrap()),
+            ("PADDOCK_CI_SLOT", "s1"),
+            ("RUNNER_OS", "macOS"),
+        ]);
+        c.tables = tables;
+        let (code, _, err) = go(&c, &["path", "target", "x"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("is there is not known"), "{err}");
+        assert!(ci.join("target-x").try_exists().unwrap());
     }
 
     /// ADR 0107 D1: a kept target folder made here has cargo's `CACHEDIR.TAG`, as one cargo makes itself has; without it the test kit

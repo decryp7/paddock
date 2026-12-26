@@ -23,7 +23,7 @@ use crate::env_health::folders::{CargoLocks, hold_locks};
 use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, lanes};
 use crate::worktree::git::git_at;
 use crate::worktree::{expiry, procs};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -300,13 +300,17 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
     let Some(name) = output.strip_prefix(&tree).ok().filter(|n| !n.as_os_str().is_empty()) else {
         return not("it is not in its worktree");
     };
-    if output
-        .ancestors()
-        .skip(1)
-        .take_while(|a| *a != tree)
-        .any(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        return not("it is in a repository inside the worktree");
+    for dir in output.ancestors().skip(1).take_while(|a| *a != tree) {
+        match there(dir.join(".git").symlink_metadata()) {
+            There::Yes(_) => return not("it is in a repository inside the worktree"),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(Stays::Kept(format!(
+                    "whether {} is a repository of its own is not known ({e})",
+                    dir.display()
+                )));
+            }
+        }
     }
     // npm owns the name `node_modules`; `target` is a word that people use too.
     let last = output.file_name().unwrap_or_default();

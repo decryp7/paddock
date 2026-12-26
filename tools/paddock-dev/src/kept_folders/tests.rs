@@ -257,6 +257,34 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }
 
+/// What cannot be looked at is listed as kept, with the reason: the folder of everything (a name with a zero byte, for root too), and on Unix
+/// one with the worktree's name (a link to itself).
+#[test]
+fn what_an_eviction_cannot_look_at_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    std::fs::create_dir_all(&wt).unwrap();
+    let nowhere = PathBuf::from("a\0b");
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the second case needs a link to itself"))]
+    let mut cases = vec![(nowhere.clone(), nowhere)];
+    #[cfg(unix)]
+    {
+        let link = d.path().join("notify-9-crates");
+        std::os::unix::fs::symlink("notify-9-crates", &link).unwrap();
+        cases.push((d.path().to_path_buf(), link));
+    }
+    for (dt, unread) in cases {
+        for ev in [plan_for_worktree(&dt, &wt), evict_with(&dt, &wt, Ok(vec![]))] {
+            assert!(ev.removed.is_empty(), "{ev:?}");
+            assert!(
+                ev.kept.iter().any(|(p, why)| *p == unread && why.contains("cannot be")),
+                "{}: {ev:?}",
+                unread.display()
+            );
+        }
+    }
+}
+
 /// WP-1 (fseventsd churn): a worktree's test temp folder is made under `<dev-targets>/test-tmp/<key>` with an owner record, a neighbour's
 /// is another folder, and a drop removes this one and not the neighbour's (the control).
 #[test]

@@ -125,9 +125,18 @@ pub fn cap_builds_of(path: &Path, cap: u64, dev_targets: Option<&Path>) -> Vec<S
         env.insert("HOME".to_string(), home);
     }
     let mut said = Vec::new();
+    let of = |found: crate::kept_folders::Folders, said: &mut Vec<String>| {
+        said.extend(found.unread.iter().map(|(p, why)| {
+            format!(
+                "::warning::merge ready-check: {} is not cut to its cap: {why}. Next step: give this user the right to read it",
+                p.display()
+            )
+        }));
+        found.folders
+    };
+    let mut folders = of(build_folders(path), &mut said);
+    folders.extend(of(dev_targets.map(|d| kept_builds(path, d)).unwrap_or_default(), &mut said));
     // per-item: one size walk per build folder of the lane (a handful), no process
-    let mut folders = build_folders(path);
-    folders.extend(dev_targets.map(|d| kept_builds(path, d)).unwrap_or_default());
     for dir in folders {
         let mut out = Vec::new();
         if let Err(e) = prune::cap_folder(&env, &dir, cap.div_ceil(1024), &mut out) {

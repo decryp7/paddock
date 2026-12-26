@@ -489,7 +489,7 @@ mod real {
             "the record names the worktree it serves"
         );
         assert_eq!(
-            crate::kept_folders::folders_of(&f.builds, &f.repo),
+            crate::kept_folders::folders_of(&f.builds, &f.repo).folders,
             vec![folder.to_path_buf()],
             "a drop of that worktree finds it"
         );

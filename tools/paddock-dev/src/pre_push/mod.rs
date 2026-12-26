@@ -1201,7 +1201,10 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
         return;
     };
     let folders = crate::kept_folders::folders_of(&targets, root);
-    for f in crate::disk::grown::measure(&folders, LIMIT) {
+    for (path, why) in &folders.unread {
+        eprintln!("pre-push: how much {} grew is not known: {why}", path.display());
+    }
+    for f in crate::disk::grown::measure(&folders.folders, LIMIT) {
         eprintln!("pre-push: {}", f.text());
     }
 }

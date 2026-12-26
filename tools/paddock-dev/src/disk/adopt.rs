@@ -9,6 +9,7 @@ use crate::worktree::note::{Note, now_secs};
 use crate::worktree::owners::OwnerStore;
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -77,9 +78,14 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
     let common = repo.common_dir.display().to_string();
     for (i, w) in list.iter().enumerate() {
         let path = PathBuf::from(&w.path);
-        if i == 0 || !path.is_dir() {
+        if i == 0 {
             continue;
         }
+        let unread = match there(path.metadata()) {
+            There::Yes(m) if m.is_dir() => None,
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(e) => Some(e),
+        };
         let note = w.locked.as_deref().and_then(Note::parse);
         let agent = owners.as_ref().and_then(|m| m.get(&key(&path))).map(|e| e.agent_id.clone());
         let owner = match (&note, agent) {
@@ -93,6 +99,12 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
             branch: w.branch.clone().unwrap_or_default(),
             head: w.head.clone(),
         };
+        if let Some(e) = unread {
+            text.push_str(&format!("not recorded {} (it cannot be looked at: {e})\n", path.display()));
+            // Its build folders are matched to it all the same, or they would count as those of a worktree with a shorter name.
+            wts.push(wt);
+            continue;
+        }
         if matches!(record::read(&path), Ok(Some(_))) {
             wts.push(wt);
             continue;
@@ -107,7 +119,11 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         wts.push(wt);
     }
     let worktree_paths: Vec<String> = wts.iter().map(|w| key(&w.path)).collect();
-    for f in discover(&s) {
+    let found = discover(&s);
+    for (path, why) in &found.unread {
+        text.push_str(&format!("not looked at {}: {why}\n", path.display()));
+    }
+    for f in found.folders {
         if f.record.is_some() || worktree_paths.contains(&key(&f.path)) {
             continue;
         }

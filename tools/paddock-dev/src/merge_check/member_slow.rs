@@ -16,6 +16,7 @@ use crate::ci_runs::rule54::member::chain;
 use crate::ci_runs::slow_record::{self as train_split, SlowState};
 use crate::git::{Git, state_dir};
 use paddock_cli::Exit;
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::Path;
 
@@ -61,8 +62,13 @@ impl Look for Real {
 pub fn reuse_of(state: &Path, chain: &[String]) -> Reuse {
     let mut held_back: Option<String> = None;
     for sha in chain {
-        if !train_split::record_path(state, sha).is_file() {
-            continue;
+        match there(train_split::record_path(state, sha).metadata()) {
+            There::Yes(m) if m.is_file() => {}
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(e) => {
+                held_back = held_back.or(Some(format!("whether {sha} has a record is not known ({e})")));
+                continue;
+            }
         }
         match train_split::read(state, sha) {
             SlowState::Green => return Reuse::Held(sha.clone()),
@@ -175,6 +181,8 @@ mod tests {
     fn a_missing_or_still_running_record_is_not_held() {
         let d = tempfile::tempdir().unwrap();
         assert!(matches!(reuse_of(d.path(), &chain_of(&["new"])), Reuse::NotHeld(w) if w.contains("no slow-row run")));
+        // A folder that cannot be looked at is no folder without a record.
+        assert!(matches!(reuse_of(Path::new("a\0b"), &chain_of(&["new"])), Reuse::NotHeld(w) if w.contains("is not known")));
         train_split::start(d.path(), "new").unwrap();
         let r = reuse_of(d.path(), &chain_of(&["new"]));
         assert!(matches!(&r, Reuse::NotHeld(w) if w.contains("not finished")), "{r:?}");

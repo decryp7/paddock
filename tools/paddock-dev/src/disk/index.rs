@@ -183,23 +183,23 @@ impl Index {
             }
             Err(OpenError::Damaged(first)) => {
                 notes.push(format!("index {} is unusable ({first})", path.display()));
-                if path.exists() {
-                    let mut aside = path.as_os_str().to_owned();
-                    aside.push(format!(".corrupt-{now}"));
-                    match std::fs::rename(path, &aside) {
-                        Ok(()) => {
-                            // Its WAL files belong to the file just moved.
-                            for ext in ["-wal", "-shm"] {
-                                let mut side = path.as_os_str().to_owned();
-                                side.push(ext);
-                                let _ = std::fs::remove_file(side);
-                            }
-                            notes.push(format!("set it aside as {}", std::path::Path::new(&aside).display()));
+                let mut aside = path.as_os_str().to_owned();
+                aside.push(format!(".corrupt-{now}"));
+                match std::fs::rename(path, &aside) {
+                    Ok(()) => {
+                        // Its WAL files belong to the file just moved.
+                        for ext in ["-wal", "-shm"] {
+                            let mut side = path.as_os_str().to_owned();
+                            side.push(ext);
+                            let _ = std::fs::remove_file(side);
                         }
-                        Err(err) => {
-                            notes.push(format!("could not move it aside ({err}); working without the index"));
-                            return (None, notes);
-                        }
+                        notes.push(format!("set it aside as {}", std::path::Path::new(&aside).display()));
+                    }
+                    // Somebody else has moved it by now.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        notes.push(format!("could not move it aside ({err}); working without the index"));
+                        return (None, notes);
                     }
                 }
             }

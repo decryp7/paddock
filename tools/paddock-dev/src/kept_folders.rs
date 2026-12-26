@@ -24,6 +24,7 @@ use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
 use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -141,6 +142,15 @@ pub struct Evicted {
     pub bytes: u64,
 }
 
+/// The folders a search found, and what it could not look at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folders {
+    /// The folders.
+    pub folders: Vec<PathBuf>,
+    /// What could not be looked at, and why: a folder may be there that `folders` lacks.
+    pub unread: Vec<(PathBuf, String)>,
+}
+
 /// What an eviction found: what it removed and what it kept, with the reason.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Eviction {
@@ -162,10 +172,13 @@ impl Eviction {
 /// ones named by [`worktree_key`] (`<container>/<key>` or `<key>`): that name carries a hash of the worktree's path, so it is the
 /// worktree's whatever its record says. A folder with no record, with another worktree's link or of another kind is never named
 /// here by its record; see [`lookalikes`] for what stays.
-pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
+pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Folders {
     let wanted = key(worktree);
     let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
-    let mut out: Vec<PathBuf> = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
+    let found = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers);
+    let mut unread = found.unread;
+    let mut out: Vec<PathBuf> = found
+        .folders
         .into_iter()
         .filter_map(|f| f.record.map(|r| (f.path, r)))
         .filter(|(_, r)| matches!(r.kind, Kind::Build | Kind::Scratch) && !r.link.is_empty())
@@ -175,11 +188,16 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
     let name = worktree_key(worktree);
     for base in std::iter::once(dev_targets.to_path_buf()).chain(containers.iter().map(|c| dev_targets.join(c))) {
         let p = base.join(&name);
-        if p.is_dir() && !out.contains(&p) {
-            out.push(p);
+        if out.contains(&p) {
+            continue;
+        }
+        match there(p.metadata()) {
+            There::Yes(m) if m.is_dir() => out.push(p),
+            There::Yes(_) | There::No => {}
+            There::NotKnown(e) => unread.push((p, format!("it cannot be looked at ({e})"))),
         }
     }
-    out
+    Folders { folders: out, unread }
 }
 
 /// The most lookalikes one report names.
@@ -196,17 +214,38 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
     else {
         return Vec::new();
     };
-    let named = folders_of(dev_targets, worktree);
+    let named = folders_of(dev_targets, worktree).folders;
     let wanted = key(worktree);
     let mut out = Vec::new();
     for base in [dev_targets.to_path_buf(), dev_targets.join("build")] {
-        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        let rd = match there(std::fs::read_dir(&base)) {
+            There::Yes(rd) => rd,
+            There::No => continue,
+            There::NotKnown(e) => {
+                // Of `dev_targets` itself `folders_of` has said it.
+                if base != dev_targets {
+                    out.push((base, format!("it cannot be listed ({e})")));
+                }
+                continue;
+            }
+        };
         let mut names: Vec<_> = rd.filter_map(Result::ok).collect();
         names.sort_by_key(std::fs::DirEntry::file_name);
         for e in names {
             let (p, n) = (e.path(), e.file_name().to_string_lossy().to_string());
-            if !p.is_dir() || named.contains(&p) || !(n == name || n.starts_with(&format!("{name}-"))) {
+            if named.contains(&p) || !(n == name || n.starts_with(&format!("{name}-"))) {
                 continue;
+            }
+            match there(p.metadata()) {
+                There::Yes(m) if m.is_dir() => {}
+                There::Yes(_) | There::No => continue,
+                There::NotKnown(e) => {
+                    out.push((
+                        p,
+                        format!("named like {name}, and it cannot be looked at ({e}); check it and remove it by hand"),
+                    ));
+                    continue;
+                }
             }
             // A record that links another worktree makes it that one's; none or an empty link proves nothing.
             let other = matches!(record::read(&p), Ok(Some(r)) if !r.link.is_empty() && r.link != wanted);
@@ -224,15 +263,19 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
 
 /// What a drop of `worktree` would reclaim, removing nothing.
 pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
+    let found = folders_of(dev_targets, worktree);
+    let mut kept = found.unread;
+    kept.extend(lookalikes(dev_targets, worktree));
     Eviction {
-        removed: folders_of(dev_targets, worktree)
+        removed: found
+            .folders
             .into_iter()
             .map(|p| Evicted {
                 bytes: folder_size(&p, MEASURE_LIMIT).bytes,
                 path: p,
             })
             .collect(),
-        kept: lookalikes(dev_targets, worktree),
+        kept,
     }
 }
 
@@ -246,7 +289,9 @@ pub fn evict_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
 pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_remove::ProcessFolders) -> Eviction {
     let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
-    for p in folders_of(dev_targets, worktree) {
+    let found = folders_of(dev_targets, worktree);
+    out.kept = found.unread;
+    for p in found.folders {
         // A folder found by its name only has no record of its own (the one on its workspace folder does not count): the name's
         // hash proves it is this worktree's, so it takes the record the removal needs.
         if !matches!(record::read(&p), Ok(Some(_))) {

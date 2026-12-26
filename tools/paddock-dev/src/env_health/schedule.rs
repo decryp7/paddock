@@ -31,7 +31,10 @@ pub fn recent(now: u64, started: Option<u64>) -> bool {
 /// The stamp of the last start: `Ok(None)` when there is no index yet (a machine that never pruned or cleaned), `Err` when it exists and
 /// cannot be read.
 pub fn read_started(index: &Path) -> Result<Option<u64>, String> {
-    if !index.exists() {
+    if !index
+        .try_exists()
+        .map_err(|e| format!("whether {} is there is not known ({e})", index.display()))?
+    {
         return Ok(None);
     }
     Index::open_read_only(index)?.meta(STARTED_KEY)

@@ -10,8 +10,9 @@ use super::record::{self, Record};
 use super::state::{Context, State, inspect};
 use crate::worktree::note::now_secs;
 use crate::worktree::procs::process_folders;
+use paddock_env::{There, there};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// A folder found under a root.
@@ -25,37 +26,58 @@ pub struct Found {
     pub record_error: Option<String>,
 }
 
-fn is_real_dir(p: &std::path::Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_dir())
+/// What a search for folders gave.
+#[derive(Debug, Clone, Default)]
+pub struct Discovered {
+    /// The folders, those of each root in the order of their names.
+    pub folders: Vec<Found>,
+    /// What could not be looked at, and why: what is there is not known, so "no folder" is no answer for it.
+    pub unread: Vec<(PathBuf, String)>,
 }
 
-fn children(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_real_dir(p)).collect())
-        .unwrap_or_default();
+/// The real folders in `dir` (links left out), sorted; none when it is not there. What cannot be looked at goes to `unread`.
+fn children(dir: &Path, unread: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    match there(std::fs::read_dir(dir)) {
+        There::Yes(entries) => {
+            for e in entries {
+                match e.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => v.push(path),
+                    Ok(_) => {}
+                    Err(e) => unread.push((dir.to_path_buf(), format!("something in it cannot be read ({e})"))),
+                }
+            }
+        }
+        There::No => {}
+        // A file with the name of a root or container holds no folder.
+        There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
+        There::NotKnown(e) => unread.push((
+            dir.to_path_buf(),
+            format!("it cannot be listed ({e}); give this user the right to read it"),
+        )),
+    }
     v.sort();
     v
 }
 
 /// Every folder the tooling could have made, under every root that exists.
-pub fn discover(s: &Settings) -> Vec<Found> {
+pub fn discover(s: &Settings) -> Discovered {
     discover_in(&s.roots, &s.containers)
 }
 
 /// [`discover`] over the given roots and container folder names (`wt`, `gen-check`: a folder with no record whose children are
 /// the tracked folders).
-pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Vec<Found> {
-    let mut out = Vec::new();
-    for root in roots.iter().filter(|r| r.is_dir()) {
-        for child in children(root) {
+pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Discovered {
+    let mut out = Discovered::default();
+    for root in roots {
+        for child in children(root, &mut out.unread) {
             let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
             let rec = record::read(&child);
             if matches!(rec, Ok(None)) && containers.contains(&name) {
-                for inner in children(&child) {
-                    out.push(found(inner));
-                }
+                let inner = children(&child, &mut out.unread);
+                out.folders.extend(inner.into_iter().map(found));
             } else {
-                out.push(found(child));
+                out.folders.push(found(child));
             }
         }
     }
@@ -132,8 +154,12 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     let started = Instant::now();
     let now = now_secs();
     let mut snap = Snapshot::default();
-    let found = discover(s);
+    let Discovered { folders: found, unread } = discover(s);
     note(&format!("disk: {} folders under {} root(s)", found.len(), s.roots.len()));
+    for (path, why) in unread {
+        snap.notes
+            .push(format!("{}: {why}; what is in it is not in this list", path.display()));
+    }
     for f in &found {
         if let Some(e) = &f.record_error {
             snap.notes.push(format!("{}: {e}; counted as an orphan", f.path.display()));
@@ -241,10 +267,43 @@ mod tests {
         let d = tree();
         let s = settings(&d.path().join("dev-targets"), &d.path().join("i.sqlite"));
         let names: Vec<String> = discover(&s)
+            .folders
             .iter()
             .map(|f| paddock_testkit::path::text(f.path.strip_prefix(d.path().join("dev-targets")).unwrap()))
             .collect();
         assert_eq!(names, ["app-target", "mystery", "wt/old-worktree"]);
+    }
+
+    /// A root that cannot be listed (a name with a zero byte, for root too) is not an empty one, and the other root is still read. One that is
+    /// not there is no news.
+    #[test]
+    fn a_root_that_cannot_be_listed_is_named_and_the_others_are_read() {
+        let d = tree();
+        let mut s = settings(&d.path().join("dev-targets"), &d.path().join("i.sqlite"));
+        s.roots.insert(0, PathBuf::from("a\0b"));
+        s.roots.insert(0, d.path().join("not-there"));
+        let snap = scan(&s, Sizes::Skip, None, &mut |_| {});
+        assert_eq!(snap.folders.len(), 3);
+        assert_eq!(snap.notes.len(), 1, "{:?}", snap.notes);
+        assert!(snap.notes[0].contains("cannot be listed"), "{:?}", snap.notes);
+    }
+
+    /// The folder of a worktree that cannot be looked at is told with the reason, not only as "unsaved".
+    #[test]
+    fn a_scan_says_which_worktree_could_not_be_looked_at() {
+        let d = tree();
+        let build = d.path().join("dev-targets/app-target");
+        let mut r = Record::new(Kind::Build, "implementer:x");
+        r.link = "a\0b".into();
+        record::write(&build, &r).unwrap();
+        let s = settings(&d.path().join("dev-targets"), &d.path().join("i.sqlite"));
+        let notes = scan(&s, Sizes::Skip, None, &mut |_| {}).notes;
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("app-target") && n.contains("could not be looked at")),
+            "{notes:?}"
+        );
     }
 
     #[test]

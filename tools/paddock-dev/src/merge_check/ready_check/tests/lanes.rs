@@ -293,3 +293,15 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     assert_eq!(spawns.per_branch, [0, 0]);
     assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
 }
+
+/// Build folders that cannot be looked for (a name with a zero byte, for root too) are not none: the lane's log says that they were not cut.
+#[test]
+fn build_folders_that_cannot_be_looked_for_are_named() {
+    let said = scratch::cap_builds_of(Path::new("a\0b"), 0, None);
+    assert_eq!(said.len(), 3, "crates, tools and apps: {said:?}");
+    assert!(
+        said.iter()
+            .all(|l| l.starts_with("::warning::") && l.contains("is not cut to its cap")),
+        "{said:?}"
+    );
+}

@@ -273,11 +273,15 @@ pub fn judge_all(runner: &dyn Runner, root: &Path, targets: &[Target], npm: &Npm
             None => Verdict::nightly(&source, &head),
             Some(b) => Verdict::compare(&source, &head, &mut || {
                 let tree = prepared.get_or_insert_with(|| b.prepare());
-                match tree {
+                let tree = match tree {
+                    Ok(tree) => tree,
+                    Err(why) => return Measure::NotMeasured(why.clone()),
+                };
+                match tree.join(&t.file).try_exists() {
+                    Ok(true) => audit_target(runner, tree, t, npm),
                     // A lockfile the change adds is not on the merge base: main has none of its findings, so each one is new.
-                    Ok(tree) if !tree.join(&t.file).exists() => Measure::Found(Vec::new()),
-                    Ok(tree) => audit_target(runner, tree, t, npm),
-                    Err(why) => Measure::NotMeasured(why.clone()),
+                    Ok(false) => Measure::Found(Vec::new()),
+                    Err(e) => Measure::NotMeasured(format!("whether the merge base has {} is not known ({e})", t.file)),
                 }
             }),
         };

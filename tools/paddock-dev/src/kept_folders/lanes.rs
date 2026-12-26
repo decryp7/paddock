@@ -6,6 +6,7 @@
 //! `reset --hard` keeps the mtime of a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the
 //! gen-check defect, train ai).
 
+use super::Folders;
 use crate::worktree::git::Repo;
 use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
@@ -48,45 +49,71 @@ pub fn lane_index(dir: &Path) -> Option<usize> {
 }
 
 /// The Cargo build folders of the lane at `lane`: `<workspace>/target` for each workspace (`crates`, `tools/<name>`, `apps/<name>` with a
-/// `Cargo.toml`) that has one. This is where `check --pre-push` builds on a working tree (`pre_push::gates`, `{ws}/target`). Never through a
+/// `Cargo.toml`, or where that is not known) that has one. This is where `check --pre-push` builds on a working tree (`pre_push::gates`, `{ws}/target`). Never through a
 /// link.
-pub fn build_folders(lane: &Path) -> Vec<PathBuf> {
+pub fn build_folders(lane: &Path) -> Folders {
+    let mut out = Folders::default();
     let mut workspaces = vec![lane.join("crates")];
     for group in ["tools", "apps"] {
-        if let Ok(rd) = std::fs::read_dir(lane.join(group)) {
-            workspaces.extend(rd.flatten().map(|e| e.path()));
+        workspaces.extend(listed(&lane.join(group), &mut out));
+    }
+    // per-item: two stats per workspace folder of the lane (a few dozen), no process
+    for w in workspaces {
+        match there(w.join("Cargo.toml").metadata()) {
+            There::Yes(m) if m.is_file() => {}
+            There::Yes(_) | There::No => continue,
+            // Its build folder is looked at all the same, and says so when it cannot be.
+            There::NotKnown(_) => {}
+        }
+        add_real_dir(w.join("target"), &mut out);
+    }
+    out.folders.sort();
+    out
+}
+
+/// Adds `dir` when it is a real folder, never a link.
+fn add_real_dir(dir: PathBuf, out: &mut Folders) {
+    match there(dir.symlink_metadata()) {
+        There::Yes(m) if m.is_dir() => out.folders.push(dir),
+        There::Yes(_) | There::No => {}
+        There::NotKnown(e) => out.unread.push((dir, format!("it cannot be looked at ({e})"))),
+    }
+}
+
+/// The paths in `dir`; none when it is not there.
+fn listed(dir: &Path, out: &mut Folders) -> Vec<PathBuf> {
+    let read = std::fs::read_dir(dir).and_then(|rd| rd.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>());
+    match there(read) {
+        There::Yes(paths) => paths,
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            out.unread.push((dir.to_path_buf(), format!("it cannot be listed ({e})")));
+            Vec::new()
         }
     }
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-    // per-item: two stats per workspace folder of the lane (a few dozen), no process
-    let mut out: Vec<PathBuf> = workspaces
-        .into_iter()
-        .filter(|w| w.join("Cargo.toml").is_file())
-        .map(|w| w.join("target"))
-        .filter(|t| real_dir(t))
-        .collect();
-    out.sort();
-    out
 }
 
 /// The lane's kept build folders outside its checkout, one per workspace: each workspace folder of its gen-check folder
 /// (`<dev-targets>/gen-check/<lane key>/<workspace>`) and each of its `worktree build-dir` folders (`<dev-targets>/<lane key>-<workspace>`),
 /// found by their owner records ([`super::folders_of`], the reader `worktree drop` uses). Its test-tmp folder is not a build.
-pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
+pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Folders {
     let gen_check = dev_targets.join(super::GEN_CHECK_CONTAINER);
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-    let mut out = Vec::new();
+    let found = super::folders_of(dev_targets, lane);
+    let mut out = Folders {
+        folders: Vec::new(),
+        unread: found.unread,
+    };
     // per-item: one folder read per recorded folder of the lane (a handful), no process
-    for f in super::folders_of(dev_targets, lane) {
+    for f in found.folders {
         if f.parent() == Some(gen_check.as_path()) {
-            if let Ok(rd) = std::fs::read_dir(&f) {
-                out.extend(rd.flatten().map(|e| e.path()).filter(|p| real_dir(p)));
+            for p in listed(&f, &mut out) {
+                add_real_dir(p, &mut out);
             }
-        } else if f.parent() == Some(dev_targets) && real_dir(&f) {
-            out.push(f);
+        } else if f.parent() == Some(dev_targets) {
+            add_real_dir(f, &mut out);
         }
     }
-    out.sort();
+    out.folders.sort();
     out
 }
 

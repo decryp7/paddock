@@ -1062,6 +1062,9 @@ mod schedule {
         assert_eq!(schedule::due(1_000_000, &index), Ok(()), "no index yet: nothing started before");
         schedule::stamp_started(&index, 1_000_000).unwrap();
         assert_eq!(schedule::read_started(&index), Ok(Some(1_000_000)));
+        // An index that cannot be looked at is no machine that never pruned: nothing is started.
+        let why = schedule::due(1_000_000, std::path::Path::new("a\0b")).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
         assert!(schedule::due(1_000_000 + 3600, &index).is_err(), "an hour later");
         assert!(schedule::due(1_000_000 + 7 * 3600, &index).is_ok(), "seven hours later");
         assert!(STARTED_KEY.starts_with("last_health"), "its own row, not the clean's");
