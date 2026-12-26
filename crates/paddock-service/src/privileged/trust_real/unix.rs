@@ -170,19 +170,36 @@ fn spawn_path_for(file: &std::fs::File, resolved: &str, proc_fd_dir: &str) -> io
     let mut magic = [0u8; 4];
     (&*file)
         .read_exact(&mut magic)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not an ELF program"))?;
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => {
+                io::Error::new(io::ErrorKind::InvalidData, "not an ELF program")
+            }
+            _ => e,
+        })?;
     if magic != *b"\x7fELF" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "not an ELF program",
         ));
     }
-    let via_fd = format!("{proc_fd_dir}/{}", file.as_raw_fd());
-    if std::path::Path::new(&via_fd).try_exists().unwrap() {
-        Ok(via_fd)
-    } else {
-        log::warn!(Program = resolved; "HeldImage: /proc/self/fd is not available; running the checked path instead (the protected folder chain is what prevents a swap)");
-        Ok(resolved.to_string())
+    descriptor_path(format!("{proc_fd_dir}/{}", file.as_raw_fd()), resolved)
+}
+
+/// The path that starts the open file: `via_fd`, or the checked path where descriptors have no names. When it is not known whether
+/// `via_fd` is there, nothing is started.
+#[cfg(any(target_os = "linux", test))]
+fn descriptor_path(via_fd: String, resolved: &str) -> io::Result<String> {
+    use paddock_env::{There, there};
+    match there(std::path::Path::new(&via_fd).metadata()) {
+        There::Yes(_) => Ok(via_fd),
+        There::No => {
+            log::warn!(Program = resolved; "HeldImage: /proc/self/fd is not available; running the checked path instead (the protected folder chain is what prevents a swap)");
+            Ok(resolved.to_string())
+        }
+        There::NotKnown(why) => Err(io::Error::new(
+            why.kind(),
+            format!("the open program {via_fd} could not be looked at: {why}"),
+        )),
     }
 }
 
@@ -198,6 +215,20 @@ mod unix_tests {
 
     fn text(p: &std::path::Path) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_descriptor_that_cannot_be_looked_at_is_an_error_and_a_missing_one_the_checked_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = text(dir.path());
+        assert_eq!(descriptor_path(there.clone(), "checked").unwrap(), there);
+        let missing = text(&dir.path().join("missing"));
+        assert_eq!(descriptor_path(missing, "checked").unwrap(), "checked");
+        // A link to itself: also root cannot look at what it names.
+        let endless = dir.path().join("endless");
+        symlink(&endless, &endless).unwrap();
+        let why = descriptor_path(text(&endless.join("3")), "checked").unwrap_err();
+        assert!(why.to_string().contains("could not be looked at"), "{why}");
     }
 
     #[test]
