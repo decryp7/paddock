@@ -1285,10 +1285,12 @@ mod tests {
             .install()
             .unwrap();
         let mut s = Supervised::spawn(crate::command(tool.program())).unwrap();
-        paddock_testkit::wait::wait_until("the end of its first thread", || {
-            gone.try_exists().unwrap()
-        });
         let id = s.process().unwrap();
+        assert!(crate::statewait::still_running_after(id, || {
+            paddock_testkit::wait::wait_until("the end of its first thread", || {
+                gone.try_exists().unwrap()
+            });
+        }));
         let state = std::fs::read_to_string(format!("/proc/{}/stat", id.pid())).unwrap();
         assert_eq!(
             crate::runstate::parse_stat_state(&state),
@@ -1298,7 +1300,6 @@ mod tests {
         let table = || crate::own::look(None, &[]);
         let seen = |rows: &[crate::own::Seen]| rows.iter().find(|r| r.id == id).map(|r| r.zombie);
         assert_eq!(id.presence(), crate::Presence::Running);
-        assert_eq!(crate::run_state(id), crate::RunState::Running);
         assert!(!crate::own::has_ended(id) && !crate::sys::root_ended(id));
         assert_eq!(
             seen(&table()),
@@ -1308,9 +1309,13 @@ mod tests {
         assert_eq!(s.try_exit_status().unwrap(), None);
         std::fs::write(&release, "").unwrap();
         // Ended, and nobody has collected it yet: the leftovers leave it out.
-        paddock_testkit::wait::wait_for("its end", || crate::sys::peek_child(id.pid()).unwrap());
+        let ended = crate::statewait::state_after(id, || {
+            paddock_testkit::wait::wait_for("its end", || {
+                crate::sys::peek_child(id.pid()).unwrap()
+            });
+        });
+        assert_eq!(ended, crate::RunState::Exited);
         assert_eq!(id.presence(), crate::Presence::Gone);
-        assert_eq!(crate::run_state(id), crate::RunState::Exited);
         assert!(crate::own::has_ended(id) && crate::sys::root_ended(id));
         assert_ne!(seen(&table()), Some(false));
         let status = paddock_testkit::wait::wait_for("its end", || s.try_exit_status().unwrap());
