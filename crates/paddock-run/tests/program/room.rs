@@ -84,7 +84,7 @@ fn three_that_start_together_start_one_after_the_other() {
     let mut at = Vec::new();
     // PROBE: a run that ends before the release has not started its command.
     let begun = std::time::Instant::now();
-    while ["A", "B", "C"].iter().any(|n| started(&w, n).is_none()) {
+    wait_until("all three have started, or one ended", || {
         for (n, g) in ["A", "B", "C"].iter().zip(&mut all) {
             if let Some(status) = g.child.ended() {
                 panic!(
@@ -95,16 +95,12 @@ fn three_that_start_together_start_one_after_the_other() {
                 );
             }
         }
+        // As often as the wait asks, a hundred times in a row: each is one more start of a run in a crowd.
         if AGAIN_AND_AGAIN.load(std::sync::atomic::Ordering::SeqCst) {
-            runner_of(&w, "");
-        } else {
-            std::thread::sleep(Duration::from_millis(20));
+            (0..100).for_each(|_| drop(runner_of(&w, "")));
         }
-        assert!(
-            begun.elapsed() < Duration::from_secs(60),
-            "PROBE nobody ended and not all started"
-        );
-    }
+        ["A", "B", "C"].iter().all(|n| started(&w, n).is_some())
+    });
     wait_until("all three have started", || {
         at = ["A", "B", "C"]
             .iter()

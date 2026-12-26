@@ -276,11 +276,7 @@ fn probe_delete(step: &std::sync::atomic::AtomicU64, ms: u64) {
     ask(&peer, Request::Settings).unwrap();
     p::BEGUN.store(0, SeqCst);
     step.store(ms, SeqCst);
-    let began = std::time::Instant::now();
-    while ms > 0 && p::BEGUN.load(SeqCst) == 0 {
-        assert!(began.elapsed() < Duration::from_secs(60), "PROBE the slow step never began");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    paddock_testkit::wait_until("the slow step has begun", || ms == 0 || p::BEGUN.load(SeqCst) == 1);
     let asked = std::time::Instant::now();
     let r = ask(&peer, Request::Settings).map(|_| ());
     println!(
