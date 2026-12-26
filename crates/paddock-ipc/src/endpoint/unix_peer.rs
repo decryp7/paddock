@@ -276,7 +276,14 @@ mod os {
         // SAFETY: all pointers are valid for the sizes passed; `result` points into `pw` or is null.
         let rc =
             unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut result) };
-        if rc != 0 || result.is_null() {
+        if rc != 0 {
+            log::warn!(
+                "the groups of the account {uid} are not known, so it counts as no administrator: {}",
+                std::io::Error::from_raw_os_error(rc)
+            );
+            return None;
+        }
+        if result.is_null() {
             return None;
         }
         // SAFETY: `pw_name` is a NUL-terminated string inside `buf`.

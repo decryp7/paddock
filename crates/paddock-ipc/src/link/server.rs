@@ -461,6 +461,7 @@ impl Subscriptions {
         };
         peers
             .iter()
+            // The error says that the connection has ended meanwhile: it is not counted.
             .filter(|p| p.push(body.to_vec()).is_ok())
             .count()
     }
