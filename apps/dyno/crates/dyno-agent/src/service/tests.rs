@@ -93,6 +93,7 @@ fn a_service_whose_state_is_not_known_is_left_as_it_is() {
         assert_eq!(svc.status(), Status::NotKnown("only a part came".into()), "{asks}");
         let e = svc.ensure().unwrap_err();
         assert!(e.contains("only a part came") && e.contains("left as it is"), "{e}");
+        assert!(e.contains("dyno-agent service install"), "the next step: {e}");
         assert!(s.calls()[before..].iter().all(|c| c.contains(asks)), "{:?}", s.calls());
         assert_eq!(run_verb("status", &mut svc).unwrap(), "not known: only a part came");
     }
@@ -281,6 +282,18 @@ fn the_agents_windows_entry_never_shares_the_apps_value_name() {
         s.calls()
     );
     assert!(svc.app_is_logon_entry());
+}
+
+/// A start entry that nobody could look for is not known, never "none".
+#[test]
+fn an_entry_that_nobody_could_look_for_is_not_known() {
+    let dir = paddock_testkit::private_tempdir().unwrap();
+    let s = Script::default();
+    let mut svc = service(Os::Windows, dir.path(), &s);
+    s.no_answer("reg query", "only a part came");
+    let e = svc.clear_stale_run_entry().unwrap_err();
+    assert!(e.contains("only a part came"), "{e}");
+    assert!(s.calls().iter().all(|c| c.starts_with("reg query")), "{:?}", s.calls());
 }
 
 #[test]

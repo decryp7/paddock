@@ -275,7 +275,10 @@ impl Service {
                 self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE, "/f"])?;
                 Ok(true)
             }
-            _ => Ok(false),
+            Ok(_) => Ok(false),
+            Err(why) => Err(format!(
+                "Whether an older Dyno left its start entry is not known, so none was removed: {why}. Try again."
+            )),
         }
     }
 
@@ -300,7 +303,8 @@ impl Service {
                 Ok(true)
             }
             Status::NotKnown(why) => Err(format!(
-                "Dyno's background service was left as it is, because its state is not known: {why}"
+                "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
+                 `dyno-agent service install` registers it again."
             )),
             _ => Ok(false),
         }
