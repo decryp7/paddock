@@ -459,6 +459,7 @@ impl Store {
                     Ok(size) if size > LONGEST_NOTE => {
                         unread.push(format!("{file} (over {} MB)", LONGEST_NOTE >> 20))
                     }
+                    // conformance: dropped-error — the file is read next, and that says why it cannot be
                     _ => match read_file(&path) {
                         Ok(text) => texts.extend(text.map(|text| Text { file, text })),
                         Err(e) => unread.push(format!("{file} ({e})")),
@@ -499,6 +500,7 @@ impl Store {
             // The same exit code for "no server branch" and for a fault: the state of the branch tells them apart.
             Err(why) => match self.git(&["status", "--porcelain=v2", "--branch", "-uno"]) {
                 Ok(state) if !state.contains("\n# branch.ab ") => Push::NoServer,
+                // conformance: dropped-error — `NotKnown` says it, with the cause of the first question
                 _ => Push::NotKnown(why),
             },
         }

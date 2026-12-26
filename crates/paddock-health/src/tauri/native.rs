@@ -92,6 +92,7 @@ pub fn permission_of(state: ::tauri_plugin_notification::Result<PermissionState>
     match state {
         Ok(PermissionState::Granted) => Permission::Granted,
         Ok(PermissionState::Denied) => Permission::Denied,
+        // conformance: dropped-error — `Unknown` says it
         _ => Permission::Unknown,
     }
 }

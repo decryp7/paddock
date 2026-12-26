@@ -421,6 +421,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
             use crate::rules::{copy::Checkout, status::A_CHECKOUT};
             let from = from.unwrap_or_default();
             // The folder itself is wrong: named again, the step would lead back here.
+            // conformance: dropped-error — it only chooses which next step is named; `why` is refused either way
             if matches!(Checkout::of(&from), Ok(None)) {
                 let line = ways_of(around, &dir, Path::new(A_CHECKOUT)).repair;
                 return refused(format!("{why}. Next: name one: `{line}`"));

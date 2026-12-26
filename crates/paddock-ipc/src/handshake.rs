@@ -649,6 +649,7 @@ impl Client {
                 // it wrote first is still there to read, and is worth more than "broken pipe".
                 return match frame::read_frame(s, limit) {
                     Ok(Frame::Fail { error, .. }) => Err(refusal_error(error)),
+                    // conformance: dropped-error — the error of the write before it is the one that is told
                     _ => Err(IpcError::Closed(e.to_string())),
                 };
             }

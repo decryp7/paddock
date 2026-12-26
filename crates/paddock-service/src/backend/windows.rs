@@ -630,6 +630,7 @@ impl Backend for WindowsService {
     }
 
     fn job_gone(&mut self) -> bool {
+        // conformance: dropped-error — a job that cannot be asked about is not gone: the caller goes on waiting
         matches!(self.state(), Ok(None | Some(SC_STOPPED)))
     }
 

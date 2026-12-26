@@ -77,6 +77,7 @@ impl Rule for NoProtectedConfig {
             let elsewhere = || {
                 let everywhere = args.iter().any(|a| matches!(*a, "--global" | "--system"));
                 let place = git.folder.as_deref().map(|f| ask.see.checkout(f));
+                // conformance: dropped-error — a folder nobody could look at counts as this repository, and is refused
                 !everywhere && matches!(place, Some(Ok(Some(place))) if !place.ours)
             };
             git.command == "config" && self.written(&args) && !elsewhere()

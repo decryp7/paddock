@@ -267,6 +267,7 @@ impl ProtectedFiles for RealFiles {
                         facts: facts_of(&m),
                         bytes: Vec::new(),
                     })),
+                    // conformance: dropped-error — the error of the open is the one that is told
                     _ => Err(e),
                 };
             }

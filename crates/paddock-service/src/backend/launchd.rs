@@ -82,6 +82,7 @@ fn look_at(report: Option<JobReport>) -> (Job, Option<LastExit>, Option<u32>) {
 fn disabled_mark(sys: &mut dyn System, domain: &str, label: &str) -> DisabledMark {
     let out = match sys.run(LAUNCHCTL, &["print-disabled", domain]) {
         Ok(out) if out.success() => out,
+        // conformance: dropped-error — `Unreadable` says it
         _ => return DisabledMark::Unreadable,
     };
     match parse_print_disabled(&out.stdout, label) {

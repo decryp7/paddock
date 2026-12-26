@@ -181,6 +181,7 @@ fn client_waiting(listener: &UnixListener) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
+    // conformance: dropped-error — the reserve stays closed, and the failed accept before this is reported by the caller
     matches!(sys_poll(&mut p, 0), Ok(n) if n > 0 && p.revents & libc::POLLIN != 0)
 }
 

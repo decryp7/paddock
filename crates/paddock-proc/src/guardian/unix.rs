@@ -563,6 +563,7 @@ pub(crate) fn ensure() -> bool {
         let mut guard = lock();
         if guard
             .as_mut()
+            // conformance: dropped-error — `waitpid` fails here only when the guardian was reaped already, so it has ended
             .is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
         {
             return true;
@@ -589,6 +590,7 @@ pub(crate) fn ensure() -> bool {
     let mut guard = lock();
     let lost = if guard
         .as_mut()
+        // conformance: dropped-error — as above
         .is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
     {
         // Another thread started one meanwhile: ours sees end of file with nothing registered and ends.

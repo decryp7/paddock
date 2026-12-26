@@ -14,6 +14,7 @@ use std::path::Path;
 fn trusted_key(cwd: &Path, given: &str) -> Result<PublicKey, CliError> {
     let file = cwd.join(given);
     let seen = crate::project::is_file(&file);
+    // conformance: dropped-error — the error stays in `seen`, and is said below when the text is no key
     let text = if matches!(seen, Ok(true)) {
         let meta = std::fs::metadata(&file).map_err(|e| package(&PackageError::from(e)))?;
         if meta.len() > 4096 {

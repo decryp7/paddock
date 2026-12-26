@@ -444,6 +444,7 @@ impl Session {
         self.stdin = None;
         let deadline = Instant::now() + FINISH_GRACE;
         while Instant::now() < deadline {
+            // conformance: dropped-error — it is asked again until the deadline, and then ended
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 self.ended = true;
                 return true;

@@ -864,6 +864,7 @@ impl Turn<'_, '_> {
             hears &= stop.is_ok();
             let due = match stop {
                 Ok(Some(signal)) => Some(By::Stop(signal)),
+                // conformance: dropped-error — a question that panicked is not asked again (`hears`), and the limit still holds
                 _ if self.limit.is_some_and(|l| self.begun.elapsed() >= l) => Some(By::Limit),
                 _ => self.judged.get().map(|found| By::Judge(*found)),
             };
@@ -891,7 +892,7 @@ impl Turn<'_, '_> {
         self.unread.get_or_insert_with(|| why.to_string());
         match self.child.try_exit_status() {
             Ok(status) => status.map(Some),
-            // Why it is not known stands in `unread` already.
+            // conformance: dropped-error — why it is not known stands in `unread` already
             Err(_) => {
                 let gone = |id| presence_of(id) == Presence::Gone;
                 // Told to end, and nobody can be asked: the end of the step waits for it.

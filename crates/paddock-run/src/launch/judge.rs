@@ -269,6 +269,7 @@ impl Judging {
             found: match self.found {
                 Ok(found) if found != Judged::Alive => Ok(found),
                 // It had ended before the first look.
+                // conformance: dropped-error — the counts below say why nothing was found
                 _ if self.due == 0 => Err(Unread::Gone),
                 _ if self.looks == self.not_measured || self.watch.since_life() > self.silence => {
                     Err(Unread::Failed)

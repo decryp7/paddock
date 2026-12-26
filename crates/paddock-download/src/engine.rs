@@ -1227,6 +1227,7 @@ impl Segments {
                 bytes: self.size,
                 file,
             }),
+            // conformance: dropped-error — the writer behind the hash is `io::sink`, which never fails
             _ => self.ctl.fail(network(&self.host, ENDED_EARLY.into())),
         }
     }

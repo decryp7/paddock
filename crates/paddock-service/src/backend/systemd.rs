@@ -395,6 +395,7 @@ impl Backend for Systemd {
     }
 
     fn job_gone(&mut self) -> bool {
+        // conformance: dropped-error — a job that cannot be asked about is not gone: the caller goes on waiting
         matches!(
             self.activity(),
             Ok(UnitActivity::Inactive | UnitActivity::Failed)

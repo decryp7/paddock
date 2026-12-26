@@ -346,6 +346,7 @@ fn open_on<R: Runtime>(
         modality: contract.modality,
         os,
         theme: request.theme.unwrap_or_else(|| {
+            // conformance: dropped-error — only the look of the dialog hangs on it
             if matches!(parent.theme(), Ok(::tauri::Theme::Dark)) {
                 crate::window::Theme::Dark
             } else {
