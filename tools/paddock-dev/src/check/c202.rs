@@ -8,6 +8,10 @@
 //! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
 //! This check holds `.ok()`, the `let Ok(..)` forms and `Err(_)`.
 //!
+//! **Four more forms need the types:** `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` stand on an `Option` too, where nothing is lost.
+//! `./dev check dropped-errors` asks Clippy for those on a `Result` and judges them with the functions of this file ([`types`]); CI runs it on
+//! every system. The text shows this check only that a reason stands beside such a method, never that one is missing.
+//!
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
 //! arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, or `Err(_)` in a pattern (also `Err(..)` and `Err(_name)`). It passes when
@@ -25,8 +29,11 @@
 //! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
-//! `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
-//! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
+//! `let _r = r`; the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
+//! Left out as well, because of 100 finds 95 or more would be right as they are (roadmap 1780). So many stood in the shared crates on
+//! 26 December 2026, counted by type on macOS outside the test kits: `is_ok()` 65, `is_err()` 64, `unwrap_or_else(..)` 395 (most are poisoned
+//! locks), `map_err(|_| ..)` 125 (most give a typed error), `drop(..)` 166 (most are locks). `flatten()` over results was not counted.
+//! `if r.is_ok()` is a way around this check, so a review looks there.
 //!
 //! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
 //! not held is one finding with the number of its places, so a new crate can't forget the line.

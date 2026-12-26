@@ -4,6 +4,20 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: five more forms that hide an error are refused (roadmap 1780)
+
+- Conformance C202 refuses `Err(_)`, and `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`,
+  `is_ok_and` and `map_or` on a `Result`: outside tests, unless a reason stands beside it. It ends with 5 for a finding and 7 when it could not look.
+- C178, C181, C187, C189, C191 and C202 ask one function whether code is only for tests. Code under `cfg(any(windows, test))` is shipped, and is read.
+- `cargo paddock-plugin`: a `manifest.toml` that can't be looked at is no longer called missing. `paddock-plugin-package`: a program whose entry in the
+  package is damaged is no longer called missing. `paddock-pitwall`: a discovery file that can't be read is no longer called damaged.
+- `paddock-live`: `RegisterError::Thread` holds what the system said, and is no longer `Copy`. `paddock-window`: a step of closing the app whose thread
+  can't start logs why.
+- `paddock-service`: after a crash in the service manager, "Open Login Items" works again; before, it said "busy" until the app was started again.
+- `paddock-run`: `Pressure` says `failed` for a file that can't be read; before, "not offered". The lines of a log stay readable after a panic.
+- `paddock-assistant`: when the size of the conversations isn't known, none is removed for it. `paddock-ipc`: when the number of processors isn't
+  known, a start gets the longest time; before, the shortest.
+
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
 - `paddock-panels`: a drag goes on when the system doesn't say where the pointer is, and the log names it once a drag. New:
