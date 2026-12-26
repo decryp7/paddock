@@ -120,12 +120,12 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(x.len() == y.len() && std::fs::read(a)? == std::fs::read(b)?)
 }
 
-/// The program that `tool` runs when it is found in the folder `dir`. One that nobody can look at is passed over: this system would not start it
-/// either.
+/// The program that `tool` runs when it is found in the folder `dir`.
 pub(super) fn tool_in(dir: &Path, tool: &str) -> Option<PathBuf> {
     names(tool)
         .into_iter()
         .map(|n| dir.join(n))
+        // conformance: dropped-error — a file that nobody can look at is passed over, as the system passes it over when it starts a program by name
         .find(|file| matches!(is_runnable(file), Ok(true)))
 }
 

@@ -283,6 +283,9 @@ pub fn wait_for_installer(identifier: &str, bound: Duration) -> InstallerState {
         Ok(Some(h)) if probe_handle(&h) == SignalProbe::Active => {
             handoff::after_wait(wait(&h, Some(bound)))
         }
-        _ => InstallerState::Gone,
+        Ok(_) => InstallerState::Gone,
+        // conformance: dropped-error — an installer's signal lets every signed-in user open it, so one that can't be opened is a stranger's.
+        // A mistake here starts no second install: `apply-update` asks its own lock.
+        Err(_) => InstallerState::Gone,
     }
 }
