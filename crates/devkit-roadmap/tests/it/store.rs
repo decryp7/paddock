@@ -733,3 +733,39 @@ fn a_note_that_is_too_long_to_read_is_named() {
     assert_eq!(files, ["more/small.md"]);
     assert_eq!(unread, ["more/huge.md (over 8 MB)"]);
 }
+
+/// Someone holds the folder, so the files can't be read a second time: what looks broken may only be half written.
+#[test]
+fn a_broken_file_that_was_read_beside_a_writer_says_so() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    std::fs::write(place.file(OPEN_FILE), "format = 1\n[[entry]").unwrap();
+    let alone = store.read().unwrap().broken.unwrap();
+    assert!(!alone.what.contains("another command"), "{alone}");
+    let lock = place.here().join(".git/devkit-roadmap.lock");
+    let file = std::fs::File::options().write(true).open(lock).unwrap();
+    let held = HeldLock::lock(file, Mode::Exclusive).unwrap();
+    let seen = store.with_wait(Duration::ZERO).read().unwrap();
+    let beside = seen.broken.unwrap();
+    assert!(beside.what.contains("another command writes"), "{beside}");
+    assert_eq!(seen.roadmap.open().len(), 1, "the last committed one");
+    drop(held);
+}
+
+/// A link that leads to itself can be looked at by nobody.
+#[cfg(unix)]
+#[test]
+fn what_nobody_can_look_at_is_not_called_missing() {
+    use std::os::unix::fs::symlink;
+    let (place, store) = Place::with_roadmap();
+    std::fs::create_dir(place.file("more")).unwrap();
+    symlink(place.file("more/a.md"), place.file("more/a.md")).unwrap();
+    let (texts, unread) = store.notes(&["more".into()]);
+    assert!(texts.is_empty());
+    assert_eq!(unread.len(), 1);
+    assert!(unread[0].contains("a.md"), "{unread:?}");
+    std::fs::remove_file(place.file(OPEN_FILE)).unwrap();
+    symlink(place.file(OPEN_FILE), place.file(OPEN_FILE)).unwrap();
+    let why = store.read().unwrap_err().to_string();
+    assert!(why.contains("cannot be looked at"), "{why}");
+}

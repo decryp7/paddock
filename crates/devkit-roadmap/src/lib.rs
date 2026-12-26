@@ -15,6 +15,8 @@
 //! The crate names no repository, server, host or person: those are settings of the folder ([`Settings`]) or answers of the caller.
 //! The format of the files is described in `FORMAT.md` beside this crate's manifest.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod board;
 mod changes;
 mod ends;
