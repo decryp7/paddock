@@ -15,6 +15,9 @@
 
 use super::model::{CategoryClearResult, CategoryId};
 use super::walk::{self, Budget};
+use crate::lifecycle::SessionUnread;
+use crate::paths::resolved;
+use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -101,69 +104,86 @@ pub struct Needs<'a> {
     pub root: &'a Path,
     /// Store folders windows have open.
     pub open: &'a [PathBuf],
-    /// Store folders autosaved sessions reopen.
-    pub kept: &'a [PathBuf],
+    /// Store folders autosaved sessions reopen; an error when a session cannot be read, and then no folder may go.
+    pub kept: Result<&'a [PathBuf], &'a SessionUnread>,
     /// Whether a Debrief process with this id is running.
     pub alive: &'a dyn Fn(u32) -> bool,
 }
 
-fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
-fn state_of(needs: &Needs, dir: &Path) -> StoreState {
-    let dir = canonical(dir);
-    let same = |list: &[PathBuf]| list.iter().any(|p| canonical(p) == dir);
-    if same(needs.open) {
-        StoreState::Open
-    } else if same(needs.kept) {
-        StoreState::Session
-    } else if crate::engine::scratch_pid(&dir).is_some_and(|pid| (needs.alive)(pid)) {
-        StoreState::Running
-    } else {
-        StoreState::Orphaned
-    }
-}
-
-/// The newest change among the folder and its direct entries (cheap: one level), in ms.
-fn last_used(dir: &Path) -> Option<i64> {
-    let mut newest = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for m in entries.flatten().filter_map(|e| e.metadata().ok()) {
-            if let Ok(t) = m.modified() {
-                newest = Some(newest.map_or(t, |n| n.max(t)));
+/// What still needs `dir`; an error with the reason when that is not known.
+fn state_of(needs: &Needs, dir: &Path) -> Result<StoreState, String> {
+    let real = |p: &Path| resolved(p).map_err(|e| format!("whether something still needs it is not known ({})", walk::reason(&e)));
+    let dir = real(dir)?;
+    let same = |list: &[PathBuf]| -> Result<bool, String> {
+        for p in list {
+            if real(p)? == dir {
+                return Ok(true);
             }
         }
+        Ok(false)
+    };
+    if same(needs.open)? {
+        return Ok(StoreState::Open);
     }
-    newest
-        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
+    let by_session = needs.kept.map_err(ToString::to_string).and_then(same);
+    if by_session == Ok(true) {
+        return Ok(StoreState::Session);
+    }
+    if crate::engine::scratch_pid(&dir).is_some_and(|pid| (needs.alive)(pid)) {
+        return Ok(StoreState::Running);
+    }
+    by_session.map(|_| StoreState::Orphaned)
 }
 
-/// The store folders under `needs.root` (real folders only; files and links in it are not stores).
-pub fn list(needs: &Needs, budget: &mut Budget) -> StoreFolders {
+/// The newest change among the folder and its direct entries (cheap: one level), in ms. An error when one of them cannot be read: it
+/// may be the newest.
+fn last_used(dir: &Path) -> std::io::Result<i64> {
+    let mut newest = std::fs::metadata(dir)?.modified()?;
+    for entry in std::fs::read_dir(dir)? {
+        match there(entry?.metadata()) {
+            There::Yes(m) => newest = newest.max(m.modified()?),
+            There::No => {}
+            There::NotKnown(why) => return Err(why),
+        }
+    }
+    let since = newest.duration_since(SystemTime::UNIX_EPOCH).map_err(std::io::Error::other)?;
+    Ok(since.as_millis() as i64)
+}
+
+/// The store folders under `needs.root` (real folders only; files and links in it are not stores). What cannot be looked at makes the
+/// sizes lower bounds (`capped`). A folder of which it is not known whether something needs it is listed as orphaned: [`clear`] keeps it
+/// and says why.
+pub fn list(needs: &Needs, budget: &mut Budget) -> std::io::Result<StoreFolders> {
     let mut out = StoreFolders::default();
-    let Ok(entries) = std::fs::read_dir(needs.root) else {
-        return out;
+    let entries = match there(std::fs::read_dir(needs.root)) {
+        There::Yes(entries) => entries,
+        There::No => return Ok(out),
+        There::NotKnown(why) => return Err(why),
     };
-    for e in entries.flatten() {
+    for e in entries {
+        let e = e?;
         let path = e.path();
-        let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        match there(path.symlink_metadata()) {
+            There::Yes(m) if m.is_dir() => {}
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(_) => {
+                out.capped = true;
+                continue;
+            }
+        }
+        // Debrief gives every store an ASCII name.
         let Some(id) = e.file_name().to_str().map(String::from) else {
             continue;
         };
-        if !is_dir {
-            continue;
-        }
         let size = walk::size_of(&path, budget);
         let folder = StoreFolder {
             id,
             bytes: size.bytes,
             files: size.files,
-            last_used_ms: last_used(&path),
-            state: state_of(needs, &path),
+            last_used_ms: last_used(&path).ok(),
+            state: state_of(needs, &path).unwrap_or(StoreState::Orphaned),
         };
-        out.capped |= size.capped;
+        out.capped |= size.capped || size.unread > 0;
         out.total_bytes += folder.bytes;
         if folder.state == StoreState::Orphaned {
             out.orphaned_bytes += folder.bytes;
@@ -172,7 +192,7 @@ pub fn list(needs: &Needs, budget: &mut Budget) -> StoreFolders {
     }
     out.folders
         .sort_by(|a, b| b.last_used_ms.cmp(&a.last_used_ms).then_with(|| a.id.cmp(&b.id)));
-    out
+    Ok(out)
 }
 
 /// `id` as a path under the stores folder, if it is one plain folder name.
@@ -195,10 +215,10 @@ fn why(state: StoreState) -> &'static str {
 
 /// Removes the orphaned folders among `ids`; every other id stays with the reason.
 pub fn clear(needs: &Needs, ids: &[String], cancel: &AtomicBool) -> StoreClearResult {
-    clear_if(needs, ids, cancel, |_| true)
+    clear_if(needs, ids, cancel, |_| Ok(true))
 }
 
-fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(&Path) -> bool) -> StoreClearResult {
+fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(&Path) -> Result<bool, String>) -> StoreClearResult {
     let mut result = StoreClearResult::default();
     let skip = |result: &mut StoreClearResult, id: &str, reason: String| {
         result.skipped.push(StoreSkipped {
@@ -221,23 +241,42 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
                 continue;
             }
             Ok(m) if m.is_dir() => {}
-            _ => {
+            Err(e) => {
+                skip(&mut result, id, format!("it could not be looked at ({})", walk::reason(&e)));
+                continue;
+            }
+            Ok(_) => {
                 skip(&mut result, id, "not a store folder".into());
                 continue;
             }
         }
-        let state = state_of(needs, &dir);
-        if state != StoreState::Orphaned {
-            skip(&mut result, id, why(state).into());
+        match state_of(needs, &dir) {
+            Ok(StoreState::Orphaned) => {}
+            Ok(needed) => {
+                skip(&mut result, id, why(needed).into());
+                continue;
+            }
+            Err(not_known) => {
+                skip(&mut result, id, not_known);
+                continue;
+            }
+        }
+        match wanted(&dir) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(not_known) => {
+                skip(&mut result, id, not_known);
+                continue;
+            }
+        }
+        let before = walk::size_of(&dir, &mut Budget::standard());
+        if before.unread > 0 {
+            skip(&mut result, id, "a part of it could not be read, so all of it stays".into());
             continue;
         }
-        if !wanted(&dir) {
-            continue;
-        }
-        let before = walk::size_of(&dir, &mut Budget::standard()).bytes;
         let mut part = CategoryClearResult::new(CategoryId::Stores);
         if walk::remove(&dir, cancel, &mut part) {
-            result.freed_bytes += before;
+            result.freed_bytes += before.bytes;
             result.removed.push(id.clone());
         } else {
             let reason = part
@@ -252,12 +291,30 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
 
 /// Removes orphaned folders not used for `days` days (the automatic policy, run at start-up).
 pub fn clear_unused_for(needs: &Needs, days: u32, now_ms: i64, cancel: &AtomicBool) -> StoreClearResult {
-    let ids: Vec<String> = std::fs::read_dir(needs.root)
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
-        .unwrap_or_default();
+    let ids = match there(std::fs::read_dir(needs.root)) {
+        There::Yes(entries) => entries
+            // Debrief gives every store an ASCII name.
+            .filter_map(|e| e.map(|e| e.file_name().into_string().ok()).transpose())
+            .collect::<std::io::Result<Vec<String>>>(),
+        There::No => Ok(Vec::new()),
+        There::NotKnown(why) => Err(why),
+    };
+    let ids = match ids {
+        Ok(ids) => ids,
+        Err(e) => {
+            return StoreClearResult {
+                skipped: vec![StoreSkipped {
+                    id: "stores".into(),
+                    reason: format!("the folder of the stores could not be read ({})", walk::reason(&e)),
+                }],
+                ..StoreClearResult::default()
+            }
+        }
+    };
     let limit = i64::from(days) * 86_400_000;
     clear_if(needs, &ids, cancel, |dir| {
-        last_used(dir).is_some_and(|t| now_ms.saturating_sub(t) >= limit)
+        let last = last_used(dir).map_err(|e| format!("when it was last used is not known ({})", walk::reason(&e)))?;
+        Ok(now_ms.saturating_sub(last) >= limit)
     })
     .without_skips()
 }
@@ -282,7 +339,12 @@ mod tests {
     }
 
     fn needs<'a>(root: &'a Path, open: &'a [PathBuf], kept: &'a [PathBuf], alive: &'a dyn Fn(u32) -> bool) -> Needs<'a> {
-        Needs { root, open, kept, alive }
+        Needs {
+            root,
+            open,
+            kept: Ok(kept),
+            alive,
+        }
     }
 
     fn make(root: &Path, name: &str, bytes: usize) -> PathBuf {
@@ -301,7 +363,7 @@ mod tests {
         write(&d.0.join("stray.txt"), 5);
         let (open_l, kept_l) = ([open], [kept]);
         let alive = |pid: u32| pid == 777;
-        let l = list(&needs(&d.0, &open_l, &kept_l, &alive), &mut Budget::standard());
+        let l = list(&needs(&d.0, &open_l, &kept_l, &alive), &mut Budget::standard()).unwrap();
         let by = |id: &str| l.folders.iter().find(|f| f.id == id).unwrap();
         assert_eq!(l.folders.len(), 4, "the stray file is not a store");
         assert_eq!((by("main-1-1").state, by("main-1-1").bytes), (StoreState::Open, 100));
@@ -317,7 +379,7 @@ mod tests {
     fn a_missing_stores_folder_is_an_empty_list_and_nothing_to_clear() {
         let d = TempDir::new("stores-missing");
         let root = d.0.join("nope");
-        let l = list(&needs(&root, &[], &[], &no_one), &mut Budget::standard());
+        let l = list(&needs(&root, &[], &[], &no_one), &mut Budget::standard()).unwrap();
         assert_eq!(l, StoreFolders::default());
         let r = clear(&needs(&root, &[], &[], &no_one), &["w-1-1".into()], &AtomicBool::new(false));
         assert_eq!((r.removed.len(), r.skipped[0].reason.as_str()), (0, "already gone"));
@@ -352,7 +414,7 @@ mod tests {
     fn a_store_opened_after_the_list_was_shown_is_not_removed() {
         let d = TempDir::new("stores-race");
         let dir = make(&d.0, "w-3-4", 10);
-        let shown = list(&needs(&d.0, &[], &[], &no_one), &mut Budget::standard());
+        let shown = list(&needs(&d.0, &[], &[], &no_one), &mut Budget::standard()).unwrap();
         assert_eq!(shown.folders[0].state, StoreState::Orphaned);
         // A window opens it before the user confirms.
         let open = [dir.clone()];
@@ -376,7 +438,10 @@ mod tests {
             );
             assert!(r.removed.is_empty());
             assert!(target.join("keep.txt").exists());
-            assert!(list(&needs(&root, &[], &[], &no_one), &mut Budget::standard()).folders.is_empty());
+            assert!(list(&needs(&root, &[], &[], &no_one), &mut Budget::standard())
+                .unwrap()
+                .folders
+                .is_empty());
         }
     }
 
@@ -433,6 +498,66 @@ mod tests {
         assert_eq!(old.removed, ["w-3-1"]);
         assert!(d.0.join("w-4-1").exists());
         assert!(old.skipped.is_empty(), "folders still needed are not reported by the automatic run");
+    }
+
+    /// What is inside a shut folder may be newer than the folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_automatic_policy_keeps_a_store_whose_age_is_not_known() {
+        let d = TempDir::new("stores-auto-shut");
+        let shut = d.0.join("w-3-1");
+        // Empty, so that it could be removed without being listed.
+        std::fs::create_dir(&shut).unwrap();
+        let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+        if std::fs::read_dir(&shut).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let r = clear_unused_for(&needs(&d.0, &[], &[], &no_one), 1, i64::MAX, &AtomicBool::new(false));
+        assert!(
+            r.removed.is_empty() && r.skipped[0].reason.contains("last used is not known"),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_stores_that_cannot_be_read_is_an_error_not_an_empty_list() {
+        let d = TempDir::new("stores-no-folder");
+        let root = d.0.join("stores");
+        write(&root, 1);
+        assert!(list(&needs(&root, &[], &[], &no_one), &mut Budget::standard()).is_err());
+        let r = clear_unused_for(&needs(&root, &[], &[], &no_one), 1, i64::MAX, &AtomicBool::new(false));
+        assert!(r.skipped[0].reason.contains("could not be read"), "{r:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_with_a_part_that_cannot_be_read_stays_whole() {
+        let d = TempDir::new("stores-part");
+        let store = make(&d.0, "w-3-1", 10);
+        let shut = store.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+        if std::fs::read_dir(&shut).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let r = clear(&needs(&d.0, &[], &[], &no_one), &["w-3-1".into()], &AtomicBool::new(false));
+        assert!(r.removed.is_empty() && store.join("data.duckdb").try_exists().unwrap(), "{r:?}");
+    }
+
+    /// A link that leads to itself: where it points cannot be found out, for an administrator neither.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_stays_while_it_is_not_known_where_a_needed_one_is() {
+        let d = TempDir::new("stores-loop");
+        let store = make(&d.0, "w-3-1", 10);
+        let looped = d.0.join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        let needed = [looped];
+        for n in [needs(&d.0, &needed, &[], &no_one), needs(&d.0, &[], &needed, &no_one)] {
+            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+            assert!(r.removed.is_empty() && r.skipped[0].reason.contains("is not known"), "{r:?}");
+        }
+        assert!(store.try_exists().unwrap());
     }
 
     #[test]

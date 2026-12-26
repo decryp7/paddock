@@ -21,6 +21,16 @@ use std::time::{Duration, Instant};
 use tauri::ipc::{CommandArg, CommandItem, InvokeError};
 use tauri::{AppHandle, Manager, Runtime};
 
+/// `path` with its links resolved, to compare it with another. One that is missing stays as it is: it is no folder that exists. Any
+/// other failure is an error, because then it is not known which folder the name means.
+pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    match paddock_env::there(std::fs::canonicalize(path)) {
+        paddock_env::There::Yes(real) => Ok(real),
+        paddock_env::There::No => Ok(path.to_path_buf()),
+        paddock_env::There::NotKnown(why) => Err(why),
+    }
+}
+
 /// Grants kept per window; the oldest are dropped first.
 pub const MAX_GRANTS: usize = 64;
 /// How long a chosen path stays usable.

@@ -139,3 +139,79 @@ fn the_message_line_says_what_was_freed_and_what_stayed() {
         "Freed 512 KB; 4 items stayed (in use or not allowed)."
     );
 }
+
+/// A data folder with the store of a process that is gone, which the saved session `w-5` names. `damage` changes the session's file.
+fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, crate::lifecycle::Lifecycle, PathBuf) {
+    let d = TempDir::new(name);
+    let store = d.0.join("stores").join("w-5-4294967294-1");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("data.duckdb"), "events").unwrap();
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "saved".into(),
+        profile: "name = 'x'".into(),
+        store: Some(store.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
+    damage(&saved);
+    let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
+    (d, life, store)
+}
+
+fn damaged(file: &std::path::Path) {
+    std::fs::write(file, "{ not json").unwrap();
+}
+
+/// Nobody can read a folder as a file, an administrator neither.
+fn unreadable(file: &std::path::Path) {
+    std::fs::remove_file(file).unwrap();
+    std::fs::create_dir(file).unwrap();
+}
+
+#[test]
+fn a_start_removes_no_store_while_a_saved_session_cannot_be_read() {
+    for (name, damage) in [
+        ("storage-start-damaged", damaged as fn(&std::path::Path)),
+        ("storage-start-unread", unreadable),
+    ] {
+        let (d, life, store) = data_with_a_named_store(name, damage);
+        clean_stores_at_start(None, &d.0.join("stores"), life.session_stores());
+        assert!(store.try_exists().unwrap(), "{name}: the session that could not be read needs it");
+    }
+}
+
+#[test]
+fn a_start_removes_the_stores_no_saved_session_names() {
+    let (d, life, store) = data_with_a_named_store("storage-start", |_| {});
+    let left = d.0.join("stores").join("w-6-4294967294-1");
+    std::fs::create_dir_all(&left).unwrap();
+    clean_stores_at_start(None, &d.0.join("stores"), life.session_stores());
+    assert!(store.try_exists().unwrap(), "named by the session");
+    assert!(!left.try_exists().unwrap(), "named by nobody");
+}
+
+/// The way out: the user's own clean-up names the session that is in the way, and without it the store goes.
+#[test]
+fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
+    let (d, life, store) = data_with_a_named_store("storage-clean-up", damaged);
+    let root = d.0.join("stores");
+    let ids = [store.file_name().unwrap().to_str().unwrap().to_string()];
+    let clear = |kept: &Result<Vec<PathBuf>, SessionUnread>| {
+        let needs = stores::Needs {
+            root: &root,
+            open: &[],
+            kept: kept.as_deref(),
+            alive: &process_alive,
+        };
+        stores::clear(&needs, &ids, &AtomicBool::new(false))
+    };
+    let r = clear(&life.session_stores());
+    assert!(r.removed.is_empty() && store.try_exists().unwrap(), "{r:?}");
+    let why = &r.skipped[0].reason;
+    assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
+    for folder in ["sessions", "recovered"] {
+        std::fs::remove_dir_all(d.0.join(folder)).unwrap();
+    }
+    assert_eq!(clear(&life.session_stores()).removed, ids);
+}

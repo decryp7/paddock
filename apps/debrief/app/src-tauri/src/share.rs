@@ -16,6 +16,7 @@ use debrief_core::redact::RedactionPreview;
 use debrief_core::redact::{RedactionPreviewRequest, RedactionSummary, RedactionSummaryRequest};
 use debrief_core::report::html::HtmlRenderer;
 use debrief_core::report::{Report, ReportRenderer, Theme};
+use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -73,31 +74,65 @@ fn start_bundle_sweep(root: PathBuf, main_instance: bool) -> Option<std::thread:
 /// opened or restored bundle), not from the extraction. Anything outside the bundle folder is ignored.
 pub(crate) fn touch_bundle_folder(path: &Path) {
     let Some(root) = bundles_root() else { return };
-    touch_folder_under(&root, path, std::time::SystemTime::now());
+    if let Err(e) = touch_folder_under(&root, path, std::time::SystemTime::now()) {
+        // The bundle opens all the same; at worst its copy goes after a week and is unpacked again from the bundle file.
+        log::warn!("An opened bundle could not be marked as in use: {e}");
+    }
 }
 
 /// Marks the extraction folders that saved sessions name as in use now, before the sweep can look at them: a window
 /// restored later from such a session finds its sources. Returns how many folders were touched.
-fn touch_session_sources(root: &Path, sources: &[PathBuf], now: std::time::SystemTime) -> usize {
-    sources.iter().filter(|s| touch_folder_under(root, s, now)).count()
+fn touch_session_sources(root: &Path, sources: &[PathBuf], now: std::time::SystemTime) -> std::io::Result<usize> {
+    let mut touched = 0;
+    for source in sources {
+        touched += usize::from(touch_folder_under(root, source, now)?);
+    }
+    Ok(touched)
 }
 
 /// [`touch_bundle_folder`] for a given root and time; true when a folder was touched.
-fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> bool {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (root, path) = (canon(root), canon(path));
-    let Some(first) = path.strip_prefix(&root).ok().and_then(|rel| rel.components().next()) else {
-        return false;
+fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> std::io::Result<bool> {
+    let below = |root: &Path, path: &Path| {
+        path.strip_prefix(root)
+            .ok()
+            .and_then(|rel| rel.components().next().map(|c| root.join(c)))
     };
-    crate::app_dirs::set_folder_mtime(&root.join(first), now).is_ok()
+    // By name as well: a source that is gone, or an entry of an archive, has no real path. A source elsewhere that cannot be resolved,
+    // such as one on a disk that is not connected, is none of ours.
+    let real = || below(&std::fs::canonicalize(root).ok()?, &std::fs::canonicalize(path).ok()?);
+    let Some(folder) = below(root, path).or_else(real) else {
+        return Ok(false);
+    };
+    match there(crate::app_dirs::set_folder_mtime(&folder, now)) {
+        There::Yes(()) => Ok(true),
+        // The copy is gone already.
+        There::No => Ok(false),
+        There::NotKnown(why) => Err(why),
+    }
 }
 
 /// The start-up work on the folder of extracted bundles, in this order: the folders saved sessions name are marked as in
-/// use now, and only then the sweep of old extractions starts (in the background, main instance only). Returns the sweep
-/// thread, when one was started.
-fn prepare_bundles(root: &Path, sources: &[PathBuf], main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
-    let touched = touch_session_sources(root, sources, std::time::SystemTime::now());
-    log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use");
+/// use now, and only then the sweep of old extractions starts (in the background, main instance only). When a session cannot be read or
+/// a folder not marked, nothing is swept at this start. Returns the sweep thread, when one was started.
+fn prepare_bundles(
+    root: &Path,
+    sources: Result<Vec<PathBuf>, crate::lifecycle::SessionUnread>,
+    main_instance: bool,
+) -> Option<std::thread::JoinHandle<usize>> {
+    let sources = match sources {
+        Ok(sources) => sources,
+        Err(unread) => {
+            log::warn!("No old bundle folder was removed at this start: {unread}");
+            return None;
+        }
+    };
+    match touch_session_sources(root, &sources, std::time::SystemTime::now()) {
+        Ok(touched) => log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use"),
+        Err(e) => {
+            log::warn!("No old bundle folder was removed at this start: one that a saved session names could not be marked as in use ({e}). Check the rights on Debrief's data folder");
+            return None;
+        }
+    }
     start_bundle_sweep(root.to_path_buf(), main_instance)
 }
 
@@ -111,9 +146,9 @@ pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
         let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
         let sources = app
             .try_state::<crate::lifecycle::Lifecycle>()
-            .map(|life| life.session_sources())
-            .unwrap_or_default();
-        prepare_bundles(&root, &sources, main_instance);
+            // Set up before this step.
+            .map_or_else(|| Ok(Vec::new()), |life| life.session_sources());
+        prepare_bundles(&root, sources, main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
     #[cfg(test)]
@@ -496,13 +531,9 @@ mod tests {
             std::fs::write(p.join("logs").join("a.log"), b"x").unwrap();
             crate::app_dirs::set_folder_mtime(&p, old).unwrap();
         }
-        assert!(touch_folder_under(
-            root.path(),
-            &root.path().join("used").join("logs").join("a.log"),
-            now
-        ));
+        assert!(touch_folder_under(root.path(), &root.path().join("used").join("logs").join("a.log"), now).unwrap());
         assert!(
-            !touch_folder_under(root.path(), std::path::Path::new("/somewhere/else"), now),
+            !touch_folder_under(root.path(), std::path::Path::new("/somewhere/else"), now).unwrap(),
             "outside: ignored"
         );
         crate::app_dirs::sweep_old_at(
@@ -528,7 +559,7 @@ mod tests {
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
         let sources = vec![root.path().join("named").join("logs"), PathBuf::from("/not/a/bundle/file.log")];
-        assert_eq!(touch_session_sources(root.path(), &sources, now), 1);
+        assert_eq!(touch_session_sources(root.path(), &sources, now).unwrap(), 1);
         let handle = start_bundle_sweep(root.path().to_path_buf(), true).unwrap();
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a session: kept");
@@ -556,10 +587,47 @@ mod tests {
         };
         SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        let handle = prepare_bundles(root.path(), &life.session_sources(), true).expect("main instance sweeps");
+        let handle = prepare_bundles(root.path(), life.session_sources(), true).expect("main instance sweeps");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
+    }
+
+    #[test]
+    fn nothing_is_swept_while_a_saved_session_cannot_be_read() {
+        use crate::lifecycle::{Lifecycle, SessionStore};
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project = debrief_core::project::ProjectFile::default();
+        let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
+        std::fs::write(saved, "{ not json").unwrap();
+        let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
+        assert!(prepare_bundles(root.path(), life.session_sources(), true).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_swept_when_a_named_bundle_cannot_be_marked_as_in_use() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join("named");
+        std::fs::create_dir(&named).unwrap();
+        let _rights = paddock_testkit::shut_folder(&named, 0o000);
+        if std::fs::read_dir(&named).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        assert!(prepare_bundles(root.path(), Ok(vec![named.join("a.log")]), true).is_none());
+    }
+
+    /// An entry of an archive in the bundle: no file has that name.
+    #[test]
+    fn a_source_inside_an_archive_keeps_its_bundle_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("named");
+        std::fs::create_dir(&bundle).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert!(touch_folder_under(root.path(), &bundle.join("logs.zip!").join("a.log"), later).unwrap());
+        // A folder that went meanwhile holds nothing back.
+        assert!(!touch_folder_under(root.path(), &root.path().join("gone").join("a.log"), later).unwrap());
     }
 
     #[test]
