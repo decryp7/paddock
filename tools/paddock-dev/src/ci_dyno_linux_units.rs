@@ -5,8 +5,9 @@
 //! job is skipped (user decision 293, 2026-12-07; it was a notice with exit 0 under decision 159), and the installers verdict and the release do not count it. Ported behaviour for behaviour from the shell script of the branch chore/dyno-linux-units-on-ci (f36010990), which never landed:
 //!
 //! 1. `XDG_RUNTIME_DIR` is the caller's, or `/run/user/<uid>` when it is unset or empty.
-//! 2. `systemctl --user is-system-running` gives the manager's state (a failure to run it, a non-zero exit and any stderr are not an
-//!    error here: the state is then empty and said as `none`). The line `linux-units: user manager: <state>` is printed first.
+//! 2. `systemctl --user is-system-running` gives the manager's state (a machine without `systemctl`, a non-zero exit and any stderr are not
+//!    an error here: a state that is then empty is said as `none`). The line `linux-units: user manager: <state>` is printed first. A
+//!    `systemctl` that could not be started, was ended or whose answer came cut leaves the state `not known`, with the reason.
 //! 3. `running` and `degraded` are a manager. Any other state ends with the line [`NOT_MEASURED_LINE`] and exit 6 (the state is in the
 //!    first line and the report's JSON; the tests do not run).
 //! 4. In `apps/dyno`, `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1`, its output streamed. Passing prints
@@ -41,7 +42,8 @@ pub struct DynoLinuxUnitsArgs {
     #[arg(long)]
     pub root: Option<PathBuf>,
     /// Only say whether a user manager exists: `manager=true|false` to `$GITHUB_OUTPUT`, exit 0. The workflow's `linux-units` job reads it
-    /// in its `if:` (user decision 293), so the job is skipped where there is none.
+    /// in its `if:` (user decision 293), so the job is skipped where there is none. When it is not known, the job is let run: it asks again
+    /// and is red (`not measured`) if it still can't tell, where a skipped job would look like a machine without a manager.
     #[arg(long)]
     pub probe: bool,
 }
@@ -55,19 +57,36 @@ pub const MODE: Mode = Mode::ReportOnly;
 
 /// What the step needs from the machine.
 pub trait Machine {
-    /// The caller's user id (`id -u`).
-    fn uid(&self) -> String;
-    /// `systemctl --user is-system-running`'s standard output, trimmed; empty when it could not run or printed nothing.
-    fn manager_state(&self, runtime_dir: &str) -> String;
+    /// The caller's user id (`id -u`), or why it is not known.
+    fn uid(&self) -> Result<String, String>;
+    /// What `systemctl --user is-system-running` says, trimmed; empty when there is no systemd or it printed nothing; else why it is not known.
+    fn manager_state(&self, runtime_dir: &str) -> Result<String, String>;
     /// Runs the benchmark-unit tests in `dir`, their output streamed; `Ok(passed)`, `Err` when cargo could not start.
     fn bench_tests(&self, dir: &Path, runtime_dir: &str) -> Result<bool, String>;
 }
 
 /// `XDG_RUNTIME_DIR` as the caller has it, else `/run/user/<uid>` (the shell's `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}`).
-pub fn runtime_dir(env: &HashMap<String, String>, uid: impl FnOnce() -> String) -> String {
+pub fn runtime_dir(env: &HashMap<String, String>, uid: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
     match env.get("XDG_RUNTIME_DIR") {
-        Some(v) if !v.is_empty() => v.clone(),
-        _ => format!("/run/user/{}", uid()),
+        Some(v) if !v.is_empty() => Ok(v.clone()),
+        _ => uid().map(|uid| format!("/run/user/{uid}")),
+    }
+}
+
+/// The runtime folder and the state of the user manager in it, or why the state is not known.
+fn look(machine: &dyn Machine, env: &HashMap<String, String>) -> Result<(String, String), String> {
+    let dir = runtime_dir(env, || machine.uid())?;
+    let state = machine.manager_state(&dir)?;
+    Ok((dir, state))
+}
+
+/// The state in a run of `systemctl --user is-system-running`. Its exit code says nothing more (`degraded` ends with 1); a machine without
+/// `systemctl` has no manager.
+fn state_of(ran: Result<paddock_proc::Output, paddock_proc::RunError>) -> Result<String, String> {
+    match ran {
+        Ok(out) => Ok(out.stdout().text()?.trim().to_string()),
+        Err(paddock_proc::RunError::NotFound(_)) => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -84,19 +103,24 @@ pub const FAILED_LINE: &str = "::warning::linux-units: the benchmark unit tests 
 
 /// The step against `machine`: progress lines to `out` as they happen; the exit code and the last line in the report.
 pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, out: &mut dyn Write) -> Report {
-    let dir = runtime_dir(env, || machine.uid());
-    let state = machine.manager_state(&dir);
+    let not_measured = Seen {
+        nothing_measured: true,
+        ..Seen::default()
+    };
+    let (dir, state) = match look(machine, env) {
+        Ok(seen) => seen,
+        Err(why) => {
+            let _ = writeln!(out, "linux-units: user manager: not known");
+            let text = format!(
+                "::error::linux-units: not measured: whether a systemd user manager is on this machine is not known: {why}. Next step: run this again; if it says the same, run `systemctl --user is-system-running` there."
+            );
+            return Report::new(json!({"outcome": "not measured", "manager": null}), text).with_exit(MODE.exit(not_measured));
+        }
+    };
     let _ = writeln!(out, "linux-units: user manager: {}", if state.is_empty() { "none" } else { &state });
     let report = |exit: Exit, outcome: &str, text: String| Report::new(json!({"outcome": outcome, "manager": state}), text).with_exit(exit);
     if !has_manager(&state) {
-        return report(
-            MODE.exit(Seen {
-                nothing_measured: true,
-                ..Seen::default()
-            }),
-            "not measured",
-            NOT_MEASURED_LINE.to_string(),
-        );
+        return report(MODE.exit(not_measured), "not measured", NOT_MEASURED_LINE.to_string());
     }
     match machine.bench_tests(&root.join("apps/dyno"), &dir) {
         Ok(true) => report(Exit::Ok, "passed", "linux-units: passed".to_string()),
@@ -121,10 +145,15 @@ pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, ou
     }
 }
 
-/// `--probe`: whether a user manager exists. The report says it; the second value is what the workflow's `if:` reads.
+/// `--probe`: whether a user manager exists. The report says it; the second value is what the workflow's `if:` reads: whether the job runs.
 pub fn probe(machine: &dyn Machine, env: &HashMap<String, String>) -> (Report, bool) {
-    let dir = runtime_dir(env, || machine.uid());
-    let state = machine.manager_state(&dir);
+    let (_, state) = match look(machine, env) {
+        Ok(seen) => seen,
+        Err(why) => {
+            let text = format!("::warning::linux-units: user manager: not known ({why}). The job runs and asks again");
+            return (Report::new(json!({"manager": null, "state": null, "why": why}), text), true);
+        }
+    };
     let has = has_manager(&state);
     let text = format!(
         "linux-units: user manager: {} ({})",
@@ -148,25 +177,26 @@ impl Real {
 }
 
 impl Machine for Real {
-    fn uid(&self) -> String {
-        self.tool("id")
+    fn uid(&self) -> Result<String, String> {
+        let ran = self
+            .tool("id")
             .args(["-u"])
             .timeout(Duration::from_secs(30))
-            .run(&self.env, &mut std::io::sink())
-            .and_then(|r| r.stdout)
-            .map(|text| text.trim().to_string())
-            .unwrap_or_default()
+            .run(&self.env, &mut std::io::sink())?;
+        if ran.success {
+            Ok(ran.stdout?.trim().to_string())
+        } else {
+            Err(format!("`id -u` gave no user id ({}): {}", ran.how, ran.stderr.trim()))
+        }
     }
 
-    fn manager_state(&self, runtime_dir: &str) -> String {
-        self.tool("systemctl")
+    fn manager_state(&self, runtime_dir: &str) -> Result<String, String> {
+        let asked = self
+            .tool("systemctl")
             .args(["--user", "is-system-running"])
             .env("XDG_RUNTIME_DIR", runtime_dir)
-            .timeout(Duration::from_secs(60))
-            .run(&self.env, &mut std::io::sink())
-            .and_then(|r| r.stdout)
-            .map(|text| text.trim().to_string())
-            .unwrap_or_default()
+            .command(&self.env);
+        state_of(paddock_proc::run_bounded(asked, paddock_proc::Limits::new(Duration::from_secs(60))))
     }
 
     fn bench_tests(&self, dir: &Path, runtime_dir: &str) -> Result<bool, String> {
@@ -227,7 +257,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     struct Fake {
-        state: &'static str,
+        uid: Result<&'static str, &'static str>,
+        state: Result<&'static str, &'static str>,
         passes: Result<bool, &'static str>,
         cargo_calls: Cell<u32>,
         seen: RefCell<Vec<String>>,
@@ -236,7 +267,8 @@ mod tests {
     impl Fake {
         fn new(state: &'static str, passes: Result<bool, &'static str>) -> Fake {
             Fake {
-                state,
+                uid: Ok("1234"),
+                state: Ok(state),
                 passes,
                 cargo_calls: Cell::new(0),
                 seen: RefCell::new(Vec::new()),
@@ -245,12 +277,12 @@ mod tests {
     }
 
     impl Machine for Fake {
-        fn uid(&self) -> String {
-            "1234".into()
+        fn uid(&self) -> Result<String, String> {
+            self.uid.map(str::to_string).map_err(str::to_string)
         }
-        fn manager_state(&self, runtime_dir: &str) -> String {
+        fn manager_state(&self, runtime_dir: &str) -> Result<String, String> {
             self.seen.borrow_mut().push(runtime_dir.to_string());
-            self.state.to_string()
+            self.state.map(str::to_string).map_err(str::to_string)
         }
         fn bench_tests(&self, dir: &Path, runtime_dir: &str) -> Result<bool, String> {
             self.cargo_calls.set(self.cargo_calls.get() + 1);
@@ -315,6 +347,56 @@ mod tests {
         }
     }
 
+    /// What a run of `systemctl` says: its words whatever its exit code; no `systemctl` is no manager; anything it could not say is not known.
+    #[test]
+    fn a_state_is_known_only_from_a_whole_answer_or_from_a_machine_without_systemctl() {
+        use paddock_proc::{Outcome, Output, RunError};
+        let ran = |code: u8, text: &str| Output::fake(Outcome::fake_exit(code), text, "Failed to connect to bus");
+        let ended = || Output::fake(Outcome::TimedOut, "", "").cut_stdout();
+        for (what, ran, want) in [
+            ("a manager", Ok(ran(0, "running\n")), Some("running")),
+            ("a manager with a failed unit", Ok(ran(1, "degraded\n")), Some("degraded")),
+            ("no bus", Ok(ran(1, "")), Some("")),
+            ("offline", Ok(ran(1, "offline\n")), Some("offline")),
+            ("no systemd", Err(RunError::NotFound("systemctl".into())), Some("")),
+            ("a time-out", Ok(ended()), None),
+            ("a cut answer", Ok(ran(0, "runn").cut_stdout()), None),
+            ("a cut answer after exit 1", Ok(ran(1, "").cut_stdout()), None),
+            ("not allowed", Err(RunError::PermissionDenied("systemctl".into())), None),
+            (
+                "not started",
+                Err(RunError::Spawn("systemctl".into(), std::io::Error::other("no memory"))),
+                None,
+            ),
+        ] {
+            assert_eq!(state_of(ran).ok().as_deref(), want, "{what}");
+        }
+    }
+
+    /// An unknown state is never "none": the probe says why and lets the job run, and the job is red and starts no test.
+    #[test]
+    fn a_state_that_is_not_known_is_said_with_its_reason_and_the_job_is_not_skipped() {
+        let mut no_state = Fake::new("", Ok(true));
+        no_state.state = Err("systemctl was ended");
+        let mut no_uid = Fake::new("running", Ok(true));
+        no_uid.uid = Err("id was ended");
+        for (f, why) in [(no_state, "systemctl was ended"), (no_uid, "id was ended")] {
+            let (r, runs) = probe(&f, &HashMap::new());
+            assert!(runs, "a skipped job would say that there is no manager");
+            assert!(
+                r.text.starts_with("::warning::") && r.text.contains("not known") && r.text.contains(why),
+                "{}",
+                r.text
+            );
+            assert!(!r.text.contains("none"), "{}", r.text);
+            let (r, out) = go(&f, &[]);
+            assert_eq!(r.exit, Exit::NotMeasured);
+            assert!(r.text.starts_with("::error::") && r.text.contains(why), "{}", r.text);
+            assert_eq!(out, "linux-units: user manager: not known\n");
+            assert_eq!(f.cargo_calls.get(), 0);
+        }
+    }
+
     /// Rule 113: failing tests are a finding (a warning, exit 0 while report-only); cargo that cannot start is a
     /// broken check, exit 7, never the finding's green.
     #[test]
@@ -340,8 +422,8 @@ mod tests {
         let env = |v: Option<&str>| -> HashMap<String, String> {
             v.map(|v| ("XDG_RUNTIME_DIR".to_string(), v.to_string())).into_iter().collect()
         };
-        assert_eq!(runtime_dir(&env(Some("/x")), || unreachable!()), "/x");
-        assert_eq!(runtime_dir(&env(Some("")), || "42".into()), "/run/user/42");
-        assert_eq!(runtime_dir(&env(None), || "42".into()), "/run/user/42");
+        assert_eq!(runtime_dir(&env(Some("/x")), || unreachable!()).unwrap(), "/x");
+        assert_eq!(runtime_dir(&env(Some("")), || Ok("42".into())).unwrap(), "/run/user/42");
+        assert_eq!(runtime_dir(&env(None), || Ok("42".into())).unwrap(), "/run/user/42");
     }
 }
