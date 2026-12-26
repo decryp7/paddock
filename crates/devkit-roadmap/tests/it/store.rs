@@ -242,6 +242,20 @@ fn a_push_to_a_server_that_says_nothing_ends_by_itself() {
 }
 
 #[test]
+fn a_repository_that_git_cannot_read_is_not_one_without_a_server() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    std::fs::write(place.here().join(".git/config"), "[").unwrap();
+    let push = store.push();
+    assert!(
+        matches!(&push, Push::NotKnown(why) if !why.is_empty()),
+        "{push:?}"
+    );
+    let text = push.text(store.folder());
+    assert!(text.contains("is not known: "), "{text}");
+}
+
+#[test]
 fn a_folder_without_a_server_says_so_once_and_works() {
     let (place, store) = Place::with_roadmap();
     git(&place.here(), &["branch", "--unset-upstream"]);
@@ -334,6 +348,30 @@ fn a_hand_edit_is_committed_first_by_itself_and_told() {
     assert_eq!(store.read().unwrap().others, 1);
     assert_eq!(store.long_note(7).unwrap().as_deref(), Some("long text\n"));
     assert_eq!(store.long_note(1).unwrap(), None);
+}
+
+/// Someone committed a broken file by hand and then repaired it: every entry would look new against it.
+#[test]
+fn a_hand_edit_after_a_broken_commit_is_not_told_as_new_entries() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let good = place.text(OPEN_FILE);
+    std::fs::write(place.file(OPEN_FILE), "format = 1\n[[entry]").unwrap();
+    git(&place.here(), &["commit", "-q", "-am", "broken"]);
+    std::fs::write(place.file(OPEN_FILE), good).unwrap();
+    let mut told = Vec::new();
+    let written = store.write(
+        "add second",
+        &now(),
+        &mut |l| told.push(l.to_string()),
+        |m, _| {
+            m.add(titled("second"), State::Next, &now())
+                .map(|id| vec![format!("{id} added")])
+        },
+    );
+    written.unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("what changed is not known"), "{told:?}");
 }
 
 #[test]

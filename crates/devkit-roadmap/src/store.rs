@@ -93,6 +93,8 @@ pub enum Push {
     Shared,
     /// This many commits are only here, and why the push did not take them.
     Behind(usize, String),
+    /// Whether everything is on the server is not known, and why.
+    NotKnown(String),
 }
 
 impl Push {
@@ -101,6 +103,12 @@ impl Push {
         match self {
             Push::Done => "all changes pushed".into(),
             Push::NoServer => "no server branch: the changes are only here".into(),
+            Push::NotKnown(why) => {
+                format!(
+                    "whether all changes are on the server is not known: {}",
+                    why.trim()
+                )
+            }
             Push::Shared => format!(
                 "not pushed: the roadmap is a folder of the project, so its changes go with the next push of {}",
                 folder.display()
@@ -486,9 +494,13 @@ impl Store {
                 Ok(0) => Push::Done,
                 Ok(_) if !self.prefix.is_empty() => Push::Shared,
                 Ok(n) => Push::Behind(n, String::new()),
-                Err(_) => Push::NoServer,
+                Err(_) => Push::NotKnown(format!("git counts `{}` commits", n.trim())),
             },
-            Err(_) => Push::NoServer,
+            // The same exit code for "no server branch" and for a fault: the state of the branch tells them apart.
+            Err(why) => match self.git(&["status", "--porcelain=v2", "--branch", "-uno"]) {
+                Ok(state) if !state.contains("\n# branch.ab ") => Push::NoServer,
+                _ => Push::NotKnown(why),
+            },
         }
     }
 
@@ -661,9 +673,10 @@ impl Store {
 
     /// Which entries a hand edit changed, in words.
     fn hand_edit(&self, now: &Roadmap) -> Result<String, Error> {
-        let before = load(&self.committed()?)
-            .map(|l| l.roadmap)
-            .unwrap_or_default();
+        let before = match load(&self.committed()?) {
+            Ok(before) => before.roadmap,
+            Err(_) => return Ok("the last commit was broken, so what changed is not known".into()),
+        };
         let mut parts = Vec::new();
         for e in now.all() {
             match before.get(e.id) {

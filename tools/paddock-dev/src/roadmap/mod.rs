@@ -101,7 +101,7 @@ pub fn after_write(store: &Store, map: &Roadmap, sight: &dyn Sight) -> Vec<Strin
     let mut lines = Vec::new();
     let push = store.push();
     match push {
-        Push::Behind(..) => lines.push(format!("::warning::roadmap: {}", push.text(store.folder()))),
+        Push::Behind(..) | Push::NotKnown(_) => lines.push(format!("::warning::roadmap: {}", push.text(store.folder()))),
         Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
         Push::Done | Push::NoServer => {}
     }
