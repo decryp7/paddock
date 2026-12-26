@@ -884,7 +884,7 @@ mod tests {
         f.fail_spawns(Some("no"));
         assert_eq!(s.spawn(p, &[]).unwrap_err(), "no");
         assert_eq!(f.commands().len(), 3);
-        assert!(f.calls().contains(&Call::Spawn("/p run".into())));
+        assert!(f.calls().contains(&Call::Spawn("p run".into())));
         f.clear_calls();
         assert!(f.calls().is_empty());
     }
