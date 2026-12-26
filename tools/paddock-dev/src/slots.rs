@@ -402,8 +402,13 @@ pub fn cold_slot_notice(last: Option<SlotId>, got: SlotId, max: u32) -> Option<S
     ))
 }
 
+/// Who holds slot `id`; a record that cannot be read is said, and then nobody is named.
+fn holder(locks: &FsLocks, id: SlotId) -> Option<paddock_slots::OwnerInfo> {
+    paddock_env::known(&format!("It is not known who holds slot {id}"), locks.read_owner(id)).flatten()
+}
+
 fn holder_pid(root: &Path, id: SlotId) -> Value {
-    FsLocks::new(root).read_owner(id).map_or(Value::Null, |o| json!(o.pid))
+    holder(&FsLocks::new(root), id).map_or(Value::Null, |o| json!(o.pid))
 }
 
 /// Whether the holder's lifeline still runs, asked once per look (ER-51, rule 89): `pid` is `paddock_env::lifeline`'s, the test process
@@ -558,7 +563,7 @@ pub fn status(a: &StatusArgs) -> Result<Report, CliError> {
     let rows: Vec<Value> = states
         .iter()
         .map(|s| {
-            let owner = if s.busy { locks.read_owner(s.id) } else { None };
+            let owner = if s.busy { holder(&locks, s.id) } else { None };
             json!({
                 "slot": s.id.to_string(),
                 "busy": s.busy,

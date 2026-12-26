@@ -28,6 +28,8 @@
 //! one thread while another thread takes slots should serialise the two (a read-write lock around slot work and spawning;
 //! this crate's own tests do exactly that), or spawn from a process that holds no slots, as the holder protocol does.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod error;
 mod fs;
 mod hold;

@@ -30,6 +30,7 @@ impl FromStr for SlotId {
     fn from_str(s: &str) -> Result<SlotId, SlotError> {
         s.strip_prefix('s')
             .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            // conformance: dropped-error — whatever is no slot name is refused with the text itself, below
             .and_then(|n| n.parse().ok())
             .and_then(SlotId::new)
             .ok_or_else(|| SlotError::Invalid(s.to_string()))

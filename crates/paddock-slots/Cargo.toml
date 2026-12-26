@@ -14,6 +14,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 # `write_atomic` for the last-id record (C169), and the one constructor of a program's Command (the tests' holder child).
 paddock-env = { workspace = true }
+log = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,4 +1,5 @@
 use crate::{FsLocks, OwnerInfo, SlotError, SlotId, SlotLocks};
+use paddock_env::{RepeatedFailure, There, there, warned};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,17 +73,68 @@ struct FsProbe<'a> {
     until: Option<Instant>,
     guard: &'a crate::FsGuard,
     alive: &'a mut dyn FnMut() -> bool,
+    unread: Unread,
+}
+
+/// What a holder could not find out, each cause said once: it looks many times a minute.
+#[derive(Default)]
+struct Unread {
+    lock: RepeatedFailure,
+    release: RepeatedFailure,
+    owner: RepeatedFailure,
+}
+
+/// The answer, or `unknown` when nobody could say: a holder that can't look goes on holding, because letting go would give the slot to a
+/// second job while the first may still run. The lifetime cap still ends it.
+fn or_goes_on<E: std::fmt::Display>(
+    seen: &mut RepeatedFailure,
+    what: &str,
+    unknown: bool,
+    look: Result<bool, E>,
+) -> bool {
+    match look {
+        Ok(answer) => {
+            seen.over();
+            answer
+        }
+        Err(why) => {
+            if seen.note(&why) {
+                log::warn!("{what}, so this holder keeps the slot: {why}");
+            }
+            unknown
+        }
+    }
 }
 
 impl HoldProbe for FsProbe<'_> {
     fn lock_intact(&mut self) -> bool {
-        self.guard.lock_intact(&self.locks.lock_file(self.id))
+        or_goes_on(
+            &mut self.unread.lock,
+            "It is not known whether the lock file is still the same",
+            true,
+            self.guard.lock_intact(&self.locks.lock_file(self.id)),
+        )
     }
     fn release_requested(&mut self) -> bool {
-        self.locks.release_requested(self.id, self.token)
+        or_goes_on(
+            &mut self.unread.release,
+            "It is not known whether a release was asked for",
+            false,
+            self.locks.release_requested(self.id, self.token),
+        )
     }
     fn owner_present(&mut self) -> bool {
-        self.owner.exists()
+        let look = match there(self.owner.metadata()) {
+            There::Yes(_) => Ok(true),
+            There::No => Ok(false),
+            There::NotKnown(why) => Err(why),
+        };
+        or_goes_on(
+            &mut self.unread.owner,
+            "It is not known whether the job's folder is still there",
+            true,
+            look,
+        )
     }
     fn lifeline_alive(&mut self) -> bool {
         (self.alive)()
@@ -236,14 +288,15 @@ pub fn hold_while(
     let prefer = key.and_then(|k| locks.last_slot(k));
     let Some((id, guard)) = acquire_within_preferring(locks, max, prefer, grace, ACQUIRE_PAUSE)?
     else {
-        let _ = announce
-            .write_all(Announcement::None.line().as_bytes())
-            .and_then(|()| announce.flush());
+        tell(announce, &Announcement::None);
         return Ok(None);
     };
     // Only a hint: a record that cannot be written costs the next job a cold slot, never this job its slot.
     if let Some(k) = key {
-        let _ = locks.record_last(k, id);
+        warned(
+            "The next job of this kind may get another slot, with cold folders",
+            locks.record_last(k, id),
+        );
     }
     let token = fresh_token();
     locks.clear_release(id);
@@ -255,10 +308,7 @@ pub fn hold_while(
             token: token.clone(),
         },
     )?;
-    // The parent may have gone already; the hold does not depend on it.
-    let _ = announce
-        .write_all(Announcement::Slot(id, token.clone()).line().as_bytes())
-        .and_then(|()| announce.flush());
+    tell(announce, &Announcement::Slot(id, token.clone()));
     let end = hold_until(&mut FsProbe {
         locks,
         id,
@@ -268,6 +318,7 @@ pub fn hold_while(
         until: max_hold.map(|d| Instant::now() + d),
         guard: &guard,
         alive,
+        unread: Unread::default(),
     });
     locks.clear_owner(id);
     locks.withdraw_release(id, &token);
@@ -275,11 +326,24 @@ pub fn hold_while(
     Ok(Some((id, end)))
 }
 
+/// Tells the starter. It may have gone already, and the hold does not depend on it: a line that could not be written is said in the log.
+fn tell(announce: &mut dyn Write, what: &Announcement) {
+    warned(
+        "Whoever started this holder was not told which slot it has",
+        announce
+            .write_all(what.line().as_bytes())
+            .and_then(|()| announce.flush()),
+    );
+}
+
 /// The release protocol's side of a lock store: who holds a slot and the request channel to the holder. A port, so
 /// [`release`] can be tested with a store whose locks fail on demand.
 pub trait ReleaseLocks: SlotLocks {
-    /// Who holds the slot, if its record is readable.
-    fn read_owner(&self, id: SlotId) -> Option<OwnerInfo>;
+    /// Who holds the slot (`None`: no whole record).
+    ///
+    /// # Errors
+    /// The record is there and could not be read.
+    fn read_owner(&self, id: SlotId) -> Result<Option<OwnerInfo>, SlotError>;
     /// Asks the holder with `token` to let go.
     fn request_release(&self, id: SlotId, token: &str) -> Result<(), SlotError>;
     /// Takes back a request carrying `token`.
@@ -287,7 +351,7 @@ pub trait ReleaseLocks: SlotLocks {
 }
 
 impl ReleaseLocks for FsLocks {
-    fn read_owner(&self, id: SlotId) -> Option<OwnerInfo> {
+    fn read_owner(&self, id: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
         FsLocks::read_owner(self, id)
     }
     fn request_release(&self, id: SlotId, token: &str) -> Result<(), SlotError> {
@@ -323,7 +387,8 @@ pub fn wait_free(
 /// A slot that is locked with no readable record is a holder between two steps, not another job: an ending holder clears its
 /// record before it lets go of the lock (`hold_while`), and a new one locks before it writes its record. So a missing record is
 /// waited out, never read as "somebody else" (CI nightly 10167: `release` returned while the ending holder still had the lock,
-/// and the next job found the slot busy).
+/// and the next job found the slot busy). A record that cannot be read is waited out in the same way (Windows refuses to read a file
+/// that is just being deleted), and its cause is the error when the wait ends without the slot being free.
 pub fn release(
     locks: &impl ReleaseLocks,
     id: SlotId,
@@ -331,7 +396,17 @@ pub fn release(
     timeout: Duration,
     poll: Duration,
 ) -> Result<(), SlotError> {
-    let theirs = || locks.read_owner(id).is_some_and(|o| o.token != token);
+    let mut unread = None;
+    let mut theirs = || match locks.read_owner(id) {
+        Ok(record) => {
+            unread = None;
+            record.is_some_and(|o| o.token != token)
+        }
+        Err(why) => {
+            unread = Some(why);
+            false
+        }
+    };
     if wait_free(locks, id, Duration::ZERO, poll)? || theirs() {
         return Ok(());
     }
@@ -348,7 +423,7 @@ pub fn release(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(SlotError::ReleaseTimeout(id.to_string()));
+            return Err(unread.unwrap_or_else(|| SlotError::ReleaseTimeout(id.to_string())));
         }
         std::thread::sleep(poll);
     }
@@ -434,8 +509,8 @@ mod tests {
     }
 
     impl ReleaseLocks for EndingHolder {
-        fn read_owner(&self, _: SlotId) -> Option<OwnerInfo> {
-            self.record.clone()
+        fn read_owner(&self, _: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
+            Ok(self.record.clone())
         }
         fn request_release(&self, _: SlotId, _: &str) -> Result<(), SlotError> {
             Ok(())
@@ -491,6 +566,81 @@ mod tests {
             locks.held_looks.get() > u32::MAX - 3,
             "it looked only once or twice"
         );
+    }
+
+    /// A slot that stays busy for `held_looks` looks and whose record can never be read.
+    struct UnreadableRecord(EndingHolder);
+
+    impl SlotLocks for UnreadableRecord {
+        type Guard = ();
+        fn try_lock(&self, id: SlotId) -> Result<Option<()>, SlotError> {
+            self.0.try_lock(id)
+        }
+    }
+
+    impl ReleaseLocks for UnreadableRecord {
+        fn read_owner(&self, _: SlotId) -> Result<Option<OwnerInfo>, SlotError> {
+            Err(SlotError::Io {
+                path: "s1.owner".into(),
+                source: std::io::Error::other("no access"),
+            })
+        }
+        fn request_release(&self, _: SlotId, _: &str) -> Result<(), SlotError> {
+            Ok(())
+        }
+        fn withdraw_release(&self, _: SlotId, _: &str) {}
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_waited_out_and_its_cause_is_the_error_at_the_end() {
+        let held = |looks: u32| {
+            UnreadableRecord(EndingHolder {
+                held_looks: looks.into(),
+                record: None,
+            })
+        };
+        let id = SlotId::new(1).unwrap();
+        let go =
+            |locks: &UnreadableRecord, timeout| release(locks, id, "ours", timeout, Duration::ZERO);
+        let ending = held(5);
+        go(&ending, paddock_testkit::HANG_GUARD).unwrap();
+        assert_eq!(
+            ending.0.held_looks.get(),
+            0,
+            "it waited until the slot was free"
+        );
+        let why = go(&held(u32::MAX), Duration::ZERO).unwrap_err().to_string();
+        assert!(why.contains("no access"), "{why}");
+    }
+
+    /// What can't be looked at ends no hold: the lock file and the job's folder count as there, a request as not made.
+    #[cfg(unix)]
+    #[test]
+    fn a_holder_that_cannot_look_goes_on_holding() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        let guard = locks.try_lock(id).unwrap().unwrap();
+        let owner = dir.path().join("job");
+        std::fs::remove_file(locks.lock_file(id)).unwrap();
+        for unreadable in [&locks.lock_file(id), &owner] {
+            std::os::unix::fs::symlink(unreadable, unreadable).unwrap();
+        }
+        std::fs::create_dir(dir.path().join("slots/s1.release")).unwrap();
+        let mut probe = FsProbe {
+            locks: &locks,
+            id,
+            token: "ours",
+            owner: &owner,
+            poll: Duration::ZERO,
+            until: None,
+            guard: &guard,
+            alive: &mut || true,
+            unread: Unread::default(),
+        };
+        assert!(probe.lock_intact(), "not known is not lost");
+        assert!(probe.owner_present(), "not known is not gone");
+        assert!(!probe.release_requested(), "not known is not asked for");
     }
 
     struct Script {
