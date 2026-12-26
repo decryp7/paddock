@@ -873,15 +873,16 @@ mod tests {
         f.fail_removes(Some(std::io::ErrorKind::PermissionDenied))
             .put_file("/c", "x");
         assert!(s.remove(Path::new("/c")).is_err());
-        f.put_program("/p");
-        assert_eq!(s.is_program(Path::new("/p")), Some(true));
-        f.remove_program(Path::new("/p"));
-        assert_eq!(s.is_program(Path::new("/p")), Some(false));
-        f.unreadable_program("/p");
-        assert_eq!(s.is_program(Path::new("/p")), None);
-        assert!(s.spawn(Path::new("/p"), &["run".into()]).is_ok());
+        let p = Path::new("p");
+        f.put_program(p);
+        assert_eq!(s.is_program(p), Some(true));
+        f.remove_program(p);
+        assert_eq!(s.is_program(p), Some(false));
+        f.unreadable_program(p);
+        assert_eq!(s.is_program(p), None);
+        assert!(s.spawn(p, &["run".into()]).is_ok());
         f.fail_spawns(Some("no"));
-        assert_eq!(s.spawn(Path::new("/p"), &[]).unwrap_err(), "no");
+        assert_eq!(s.spawn(p, &[]).unwrap_err(), "no");
         assert_eq!(f.commands().len(), 3);
         assert!(f.calls().contains(&Call::Spawn("/p run".into())));
         f.clear_calls();
