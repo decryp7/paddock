@@ -4,7 +4,7 @@
 use crate::error::DownloadError;
 use crate::resume::ResumeState;
 use crate::transport::Header;
-use paddock_env::shown_address;
+use paddock_env::{shown_address, shown_host};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -72,7 +72,7 @@ pub enum Integrity {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     url: String,
-    host: String,
+    host: Host,
     dest: PathBuf,
     integrity: Integrity,
     size: Option<u64>,
@@ -110,7 +110,7 @@ impl Request {
         integrity: Integrity,
     ) -> Result<Self, DownloadError> {
         let dest = dest.into();
-        let host = host_of(url)?;
+        let host = Host::of(url)?;
         if dest.file_name().is_none() {
             return Err(DownloadError::InvalidRequest(format!(
                 "'{}' does not name a file",
@@ -182,6 +182,10 @@ impl Request {
 
     /// The host key of the per-host caps: lower-case host and port, without user info.
     pub fn host(&self) -> &str {
+        &self.host.key
+    }
+
+    pub(crate) fn named_host(&self) -> &Host {
         &self.host
     }
 
@@ -218,6 +222,28 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     s.into()
 }
 
+/// The host of an address: the key that the caps count, and the words that a message shows. They differ where it is not clear where a login
+/// ends: the key may then hold a part of it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Host {
+    pub(crate) key: String,
+    pub(crate) shown: String,
+}
+
+impl Host {
+    pub(crate) fn of(url: &str) -> Result<Host, DownloadError> {
+        Ok(Host {
+            key: host_of(url)?,
+            shown: shown(url),
+        })
+    }
+}
+
+/// The host of `url` for a message, or "the server" when it is not clear where a login ends.
+pub(crate) fn shown(url: &str) -> String {
+    shown_host(url).map_or_else(|| "the server".into(), |h| h.to_ascii_lowercase())
+}
+
 /// The host key of `url`: `host[:port]` in lower case, without user info, as the parser of the request reads it (what may be shown of an
 /// address is another question, [`shown_address`]). Refuses other schemes, control characters and spaces, URLs over [`MAX_URL_LEN`], a
 /// missing host and a port that is no number.
@@ -241,13 +267,11 @@ pub fn host_of(url: &str) -> Result<String, DownloadError> {
     let authority = uri.authority().filter(|a| !a.host().is_empty());
     let authority = authority.ok_or_else(|| bad("the address has no host"))?;
     let host = authority.host();
-    match authority
-        .as_str()
-        .rsplit_once(host)
-        .map_or("", |(_, port)| port)
-    {
-        "" | ":" => Ok(host.to_string()),
-        port if port[1..].parse::<u16>().is_ok() => Ok(format!("{host}{port}")),
+    let whole = authority.as_str();
+    let past_login = whole.rsplit_once('@').map_or(whole, |(_, rest)| rest);
+    match past_login.strip_prefix(host) {
+        Some("" | ":") => Ok(host.to_string()),
+        Some(port) if port[1..].parse::<u16>().is_ok() => Ok(format!("{host}{port}")),
         _ => Err(bad(
             "the port is no number (in a password, write / as %2F, ? as %3F, # as %23 and @ as %40)",
         )),

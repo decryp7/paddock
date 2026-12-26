@@ -70,6 +70,9 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
         ("https://user@a:p@h.example/x", "h.example"),
         ("https://h.example:/x", "h.example"),
         ("https://80:80@h80:80/x", "h80:80"),
+        ("http://8:8080/f", "8:8080"),
+        ("http://1:1/f", "1:1"),
+        ("http://bob:1@1:1/f", "1:1"),
     ] {
         assert_eq!(host_of(url).unwrap(), host, "{url}");
     }
@@ -1185,6 +1188,27 @@ fn the_platform_free_space_is_read_and_sizes_read_well() {
             .unwrap(),
             format!("the download needs {text}")
         );
+    }
+}
+
+/// Where it is not clear where the login ends, a message names no part of the address.
+#[test]
+fn a_message_names_no_host_that_may_be_a_login() {
+    let url = "https://bob:12/ret@h.example.test/f";
+    let script = Arc::new(Script::new(|_, _| {
+        Err(TransportError::new(TransportErrorKind::Tls, "refused"))
+    }));
+    let d = Downloader::new(script);
+    let dir = tempfile::tempdir().unwrap();
+    let req = Request::new(url, dir.path().join("f"), Integrity::Unpinned).unwrap();
+    let (ctx, _) = job();
+    for e in [
+        d.get_bytes(url, &Fetch::new()).unwrap_err(),
+        d.download(&ctx, &req).unwrap_err(),
+    ] {
+        let text = format!("{e} {e:?}");
+        assert!(text.contains("the server"), "{text}");
+        assert!(!text.contains("bob") && !text.contains("12"), "{text}");
     }
 }
 

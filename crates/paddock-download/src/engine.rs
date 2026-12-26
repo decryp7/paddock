@@ -8,7 +8,7 @@
 use crate::config::{Config, MAX_CONNECTIONS};
 use crate::error::DownloadError;
 use crate::hosts::{HostCaps, Permit};
-use crate::request::{Integrity, Request, Sha256Digest};
+use crate::request::{Host, Integrity, Request, Sha256Digest};
 use crate::resume::ResumeState;
 use crate::transport::{
     ByteRange, ContentRange, Get, Header, Response, Transport, is_identity, parse_content_range,
@@ -398,7 +398,7 @@ impl Downloader {
             transport: self.net.transport.clone(),
             hosts: self.net.hosts.clone(),
             url: req.url().to_string(),
-            host: req.host().to_string(),
+            host: req.named_host().clone(),
             headers: req.headers().to_vec(),
             config: self.net.config.clone(),
             counter: ctx.clone(),
@@ -525,16 +525,16 @@ impl Downloader {
 }
 
 impl Net {
-    fn permit(&self, host: &str, ctl: &Ctl) -> Result<Permit, DownloadError> {
+    fn permit(&self, host: &Host, ctl: &Ctl) -> Result<Permit, DownloadError> {
         self.hosts
-            .acquire(host, &|| ctl.halted(), &|| ctl.touch())
+            .acquire(&host.key, &|| ctl.halted(), &|| ctl.touch())
             .ok_or_else(|| ctl.halt_error())
     }
 
     /// The first request, `Range: bytes=0-0`: tells whether the host serves ranges, the size and the validator. A host that
     /// ignores the range answers 200 with the whole file, which is then streamed as it is.
     fn probe(&self, req: &Request, ctl: &Arc<Ctl>) -> Result<Probe, DownloadError> {
-        let host = req.host();
+        let host = req.named_host();
         let mut retry = Retry::default();
         loop {
             let permit = self.permit(host, ctl)?;
@@ -840,7 +840,7 @@ impl Retry {
         &mut self,
         config: &Config,
         ctl: &Ctl,
-        host: &str,
+        host: &Host,
         detail: &str,
     ) -> Result<(), DownloadError> {
         self.failures += 1;
@@ -858,16 +858,16 @@ impl Retry {
         &mut self,
         config: &Config,
         hosts: &HostCaps,
-        host: &str,
+        host: &Host,
         resp: &Response,
     ) -> Result<(), DownloadError> {
         self.throttles += 1;
         if self.throttles > config.max_throttles {
             return Err(DownloadError::Throttled {
-                host: host.to_string(),
+                host: host.shown.clone(),
             });
         }
-        hosts.back_off(host, throttle_wait(config, resp));
+        hosts.back_off(&host.key, throttle_wait(config, resp));
         Ok(())
     }
 }
@@ -885,23 +885,23 @@ fn is_transient_status(s: u16) -> bool {
     s == 408 || (500..=599).contains(&s)
 }
 
-fn http(host: &str, status: u16) -> DownloadError {
+fn http(host: &Host, status: u16) -> DownloadError {
     DownloadError::Http {
-        host: host.to_string(),
+        host: host.shown.clone(),
         status,
     }
 }
 
-fn network(host: &str, detail: String) -> DownloadError {
+fn network(host: &Host, detail: String) -> DownloadError {
     DownloadError::Network {
-        host: host.to_string(),
+        host: host.shown.clone(),
         detail,
     }
 }
 
-fn encoded(host: &str, resp: &Response) -> DownloadError {
+fn encoded(host: &Host, resp: &Response) -> DownloadError {
     DownloadError::Protocol {
-        host: host.to_string(),
+        host: host.shown.clone(),
         detail: format!(
             "the host compresses the file (Content-Encoding: {})",
             resp.headers.content_encoding.as_deref().unwrap_or("")
@@ -1096,7 +1096,7 @@ struct Segments {
     transport: Arc<dyn Transport>,
     hosts: Arc<HostCaps>,
     url: String,
-    host: String,
+    host: Host,
     headers: Vec<Header>,
     validator: Option<String>,
     config: Config,
@@ -1137,13 +1137,13 @@ impl Segments {
             board.pending.insert(at, next);
             at = next;
         }
-        *lock(&ctl.host) = req.host().to_string();
+        *lock(&ctl.host) = req.named_host().shown.clone();
         Segments {
             ctl,
             transport: d.transport.clone(),
             hosts: d.hosts.clone(),
             url: req.url().to_string(),
-            host: req.host().to_string(),
+            host: req.named_host().clone(),
             headers: req.headers().to_vec(),
             validator,
             config: d.config.clone(),
@@ -1303,8 +1303,10 @@ impl Segments {
         loop {
             let (pos, end) = t.span();
             let halt = || self.ctl.halted();
-            let permit =
-                (pos < end).then(|| self.hosts.acquire(&self.host, &halt, &|| self.ctl.touch()));
+            let permit = (pos < end).then(|| {
+                self.hosts
+                    .acquire(&self.host.key, &halt, &|| self.ctl.touch())
+            });
             let Some(permit) = permit.flatten() else {
                 return self.finish_task(t);
             };
@@ -1332,13 +1334,13 @@ impl Segments {
                 Attempt::Halted => return,
                 Attempt::Fatal(e) => return self.ctl.fail(e),
                 Attempt::Throttled(wait) => {
-                    self.hosts.back_off(&self.host, wait);
+                    self.hosts.back_off(&self.host.key, wait);
                     if self.limit.load(Ordering::Acquire) <= 1
                         && self.throttles.fetch_add(1, Ordering::AcqRel) + 1
                             > self.config.max_throttles
                     {
                         return self.ctl.fail(DownloadError::Throttled {
-                            host: self.host.clone(),
+                            host: self.host.shown.clone(),
                         });
                     }
                     self.lower_limit();
@@ -1374,7 +1376,7 @@ impl Segments {
             429 | 503 => return Ok(Attempt::Throttled(throttle_wait(&self.config, &resp))),
             200 | 416 => {
                 return Err(DownloadError::Changed {
-                    host: self.host.clone(),
+                    host: self.host.shown.clone(),
                     detail: format!("a range request was answered HTTP {}", resp.status),
                 });
             }
@@ -1392,7 +1394,7 @@ impl Segments {
         if !matches!(range, Some(ContentRange::Bytes { start, total, .. }) if start == pos && total.is_none_or(|n| n == self.size))
         {
             return Err(DownloadError::Protocol {
-                host: self.host.clone(),
+                host: self.host.shown.clone(),
                 detail: format!(
                     "asked for bytes from {pos}, the host answered {:?}",
                     resp.headers.content_range
@@ -1478,7 +1480,7 @@ struct Stream {
     transport: Arc<dyn Transport>,
     hosts: Arc<HostCaps>,
     url: String,
-    host: String,
+    host: Host,
     headers: Vec<Header>,
     config: Config,
     counter: JobContext,
@@ -1489,7 +1491,7 @@ struct Stream {
 
 impl Stream {
     fn run(self, file: File, first: Option<(Response, Permit)>) {
-        *lock(&self.ctl.host) = self.host.clone();
+        *lock(&self.ctl.host) = self.host.shown.clone();
         self.ctl.touch();
         match self.transfer(file, first) {
             Ok(Some(done)) => self.ctl.finish(done),
@@ -1544,7 +1546,7 @@ impl Stream {
     fn request(&self, retry: &mut Retry) -> Result<Option<(Response, Permit)>, DownloadError> {
         let permit = self
             .hosts
-            .acquire(&self.host, &|| self.ctl.halted(), &|| self.ctl.touch())
+            .acquire(&self.host.key, &|| self.ctl.halted(), &|| self.ctl.touch())
             .ok_or_else(|| self.ctl.halt_error())?;
         let get = Get {
             url: &self.url,
@@ -1601,7 +1603,7 @@ impl Stream {
             || (self.size.is_some() && length.is_some() && length != self.size)
         {
             return Err(StreamError::Fatal(DownloadError::Changed {
-                host: self.host.clone(),
+                host: self.host.shown.clone(),
                 detail: "the host describes another file after reconnecting".into(),
             }));
         }
