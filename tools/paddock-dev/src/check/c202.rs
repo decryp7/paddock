@@ -33,6 +33,7 @@
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
+use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
 use paddock_approvals::Stage;
@@ -177,6 +178,27 @@ fn takes_ok(p: &syn::Pat) -> bool {
     f.0
 }
 
+/// The attributes of a node, by the names of its kinds; one that `syn` does not take apart has none.
+macro_rules! attrs_of {
+    ($node:expr, $of:ty: $($kind:ident)*) => {{
+        type Of = $of;
+        match $node {
+            $(Of::$kind(x) => &x.attrs,)*
+            _ => &[],
+        }
+    }};
+}
+
+fn item_attrs(i: &syn::Item) -> &[syn::Attribute] {
+    attrs_of!(i, syn::Item: Const Enum ExternCrate Fn ForeignMod Impl Macro Mod Static Struct Trait TraitAlias Type Union Use)
+}
+
+fn expr_attrs(e: &syn::Expr) -> &[syn::Attribute] {
+    attrs_of!(e, syn::Expr:
+        Array Assign Async Await Binary Block Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop Macro
+        Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try TryBlock Tuple Unary Unsafe While Yield)
+}
+
 #[derive(Default)]
 struct Walk {
     sites: Vec<Site>,
@@ -210,11 +232,21 @@ impl Walk {
         }
     }
 
-    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result.
+    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result. And an attribute there
+    /// that takes [`LINT`] back.
     fn tokens(&mut self, ts: TokenStream) {
         let ts: Vec<TokenTree> = ts.into_iter().collect();
         for (i, t) in ts.iter().enumerate() {
             match t {
+                TokenTree::Punct(p) if p.as_char() == '#' => {
+                    let inner = matches!(ts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                    if let Some(TokenTree::Group(g)) = ts.get(i + 1 + usize::from(inner))
+                        && let Ok(attr) = syn::parse2(g.stream())
+                        && lifts(&attr) == Some(Reason::Missing)
+                    {
+                        self.lifted.push(p.span().start().line);
+                    }
+                }
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Ident(id) if id == "ok" => {
                     let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
@@ -242,29 +274,49 @@ impl<'ast> Visit<'ast> for Walk {
         }
     }
 
-    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !only_tests(&m.attrs) {
-            syn::visit::visit_item_mod(self, m);
-        } else if m.content.is_none() {
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        if !only_tests(item_attrs(i)) {
+            syn::visit::visit_item(self, i);
+        } else if let syn::Item::Mod(m) = i
+            && m.content.is_none()
+        {
             self.test_modules.push(m.ident.to_string());
         }
     }
 
-    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        if !only_tests(&i.attrs) {
-            syn::visit::visit_item_impl(self, i);
+    fn visit_impl_item(&mut self, i: &'ast syn::ImplItem) {
+        if !only_tests(attrs_of!(i, syn::ImplItem: Const Fn Type Macro)) {
+            syn::visit::visit_impl_item(self, i);
         }
     }
 
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if !only_tests(&f.attrs) {
-            syn::visit::visit_item_fn(self, f);
+    fn visit_trait_item(&mut self, i: &'ast syn::TraitItem) {
+        if !only_tests(attrs_of!(i, syn::TraitItem: Const Fn Type Macro)) {
+            syn::visit::visit_trait_item(self, i);
         }
     }
 
-    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+    fn visit_stmt_macro(&mut self, m: &'ast syn::StmtMacro) {
+        if !only_tests(&m.attrs) {
+            syn::visit::visit_stmt_macro(self, m);
+        }
+    }
+
+    fn visit_expr(&mut self, e: &'ast syn::Expr) {
+        if !only_tests(expr_attrs(e)) {
+            syn::visit::visit_expr(self, e);
+        }
+    }
+
+    fn visit_arm(&mut self, a: &'ast syn::Arm) {
+        if !only_tests(&a.attrs) {
+            syn::visit::visit_arm(self, a);
+        }
+    }
+
+    fn visit_field_value(&mut self, f: &'ast syn::FieldValue) {
         if !only_tests(&f.attrs) {
-            syn::visit::visit_impl_item_fn(self, f);
+            syn::visit::visit_field_value(self, f);
         }
     }
 
@@ -287,6 +339,9 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_local(&mut self, l: &'ast syn::Local) {
+        if only_tests(&l.attrs) {
+            return;
+        }
         if let Some(init) = &l.init
             && init.diverge.is_some()
         {
@@ -363,19 +418,26 @@ enum Reason {
 fn lifts(attr: &syn::Meta) -> Option<Reason> {
     let syn::Meta::List(l) = attr else { return None };
     let level = ["allow", "expect", "warn"].iter().any(|level| l.path.is_ident(level));
-    if !level && !l.path.is_ident("cfg_attr") {
+    if l.path.is_ident("cfg_attr") {
+        // `cfg_attr(true, ..)` holds and is no `Meta`: of a condition that can't be read, nobody knows that it never holds.
+        let split = |input: syn::parse::ParseStream| {
+            let mut condition = TokenStream::new();
+            while !input.is_empty() && !input.peek(syn::Token![,]) {
+                condition.extend([input.parse::<TokenTree>()?]);
+            }
+            input.parse::<Option<syn::Token![,]>>()?;
+            Ok((condition, Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated(input)?))
+        };
+        // conformance: dropped-error — what does not parse stops the compiler, so it lifts nothing
+        let (condition, then) = l.parse_args_with(split).ok()?;
+        let holds = syn::parse2(condition).map_or(true, |cfg| can_be(true, &cfg));
+        return then.iter().filter(|_| holds).filter_map(lifts).min();
+    }
+    if !level {
         return None;
     }
-    // What does not parse stops the compiler; here it lifts nothing.
     // conformance: dropped-error — as above
     let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
-    if !level {
-        let mut parts = parts.iter();
-        return parts
-            .next()
-            .filter(|cfg| can_be(true, cfg))
-            .and_then(|_| parts.filter_map(lifts).min());
-    }
     let named = |p: &syn::Meta| {
         p.path()
             .segments
@@ -383,7 +445,12 @@ fn lifts(attr: &syn::Meta) -> Option<Reason> {
             .is_some_and(|s| s.ident == LINT || s.ident == "restriction")
     };
     let said = |p: &syn::Meta| match p {
-        syn::Meta::NameValue(v) => v.path.is_ident("reason") && v.value.to_token_stream().to_string().trim_matches('"').trim() != "",
+        syn::Meta::NameValue(v) if v.path.is_ident("reason") => match &v.value {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(why), ..
+            }) => !why.value().trim().is_empty(),
+            _ => false,
+        },
         _ => false,
     };
     let reason = if parts.iter().any(said) { Reason::Given } else { Reason::Missing };
@@ -588,7 +655,7 @@ impl Check for C202 {
         let mut helpers = BTreeSet::new();
         let not_read = |f: &str, line: usize, why: String| {
             let message = format!("the file was not looked at: {why}");
-            finding(f, line, message, "Repair the file.")
+            finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
         };
         // Some files only (`--files`): the rest of their crates is read too, for the roots and for the modules that only tests see.
         let asked = ctx.files();

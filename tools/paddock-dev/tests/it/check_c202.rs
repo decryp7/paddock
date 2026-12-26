@@ -5,6 +5,7 @@ use super::check::{LIVE_STALL, repo_root};
 use paddock_approvals::Stage;
 use paddock_dev::check::c202::{CONVERSIONS, Form, HELPERS, scan};
 use paddock_dev::check::finding::{Finding, Severity};
+use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, RunResult, registry, run_checks_at, run_checks_in_at};
 use std::path::Path;
@@ -256,7 +257,10 @@ fn tests_and_their_helpers_are_not_read_and_everything_else_is() {
 /// A file that was not looked at is named, never passed over.
 #[test]
 fn a_file_that_does_not_parse_is_a_finding() {
-    let got = found(&[("crates/a/src/lib.rs", HEAD), ("crates/a/src/x.rs", "fn f( {\n")]);
+    let files = [("crates/a/src/lib.rs", HEAD), ("crates/a/src/x.rs", "fn f( {\n")];
+    let outcomes: Vec<_> = report(&files, Stage::Landing).findings.into_iter().map(|f| f.outcome).collect();
+    assert_eq!(outcomes, [Some(Outcome::NotMeasured)]);
+    let got = found(&files);
     assert!(
         got.len() == 1 && got[0].0 == "crates/a/src/x.rs" && got[0].2.contains("not looked at"),
         "{got:?}"
@@ -282,9 +286,31 @@ fn what_a_shipped_build_can_hold_is_read() {
             "fn f() {\n    look().ok();\n}\n",
             "mod m {\n    fn f() { look().ok(); }\n}\n",
             "impl T {\n    fn f() { look().ok(); }\n}\n",
+            "const C: Option<u8> = look().ok();\n",
+            "trait T {\n    fn f() { look().ok(); }\n}\n",
+            "make! { look().ok() }\n",
         ] {
             let got = scan(&format!("#[cfg({cfg})]\n{item}")).unwrap();
             assert_eq!(got.len(), usize::from(read), "{cfg}: {item}");
+        }
+        for part in [
+            "let a = look().ok();",
+            "let Ok(a) = look() else { return };",
+            "{ look().ok(); }",
+            "look().ok();",
+            "say!(look().ok());",
+        ] {
+            let got = scan(&format!("fn f() {{\n    #[cfg({cfg})]\n    {part}\n}}\n")).unwrap();
+            assert_eq!(got.len(), usize::from(read), "{cfg}: {part}");
+        }
+        for (before, after) in [
+            ("trait T {", "fn f() { look().ok(); } }"),
+            ("impl T {", "const C: Option<u8> = look().ok(); }"),
+            ("fn f() { match x {", "A => look().ok(), } }"),
+            ("fn f() { S {", "a: look().ok() }; }"),
+        ] {
+            let got = scan(&format!("{before}\n#[cfg({cfg})]\n{after}\n")).unwrap();
+            assert_eq!(got.len(), usize::from(read), "{cfg}: {before} {after}");
         }
     }
 }
@@ -324,7 +350,11 @@ fn an_exception_to_the_lint_says_why_and_never_covers_a_crate() {
         (format!("#[allow({lint})]"), true),
         (format!("#[expect({lint}, {lint}_untyped)]"), true),
         (format!("#[expect({lint}, reason = \" \")]"), true),
+        (format!("#[expect({lint}, reason = r\" \")]"), true),
+        (format!("#[expect({lint}, reason = \"\\t\")]"), true),
+        (format!("#[expect({lint}, reason = r\"nobody waits\")]"), false),
         (format!("#[cfg_attr(windows, allow({lint}))]"), true),
+        (format!("#[cfg_attr(true, allow({lint}))]"), true),
         ("#[allow(clippy::restriction)]".into(), true),
         (format!("#[expect({lint}, reason = \"nobody waits\")]"), false),
         (format!("#[cfg_attr(windows, allow({lint}, reason = \"nobody waits\"))]"), false),
@@ -342,6 +372,24 @@ fn an_exception_to_the_lint_says_why_and_never_covers_a_crate() {
     assert!(of(below, &whole).is_empty(), "one file is one place");
     let bare = format!("#![allow({lint})]");
     assert_eq!((of(root, &bare), of(below, &bare)), (vec![2], vec![2]));
+}
+
+/// `syn` does not parse a macro's arguments; an exception in them needs its reason all the same.
+#[test]
+fn an_exception_in_a_macro_says_why() {
+    let lint = "clippy::let_underscore_must_use";
+    for (attr, red) in [
+        (format!("#[allow({lint})]"), true),
+        (format!("#![allow({lint})]"), true),
+        (format!("#[allow({lint}, reason = \"nobody waits\")]"), false),
+        ("#[$meta]".into(), false),
+    ] {
+        for (open, close) in [("make! {", "}"), ("macro_rules! m { () => {", "}; }")] {
+            let body = format!("{HEAD}{open}\n{attr}\nfn f() {{}}\n{close}\n");
+            let got: Vec<usize> = found(&[("crates/a/src/lib.rs", &body)]).into_iter().map(|f| f.1).collect();
+            assert_eq!(got, if red { vec![3] } else { vec![] }, "{open} {attr}");
+        }
+    }
 }
 
 /// Asked for one file, the check still knows its crate: the root that denies the lint, and the module that only tests see.
