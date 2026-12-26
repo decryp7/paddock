@@ -86,9 +86,10 @@ while read -r name; do
   b=$(grep -E "/${name}" "$T/bins" | head -1)
   [ -n "$b" ] || { say "no program for $name"; continue; }
   "$b" --list 2>/dev/null | sed -n 's/: test$//p' > "$T/tests"
-  crate=$PWD/$(case "$name" in *) echo "$2";; esac)
-  for r in $(seq "$rounds"); do sed "s|$| $r|" "$T/tests"; done | while read -r t r; do printf '%s\0%s\0%s\0%s\0' "$b" "$t" "$r" "$PWD/paddock-proc"; done | xargs -0 -n 4 -P "$(( $(nproc) * 2 ))" bash -c 'one "$@"' _
-  say "$name: $(wc -l < "$T/tests") tests x $rounds"
+  # Cargo's build folder names the package: .../build/<package>/<hash>/out/<program>.
+  crate=$PWD/$(basename "$(dirname "$(dirname "$(dirname "$b")")")"); [ -d "$crate" ] || crate=$PWD/paddock-proc
+  for r in $(seq "$rounds"); do sed "s|$| $r|" "$T/tests"; done | while read -r t r; do printf '%s\0%s\0%s\0%s\0' "$b" "$t" "$r" "$crate"; done | xargs -0 -n 4 -P "$(( $(nproc) * 2 ))" bash -c 'one "$@"' _
+  say "$name in $crate: $(wc -l < "$T/tests") tests x $rounds"
 done < <(find "$T/sig" -name "*@${want}_*" | sed 's/.*\///; s/@.*//' | sort -u)
 find "$T/t" -name '*.profraw' > "$T/all" 2>/dev/null
 say "$(wc -l < "$T/all") files of real tests"
