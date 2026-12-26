@@ -15,6 +15,8 @@
 //!
 //! Pure except [`SystemProbe`] and [`free_bytes`]; times come from an injected `Clock`, so no test sleeps.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod disk;
 mod file;
 mod machine;
