@@ -165,17 +165,20 @@ fn failure_actions(hex: &str) -> Option<Actions> {
         .step_by(2)
         .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
         .collect::<Option<Vec<u8>>>()?;
-    let numbers: Vec<u32> = bytes
-        .chunks(4)
-        .map(|b| Some(u32::from_le_bytes(b.try_into().ok()?)))
-        .collect::<Option<_>>()?;
+    let (numbers, []) = bytes.as_chunks::<4>() else {
+        return None;
+    };
+    let numbers: Vec<u32> = numbers.iter().map(|b| u32::from_le_bytes(*b)).collect();
     let [reset, _, _, count, _, actions @ ..] = numbers.as_slice() else {
         return None;
     };
+    let (actions, []) = actions.as_chunks::<2>() else {
+        return None;
+    };
     let actions: Vec<(u32, u32)> = actions
-        .chunks(2)
-        .map(|a| Some((a[0], *a.get(1)?)))
-        .collect::<Option<_>>()?;
+        .iter()
+        .map(|[kind, delay]| (*kind, *delay))
+        .collect();
     (usize::try_from(*count).ok()? == actions.len()).then_some((*reset, actions))
 }
 
