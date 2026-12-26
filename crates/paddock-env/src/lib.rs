@@ -65,6 +65,7 @@ pub mod test_fixture;
 pub mod text_busy;
 mod there;
 mod versioned;
+mod warned;
 pub mod winpath;
 
 pub use app::AppId;
@@ -91,3 +92,4 @@ pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,
     VersionedFile,
 };
+pub use warned::warned;
