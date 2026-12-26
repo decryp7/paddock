@@ -261,11 +261,8 @@ impl Downloader {
         let (tx, rx) = std::sync::mpsc::channel();
         let (net, r, c) = (self.net.clone(), req.clone(), ctl.clone());
         spawn(ctl, move || {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "it fails only when the download was cancelled, and then nobody waits for the answer"
-            )]
-            let _ = tx.send(contained(|| net.probe(&r, &c)));
+            // It fails only when the download was cancelled, and then nobody waits for the answer.
+            paddock_env::nobody_waits(tx.send(contained(|| net.probe(&r, &c))));
         })?;
         loop {
             match rx.recv_timeout(TICK) {

@@ -1,7 +1,8 @@
 //! The operating system's proxy settings, read by a short-lived system tool (`scutil --proxy` on macOS, `reg query` and
 //! `netsh winhttp show proxy` on Windows) and parsed by pure functions that tests feed with sample output. A tool that is missing,
-//! fails or takes longer than [`TOOL_TIMEOUT`] means "no system proxy", and the log says why: a download then goes direct and,
-//! where only the proxy leads out, fails with the address it could not reach. Passwords are not part of these settings.
+//! fails or takes longer than [`TOOL_TIMEOUT`] gives no proxy, and the log says why and what the downloads do then: the next tool's proxy
+//! is used, or they go direct and, where only the proxy leads out, fail with the address they could not reach. Passwords are not part of
+//! these settings.
 
 // The parsers compile and are tested on every platform; only one platform's are called.
 #![allow(dead_code)]
@@ -12,51 +13,69 @@ use std::time::Duration;
 /// Longest a settings tool may run.
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The system's rules on this platform (empty where there is no system store).
-pub(crate) fn system_rules() -> ProxyRules {
-    #[cfg(target_os = "macos")]
-    {
-        output("/usr/sbin/scutil", &["--proxy"])
-            .map(|t| parse_scutil(&t))
-            .unwrap_or_default()
-    }
-    #[cfg(windows)]
-    {
-        let ie = output(
+/// A settings tool by its name, with what it says once it is asked.
+type Tool = (&'static str, fn() -> Result<ProxyRules, String>);
+
+/// The system's settings tools, in the order they are asked (none where there is no system store).
+#[cfg(target_os = "macos")]
+const TOOLS: &[Tool] = &[("scutil", || {
+    run("/usr/sbin/scutil", &["--proxy"]).map(|text| parse_scutil(&text))
+})];
+/// The user's settings, then those of the machine.
+#[cfg(windows)]
+const TOOLS: &[Tool] = &[
+    ("reg", || {
+        run(
             "reg",
             &[
                 "query",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
             ],
         )
-        .map(|t| parse_windows_registry(&t))
-        .unwrap_or_default();
-        if ie.is_empty() {
-            output("netsh", &["winhttp", "show", "proxy"])
-                .map(|t| parse_winhttp(&t))
-                .unwrap_or_default()
-        } else {
-            ie
-        }
+        .map(|text| parse_windows_registry(&text))
+    }),
+    ("netsh", || {
+        run("netsh", &["winhttp", "show", "proxy"]).map(|text| parse_winhttp(&text))
+    }),
+];
+#[cfg(not(any(target_os = "macos", windows)))]
+const TOOLS: &[Tool] = &[];
+
+/// The system's rules on this platform (empty where there is no system store). What could not be asked is in the log.
+pub(crate) fn system_rules() -> ProxyRules {
+    let (rules, not_known) = first_with_a_proxy(TOOLS);
+    if let Some(line) = not_known {
+        log::warn!("{line}");
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        ProxyRules::none()
-    }
+    rules
 }
 
-/// What a tool says; `None`, with the reason in the log, when it cannot be asked.
-#[cfg(any(target_os = "macos", windows))]
-fn output(program: &str, args: &[&str]) -> Option<String> {
-    match run(program, args) {
-        Ok(text) => Some(text),
-        Err(why) => {
-            log::warn!(
-                "The system's proxy settings are not known ({program}: {why}); downloads go direct"
-            );
-            None
+/// The rules of the first tool that names a proxy (the ones after it are not asked), else what the last one said; and, when one could not
+/// be asked, the line for the log: which, why, and what the downloads do now.
+fn first_with_a_proxy(tools: &[Tool]) -> (ProxyRules, Option<String>) {
+    let mut last = ProxyRules::none();
+    let mut not_known = Vec::new();
+    let mut now = "downloads go direct".to_string();
+    for (name, ask) in tools {
+        match ask() {
+            Ok(rules) => {
+                let found = !rules.is_empty();
+                last = rules;
+                if found {
+                    now = format!("the proxy that {name} names is used");
+                    break;
+                }
+            }
+            Err(why) => not_known.push(format!("{name}: {why}")),
         }
     }
+    let line = (!not_known.is_empty()).then(|| {
+        format!(
+            "The system's proxy settings are not known completely ({}); {now}",
+            not_known.join("; ")
+        )
+    });
+    (last, line)
 }
 
 /// Runs a tool and returns its output when it ends successfully within [`TOOL_TIMEOUT`] (killed otherwise).
@@ -231,6 +250,28 @@ fn windows_servers(servers: &str, bypass: &str) -> ProxyRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_says_which_tool_failed_and_what_the_downloads_do_now() {
+        let none: Tool = ("quiet", || Ok(ProxyRules::none()));
+        let broken: Tool = ("reg", || Err("no answer in 3 s".into()));
+        let proxy: Tool = ("netsh", || Ok(windows_servers("proxy.corp:8080", "")));
+        let direct = "The system's proxy settings are not known completely (reg: no answer in 3 s); downloads go direct";
+        let used = "The system's proxy settings are not known completely (reg: no answer in 3 s); the proxy that netsh names is used";
+        for (tools, has_proxy, line) in [
+            (vec![], false, None),
+            (vec![none, none], false, None),
+            (vec![none, proxy], true, None),
+            (vec![proxy, broken], true, None),
+            (vec![broken, proxy], true, Some(used)),
+            (vec![broken, none], false, Some(direct)),
+            (vec![none, broken], false, Some(direct)),
+        ] {
+            let (rules, said) = first_with_a_proxy(&tools);
+            assert_eq!(rules.for_url("https://x.example").is_some(), has_proxy);
+            assert_eq!(said.as_deref(), line);
+        }
+    }
 
     /// Why the settings are not known is said; before, each of these looked like "no proxy".
     #[cfg(target_os = "macos")]

@@ -145,22 +145,16 @@ impl Guard {
             }
             *p = Phase::Finished;
             // Sent under the lock, so a caller that sees `Finished` finds the result queued.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "it fails only when the caller gave the call up, which it has recorded and told already"
-            )]
-            let _ = done.send(Msg::Done(outcome));
+            // It fails only when the caller gave the call up, which it has recorded and told already.
+            paddock_env::nobody_waits(done.send(Msg::Done(outcome)));
         })
         .map_err(|e| CallError::Unavailable(unavailable(&what, &e)))?;
         let cancel = CancelToken::new();
         let (clock, token) = (self.clock.clone(), cancel.clone());
         let timer = spawn("paddock-guard-timer", move || {
             if clock.wait(budget, &token).is_ok() {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "it fails only when the call has ended in this moment, and then there is no time-out"
-                )]
-                let _ = tx.send(Msg::Timeout);
+                // It fails only when the call has ended in this moment, and then there is no time-out.
+                paddock_env::nobody_waits(tx.send(Msg::Timeout));
             }
         });
         // The call has begun, so it goes on; only the limit of its time is missing, and the log says so.
