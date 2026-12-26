@@ -828,13 +828,13 @@ impl Drop for Supervised {
 fn may_run(
     said: std::io::Result<Option<ExitStatus>>,
     process: Option<ProcessId>,
-    presence: impl Fn(ProcessId) -> crate::Presence,
+    look: impl Fn(ProcessId) -> crate::Presence,
 ) -> bool {
     match said {
         Ok(status) => status.is_none(),
         Err(why) => {
             log::warn!("Whether a child has ended can't be read ({why}); its identity is asked");
-            process.is_none_or(|id| presence(id) != crate::Presence::Gone)
+            process.is_none_or(|id| look(id) != crate::Presence::Gone)
         }
     }
 }
