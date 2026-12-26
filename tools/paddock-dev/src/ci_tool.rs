@@ -242,7 +242,8 @@ impl ToolCall {
     }
 
     /// The most bytes kept of each output stream (a captured run only); a program that writes more is ended and the run reports
-    /// `stopped at the output cap`, never a cut answer (ER-33). The default cap drops the rest silently.
+    /// `stopped at the output cap`, never a cut answer (ER-33). Without it the program runs on past
+    /// the default cap, and after a good end [`Ran::stdout`] is then the reason why it is not whole.
     pub fn max_output(mut self, bytes: usize) -> ToolCall {
         self.max_output = Some(bytes);
         self
