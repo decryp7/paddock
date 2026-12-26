@@ -542,6 +542,23 @@ mod tests {
         assert_eq!(more, [&"playwright"]);
     }
 
+    #[test]
+    fn what_git_says_only_in_part_is_an_error() {
+        let t = paddock_testkit::tempdir();
+        let run = |args: &[&str]| {
+            let mut cmd = paddock_testkit::TestCommand::new("git");
+            let out = cmd.arg("-C").arg(t.path()).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        run(&["init", "-q"]);
+        let big = "x".repeat(paddock_proc::DEFAULT_MAX_OUTPUT + 1);
+        std::fs::write(t.path().join("big"), big).unwrap();
+        run(&["add", "big"]);
+        assert_eq!(git(t.path(), &["ls-files"]), Ok("big".into()));
+        let why = git(t.path(), &["show", ":big"]).unwrap_err();
+        assert!(why.contains("git printed more than"), "{why}");
+    }
+
     /// `2.1.31` could be the start of `2.1.314`.
     #[test]
     fn a_version_that_came_only_in_part_is_not_known() {

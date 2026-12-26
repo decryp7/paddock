@@ -290,8 +290,10 @@ mod tests {
         // What is over the limit isn't dropped in silence: the proxy could stand there.
         let zeros = |n: u64| run("/usr/bin/head", &["-c", &n.to_string(), "/dev/zero"]);
         assert_eq!(zeros(MAX_ANSWER).unwrap().len() as u64, MAX_ANSWER);
-        let why = zeros(MAX_ANSWER + 1).unwrap_err();
-        assert!(why.contains("more than 262144 bytes"), "{why}");
+        for more in [MAX_ANSWER + 1, MAX_ANSWER * 8] {
+            let why = zeros(more).unwrap_err();
+            assert!(why.contains("more than 262144 bytes"), "{why}");
+        }
     }
 
     const SCUTIL: &str = "<dictionary> {
