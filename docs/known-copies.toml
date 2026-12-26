@@ -501,7 +501,10 @@ paths = ["crates/paddock-download/src/**"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/crates/debrief-ai/src/models/download.rs"]
+  paths = [
+    "apps/debrief/crates/debrief-ai/src/models/download.rs",
+    "apps/debrief/crates/debrief-ai/src/models/segmented.rs",
+  ]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "paddock-download was ported from this downloader."

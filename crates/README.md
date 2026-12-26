@@ -732,7 +732,8 @@ pool.spawn_job(ctx, move |ctx| Ok(d.download(ctx, &req)?))?;      // the command
   and a dropped connection restarts it and skips the bytes already written.
 - `HostCaps` (default 4 connections per host across all downloads; `with_cap(host, n)`); 429/503 lower the download's
   connections and hold every request to that host for `Retry-After` (seconds or an HTTP date, clamped to
-  `backoff..=max_wait`); failures retry with exponential back-off; no bytes for `stall_timeout` ends as `Stalled`.
+  `backoff..=max_wait`); failures retry with exponential back-off; no bytes for `stall_timeout` ends as `Stalled`
+  (a wait the host asked for isn't silence, unless another connection is open and sends nothing).
 - Resume: `<name>.part.json` (versioned) keeps the written and hashed prefix; the same request resumes when the size,
   the pinned checksum and the host's strong ETag (else Last-Modified) still match; ranges carry `If-Range`.
 - Bounds: `Config::max_bytes` / `Request::max_bytes` before writing and while streaming; a pinned `Request::size` must

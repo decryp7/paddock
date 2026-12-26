@@ -748,6 +748,20 @@ fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
     run.parts().0.to_vec()
 }
 
+/// The same while they are written: the file of a step is there before its first line is, and then holds nothing yet.
+fn steps_so_far(folder: &Path, trace: &str) -> Vec<StepRecord> {
+    let mut files = std::fs::read_dir(folder.join(trace)).unwrap();
+    // Asked at the file itself: on Windows the folder's list learns the size of an open file late.
+    let begun = |f: std::io::Result<std::fs::DirEntry>| {
+        std::fs::metadata(f.unwrap().path()).unwrap().len() > 0
+    };
+    if files.all(begun) {
+        steps(folder, trace)
+    } else {
+        Vec::new()
+    }
+}
+
 /// A step's file, in the place the reader looks for it.
 fn a_file(folder: &Path) -> PathBuf {
     file_of(folder, &Id::new("one").unwrap(), &a_step())
@@ -2845,8 +2859,8 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
 #[test]
 fn the_watcher_waits_for_the_end_without_a_look() {
     let target: Arc<dyn Target> = Arc::new(Errors::default());
-    let samples = |dir: &tempfile::TempDir| {
-        let lines = steps(dir.path(), "miss").into_iter().flat_map(|s| s.lines);
+    let samples = |steps: &[StepRecord]| {
+        let lines = steps.iter().flat_map(|s| &s.lines);
         lines
             .filter(|l| matches!(l.event, Event::Sample(_)))
             .count()
@@ -2865,7 +2879,7 @@ fn the_watcher_waits_for_the_end_without_a_look() {
         if asks {
             let (keep, nothing) = channel();
             let looks = std::thread::spawn(move || other.watch(&nothing));
-            let twice = || samples(&other_dir) >= 2;
+            let twice = || samples(&steps_so_far(other_dir.path(), "miss")) >= 2;
             paddock_testkit::wait::wait_until("the other one has looked twice", twice);
             drop(keep);
             looks.join().unwrap();
@@ -2880,11 +2894,10 @@ fn the_watcher_waits_for_the_end_without_a_look() {
             let (say, answer) = channel();
             ask.send(Ask::Finish(Box::new(end), say)).unwrap();
             assert_eq!(answer.recv().unwrap(), Some(Ok(())));
-            let [step] = &steps(dir.path(), "miss")[..] else {
-                panic!("one step")
-            };
+            let all = steps(dir.path(), "miss");
+            let [step] = &all[..] else { panic!("one step") };
             step_end(step);
-            assert_eq!(samples(&dir), 0);
+            assert_eq!(samples(&all), 0);
         }
         drop(ask);
         paddock_testkit::wait::wait_until("the watcher ends", || watches.is_finished());
