@@ -14,6 +14,7 @@
 //! links). A link costs nothing, and on Windows a hard link of a program that already ran is not a new program to Defender's
 //! first-run scan.
 
+use crate::{There, there};
 use std::io;
 use std::path::Path;
 
@@ -55,8 +56,12 @@ pub fn place_with(src: &Path, dst: &Path, link: bool) -> io::Result<Placed> {
             Err(_) => {}
         }
     }
-    if dst.symlink_metadata().is_ok() {
-        return Err(named(io::Error::from(io::ErrorKind::AlreadyExists), "copy"));
+    match there(dst.symlink_metadata()) {
+        There::Yes(_) => {
+            return Err(named(io::Error::from(io::ErrorKind::AlreadyExists), "copy"));
+        }
+        There::No => {}
+        There::NotKnown(why) => return Err(named(why, "copy")),
     }
     std::fs::copy(src, dst)
         .map(|_| Placed::Copied)

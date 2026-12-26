@@ -349,7 +349,8 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
                 ));
             }
         };
-        if file.metadata().is_ok_and(|m| !m.is_file()) {
+        let of = file.metadata().map_err(|e| Read::Io(e.to_string()))?;
+        if !of.is_file() {
             return Err(Read::Io("it is not a file".into()));
         }
         let mut bytes = Vec::new();
