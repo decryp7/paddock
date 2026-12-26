@@ -1096,8 +1096,10 @@ pub(super) fn repo_with_a_crate() -> (tempfile::TempDir, PathBuf, String, String
 /// The rows started, and the report, of a push of `stdin`, or by hand (`None`), with the arguments as `with` changes them. The landing
 /// of main is held. No earlier run's record stands for it.
 pub(super) fn rows_with(r: &Path, stdin: Option<&str>, with: impl Fn(&mut PrePushArgs)) -> (Vec<String>, paddock_cli::Report) {
-    if state(r).try_exists().unwrap() {
-        std::fs::remove_dir_all(state(r)).unwrap();
+    let head = git_text(r, &["rev-parse", "HEAD"]).unwrap();
+    let record = state(r).join("records").join(format!("{}.json", head.trim()));
+    if record.try_exists().unwrap() {
+        std::fs::remove_file(&record).unwrap();
     }
     let gates = standin_dev();
     let mut a = PrePushArgs {
