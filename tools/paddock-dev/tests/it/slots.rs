@@ -782,7 +782,7 @@ fn the_status_says_why_a_holder_that_cannot_look_keeps_its_slot() {
     assert_eq!(code, 0, "{v} {err}");
     let unread = || status(&root)["slots"][0]["unread"].clone();
     assert_eq!(unread(), Value::Null);
-    let (code, _, err) = check(&root, "s1", None, None);
+    let (code, _, err) = check(&root, "s1", v["token"].as_str(), None);
     assert_eq!(code, 0, "{err}");
 
     let request = root.join("slots/s1.release");
