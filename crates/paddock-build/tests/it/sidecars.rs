@@ -16,12 +16,12 @@ fn a_missing_or_empty_sidecar_is_a_placeholder_and_a_real_one_is_not() {
     let real = dir.path().join("real");
     std::fs::write(&empty, b"").unwrap();
     std::fs::write(&real, b"program").unwrap();
-    assert!(is_placeholder(&empty));
-    assert!(is_placeholder(&dir.path().join("missing")));
-    assert!(!is_placeholder(&real));
-    assert!(any_placeholder(&[real.clone(), empty]));
-    assert!(!any_placeholder(&[real]));
-    assert!(!any_placeholder(&[]));
+    assert!(is_placeholder(&empty).unwrap());
+    assert!(is_placeholder(&dir.path().join("missing")).unwrap());
+    assert!(!is_placeholder(&real).unwrap());
+    assert!(any_placeholder(&[real.clone(), empty]).unwrap());
+    assert!(!any_placeholder(&[real]).unwrap());
+    assert!(!any_placeholder(&[]).unwrap());
 }
 
 #[test]
@@ -88,9 +88,9 @@ fn only_empty_files_are_stale_copies_and_removing_them_leaves_real_programs() {
     std::fs::write(&real, b"program").unwrap();
     std::fs::create_dir(&folder).unwrap();
     let all = [empty.clone(), real.clone(), missing.clone(), folder];
-    assert_eq!(stale_copies(&all), std::slice::from_ref(&empty));
+    assert_eq!(stale_copies(&all).unwrap(), std::slice::from_ref(&empty));
     assert_eq!(
-        remove_files(&stale_copies(&all)).unwrap(),
+        remove_files(&stale_copies(&all).unwrap()).unwrap(),
         std::slice::from_ref(&empty)
     );
     assert!(!empty.try_exists().unwrap());
@@ -206,4 +206,21 @@ fn an_app_without_sidecars_gets_no_config_patch() {
         .apply(&env_in(dir.path(), None), &mut |_| ())
         .unwrap();
     assert_eq!(applied.tauri_config, None);
+}
+
+/// A link that leads to itself can be looked at by nobody: taken for a placeholder, a real sidecar would be missing in the installer.
+#[cfg(unix)]
+#[test]
+fn a_sidecar_nobody_can_look_at_stops_the_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let blind = dir.path().join("blind");
+    std::os::unix::fs::symlink(&blind, &blind).unwrap();
+    let named = |why: BuildError| matches!(why, BuildError::Io { path, .. } if path == blind);
+    assert!(named(is_placeholder(&blind).unwrap_err()));
+    assert!(named(
+        any_placeholder(std::slice::from_ref(&blind)).unwrap_err()
+    ));
+    assert!(named(
+        stale_copies(std::slice::from_ref(&blind)).unwrap_err()
+    ));
 }

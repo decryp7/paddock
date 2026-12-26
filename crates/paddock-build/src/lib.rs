@@ -264,8 +264,8 @@ impl Build {
         for note in &notes {
             print(note);
         }
-        let (tauri_config, removed) = if sidecars::any_placeholder(&plan.placeholders) {
-            let removed = sidecars::remove_files(&sidecars::stale_copies(&plan.copies))?;
+        let (tauri_config, removed) = if sidecars::any_placeholder(&plan.placeholders)? {
+            let removed = sidecars::remove_files(&sidecars::stale_copies(&plan.copies)?)?;
             (
                 Some(sidecars::hide_external_bin(env.get("TAURI_CONFIG"))),
                 removed,

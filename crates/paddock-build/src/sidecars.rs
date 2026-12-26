@@ -10,15 +10,40 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::BuildError;
+use paddock_env::{There, there};
+
+/// What is known of `file`; `None`: it is missing.
+fn looked_at(file: &Path) -> Result<Option<fs::Metadata>, BuildError> {
+    match there(fs::metadata(file)) {
+        There::Yes(of) => Ok(Some(of)),
+        There::No => Ok(None),
+        There::NotKnown(source) => Err(BuildError::Io {
+            path: file.to_path_buf(),
+            source,
+        }),
+    }
+}
 
 /// Whether a sidecar file is a placeholder: missing or empty (a real program is never empty).
-pub fn is_placeholder(file: &Path) -> bool {
-    fs::metadata(file).map(|m| m.len() == 0).unwrap_or(true)
+///
+/// # Errors
+///
+/// When the file cannot be looked at: taken for a placeholder, a real sidecar would be missing in the installer.
+pub fn is_placeholder(file: &Path) -> Result<bool, BuildError> {
+    Ok(looked_at(file)?.is_none_or(|of| of.len() == 0))
 }
 
 /// Whether any of the sidecar files is a placeholder.
-pub fn any_placeholder(files: &[PathBuf]) -> bool {
-    files.iter().any(|f| is_placeholder(f))
+///
+/// # Errors
+///
+/// As [`is_placeholder`].
+pub fn any_placeholder(files: &[PathBuf]) -> Result<bool, BuildError> {
+    let mut any = false;
+    for file in files {
+        any |= is_placeholder(file)?;
+    }
+    Ok(any)
 }
 
 /// The value for `TAURI_CONFIG` that removes `bundle.externalBin` from tauri-build's view. `current` is the existing value:
@@ -55,12 +80,18 @@ pub fn copy_paths(profile_dir: &Path, names: &[String], ext: &str) -> Vec<PathBu
 }
 
 /// The copies that exist as empty files, left by a build from before the placeholders were hidden.
-pub fn stale_copies(copies: &[PathBuf]) -> Vec<PathBuf> {
-    copies
-        .iter()
-        .filter(|c| fs::metadata(c).is_ok_and(|m| m.is_file() && m.len() == 0))
-        .cloned()
-        .collect()
+///
+/// # Errors
+///
+/// When a copy cannot be looked at.
+pub fn stale_copies(copies: &[PathBuf]) -> Result<Vec<PathBuf>, BuildError> {
+    let mut stale = Vec::new();
+    for copy in copies {
+        if looked_at(copy)?.is_some_and(|of| of.is_file() && of.len() == 0) {
+            stale.push(copy.clone());
+        }
+    }
+    Ok(stale)
 }
 
 /// Removes the files; a file that is already gone is fine. Returns the files removed.
