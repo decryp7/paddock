@@ -10,7 +10,7 @@ use dyno_core::ports::PlatformError;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -49,10 +49,39 @@ fn program_name(cmd: &Command) -> String {
         .unwrap_or_default()
 }
 
+/// How a tool ended and what it printed. The status is known also when a part of the text is missing.
+#[derive(Debug)]
+pub struct Ran {
+    /// How it ended.
+    pub status: ExitStatus,
+    printed: paddock_proc::Output,
+}
+
+impl Ran {
+    /// All of its standard output; an error when a part is missing, for a part would be taken for the whole answer.
+    pub fn stdout(&self) -> Result<String, PlatformError> {
+        whole(self.printed.stdout())
+    }
+
+    /// All of its error output, for a tool that answers there.
+    pub fn stderr(&self) -> Result<String, PlatformError> {
+        whole(self.printed.stderr())
+    }
+
+    /// What there is of its error output, for a message.
+    pub fn stderr_shown(&self) -> String {
+        self.printed.stderr().shown()
+    }
+}
+
+fn whole(printed: paddock_proc::Printed) -> Result<String, PlatformError> {
+    printed.text().map_err(|cut| PlatformError::Failed(cut.to_string()))
+}
+
 /// Runs `cmd` to completion with stdin closed and stdout/stderr captured (each at most [`MAX_TOOL_OUTPUT`] bytes),
 /// ending its whole process tree after `timeout` (`paddock_proc::run_bounded`, the family's one implementation). A non-zero exit
-/// is not an error: callers look at [`Output::status`].
-pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Output, PlatformError> {
+/// is not an error: callers look at [`Ran::status`].
+pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Ran, PlatformError> {
     use paddock_proc::{Limits, Outcome, RunError};
     let program = program_name(&cmd);
     let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_TOOL_OUTPUT)).map_err(|e| match e {
@@ -62,11 +91,7 @@ pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<Output, Platf
         RunError::Wait(_, e) => PlatformError::Failed(format!("Waiting for {program} failed: {e}")),
     })?;
     match out.outcome {
-        Outcome::Exited(status) => Ok(Output {
-            status,
-            stdout: out.stdout,
-            stderr: out.stderr,
-        }),
+        Outcome::Exited(status) => Ok(Ran { status, printed: out }),
         Outcome::TimedOut | Outcome::OutputCap => Err(PlatformError::Timeout(format!(
             "{program} did not finish within {} s.",
             timeout.as_secs_f32().max(0.1)
@@ -262,9 +287,9 @@ pub fn output_text(cmd: Command, timeout: Duration) -> Result<String, PlatformEr
     let program = program_name(&cmd);
     let out = run_with_timeout(cmd, timeout)?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        out.stdout()
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = out.stderr_shown();
         let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("no message").trim();
         Err(PlatformError::Failed(format!("{program} failed: {}", truncate(first, 200))))
     }
@@ -297,9 +322,24 @@ pub(crate) mod tests {
     fn captures_output_of_a_finished_tool() {
         let out = run_with_timeout(shell("echo hello && echo oops 1>&2"), Duration::from_secs(20)).unwrap();
         assert!(out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).contains("hello"));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("oops"));
+        assert!(out.stdout().unwrap().contains("hello"));
+        assert!(out.stderr().unwrap().contains("oops") && out.stderr_shown().contains("oops"));
         assert!(output_text(shell("echo hi"), Duration::from_secs(20)).unwrap().contains("hi"));
+    }
+
+    /// Who only asks how the tool ended gets its answer; whoever asks for the text learns that a part is missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_text_that_is_cut_is_an_error_and_the_status_stays_known() {
+        let much = |to: &str| run_with_timeout(shell(&format!("head -c 5000000 /dev/zero {to}")), Duration::from_secs(60)).unwrap();
+        let (out, err) = (much(""), much("1>&2"));
+        assert!(out.status.success() && err.status.success());
+        assert!(matches!(out.stdout(), Err(PlatformError::Failed(m)) if m.contains("sh printed more than")));
+        assert!(matches!(err.stderr(), Err(PlatformError::Failed(m)) if m.contains("error output")));
+        assert_eq!((out.stderr().unwrap(), err.stdout().unwrap()), (String::new(), String::new()));
+        assert!(err.stderr_shown().contains("not all of it"));
+        let why = output_text(shell("head -c 5000000 /dev/zero"), Duration::from_secs(60));
+        assert!(matches!(&why, Err(PlatformError::Failed(_))));
     }
 
     #[test]

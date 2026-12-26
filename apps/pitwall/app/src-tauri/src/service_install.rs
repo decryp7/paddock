@@ -252,7 +252,7 @@ mod imp {
         if out.success() {
             Ok(())
         } else {
-            Err(CommandError::new(ErrorCode::Forbidden, refusal_words(&out.stderr_text())))
+            Err(CommandError::new(ErrorCode::Forbidden, refusal_words(&out.stderr().shown())))
         }
     }
 

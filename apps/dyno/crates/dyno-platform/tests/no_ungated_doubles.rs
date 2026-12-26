@@ -426,12 +426,8 @@ fn workspace() -> (PathBuf, BTreeMap<String, Package>) {
         .current_dir(&dyno);
     let (cmd, _private) = cmd.into_parts();
     let out = dyno_platform::process::run_with_timeout(cmd, std::time::Duration::from_secs(120)).expect("cargo metadata runs");
-    assert!(
-        out.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "cargo metadata failed: {}", out.stderr_shown());
+    let meta: serde_json::Value = serde_json::from_str(&out.stdout().unwrap()).unwrap();
     let mut packages = BTreeMap::new();
     for p in meta["packages"].as_array().unwrap() {
         let name = p["name"].as_str().unwrap().to_string();

@@ -300,7 +300,13 @@ pub fn media_traits(m: &RawMount) -> MediaTraits {
         crate::process::run_with_timeout(cmd, std::time::Duration::from_secs(5))
             .ok()
             .filter(|o| o.status.success())
-            .and_then(|o| parse_diskutil_info(&o.stdout))
+            .and_then(|o| match o.stdout() {
+                Ok(text) => parse_diskutil_info(text.as_bytes()),
+                Err(e) => {
+                    log::warn!("What diskutil says about a disk is not known: {e}");
+                    None
+                }
+            })
             .unwrap_or_default()
     }
     #[cfg(target_os = "linux")]

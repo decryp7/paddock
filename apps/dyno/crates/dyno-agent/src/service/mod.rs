@@ -49,7 +49,7 @@ impl Runner for SystemRunner {
         let mut cmd = command(program);
         cmd.args(args);
         let out = run_with_timeout(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
-        Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+        Ok((out.status.success(), out.stdout().map_err(|e| e.to_string())?))
     }
 }
 
