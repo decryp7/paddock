@@ -751,6 +751,8 @@ mod scm {
     use windows_service::{define_windows_service, service_dispatcher};
 
     const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    const ERROR_NO_TOKEN: i32 = 1008;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
     const NO_SESSION: u32 = 0xFFFF_FFFF;
     /// How long the program's `stop` verb may take.
     const STOP_VERB_TIMEOUT: Duration = Duration::from_secs(10);
@@ -812,6 +814,7 @@ mod scm {
                     spec: spec.clone(),
                     exe,
                     rx: events,
+                    unasked: paddock_env::RepeatedFailure::default(),
                 };
                 supervise(
                     &mut sessions,
@@ -959,11 +962,13 @@ mod scm {
         spec: ServiceSpec,
         exe: PathBuf,
         rx: mpsc::Receiver<Control>,
+        /// Why the signed-in users could not be asked last time.
+        unasked: paddock_env::RepeatedFailure,
     }
 
     impl Sessions for WtsSessions {
         fn target(&mut self) -> Target {
-            user_target()
+            user_target(&mut self.unasked)
         }
 
         fn start(&mut self, target: Target) -> Result<Box<dyn HostedChild>, String> {
@@ -1005,13 +1010,30 @@ mod scm {
             None
         }
         fn exited(&mut self) -> bool {
-            !matches!(self.0.try_wait(), Ok(None))
+            match self.0.try_wait() {
+                Ok(ended) => ended.is_some(),
+                Err(why) => {
+                    // It is this service's own child, so ending it is safe; a second one beside it would not be.
+                    log::error!(error:% = why; "whether the hosted program has ended can't be asked: it is ended");
+                    self.kill();
+                    true
+                }
+            }
         }
         fn ask_stop(&mut self) -> bool {
             let mut cmd = paddock_proc::command(&self.1);
             cmd.arg(Verb::Stop.word());
-            paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(STOP_VERB_TIMEOUT))
-                .is_ok_and(|o| o.success())
+            match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(STOP_VERB_TIMEOUT)) {
+                Ok(o) if o.success() => true,
+                Ok(o) => {
+                    log::warn!(outcome:? = o.outcome; "the hosted program did not take the stop: it is ended");
+                    false
+                }
+                Err(why) => {
+                    log::warn!(error:% = why; "the hosted program could not be asked to stop: it is ended");
+                    false
+                }
+            }
         }
         fn kill(&mut self) {
             paddock_proc::cleanup::logged("killing the hosted program", self.0.kill());
@@ -1109,20 +1131,19 @@ mod scm {
     }
 
     /// Where the program should run now (see `scm_host::pick_user_session`).
-    fn user_target() -> Target {
+    fn user_target(unasked: &mut paddock_env::RepeatedFailure) -> Target {
         // SAFETY: no arguments; returns a session id or 0xFFFFFFFF.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         let console = (console != NO_SESSION).then_some(console);
         let mut candidates = Vec::new();
+        let mut failed = None;
         let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
         let mut count = 0u32;
         // SAFETY: valid out pointers; the array is read below and freed with WTSFreeMemory exactly once.
-        if unsafe {
+        let listed = unsafe {
             WTSEnumerateSessionsW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut info, &mut count)
-        }
-        .is_ok()
-            && !info.is_null()
-        {
+        };
+        if listed.is_ok() && !info.is_null() {
             // SAFETY: WTSEnumerateSessionsW returned `count` entries at `info`.
             let sessions = unsafe { std::slice::from_raw_parts(info, count as usize) };
             candidates.extend(
@@ -1133,8 +1154,12 @@ mod scm {
             );
             // SAFETY: `info` was allocated by WTSEnumerateSessionsW.
             unsafe { WTSFreeMemory(info.cast()) };
-        } else if let Some(c) = console {
-            candidates.push((c, true));
+        } else {
+            failed = Some(match listed {
+                Err(e) => win_err("Listing the sessions", e),
+                Ok(()) => "Listing the sessions gave no list".into(),
+            });
+            candidates.extend(console.map(|c| (c, true)));
         }
         let mut users = Vec::new();
         for (id, active) in candidates {
@@ -1148,9 +1173,20 @@ mod scm {
                 Err(e) if e.code().0 & 0xFFFF == ERROR_PRIVILEGE_NOT_HELD => {
                     return Target::NotSystem;
                 }
-                // No user in this session (the sign-in screen) or it went away meanwhile.
-                Err(_) => {}
+                // No user in this session (the sign-in screen), or it went away meanwhile.
+                Err(e)
+                    if [ERROR_NO_TOKEN, ERROR_FILE_NOT_FOUND].contains(&(e.code().0 & 0xFFFF)) => {}
+                Err(e) => {
+                    failed = Some(win_err(&format!("Asking who uses session {id}"), e));
+                }
             }
+        }
+        match failed {
+            Some(why) if unasked.note(&why) => {
+                log::warn!("a signed-in user may not be noticed: {why}");
+            }
+            Some(_) => {}
+            None => unasked.over(),
         }
         pick_user_session(console, &users).map_or(Target::Nobody, Target::Session)
     }
@@ -1328,6 +1364,8 @@ mod scm {
 /// `TokenElevation` flag (true for every process with UAC off). Non-Windows systems and a failed query say no.
 #[cfg(windows)]
 pub fn process_has_full_token() -> bool {
+    const NOT_ASKED: &str =
+        "whether this process is elevated is not known, so it counts as a normal one";
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
@@ -1336,13 +1374,14 @@ pub fn process_has_full_token() -> bool {
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let mut token = HANDLE::default();
     // SAFETY: the pseudo handle of this process and an out parameter that lives through the call.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if paddock_env::known(NOT_ASKED, opened).is_none() {
         return false;
     }
     let mut kind = TOKEN_ELEVATION_TYPE(0);
     let mut returned = 0u32;
     // SAFETY: `kind` is a TOKEN_ELEVATION_TYPE and the size passed is its size.
-    let ok = unsafe {
+    let asked = unsafe {
         GetTokenInformation(
             token,
             TokenElevationType,
@@ -1350,8 +1389,8 @@ pub fn process_has_full_token() -> bool {
             std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
             &mut returned,
         )
-    }
-    .is_ok();
+    };
+    let ok = paddock_env::known(NOT_ASKED, asked).is_some();
     // SAFETY: the token was opened above.
     paddock_proc::cleanup::logged("closing the token handle", unsafe { CloseHandle(token) });
     ok && kind == TokenElevationTypeFull

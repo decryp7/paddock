@@ -162,7 +162,7 @@ impl LaunchdBundled {
         };
         let exists = self.sys.is_program(std::path::Path::new(&registered));
         let here = self.own.as_ref().map(|own| *own == registered);
-        (Some(registered), Some(exists), here)
+        (Some(registered), exists, here)
     }
 
     fn target(&self) -> String {
@@ -392,7 +392,7 @@ impl Backend for LaunchdFile {
         let program = plist_program(&text);
         let program_exists = program
             .as_ref()
-            .map(|p| self.sys.is_program(std::path::Path::new(p)));
+            .and_then(|p| self.sys.is_program(std::path::Path::new(p)));
         Inspection {
             registration: if off {
                 Registration::SwitchedOff

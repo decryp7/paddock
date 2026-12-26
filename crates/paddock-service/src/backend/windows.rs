@@ -118,7 +118,9 @@ impl Backend for WindowsRun {
             Err(why) => return not_known(why),
         };
         let program = (!program.is_empty()).then_some(program);
-        let program_exists = program.as_ref().map(|p| self.sys.is_program(Path::new(p)));
+        let program_exists = program
+            .as_ref()
+            .and_then(|p| self.sys.is_program(Path::new(p)));
         Inspection {
             registration: if off {
                 Registration::SwitchedOff
@@ -169,7 +171,7 @@ impl Backend for WindowsRun {
             Ok(o) => return Err(RegisterError::Other(format!("reg add: {}", o.reason()))),
             Err(e) => return Err(RegisterError::Other(format!("reg.exe {e}"))),
         }
-        if let Some(old) = old_program.filter(|p| self.sys.is_program(p))
+        if let Some(old) = old_program.filter(|p| self.sys.is_program(p) != Some(false))
             && let Err(e) = self.sys.run(&old.to_string_lossy(), &[Verb::Stop.word()])
         {
             log::warn!(error:% = e, program = old.display().to_string().as_str(); "windows: the old agent could not be asked to stop");
@@ -208,7 +210,8 @@ impl Backend for WindowsRun {
                 return Err(format!("which agent to stop is not known ({why})"));
             }
         };
-        if !self.sys.is_program(&program) {
+        // Not known: the stop is tried, and its error says that the agent may still run.
+        if self.sys.is_program(&program) == Some(false) {
             return Ok(());
         }
         let exe = program.to_string_lossy().into_owned();
@@ -447,10 +450,13 @@ impl Backend for WindowsService {
         let name = self.spec.name().to_string();
         let (program, start) = match self.sys.run(SC, &["qc", &name]) {
             Ok(o) if o.success() => sc_config(&o.stdout),
+            // Not known, which `None` says; what the service does was answered by `sc query`.
             _ => (None, None),
         };
         let program_exists = if self.look_at_program {
-            program.as_ref().map(|p| self.sys.is_program(Path::new(p)))
+            program
+                .as_ref()
+                .and_then(|p| self.sys.is_program(Path::new(p)))
         } else {
             None
         };

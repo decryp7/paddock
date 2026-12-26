@@ -93,6 +93,7 @@ pub fn parse_run(text: &str) -> ServiceRun {
                 let (k, v) = l.split_once(':')?;
                 (k.trim() == field).then(|| v.split_whitespace().next()?.parse().ok())?
             })
+            // No number: it counts as a clean stop, so the service is started once, and that start says what is wrong.
             .unwrap_or(0)
     };
     match sc_state(text) {

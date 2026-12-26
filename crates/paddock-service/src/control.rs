@@ -318,6 +318,7 @@ impl ServiceControl {
         };
         let condition = look.condition;
         if matches!(condition, Condition::SwitchedOff | Condition::NeedsApproval) {
+            // Busy with a repair: not opened, and then the words name the switch in Settings.
             let opened = self.open_login_items().unwrap_or(false);
             self.status();
             return Err(Cause::new(if opened {

@@ -233,7 +233,9 @@ impl Backend for Systemd {
             }
         };
         let program = unit_program(&text);
-        let program_exists = program.as_ref().map(|p| self.sys.is_program(Path::new(p)));
+        let program_exists = program
+            .as_ref()
+            .and_then(|p| self.sys.is_program(Path::new(p)));
         let show = self.show();
         let last_exit = show.as_ref().and_then(last_exit_of);
         // systemd's own `Result` judges: a stop by SIGTERM, or an exit status the unit accepts, is `success`.

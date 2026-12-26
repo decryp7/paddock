@@ -98,8 +98,8 @@ pub trait System: Send {
     }
     /// Removes a file; a missing file is `NotFound`.
     fn remove(&mut self, path: &Path) -> std::io::Result<()>;
-    /// Whether `path` is a non-empty file (a build placeholder is empty).
-    fn is_program(&mut self, path: &Path) -> bool;
+    /// Whether `path` is a non-empty file (a build placeholder is empty). `None`: that is not known, and the log says why.
+    fn is_program(&mut self, path: &Path) -> Option<bool>;
     /// Waits (the fake only advances its clock).
     fn pause(&mut self, how_long: Duration);
     /// The CPU time the process `pid` (and its children) used so far, `None` when the OS did not say or there is no such
@@ -406,8 +406,8 @@ mod tests {
             fn remove(&mut self, _: &Path) -> std::io::Result<()> {
                 Ok(())
             }
-            fn is_program(&mut self, _: &Path) -> bool {
-                false
+            fn is_program(&mut self, _: &Path) -> Option<bool> {
+                Some(false)
             }
             fn pause(&mut self, _: Duration) {}
         }

@@ -17,6 +17,7 @@
 
 use super::files::FileKind;
 use super::trust::{Node, Style, TrustPort};
+use paddock_env::{There, there};
 use std::io;
 
 #[cfg(unix)]
@@ -67,7 +68,8 @@ fn rename_aside_free(path: &str) -> io::Result<String> {
         .map_or(0, |d| d.as_secs());
     for n in 0..100 {
         let aside = format!("{path}.untrusted-{secs}-{n}");
-        if std::fs::symlink_metadata(&aside).is_ok() {
+        // A name that can't be looked at counts as taken: a rename could replace what is there.
+        if !matches!(there(std::fs::symlink_metadata(&aside)), There::No) {
             continue;
         }
         std::fs::rename(path, &aside)?;
@@ -75,7 +77,7 @@ fn rename_aside_free(path: &str) -> io::Result<String> {
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "no free name to move the folder aside",
+        "no name to move the folder aside is known to be free",
     ))
 }
 

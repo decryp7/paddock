@@ -1295,6 +1295,10 @@ fn run_entry_failure_paths() {
     assert!(b.evict().is_err());
     let i = b.inspect();
     assert_eq!((i.points_here, i.program_exists), (Some(false), Some(true)));
+    // A program that can't be looked at is neither gone nor stopped.
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    assert!(b.evict().is_err(), "it may still run");
+    assert_eq!(b.inspect().program_exists, None);
     assert!(b.job_gone() && b.capabilities().automatic);
 }
 

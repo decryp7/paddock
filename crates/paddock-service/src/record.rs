@@ -274,11 +274,11 @@ impl RecordFile {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         return (Recorded::default(), false);
                     }
+                    // The flag says that it can't be used; why is told by the writer's `load`, here and below.
                     Err(_) => return (Recorded::default(), true),
                 };
                 let mut value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
                     Ok(v) => v,
-                    // The flag says that it is damaged; what is wrong with it is told by the writer's `load`.
                     Err(_) => return (Recorded::default(), true),
                 };
                 let version = value
