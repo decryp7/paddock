@@ -29,6 +29,8 @@ paddock-jobs = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 httpdate = "1"
+# The parser of the request (ureq uses it too): the host that is allowed and named is the one that is asked.
+uri = { package = "http", version = "1" }
 log = "0.4"
 # The free space of the destination's disk (one platform call, checked before a download writes).
 fs4 = { version = "0.13", default-features = false, features = ["sync"] }

@@ -4,7 +4,7 @@
 use crate::error::DownloadError;
 use crate::resume::ResumeState;
 use crate::transport::Header;
-use paddock_env::{shown_address, shown_host};
+use paddock_env::shown_address;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -218,8 +218,9 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     s.into()
 }
 
-/// The host key of `url`: `host[:port]` in lower case, without user info. Refuses other schemes, control characters and spaces,
-/// URLs over [`MAX_URL_LEN`] and a missing host.
+/// The host key of `url`: `host[:port]` in lower case, without user info, as the parser of the request reads it (what may be shown of an
+/// address is another question, [`shown_address`]). Refuses other schemes, control characters and spaces, URLs over [`MAX_URL_LEN`], a
+/// missing host and a port that is no number.
 pub fn host_of(url: &str) -> Result<String, DownloadError> {
     let bad = |why: &str| {
         DownloadError::InvalidRequest(format!("cannot download '{}': {why}", shown_address(url)))
@@ -234,8 +235,21 @@ pub fn host_of(url: &str) -> Result<String, DownloadError> {
     if !["https://", "http://"].iter().any(|s| lower.starts_with(s)) {
         return Err(bad("only http and https addresses can be downloaded"));
     }
-    // The host stands in messages, so an address whose login could reach into it is refused.
-    shown_host(&lower).filter(|host| !host.starts_with(':')).ok_or_else(|| {
-        bad("the address has no host, or its login cannot be told from the host (in a password, write / as %2F, ? as %3F, # as %23 and @ as %40)")
-    })
+    let uri: uri::Uri = lower
+        .parse()
+        .map_err(|e| bad(&format!("it is no valid address: {e}")))?;
+    let authority = uri.authority().filter(|a| !a.host().is_empty());
+    let authority = authority.ok_or_else(|| bad("the address has no host"))?;
+    let host = authority.host();
+    match authority
+        .as_str()
+        .rsplit_once(host)
+        .map_or("", |(_, port)| port)
+    {
+        "" | ":" => Ok(host.to_string()),
+        port if port[1..].parse::<u16>().is_ok() => Ok(format!("{host}{port}")),
+        _ => Err(bad(
+            "the port is no number (in a password, write / as %2F, ? as %3F, # as %23 and @ as %40)",
+        )),
+    }
 }

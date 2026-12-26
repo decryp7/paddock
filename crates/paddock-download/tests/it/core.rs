@@ -55,7 +55,27 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
     assert!(r.part_path().ends_with("f.bin.part") && r.resume_path().ends_with("f.bin.part.json"));
     assert_eq!(host_of("http://h?q").unwrap(), "h");
     assert_eq!(host_of("http://h#x").unwrap(), "h");
+    // An `@` or a `:` after the host is part of the path or the query, whatever it looks like.
+    for (url, host) in [
+        ("https://nas:8443/pkg@1.2/x", "nas:8443"),
+        ("http://localhost:3000/@scope/pkg/x.tgz", "localhost:3000"),
+        ("http://[::1]:80/x@y", "[::1]:80"),
+        ("https://nas/pkg@1.zip", "nas"),
+        ("https://h.example:443/x?mail=a@b", "h.example:443"),
+        (
+            "https://bucket.example/f.zip?X-Credential=k%3A1%40eu&X-Signature=a%2Fb",
+            "bucket.example",
+        ),
+        ("https://user:p%40ss@h.example:8443/x", "h.example:8443"),
+        ("https://user@a:p@h.example/x", "h.example"),
+        ("https://h.example:/x", "h.example"),
+        ("https://80:80@h80:80/x", "h80:80"),
+    ] {
+        assert_eq!(host_of(url).unwrap(), host, "{url}");
+    }
     for bad in [
+        "http://h:99999/f",
+        "http://h:80x/f",
         "ftp://h/f",
         "http://",
         "http:///f",

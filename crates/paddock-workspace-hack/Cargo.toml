@@ -27,7 +27,6 @@ email_address = { version = "0.2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
-http = { version = "1" }
 httparse = { version = "1" }
 idna = { version = "1" }
 jiff = { version = "0.2", default-features = false, features = ["tz-system", "tzdb-bundle-always"] }
