@@ -531,8 +531,12 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
             cmd.args(["/PID", &id.pid().to_string()]);
             // Bounded: a hung `taskkill` must not hold the caller (and the handle) for ever. A non-zero exit is the
             // refusal: a console process without a window "can only be terminated forcefully".
-            crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT))
-                .is_ok_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))
+            let what = "A program could not be asked to close, because taskkill did not run";
+            paddock_env::known(
+                what,
+                crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT)),
+            )
+            .is_some_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))
         };
         CloseHandle(h);
         (found, sent)

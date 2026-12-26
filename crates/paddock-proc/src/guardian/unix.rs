@@ -623,14 +623,23 @@ pub(crate) fn reap_within(child: &mut Child, bound: Duration, what: &str) -> boo
             Ok(Some(_)) => return true,
             // pace: how often the handle is looked at; the bound is `bound`
             Ok(None) if began.elapsed() < bound => std::thread::sleep(Duration::from_millis(5)),
-            Ok(None) | Err(_) => break,
+            Ok(None) => {
+                log::warn!(
+                    "{what} (pid {}) did not end within {} s; it is ended",
+                    child.id(),
+                    bound.as_secs_f32()
+                );
+                break;
+            }
+            Err(why) => {
+                log::warn!(
+                    "Whether {what} (pid {}) has ended is not known, so it is ended: {why}",
+                    child.id()
+                );
+                break;
+            }
         }
     }
-    log::warn!(
-        "{what} (pid {}) did not end within {} s; it is ended",
-        child.id(),
-        bound.as_secs_f32()
-    );
     crate::cleanup::logged("ending a process that did not end by itself", child.kill());
     crate::cleanup::logged("reaping a process that did not end by itself", child.wait());
     false
@@ -962,14 +971,27 @@ pub(crate) fn check_owner(
     }
 }
 
-/// Linux: whether `owner` holds the pipe this process reads (its inode among the owner's descriptors).
+/// Linux: that `owner` holds the pipe this process reads (its inode among the owner's descriptors), or why that is not so or not known.
 #[cfg(target_os = "linux")]
-fn owner_holds_pipe(owner: u32, inode: u64) -> bool {
+fn owner_holds_pipe(owner: u32, inode: u64) -> Result<(), String> {
+    let unknown = |why: std::io::Error| {
+        format!("whether the owner holds the pipe it reads is not known: {why}")
+    };
     let want = format!("pipe:[{inode}]");
-    std::fs::read_dir(format!("/proc/{owner}/fd")).is_ok_and(|d| {
-        d.flatten()
-            .any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == want.as_str()))
-    })
+    let mut unread = None;
+    for entry in std::fs::read_dir(format!("/proc/{owner}/fd")).map_err(unknown)? {
+        match entry.and_then(|e| std::fs::read_link(e.path())) {
+            Ok(link) if link.as_os_str() == want.as_str() => return Ok(()),
+            Ok(_) => {}
+            // Closed since it was listed.
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => unread = Some(why),
+        }
+    }
+    Err(unread.map_or_else(
+        || "the owner does not hold the pipe it reads".into(),
+        unknown,
+    ))
 }
 
 /// The guardian's log: opened on its first line, so a guardian with nothing to say leaves no file behind.
@@ -1064,7 +1086,10 @@ pub(crate) fn serving(ready: std::io::PipeReader, bound: Duration) -> Serving {
                     break;
                 }
                 Ok(_) => {}
-                Err(_) => break,
+                Err(why) => {
+                    log::warn!("What the guardian says of itself could not be read: {why}");
+                    break;
+                }
             }
         }
         // The owner has stopped waiting after its bound.
@@ -1158,8 +1183,10 @@ fn serve(input: impl BufRead) -> i32 {
         checked = Err("its standard input is not a pipe".into());
     }
     #[cfg(target_os = "linux")]
-    if checked.is_ok() && !pipe.is_some_and(|ino| owner_holds_pipe(owner.pid(), ino)) {
-        checked = Err("the owner does not hold the pipe it reads".into());
+    if checked.is_ok()
+        && let Some(inode) = pipe
+    {
+        checked = owner_holds_pipe(owner.pid(), inode);
     }
     if let Err(why) = checked {
         ends.log(&format!("refused to serve: {why}"));
