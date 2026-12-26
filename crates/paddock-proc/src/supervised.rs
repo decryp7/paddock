@@ -274,6 +274,11 @@ enum Group<'a> {
     Callers,
 }
 
+/// Why nothing more is known of a child that this process has let go of.
+fn taken_over() -> std::io::Error {
+    std::io::Error::other("the child was waited for already")
+}
+
 impl Supervised {
     /// Starts `cmd` in a process group (Unix: the guard's, led by its keeper, when the orphan guardian is on; else its own),
     /// registered in the [`global_registry`].
@@ -543,16 +548,25 @@ impl Supervised {
     /// [`Supervised::kill`] took the child, or when the OS cannot say, which the log names once; [`Supervised::peek`] gives that as an error.
     /// Repeated calls give the same status.
     pub fn exit_status(&mut self) -> Option<ExitStatus> {
-        let child = self.child.as_mut()?;
-        match child.try_wait() {
+        let id = self.child.as_ref()?.id();
+        match self.try_exit_status() {
             Ok(status) => status,
             Err(e) => {
                 if !std::mem::replace(&mut self.unread, true) {
-                    log::warn!("Whether child {} has ended is not known: {e}", child.id());
+                    log::warn!("Whether child {id} has ended is not known: {e}");
                 }
                 None
             }
         }
+    }
+
+    /// [`Supervised::exit_status`], where `None` says only that the child still runs.
+    ///
+    /// # Errors
+    ///
+    /// The system does not say, or the child was taken over before.
+    pub fn try_exit_status(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.as_mut().ok_or_else(taken_over)?.try_wait()
     }
 
     /// The exit status of a child that has ended, and nothing else: it is not reaped, so [`Supervised::kill`] still knows its whole tree
@@ -562,8 +576,7 @@ impl Supervised {
     ///
     /// The system does not say, or the child was taken over before.
     pub fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let gone = || std::io::Error::other("the child was waited for already");
-        let child = self.child.as_mut().ok_or_else(gone)?;
+        let child = self.child.as_mut().ok_or_else(taken_over)?;
         #[cfg(unix)]
         return crate::sys::peek_child(child.id());
         // Windows: the held handle keeps the process known.

@@ -1650,6 +1650,18 @@ fn a_command_that_the_system_says_nothing_of_is_still_watched() {
     }
 }
 
+/// A program that looks gone still runs while the system can say that it does: then the step is not over, and its status is not lost.
+#[test]
+fn a_command_that_only_looks_gone_is_waited_for() {
+    SILENT.set(true);
+    LOOKS_GONE.set(true);
+    let (ended, _) = launched("three", None, false);
+    SILENT.set(false);
+    LOOKS_GONE.set(false);
+    let code = ended.status.and_then(|s| s.code());
+    assert_eq!((code, ended.by), (Some(3), By::Itself));
+}
+
 /// A file of a test's child, beside the file named by [`DEAF`].
 fn marker(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(DEAF).unwrap()).with_extension(name)
