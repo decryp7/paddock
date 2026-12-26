@@ -187,8 +187,9 @@ fn failed(phase: Phase, why: impl std::fmt::Display) -> InstallError {
     }
 }
 
-/// Proof that the registration an install made is of no use. Only this type opens the way to its removal, and only what the OS answered makes
-/// one: a question it did not answer removes nothing.
+/// Proof that the registration an install made is of no use. The installer removes one only with it, and only what the OS answered makes one:
+/// a question it did not answer removes nothing. One removal stands before it, in the Windows backend: a service that was never started and
+/// that is not what was written, or that nobody could check, is deleted there (`WindowsService::take_back`).
 mod proof {
     use crate::backend::{Inspection, Job, Registration};
     use crate::port::RegisterError;
@@ -207,10 +208,21 @@ mod proof {
             (!not_shown).then_some(Self(()))
         }
 
-        /// From a registration that did not go through: what is left of it is half written, or not what was checked. `None` while the step that
-        /// writes it may still finish.
+        /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof. No `_` here: a new kind has
+        /// to be judged by whoever adds it.
         pub(super) fn not_written(error: &RegisterError) -> Option<Self> {
-            (!matches!(error, RegisterError::StillRunning(_))).then_some(Self(()))
+            match error {
+                RegisterError::Refused(_)
+                | RegisterError::NeedsApproval
+                | RegisterError::NeedsElevation
+                | RegisterError::Declined => Some(Self(())),
+                RegisterError::NotAsWritten(look) => Self::seen(look),
+                // Already taken back.
+                RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::NoAnswer(_)
+                | RegisterError::StillRunning(_)
+                | RegisterError::Unavailable(_) => None,
+            }
         }
     }
 }
@@ -228,6 +240,9 @@ impl From<InstallError> for Stop {
         Self { error, bad: None }
     }
 }
+
+/// What the user hears when nobody could say whether a new registration is good.
+const STAYS: &str = "The registration stays. If the service doesn't work, install it again.";
 
 fn violation(what: &str, path: &Path, v: &Violation) -> InstallError {
     InstallError::Refused(format!("{what} {} is not protected: {v}", path.display()))
@@ -262,6 +277,8 @@ pub struct Installer<'a> {
     running_here: bool,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
     registered: Option<Inspection>,
+    /// Why a step of the registration gave no answer. Then nothing is removed any more.
+    unanswered: Option<String>,
 }
 
 impl<'a> Installer<'a> {
@@ -284,6 +301,7 @@ impl<'a> Installer<'a> {
             report: Report::default(),
             running_here: false,
             registered: None,
+            unanswered: None,
         }
     }
 
@@ -325,7 +343,7 @@ impl<'a> Installer<'a> {
                 match bad {
                     Some(bad) => self.remove_registration(step, bad),
                     None if matches!(step, Step::Register | Step::Confirm) => {
-                        log::warn!(step:? = step; "install: the registration stays, because nothing shows that it is bad");
+                        log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
                     }
                     None => {}
                 }
@@ -717,6 +735,12 @@ impl<'a> Installer<'a> {
                 self.registered = Some(after);
                 Ok("registered".into())
             }
+            // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
+            Err(RegisterError::NoAnswer(why)) => {
+                log::warn!(error = why.as_str(); "install: a step of the registration gave no answer; the service is looked at");
+                self.unanswered = Some(why);
+                Ok("not known yet".into())
+            }
             Err(e) => Err(Stop {
                 bad: ProvenBad::not_written(&e),
                 error: match e {
@@ -735,7 +759,12 @@ impl<'a> Installer<'a> {
         loop {
             let look = first.take().unwrap_or_else(|| self.backend.inspect());
             let late = waited >= self.waits.start;
-            let why = match (&look.registration, look.job) {
+            if self.unanswered.is_some() && !late && look.job != Job::Running {
+                self.backend.pause(self.waits.poll);
+                waited += self.waits.poll;
+                continue;
+            }
+            let why: String = match (&look.registration, look.job) {
                 (Registration::NeedsApproval, _) => {
                     "macOS needs your approval in System Settings > General > Login Items".into()
                 }
@@ -747,7 +776,7 @@ impl<'a> Installer<'a> {
                 }
                 // Asked again until the wait ends: one question that failed says nothing about the service.
                 (Registration::Unavailable(why), _) if late => format!(
-                    "the service was registered, and whether it runs is not known: {why} The registration stays"
+                    "the service was registered, and whether it runs is not known: {why}. {STAYS}"
                 ),
                 (Registration::Registered, _) if look.points_here == Some(false) => {
                     "the registration points at another program".into()
@@ -759,7 +788,9 @@ impl<'a> Installer<'a> {
                 (Registration::Registered, Job::Failed(exit)) if late => {
                     format!("it was registered but stopped with {exit}")
                 }
-                (Registration::Registered, Job::Unknown) if late => "the service was registered, and the system does not say whether it runs. The registration stays; look again in a moment".into(),
+                (Registration::Registered, Job::Unknown) if late => format!(
+                    "the service was registered, and the system does not say whether it runs. {STAYS}"
+                ),
                 (Registration::Registered, _) if late => {
                     "it was registered but did not start in time".into()
                 }
@@ -769,9 +800,18 @@ impl<'a> Installer<'a> {
                     continue;
                 }
             };
-            return Err(Stop {
-                bad: ProvenBad::seen(&look),
-                error: failed(Step::Confirm, why),
+            return Err(match self.unanswered.take() {
+                Some(step) => Stop {
+                    bad: None,
+                    error: failed(
+                        Step::Confirm,
+                        format!("{why}; before that, a step gave no answer: {step}. {STAYS}"),
+                    ),
+                },
+                None => Stop {
+                    bad: ProvenBad::seen(&look),
+                    error: failed(Step::Confirm, why),
+                },
             });
         }
     }

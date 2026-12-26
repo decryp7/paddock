@@ -423,7 +423,7 @@ mod tests {
             Ok(5),
             Err(RegisterError::Declined),
             Err(RegisterError::NeedsElevation),
-            Err(RegisterError::Other("no shell".into())),
+            Err(RegisterError::Refused("no shell".into())),
         ]);
         assert!(matches!(
             go(&mut sys, &mut elevator),
@@ -468,7 +468,7 @@ mod tests {
             );
         }
         // A prompt program that cannot run stays apart from it.
-        elevator.results([Err(RegisterError::Other("no shell".into()))]);
+        elevator.results([Err(RegisterError::Refused("no shell".into()))]);
         assert!(matches!(
             go(&mut sys, &mut elevator),
             Err(ElevationError::Unavailable(_))

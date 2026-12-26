@@ -309,7 +309,7 @@ fn a_failed_light_path_falls_back_to_the_repair_and_says_why() {
     );
     {
         let mut w = sim.lock().unwrap();
-        w.register_error = Some(RegisterError::Other("denied".into()));
+        w.register_error = Some(RegisterError::Refused("denied".into()));
         w.job_after_asks = None;
     }
     let sys = FakeSystem::new();
@@ -1064,7 +1064,7 @@ fn a_first_run_removes_nothing_that_is_registered_and_registers_what_is_not_once
     // Past the attempts it does not register again at every start.
     let dir = tempfile::tempdir().unwrap();
     let (sim, _sys, mut m) = unanswered(dir.path(), "1.1.0");
-    sim.lock().unwrap().register_error = Some(RegisterError::Other("denied".into()));
+    sim.lock().unwrap().register_error = Some(RegisterError::Refused("denied".into()));
     for _ in 0..4 {
         let _ = m.install_unattended(&never());
     }
@@ -1290,7 +1290,7 @@ fn a_resume_that_failed_keeps_the_marker_of_the_stop_so_the_next_start_tries_aga
     );
     {
         let mut w = sim.lock().unwrap();
-        w.register_error = Some(RegisterError::Other("denied".into()));
+        w.register_error = Some(RegisterError::Refused("denied".into()));
         w.job_after_asks = None;
     }
     let sys = FakeSystem::new();

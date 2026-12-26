@@ -219,7 +219,7 @@ mod mac {
                         "macOS cannot register the launch agent in the app ({}): open the app from the Applications folder.",
                         e.localizedDescription()
                     ))),
-                    _ => Err(RegisterError::Other(e.localizedDescription().to_string())),
+                    _ => Err(RegisterError::Refused(e.localizedDescription().to_string())),
                 },
             }
         }
@@ -289,7 +289,10 @@ mod win {
                 return Err(if e.code().0 & 0xFFFF == ERROR_CANCELLED {
                     RegisterError::Declined
                 } else {
-                    RegisterError::Other(format!("{} could not be started: {e}", program.display()))
+                    RegisterError::Refused(format!(
+                        "{} could not be started: {e}",
+                        program.display()
+                    ))
                 });
             }
             if info.hProcess.is_invalid() {
@@ -756,6 +759,8 @@ mod scm {
     const ERROR_NO_TOKEN: i32 = 1008;
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     const NO_SESSION: u32 = 0xFFFF_FFFF;
+    /// How long Windows gets to end a program it was told to end.
+    const KILL_WAIT: Duration = Duration::from_secs(5);
     /// How long the program's `stop` verb may take.
     const STOP_VERB_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -822,8 +827,8 @@ mod scm {
                     &mut sessions,
                     &HostTimings::default(),
                     &mut |e: HostEvent| {
-                        log::info!(event:? = e; "service host");
-                        os_log.write(log::Level::Info, &format!("service host: {e:?}"));
+                        log::log!(e.level(), event:? = e; "service host");
+                        os_log.write(e.level(), &format!("service host: {e:?}"));
                     },
                 );
                 Ok::<(), HostError>(())
@@ -1157,7 +1162,23 @@ mod scm {
                 // One that has ended meanwhile refuses it.
                 Err(_) if self.life() == Life::Ended => Ok(()),
                 Err(e) => Err(win_err("Ending the hosted program", e)),
-                Ok(()) => Ok(()),
+                // Windows only begins the end here. The next program starts when this one is gone.
+                Ok(()) => {
+                    let deadline = Instant::now() + KILL_WAIT;
+                    loop {
+                        match self.life() {
+                            Life::Ended => return Ok(()),
+                            life if Instant::now() >= deadline => {
+                                return Err(format!(
+                                    "Ending the hosted program: it had not ended {} s later ({life:?})",
+                                    KILL_WAIT.as_secs()
+                                ));
+                            }
+                            // pace: how often the handle is looked at; the bound is `KILL_WAIT`
+                            _ => std::thread::sleep(Duration::from_millis(50)),
+                        }
+                    }
+                }
             }
         }
     }

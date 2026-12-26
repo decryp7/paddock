@@ -158,7 +158,10 @@ fn stop_for(e: RegisterError) -> Option<RepairOutcome> {
         RegisterError::StillRunning(why) => Some(RepairOutcome::Unavailable(format!(
             "The elevated step is still running and was not stopped; it may still finish ({why})."
         ))),
-        RegisterError::Other(_) | RegisterError::NotAsWritten(_) => None,
+        RegisterError::Refused(_)
+        | RegisterError::NoAnswer(_)
+        | RegisterError::UncheckedBeforeStart(_)
+        | RegisterError::NotAsWritten(_) => None,
     }
 }
 
@@ -264,6 +267,8 @@ pub struct Stepper {
     last_error: Option<String>,
     /// The last register call failed and the OS did not take the write (`NotAsWritten` is the one failure that may have landed).
     register_lost: bool,
+    /// The last register gave no answer: the service may be starting, so a silent one is waited for and not registered again at once.
+    unanswered: bool,
     last_job: Option<Job>,
     /// The polls of this cycle's wait so far (the fake clock's share of [`Timings::start_wait`]).
     polled: Duration,
@@ -287,6 +292,7 @@ impl Stepper {
             stage: Stage::Removing,
             last_error: None,
             register_lost: false,
+            unanswered: false,
             last_job: None,
             polled: Duration::ZERO,
             judged_polls: 0,
@@ -441,6 +447,7 @@ impl Stepper {
             (Stage::Registering, OsResult::RegisterOk) => {
                 self.last_error = None;
                 self.register_lost = false;
+                self.unanswered = false;
                 self.stage = Stage::Settling;
                 go(vec![], Action::Settle { ask: false })
             }
@@ -449,8 +456,12 @@ impl Stepper {
                     return self.done(vec![Step::Note(format!("Registering stopped: {e}"))], stop);
                 }
                 self.last_error = Some(e.to_string());
+                self.unanswered = matches!(e, RegisterError::NoAnswer(_));
                 // The old job that still answers must not make a registration that failed look settled.
-                self.register_lost = !matches!(e, RegisterError::NotAsWritten(_));
+                self.register_lost = !matches!(
+                    e,
+                    RegisterError::NotAsWritten(_) | RegisterError::NoAnswer(_)
+                );
                 self.stage = Stage::Settling;
                 go(
                     vec![Step::RegisterFailed(e.to_string())],
@@ -468,7 +479,8 @@ impl Stepper {
                 self.last_job = Some(job);
                 if job == Job::Refused
                     || self.register_lost
-                    || (self.last_error.is_some() && (job == Job::Absent || !answers))
+                    || (self.last_error.is_some()
+                        && (job == Job::Absent || !(answers || self.unanswered)))
                 {
                     return self.next_cycle(cancelled, vec![]);
                 }
@@ -915,7 +927,9 @@ mod tests {
         s.start();
         through_removal(&mut s);
         s.next(OsResult::Gone { timed_out: false });
-        let failed = s.next(OsResult::RegisterErr(RegisterError::Other("denied".into())));
+        let failed = s.next(OsResult::RegisterErr(RegisterError::Refused(
+            "denied".into(),
+        )));
         assert_eq!(failed.action, Action::Settle { ask: true });
         assert_eq!(failed.say, [Step::RegisterFailed("denied".into())]);
         // Nothing was registered (the job is gone): the cycle failed, and with no cycle left the repair says why.
@@ -938,7 +952,7 @@ mod tests {
             s
         };
         let lost =
-            to_settle(RegisterError::Other("denied".into())).next(settled(Job::Running, true));
+            to_settle(RegisterError::Refused("denied".into())).next(settled(Job::Running, true));
         assert_eq!(
             lost.action,
             Action::Unregister,
@@ -950,6 +964,22 @@ mod tests {
             maybe.action,
             Action::Look,
             "the write may have landed: look for the service"
+        );
+        // No answer: the service may be about to start, so a silent one is waited for; one that is not there is registered again.
+        let late = || to_settle(RegisterError::NoAnswer("sc start".into()));
+        assert_eq!(
+            late().next(settled(Job::NotRunning, false)).action,
+            Action::Look
+        );
+        assert_eq!(
+            late().next(settled(Job::Absent, false)).action,
+            Action::Unregister
+        );
+        assert_eq!(
+            to_settle(RegisterError::Refused("x".into()))
+                .next(settled(Job::NotRunning, false))
+                .action,
+            Action::Unregister
         );
     }
 
@@ -1301,7 +1331,7 @@ mod tests {
         }
         // Register refused (busy) leaves no job: retried, then works.
         let mut s = Script {
-            register: vec![Err(RegisterError::Other("busy".into()))],
+            register: vec![Err(RegisterError::Refused("busy".into()))],
             job_after_failed_register: Some(Job::Absent),
             ..Script::default()
         };
@@ -1311,7 +1341,7 @@ mod tests {
         assert_eq!(s.calls.iter().filter(|c| **c == "register").count(), 2);
         // Register always refused: fails with the OS's words.
         let mut s = Script {
-            register: vec![Err(RegisterError::Other("busy".into())); 9],
+            register: vec![Err(RegisterError::Refused("busy".into())); 9],
             job_after_failed_register: Some(Job::Absent),
             ..Script::default()
         };
@@ -1394,7 +1424,7 @@ mod tests {
         };
         assert_eq!(run(&mut s, Some(0)).0, RepairOutcome::Declined);
         let mut s = Script {
-            one_step: Some(Err(RegisterError::Other("exit code 1".into()))),
+            one_step: Some(Err(RegisterError::Refused("exit code 1".into()))),
             ..Script::default()
         };
         let RepairOutcome::Failed(why) = run(&mut s, Some(0)).0 else {

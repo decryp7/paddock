@@ -13,7 +13,7 @@
 use super::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
     Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
-    as_written, with_failure,
+    as_started, as_written, no_answer, with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -425,7 +425,7 @@ impl Backend for LaunchdFile {
             return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
                 RegisterError::NeedsElevation
             } else {
-                RegisterError::Other(format!(
+                RegisterError::Refused(format!(
                     "{} could not be written: {e}",
                     self.plist.display()
                 ))
@@ -437,7 +437,7 @@ impl Backend for LaunchdFile {
             Ok(o) if o.success() => None,
             Ok(o) if denied(&o.stderr) => return Err(RegisterError::NeedsElevation),
             Ok(o) => {
-                return Err(RegisterError::Other(format!(
+                return Err(RegisterError::Refused(format!(
                     "launchctl bootstrap: {}",
                     o.reason()
                 )));
@@ -445,16 +445,13 @@ impl Backend for LaunchdFile {
             // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
             Err(e @ RunError::TimedOut(_)) => {
                 log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
-                Some(e)
+                Some(no_answer("launchctl bootstrap", &e))
             }
-            Err(e) => return Err(RegisterError::Other(format!("launchctl bootstrap {e}"))),
+            Err(e) => return Err(no_answer("launchctl bootstrap", &e)),
         };
         let after = self.inspect();
-        if let Some(e) = late.filter(|_| after.job == Job::Absent) {
-            return Err(RegisterError::Other(format!("launchctl bootstrap {e}")));
-        }
         log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
-        as_written(after, true)
+        as_started(after, true, late)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

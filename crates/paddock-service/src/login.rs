@@ -864,7 +864,7 @@ mod tests {
             .unwrap();
         // A real failure is reported.
         let broken = FakeAppService::new(&sys);
-        broken.register_results([Err(RegisterError::Other("boom".into()))]);
+        broken.register_results([Err(RegisterError::Refused("boom".into()))]);
         assert!(
             AppServiceAutostart::new(Box::new(broken))
                 .set(true)

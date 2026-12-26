@@ -139,8 +139,15 @@ pub enum RegisterError {
     Declined,
     /// It cannot be registered from here (the app outside /Applications, no systemd user manager). Retrying cannot help.
     Unavailable(String),
-    /// Anything else, in words; worth another try.
-    Other(String),
+    /// The tool or the OS ANSWERED that it did not do it; the text is its words. Worth another try. A command that gave no answer is
+    /// [`RegisterError::NoAnswer`], never this: an installer removes what was refused.
+    Refused(String),
+    /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
+    /// nothing is removed because of it.
+    NoAnswer(String),
+    /// A new service that would start with the computer could not be checked before its first start, so it was taken back at once, on purpose:
+    /// it was never started, and nobody knows what it would run or may do. The text says why and that an install again is the way out.
+    UncheckedBeforeStart(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).
     StillRunning(String),
@@ -154,7 +161,10 @@ impl RegisterError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            RegisterError::Other(_) | RegisterError::NotAsWritten(_)
+            RegisterError::Refused(_)
+                | RegisterError::NoAnswer(_)
+                | RegisterError::UncheckedBeforeStart(_)
+                | RegisterError::NotAsWritten(_)
         )
     }
 }
@@ -166,7 +176,9 @@ impl std::fmt::Display for RegisterError {
             RegisterError::NeedsElevation => f.write_str("administrator rights are needed"),
             RegisterError::Declined => f.write_str("the permission prompt was declined"),
             RegisterError::Unavailable(why)
-            | RegisterError::Other(why)
+            | RegisterError::Refused(why)
+            | RegisterError::NoAnswer(why)
+            | RegisterError::UncheckedBeforeStart(why)
             | RegisterError::StillRunning(why) => f.write_str(why),
             RegisterError::NotAsWritten(look) => write!(
                 f,
@@ -417,7 +429,7 @@ mod tests {
 
     #[test]
     fn only_other_register_errors_are_retried() {
-        assert!(RegisterError::Other("busy".into()).retryable());
+        assert!(RegisterError::Refused("busy".into()).retryable());
         for e in [
             RegisterError::NeedsApproval,
             RegisterError::NeedsElevation,
@@ -429,6 +441,6 @@ mod tests {
             assert!(!e.retryable());
             assert!(!e.to_string().is_empty());
         }
-        assert_eq!(RegisterError::Other("busy".into()).to_string(), "busy");
+        assert_eq!(RegisterError::Refused("busy".into()).to_string(), "busy");
     }
 }

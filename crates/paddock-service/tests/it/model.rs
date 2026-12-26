@@ -675,7 +675,7 @@ impl Backend for SimBackend {
                 }
                 (_, Fault::RegOther) => {
                     s.counted += 1;
-                    Err(RegisterError::Other("the tool failed".into()))
+                    Err(RegisterError::Refused("the tool failed".into()))
                 }
                 (_, Fault::RegNeedsElevation) => Err(RegisterError::NeedsElevation),
                 (_, Fault::RegDeclined) => Err(RegisterError::Declined),

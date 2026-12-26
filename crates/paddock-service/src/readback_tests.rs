@@ -279,7 +279,7 @@ fn a_registration_that_reads_back_wrong_is_deleted_and_never_started() {
         let mut b = scm(&sys);
         let e = b.register().unwrap_err();
         assert!(
-            matches!(&e, RegisterError::Other(t) if t.contains("deleted and not started")),
+            matches!(&e, RegisterError::Refused(t) if t.contains("deleted and not started")),
             "{held:?}: {e}"
         );
         let cmds = sys.commands();
@@ -364,7 +364,9 @@ fn a_service_registered_with_another_program_is_deleted_before_it_starts() {
     sys.answer("sc qc", sc_qc("2  AUTO_START", r"C:\Old\dyno-helper.exe"));
     // Since the read-back comes before the start, another program is never started and never reaches the inspection.
     match b.register() {
-        Err(RegisterError::Other(why)) => assert!(why.contains(r"C:\Old\dyno-helper.exe"), "{why}"),
+        Err(RegisterError::Refused(why)) => {
+            assert!(why.contains(r"C:\Old\dyno-helper.exe"), "{why}")
+        }
         other => panic!("{other:?}"),
     }
     assert!(!sys.commands().iter().any(|c| c.starts_with("sc start")));
@@ -1047,7 +1049,7 @@ fn a_start_without_an_answer_is_judged_by_what_the_system_holds() {
     sys.on("/bin/launchctl bootstrap", late);
     assert_eq!(daemon.register().unwrap().job, Job::Running);
     sys.answer("/bin/launchctl print gui", Output::code(113));
-    assert!(matches!(daemon.register(), Err(RegisterError::Other(_))));
+    assert!(matches!(daemon.register(), Err(RegisterError::NoAnswer(_))));
     // systemd: enabled and running, or not enabled.
     let sys = FakeSystem::new();
     let mut unit = Systemd::new(

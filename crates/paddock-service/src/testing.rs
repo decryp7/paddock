@@ -46,6 +46,15 @@ struct Inner {
     effects: Vec<(String, PathBuf, String)>,
     cpu_times: BTreeMap<u32, Duration>,
     run_states: BTreeMap<u32, paddock_proc::RunState>,
+    lost: Option<Lost>,
+}
+
+/// Answers that never arrive ([`FakeSystem::lose_answer`]).
+struct Lost {
+    line: String,
+    skip: usize,
+    times: u32,
+    done: bool,
 }
 
 /// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. Commands
@@ -63,6 +72,17 @@ impl FakeSystem {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The command `line` gives no answer in time, `times` times, after it was run `skip` times. `done`: it did its work all the same.
+    pub fn lose_answer(&self, line: &str, skip: usize, times: u32, done: bool) -> &Self {
+        self.lock().lost = Some(Lost {
+            line: line.to_string(),
+            skip,
+            times,
+            done,
+        });
+        self
     }
 
     /// Answers every command line starting with `prefix` (program and arguments joined by spaces). A later responder
@@ -144,7 +164,7 @@ impl FakeSystem {
     }
 
     /// Makes the service manager remember what `sc create` registered: `sc qc` reads back the `binPath=` written (as the real
-    /// `BINARY_PATH_NAME`), and `sc delete` forgets it (`sc qc` then exits 1060, no such service). A later `answer("sc qc", ..)`
+    /// `BINARY_PATH_NAME`), a second `sc create` exits 1073 (it exists), and `sc delete` forgets it (`sc qc` then exits 1060, no such service). A later `answer("sc qc", ..)`
     /// still wins, so a test can show a registration that reads back as something else.
     pub fn emulate_scm(&self) -> &Self {
         let held: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
@@ -155,10 +175,11 @@ impl FakeSystem {
                 .position(|a| a == "binPath=")
                 .and_then(|i| args.get(i + 1));
             if let (Some(name), Some(path)) = (args.get(2), path) {
-                store
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(name.clone(), path.clone());
+                let mut held = store.lock().unwrap_or_else(PoisonError::into_inner);
+                if held.contains_key(name) {
+                    return Ok(Output::code(crate::parse::sc_exit::EXISTS));
+                }
+                held.insert(name.clone(), path.clone());
             }
             Ok(Output::code(0))
         });
@@ -304,6 +325,18 @@ impl System for FakeSystem {
         let mut inner = self.lock();
         inner.calls.push(Call::Run(line.clone()));
         let now = inner.now;
+        let mut late = false;
+        if let Some(lost) = inner.lost.as_mut().filter(|l| l.line == line) {
+            if lost.skip > 0 {
+                lost.skip -= 1;
+            } else if lost.times > 0 {
+                lost.times -= 1;
+                late = true;
+                if !lost.done {
+                    return Err(RunError::TimedOut(program.into()));
+                }
+            }
+        }
         let rule = inner
             .rules
             .iter_mut()
@@ -320,6 +353,9 @@ impl System for FakeSystem {
             .map(|(_, path, text)| (path.clone(), text.clone()))
             .collect();
         inner.files.extend(rewrites);
+        if late {
+            return Err(RunError::TimedOut(program.into()));
+        }
         answer
     }
 
@@ -896,7 +932,7 @@ mod tests {
         assert_eq!(a.status(), AppServiceStatus::NotRegistered);
         a.register_results([
             Err(RegisterError::NeedsApproval),
-            Err(RegisterError::Other("x".into())),
+            Err(RegisterError::Refused("x".into())),
         ]);
         assert_eq!(a.register(), Err(RegisterError::NeedsApproval));
         assert_eq!(a.status(), AppServiceStatus::RequiresApproval);

@@ -11,7 +11,7 @@
 
 use super::{
     Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration, Target, UnitFile,
-    UnitFileState, UnitOrigin, UnregisterError, as_written, with_failure,
+    UnitFileState, UnitOrigin, UnregisterError, answered, as_started, no_answer, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -109,19 +109,21 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
-        let answer = self.ctl(args);
-        Self::judged(args, answer)
+        let mut all: Vec<&str> = systemctl_scope(self.spec.kind()).to_vec();
+        all.extend_from_slice(args);
+        let answer = answered(self.sys.as_mut(), SYSTEMCTL, &all);
+        Self::judged(args, answer.map(|(out, _)| out))
     }
 
-    /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the read-back and the caller's wait
-    /// for the start say it.
-    fn started(&mut self, args: &[&str]) -> Result<(), RegisterError> {
+    /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the answer is then the reason, and
+    /// the read-back and the caller's wait for the start say more.
+    fn started(&mut self, args: &[&str]) -> Result<Option<RegisterError>, RegisterError> {
         match self.ctl(args) {
             Err(e @ RunError::TimedOut(_)) => {
                 log::warn!(step = args.join(" ").as_str(), error:% = e; "systemd: systemctl gave no answer; the service is looked at");
-                Ok(())
+                Ok(Some(no_answer("systemctl", &e)))
             }
-            answer => Self::judged(args, answer),
+            answer => Self::judged(args, answer).map(|()| None),
         }
     }
 
@@ -137,11 +139,12 @@ impl Systemd {
             {
                 Err(RegisterError::NeedsElevation)
             }
-            Ok(o) => Err(RegisterError::Other(format!(
+            Ok(o) => Err(RegisterError::Refused(format!(
                 "systemctl {}: {}",
                 args.join(" "),
                 explain_systemctl(&o.stderr)
             ))),
+            Err(e @ RunError::TimedOut(_)) => Err(no_answer("systemctl", &e)),
             Err(e) => Err(RegisterError::Unavailable(format!(
                 "systemctl {e} (is systemd installed and is this a systemd session?)"
             ))),
@@ -165,10 +168,10 @@ impl Systemd {
         }
     }
 
-    fn read_back(&mut self) -> Result<Inspection, RegisterError> {
+    fn read_back(&mut self, late: Option<RegisterError>) -> Result<Inspection, RegisterError> {
         let after = self.inspect();
         log::info!(unit = self.spec.unit_file_name().as_str(), registration:? = after.registration, job:? = after.job; "systemd: registered, read back");
-        as_written(after, false)
+        as_started(after, false, late)
     }
 
     fn activity(&mut self) -> Result<UnitActivity, String> {
@@ -282,8 +285,8 @@ impl Backend for Systemd {
     fn register(&mut self) -> Result<Inspection, RegisterError> {
         if self.packaged {
             let unit = self.spec.unit_file_name();
-            self.started(&["enable", "--now", &unit])?;
-            return self.read_back();
+            let late = self.started(&["enable", "--now", &unit])?;
+            return self.read_back(late);
         }
         let text = self.definition();
         let replaces = match there(self.sys.read(&self.unit_path)) {
@@ -299,7 +302,7 @@ impl Backend for Systemd {
             return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
                 RegisterError::NeedsElevation
             } else {
-                RegisterError::Other(format!(
+                RegisterError::Refused(format!(
                     "{} could not be written: {e}",
                     self.unit_path.display()
                 ))
@@ -307,13 +310,13 @@ impl Backend for Systemd {
         }
         let unit = self.spec.unit_file_name();
         self.checked(&["daemon-reload"])?;
-        self.started(&["enable", "--now", &unit])?;
+        let mut late = self.started(&["enable", "--now", &unit])?;
         // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
         // new version runs (registering over a running service is the one step that replaces it).
         if replaces {
-            self.started(&["restart", &unit])?;
+            late = self.started(&["restart", &unit])?.or(late);
         }
-        self.read_back()
+        self.read_back(late)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

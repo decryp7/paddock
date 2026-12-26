@@ -28,7 +28,7 @@ pub use windows::{ElevatedWindowsService, WindowsRun, WindowsService};
 
 use crate::error::ServiceError;
 use crate::paths::{is_appimage_path, launchd_plist_path, systemd_unit_path};
-use crate::port::{AppServiceStatus, RegisterError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError, System};
 use crate::spec::{Kind, ServiceSpec};
 use paddock_env::{Os, Vars};
 use paddock_proc::RunState;
@@ -464,6 +464,51 @@ pub trait Backend: Send {
         &mut self,
     ) -> Result<Option<crate::stop::StopMechanism>, crate::stop::StopError> {
         Ok(None)
+    }
+}
+
+/// How often a step is asked for when it gives no answer, and the pause between two tries.
+pub(crate) const ANSWER_TRIES: u32 = 5;
+pub(crate) const ANSWER_PAUSE: Duration = Duration::from_secs(1);
+
+/// Runs a step that may be run twice, until it answers, [`ANSWER_TRIES`] times at most. The number says at which try it answered.
+///
+/// # Errors
+/// Why there is no answer.
+pub(crate) fn answered(
+    sys: &mut dyn System,
+    program: &str,
+    args: &[&str],
+) -> Result<(Output, u32), RunError> {
+    let mut tries = 1;
+    loop {
+        let why = match sys.run(program, args) {
+            Ok(out) => return Ok((out, tries)),
+            Err(why) => why,
+        };
+        if tries == ANSWER_TRIES || matches!(why, RunError::NotStarted(_)) {
+            return Err(why);
+        }
+        log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
+        tries += 1;
+        sys.pause(ANSWER_PAUSE);
+    }
+}
+
+pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {
+    RegisterError::NoAnswer(format!("{program} {why}"))
+}
+
+/// [`as_written`] after the step that starts the service. `late`: that step gave no answer. A service that runs all the same is fine; of any
+/// other it is not known whether it is about to start.
+fn as_started(
+    after: Inspection,
+    restarts: bool,
+    late: Option<RegisterError>,
+) -> Result<Inspection, RegisterError> {
+    match late {
+        Some(late) if after.job != Job::Running => Err(late),
+        _ => as_written(after, restarts),
     }
 }
 

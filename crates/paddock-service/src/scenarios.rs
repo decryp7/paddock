@@ -422,7 +422,7 @@ fn register_refused_during_a_repair_points_at_login_items() {
     sys.on("/bin/launchctl bootout", move |_, _| {
         let mut l = s.lock().unwrap();
         l.job = None;
-        l.register_error = Some(RegisterError::Other("busy".into()));
+        l.register_error = Some(RegisterError::Refused("busy".into()));
         Ok(Output::code(0))
     });
     let Started::Repaired(_, RepairOutcome::Failed(why)) = m.on_start(&no_cancel()) else {
@@ -555,7 +555,7 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
     );
     assert_eq!(d.register(), Err(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(d.register(), Err(RegisterError::Other(_))));
+    assert!(matches!(d.register(), Err(RegisterError::Refused(_))));
     sys.fail_writes(None);
     sys.answer(
         "/bin/launchctl bootstrap system",
@@ -574,11 +574,11 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
             stderr: "Bootstrap failed: 5: Input/output error".into(),
         },
     );
-    assert!(matches!(d.register(), Err(RegisterError::Other(e)) if e.contains("Input/output")));
+    assert!(matches!(d.register(), Err(RegisterError::Refused(e)) if e.contains("Input/output")));
     sys.on("/bin/launchctl bootstrap system", |_, _| {
         Err(RunError::TimedOut("launchctl".into()))
     });
-    assert!(matches!(d.register(), Err(RegisterError::Other(e)) if e.contains("in time")));
+    assert!(matches!(d.register(), Err(RegisterError::NoAnswer(e)) if e.contains("in time")));
     sys.fail_removes(Some(std::io::ErrorKind::PermissionDenied));
     assert!(d.unregister().is_err());
 }
@@ -756,7 +756,7 @@ fn systemd_failure_paths_say_what_to_do() {
             ..Output::default()
         },
     );
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("bad setting")));
+    assert!(matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("bad setting")));
     sys.answer(
         "systemctl --user enable",
         Output {
@@ -775,7 +775,7 @@ fn systemd_failure_paths_say_what_to_do() {
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
     assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(b.register(), Err(RegisterError::Other(_))));
+    assert!(matches!(b.register(), Err(RegisterError::Refused(_))));
     sys.fail_writes(None);
     // Inspect: unreachable manager, switched off, failed, unknown.
     sys.put_file(unit_path(), &b.definition());
@@ -1303,14 +1303,16 @@ fn run_entry_failure_paths() {
             ..Output::default()
         },
     );
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("Access is denied")));
+    assert!(
+        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Access is denied"))
+    );
     sys.on("reg add", |_, _| Err(RunError::TimedOut("reg".into())));
     assert!(b.register().is_err());
     sys.answer("reg add", Output::code(0));
     sys.fail_spawns(Some("not a program"));
     assert_eq!(
         b.register(),
-        Err(RegisterError::Other("not a program".into()))
+        Err(RegisterError::Refused("not a program".into()))
     );
     sys.answer(
         "reg delete",
@@ -1433,18 +1435,31 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     sys.answer("sc create", Output::code(5));
     assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
     sys.answer("sc create", Output::code(1072));
-    assert!(matches!(b.register(), Err(RegisterError::Other(e)) if e.contains("Services window")));
+    assert!(
+        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Services window"))
+    );
     sys.on("sc create", |_, _| Err(RunError::TimedOut("sc".into())));
-    assert!(b.register().is_err());
-    sys.answer("sc create", Output::code(0));
+    assert!(matches!(
+        b.register(),
+        Err(RegisterError::UncheckedBeforeStart(e)) if e.contains("Install it again")
+    ));
+    // The service that nobody could check was deleted; this one is made anew.
+    sys.emulate_scm();
     sys.answer("sc start", Output::code(1056));
     assert!(b.register().is_ok(), "already running");
     sys.answer("sc start", Output::code(1053));
+    // Each time a new machine: a service that exists can't be made again.
+    sys.emulate_scm();
     assert!(b.register().is_err());
     sys.on("sc start", |_, _| Err(RunError::NotStarted("sc".into())));
+    sys.emulate_scm();
     assert!(b.register().is_err());
     // No answer in time says nothing: what the service manager holds decides.
     sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
+    sys.emulate_scm();
+    assert!(matches!(b.register(), Err(RegisterError::NoAnswer(_))));
+    sys.emulate_scm();
+    sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     assert!(b.register().is_ok());
     // Inspect.
     sys.answer("sc query", Output::code(1060));
@@ -2039,7 +2054,7 @@ fn a_failed_register_is_recorded_as_such_the_moment_it_fails() {
     for allowed_writes in 1..10 {
         let d = tempfile::tempdir().unwrap();
         let sim = launchd(2, Some(1));
-        sim.lock().unwrap().register_error = Some(RegisterError::Other("denied".into()));
+        sim.lock().unwrap().register_error = Some(RegisterError::Refused("denied".into()));
         let sys = FakeSystem::new();
         let record = RecordFile::memory();
         let mut m = mac_manager(&sim, &sys, d.path(), "1.0.4").with_record(record.reopen());

@@ -57,6 +57,7 @@ fn a_service_removing_itself_may_still_be_running_because_this_process_is_the_jo
 
 const MAC_PROGRAM: &str = "/Library/PrivilegedHelperTools/net.decryptology.dyno.helper";
 const SOURCE: &str = "/Applications/Dyno.app/Contents/MacOS/dyno-helper";
+const LINUX_PROGRAM: &str = "/usr/bin/dyno-helper";
 const WIN_FOLDER: &str = "C:\\Program Files\\Dyno Helper";
 const WIN_PROGRAM: &str = "C:\\Program Files\\Dyno Helper\\dyno-helper.exe";
 /// The bundled helper of a per-machine Dyno (Program Files: only administrators can change it).
@@ -547,7 +548,7 @@ fn a_refused_registration_leaves_nothing_registered() {
         (RegisterError::NeedsElevation, InstallError::NeedsElevation),
         (RegisterError::Declined, InstallError::Declined),
         (
-            RegisterError::Other("busy".into()),
+            RegisterError::Refused("busy".into()),
             InstallError::Failed {
                 phase: Step::Register,
                 why: "busy".into(),
@@ -568,7 +569,7 @@ fn a_refused_registration_leaves_nothing_registered() {
 fn a_clean_up_that_fails_after_a_refused_registration_is_logged_and_the_install_error_stays() {
     let layout = layout_for(Os::MacOs);
     let backend = Scripted::with(|s| {
-        s.register_error = Some(RegisterError::Other("busy".into()));
+        s.register_error = Some(RegisterError::Refused("busy".into()));
         s.evict_error = Some("no such job".into());
         s.unregister_error = Some("plist locked".into());
     });
@@ -615,7 +616,7 @@ fn a_registration_goes_only_when_something_shows_that_it_is_bad() {
         (
             "the write failed",
             true,
-            Box::new(|s| s.register_error = Some(RegisterError::Other("busy".into()))),
+            Box::new(|s| s.register_error = Some(RegisterError::Refused("busy".into()))),
         ),
         (
             "nothing is registered",
@@ -1173,77 +1174,208 @@ fn windows_creates_the_service_with_one_privilege_and_a_start_dacl() {
     assert!(commands.iter().any(|c| c.contains("(A;;LCRPLORC;;;IU)")));
 }
 
-/// Security review, P2: one question that failed after a good install was taken for a bad registration, and `sc delete` took the only
-/// service there was.
+/// Only a kind that carries an answer of the system is a proof.
 #[test]
-fn a_question_that_fails_after_the_start_deletes_no_service() {
-    type Answer = Result<Output, RunError>;
-    let good = || -> Answer {
-        Ok(Output::ok(&format!(
-            "START_TYPE : 2 AUTO_START\n BINARY_PATH_NAME : \"{WIN_PROGRAM}\" --service\n"
-        )))
+fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
+    use crate::backend::Inspection;
+    let not_known = Inspection {
+        registration: Registration::Unavailable("no answer".into()),
+        ..Inspection::absent()
     };
-    let running = || -> Answer { Ok(Output::ok("STATE : 4  RUNNING")) };
-    let late = || -> Answer { Err(RunError::TimedOut("sc".into())) };
-    // After which step, what fails (`qc` or `query`), how many times, and whether the install ends well.
-    for (from, what, times, works) in [
-        ("sc create", "qc", 1, true),
-        ("sc start", "qc", 1, true),
-        ("sc start", "query", 1, true),
-        ("sc start", "qc", 5, true),
-        ("sc start", "qc", u32::MAX, false),
-        ("sc start", "query", u32::MAX, false),
+    let why = || "why".to_string();
+    for (error, proven) in [
+        (RegisterError::Refused(why()), true),
+        (RegisterError::NeedsApproval, true),
+        (RegisterError::NeedsElevation, true),
+        (RegisterError::Declined, true),
+        (RegisterError::NotAsWritten(Inspection::absent()), true),
+        (RegisterError::NotAsWritten(not_known), false),
+        (RegisterError::NoAnswer(why()), false),
+        (RegisterError::UncheckedBeforeStart(why()), false),
+        (RegisterError::StillRunning(why()), false),
+        (RegisterError::Unavailable(why()), false),
     ] {
-        let layout = layout_for(Os::Windows);
-        let sys = FakeSystem::new();
-        sys.answer(
-            "sc qprivs DynoHelper",
-            Output::ok("PRIVILEGES : SeChangeNotifyPrivilege\n"),
+        assert_eq!(
+            ProvenBad::not_written(&error).is_some(),
+            proven,
+            "{error:?}"
         );
-        let left = Arc::new(Mutex::new(None::<u32>));
-        for (asked, fine) in [("qc", &good as &dyn Fn() -> Answer), ("query", &running)] {
-            let left = left.clone();
-            let fine = fine();
-            sys.on(&format!("sc {asked}"), move |_, _| {
-                match left.lock().unwrap().as_mut() {
-                    Some(n) if asked == what && *n > 0 => {
-                        *n -= 1;
-                        late()
-                    }
-                    _ => fine.clone(),
-                }
-            });
-        }
-        let started = left.clone();
-        sys.on(from, move |_, _| {
-            *started.lock().unwrap() = Some(times);
-            Ok(Output::ok(""))
+    }
+}
+
+/// A machine whose service manager remembers what the install did, and the install on it. The registration goes away with `sc delete`,
+/// `launchctl bootout` or `systemctl disable`.
+fn install_on(os: Os, sys: &FakeSystem) -> Result<Report, InstallError> {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // What the service manager holds: nothing, a service that does not run, one that runs.
+    const NONE: u8 = 0;
+    const MADE: u8 = 1;
+    const RUNS: u8 = 2;
+    let layout = layout_for(os);
+    let holds = Arc::new(AtomicU8::new(NONE));
+    let turn = |line: &str, to: u8| {
+        let holds = holds.clone();
+        sys.on(line, move |_, _| {
+            holds.store(to, Ordering::Relaxed);
+            Ok(Output::code(0))
         });
-        let mut backend =
-            crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
-        let os = FakeSystem::new();
-        os.answer(
-            "icacls C:\\Program Files\\Dyno Helper",
-            Output::ok(ICACLS_GOOD),
-        );
-        let (mut f, mut o, mut trust) = (windows_disk(), os.clone(), win_trust());
-        let done = Installer::new(&layout, &mut f, backend.as_mut(), &mut o)
-            .with_trust(&mut trust)
-            .install(Path::new(WIN_SOURCE));
-        let commands = sys.commands();
-        let made = commands
-            .iter()
-            .position(|c| c.starts_with("sc create"))
-            .unwrap();
-        assert!(
-            !commands[made..]
-                .iter()
-                .any(|c| c.starts_with("sc delete") || c.starts_with("sc stop")),
-            "{from} {what} {times}: {commands:?}"
-        );
-        assert_eq!(done.is_ok(), works, "{from} {what} {times}: {done:?}");
-        if let Err(e) = done {
-            assert!(e.to_string().contains("The registration stays"), "{e}");
+    };
+    let ask = |line: &str, answers: [Output; 3]| {
+        let holds = holds.clone();
+        sys.on(line, move |_, _| {
+            Ok(answers[usize::from(holds.load(Ordering::Relaxed))].clone())
+        });
+    };
+    match os {
+        Os::Windows => {
+            sys.emulate_scm();
+            sys.answer(
+                "sc qprivs",
+                Output::ok("PRIVILEGES : SeChangeNotifyPrivilege\n"),
+            );
+            // The last step before the start.
+            turn("sc failureflag", MADE);
+            turn("sc start", RUNS);
+            turn("sc stop", MADE);
+            ask(
+                "sc query",
+                [
+                    Output::code(1060),
+                    Output::ok("STATE : 1  STOPPED"),
+                    Output::ok("STATE : 4  RUNNING"),
+                ],
+            );
+            sys.answer(
+                "icacls C:\\Program Files\\Dyno Helper",
+                Output::ok(ICACLS_GOOD),
+            );
+        }
+        Os::MacOs => {
+            turn("/bin/launchctl bootstrap", RUNS);
+            turn("/bin/launchctl bootout", NONE);
+            ask(
+                "/bin/launchctl print system",
+                [
+                    Output::code(113),
+                    Output::code(113),
+                    Output::ok("\tstate = running\n\tpid = 42\n"),
+                ],
+            );
+        }
+        Os::Linux => {
+            let unit = layout.registration.clone().unwrap();
+            sys.put_file(
+                &unit,
+                &format!("[Service]\nExecStart={} serve\n", layout.program.display()),
+            );
+            turn("systemctl enable", RUNS);
+            turn("systemctl disable", NONE);
+            ask(
+                "systemctl is-enabled",
+                [
+                    off("disabled\n"),
+                    off("disabled\n"),
+                    Output::ok("enabled\n"),
+                ],
+            );
+            ask(
+                "systemctl is-active",
+                [off("inactive\n"), off("inactive\n"), Output::ok("active\n")],
+            );
+        }
+    }
+    let files = match os {
+        Os::MacOs => mac_disk(),
+        Os::Windows => windows_disk(),
+        Os::Linux => {
+            let files = FakeFiles::new();
+            files.put_file(LINUX_PROGRAM, b"helper build 1", 0, 0o755);
+            files
+        }
+    };
+    let source = match os {
+        Os::MacOs => SOURCE,
+        Os::Windows => WIN_SOURCE,
+        Os::Linux => LINUX_PROGRAM,
+    };
+    let mut backend =
+        crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
+    let (mut f, mut o, mut trust) = (files, sys.clone(), win_trust());
+    let installer = Installer::new(&layout, &mut f, backend.as_mut(), &mut o);
+    if os == Os::Windows {
+        installer.with_trust(&mut trust).install(Path::new(source))
+    } else {
+        installer.install(Path::new(source))
+    }
+}
+
+fn off(word: &str) -> Output {
+    Output {
+        code: Some(3),
+        stdout: word.into(),
+        stderr: String::new(),
+    }
+}
+
+/// Security review, P2: a question without an answer after a good install was taken for a bad registration, and `sc delete` took the only
+/// service there was. Here every command of an install loses its answer in turn; the list comes from a good run, so none can be forgotten.
+#[test]
+fn a_command_without_an_answer_removes_no_service_that_was_started() {
+    for (os, writes, starts, removes) in [
+        (
+            Os::Windows,
+            "sc create",
+            "sc start",
+            &["sc delete", "sc stop"][..],
+        ),
+        (
+            Os::MacOs,
+            "/bin/launchctl bootstrap",
+            "/bin/launchctl bootstrap",
+            &["/bin/launchctl bootout"],
+        ),
+        (
+            Os::Linux,
+            "systemctl enable",
+            "systemctl enable",
+            &["systemctl disable"],
+        ),
+    ] {
+        let good = FakeSystem::new();
+        let done = install_on(os, &good);
+        assert!(done.is_ok(), "{os:?}: {done:?}");
+        let steps = good.commands();
+        let start = steps.iter().position(|c| c.starts_with(starts)).unwrap();
+        assert!(steps.len() >= 4, "{os:?}: {steps:?}");
+        for (n, step) in steps.iter().enumerate() {
+            let skip = steps[..n].iter().filter(|c| *c == step).count();
+            for (times, works) in [(1, false), (1, true), (u32::MAX, false), (u32::MAX, true)] {
+                let sys = FakeSystem::new();
+                sys.lose_answer(step, skip, times, works);
+                let done = install_on(os, &sys);
+                let commands = sys.commands();
+                let case = format!(
+                    "{os:?}, step {n} `{step}`, lost {times} times, done {works}: {done:?} {commands:#?}"
+                );
+                let Some(written) = commands.iter().position(|c| c.starts_with(writes)) else {
+                    assert!(done.is_err(), "{case}");
+                    continue;
+                };
+                let gone = commands[written + 1..]
+                    .iter()
+                    .any(|c| removes.iter().any(|r| c.starts_with(r)));
+                // Only a new service that nobody could check goes, and it was never started.
+                let unchecked = os == Os::Windows && times > 1 && (written..start).contains(&n);
+                assert_eq!(gone, unchecked, "{case}");
+                if unchecked {
+                    assert!(!commands.iter().any(|c| c.starts_with(starts)), "{case}");
+                }
+                if let Err(e) = done {
+                    let said = e.to_string().to_lowercase();
+                    assert!(said.contains("install it again"), "{case}");
+                    assert_eq!(said.contains("registration stays"), !gone, "{case}");
+                }
+            }
         }
     }
 }
@@ -1260,7 +1392,7 @@ fn windows_refuses_to_start_a_service_that_holds_more_privileges() {
         crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
     let err = backend.register().unwrap_err();
     assert!(
-        matches!(&err, RegisterError::Other(w) if w.contains("SeDebugPrivilege") && w.contains("exactly")),
+        matches!(&err, RegisterError::Refused(w) if w.contains("SeDebugPrivilege") && w.contains("exactly")),
         "{err}"
     );
     assert!(!sys.commands().iter().any(|c| c.starts_with("sc start")));

@@ -40,9 +40,15 @@ Conventional Commits; one semver tag for the whole repo.
   a newer one when it can't look at that copy's program, and offers Repair; before, it replaced it. New: `scm_host::target_of`, `SessionUser`,
   `Life` and `Target::NotKnown`; `HostedChild::life` replaces `exited`. An `sc qc` that fails is "not known".
   `HostedChild::kill` says whether it worked; a program that can't be ended gets no second one beside it.
-- `paddock-service`: an install takes a registration away again only when an answer shows that it is bad. Before, one question that got no
-  answer after a good install deleted the Windows service. It is asked again until the wait for the start ends, and then the message says that
-  the registration stays. A start command without an answer in time is judged by what the system holds.
+- `paddock-service` (breaking): `RegisterError::Other` is split. `Refused` is an answer of the system, `NoAnswer` is none, and
+  `UncheckedBeforeStart` is a new Windows service that nobody could check. An install removes a registration only when an answer shows that it
+  is bad. Before, one command without an answer deleted the Windows service. Now a step before the first start is asked for up to 5 times. When
+  Windows still doesn't answer, the new service is deleted on purpose, because it would start with the computer unchecked. After the start it
+  stays, and the message says so.
+- `paddock-service`: `HostEvent::NotEnded` and `HostEvent::level`. A program that can't be ended is tried again with a growing pause, 1 hour at
+  most, and said once.
+- `paddock-proc`: the guardian, a scope and the reader of a program's output log after they let go of their lock. Before, a logger that starts
+  a program itself could wait for ever.
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
 - `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a
