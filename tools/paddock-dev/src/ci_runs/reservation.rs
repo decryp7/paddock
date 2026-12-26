@@ -116,7 +116,7 @@ pub fn holder_of(status: &serde_json::Value) -> Option<String> {
 
 impl Held for LockSlots {
     fn holder(&mut self) -> Result<Option<String>, String> {
-        let made = self.root.try_exists();
+        let made = self.root.try_exists().or(Ok::<bool, std::io::Error>(false));
         if !made.map_err(|e| format!("whether {} is there is not known ({e})", self.root.display()))? {
             return Ok(None); // never taken
         }

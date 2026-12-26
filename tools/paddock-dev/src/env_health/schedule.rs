@@ -33,6 +33,7 @@ pub fn recent(now: u64, started: Option<u64>) -> bool {
 pub fn read_started(index: &Path) -> Result<Option<u64>, String> {
     if !index
         .try_exists()
+        .or(Ok::<bool, std::io::Error>(false))
         .map_err(|e| format!("whether {} is there is not known ({e})", index.display()))?
     {
         return Ok(None);
