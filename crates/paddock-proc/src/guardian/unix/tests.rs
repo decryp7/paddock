@@ -215,6 +215,24 @@ fn a_line_without_its_end_or_with_its_folder_cut_short_is_dropped() {
     assert!(s.ended.is_empty() && s.removed.is_empty(), "{:?}", s.lines);
 }
 
+/// The pipe fails while the owner may still live: the log says that the end of the owner is only assumed.
+#[test]
+fn an_owner_that_cannot_be_heard_is_said() {
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the pipe failed"))
+        }
+    }
+    use std::io::Read as _;
+    for start in [add(10, None), "y".repeat(MAX_LINE)] {
+        let mut s = Script::default();
+        guard(BufReader::new(start.as_bytes().chain(Broken)), &mut s, 5);
+        let said = s.lines.iter().any(|l| l.contains("the pipe failed"));
+        assert!(said, "{:?}", s.lines);
+    }
+}
+
 /// The owner sends each line as one buffer with a single write.
 #[test]
 fn the_owner_sends_a_whole_line_in_one_write() {

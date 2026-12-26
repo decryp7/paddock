@@ -771,14 +771,34 @@ pub(crate) fn parse_group_and_running(stat: &[u8]) -> Option<(Option<u32>, bool)
 }
 
 /// Whether a process under `proc_root` is in `group` and runs. `None` when nothing is known: `proc_root` cannot be listed
-/// or lists no pid at all. A process whose stat is gone (`NotFound`, or `ESRCH` as `/proc` says for a process that ended
+/// to its end or lists no pid at all. A process whose stat is gone (`NotFound`, or `ESRCH` as `/proc` says for a process that ended
 /// while it was read) ended and is not in the group; a stat that exists but cannot be read or parsed is a process of unknown
 /// state and counts as running (unknown is never read as gone, ADR 0081).
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) fn group_runs_in_proc(proc_root: &std::path::Path, group: u32) -> Option<bool> {
+    let runs = std::fs::read_dir(proc_root).and_then(|all| group_runs_among(all, group));
+    match runs {
+        Ok(runs) => runs,
+        Err(why) => {
+            log::warn!(
+                "Whether group {group} still runs is not known, so it counts as running: {}: {why}",
+                proc_root.display()
+            );
+            None
+        }
+    }
+}
+
+/// [`group_runs_in_proc`] over the entries: one that can't be read may be a member, so it is the error of the whole.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn group_runs_among(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+    group: u32,
+) -> std::io::Result<Option<bool>> {
     let mut seen = false;
     let mut runs = false;
-    for e in std::fs::read_dir(proc_root).ok()?.flatten() {
+    for e in entries {
+        let e = e?;
         let numeric = e
             .file_name()
             .to_str()
@@ -798,7 +818,7 @@ pub(crate) fn group_runs_in_proc(proc_root: &std::path::Path, group: u32) -> Opt
             Err(_) => runs = true,
         }
     }
-    seen.then_some(runs)
+    Ok(seen.then_some(runs))
 }
 
 /// Ends `root` and everything below it. A child started by this crate runs in a process group (Unix) that is ended as a whole:
@@ -2645,6 +2665,19 @@ mod tests {
         );
         assert_eq!(group_runs_in_proc(root.path(), 5), Some(false));
         assert_eq!(group_runs_in_proc(&root.path().join("missing"), 7), None);
+    }
+
+    /// The listing breaks off, and every process seen until then is another group's or none that runs.
+    #[test]
+    fn a_listing_that_breaks_off_does_not_say_that_a_group_is_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path().join("10");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("stat"), stat("a", "S", 99, 1)).unwrap();
+        let all = || std::fs::read_dir(root.path()).unwrap();
+        assert_eq!(group_runs_among(all(), 7).unwrap(), Some(false));
+        let broken = all().chain([Err(std::io::Error::other("the disk"))]);
+        assert!(group_runs_among(broken, 7).is_err());
     }
 
     /// A name that is not UTF-8 is still a process that runs (unknown is never read as gone, ADR 0081); an empty /proc, or a

@@ -793,10 +793,20 @@ pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
     let mut input = input;
     let mut guarded: Vec<Guarded> = Vec::new();
     let mut buf = Vec::new();
+    // A pipe that can't be read any more says nothing about its owner; nobody will hear of its end, so it counts as gone.
+    let unread = |why: std::io::Error, ends: &mut dyn Ends| {
+        ends.log(&format!(
+            "could not read what its owner sends, and takes it for gone: {why}"
+        ));
+    };
     'lines: loop {
         buf.clear();
         match std::io::Read::take(&mut input, MAX_LINE as u64).read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(why) => {
+                unread(why, ends);
+                break;
+            }
             Ok(_) => {}
         }
         if buf.last() != Some(&b'\n') && buf.len() == MAX_LINE {
@@ -805,7 +815,11 @@ pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
             loop {
                 buf.clear();
                 match std::io::Read::take(&mut input, MAX_LINE as u64).read_until(b'\n', &mut buf) {
-                    Ok(0) | Err(_) => break 'lines,
+                    Ok(0) => break 'lines,
+                    Err(why) => {
+                        unread(why, ends);
+                        break 'lines;
+                    }
                     Ok(_) if buf.last() == Some(&b'\n') => continue 'lines,
                     Ok(_) => {}
                 }
