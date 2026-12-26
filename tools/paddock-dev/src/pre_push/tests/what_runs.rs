@@ -27,7 +27,6 @@ const FULL: &[&str] = &[
 /// What only reads the tree: a red proof.
 const READS: &[&str] = &[
     "fmt crates",
-    "gates-register",
     "lockfile crates",
     "merge-check",
     "port-claims",

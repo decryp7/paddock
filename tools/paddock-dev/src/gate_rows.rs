@@ -146,7 +146,7 @@ pub const ROWS: &[RowKind] = &[
         sync: Sync::Required,
         static_first: true,
         tree_tool: true,
-        reads_only: true,
+        // Not `reads_only`: to count a check's findings it may start the tree's own checks, and C37 starts the tree's `./dev`.
         ..fixed("gates-register")
     },
     // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
