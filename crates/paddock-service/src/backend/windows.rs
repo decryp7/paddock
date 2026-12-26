@@ -13,7 +13,7 @@
 
 use super::scm_setup::{self, Differs, SetUp};
 use super::{
-    ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism,
+    ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism, OLD_IS_GONE,
     ONLY_ADMINISTRATORS, Registration, Target, UnitFile, UnitFileState, UnitOrigin,
     UnregisterError, as_started, as_written, ask_again, identified, no_answer, with_failure,
 };
@@ -475,16 +475,22 @@ impl WindowsService {
     /// The error of the new service that was made for a deleted one. The installer removes no service that was there before, so a new one that
     /// Windows refused is taken back here, as an install does with it on a new computer.
     fn after_the_delete(&mut self, name: &str, error: RegisterError) -> RegisterError {
-        const DELETED: &str = "The old service was deleted. Install it again.";
         match error {
-            RegisterError::NoAnswer(why) => RegisterError::NoAnswer(format!("{why}. {DELETED}")),
+            RegisterError::NoAnswer(why) => {
+                RegisterError::NoAnswer(format!("{why}. {OLD_IS_GONE}"))
+            }
+            // It was taken back already, and `why` says to install again.
             RegisterError::UncheckedBeforeStart(why) => {
-                RegisterError::UncheckedBeforeStart(format!("{why}. {DELETED}"))
+                RegisterError::UncheckedBeforeStart(format!("The old service was deleted. {why}"))
             }
             e => {
+                // It may have been started.
+                if let Err(why) = self.evict() {
+                    log::warn!(service = name, error:% = why; "windows: the new service could not be stopped before it is deleted");
+                }
                 let removed = self.take_back(name);
                 log::error!(service = name, error:% = e, removed = removed.as_str(); "windows: the new service was refused after the old one was deleted");
-                RegisterError::UncheckedBeforeStart(format!("{e}; {removed}. {DELETED}"))
+                RegisterError::UncheckedBeforeStart(format!("{e}; {removed}. {OLD_IS_GONE}"))
             }
         }
     }
@@ -528,7 +534,7 @@ impl WindowsService {
         let removed = self.take_back(&config.name);
         log::error!(service = config.name.as_str(), held = held.as_str(), written = config.command_line.as_str(), removed = removed.as_str(); "windows: the registration read back is not what was written");
         Err(RegisterError::Refused(format!(
-            "the service {} reads back as {held}, not as the command line written ({}); {removed}",
+            "the service {} reads back as {held}, not as the command line written ({}); {removed}, and it was not started",
             config.name, config.command_line
         )))
     }
@@ -537,18 +543,14 @@ impl WindowsService {
     /// start it with the computer, and it runs as the system, so a service nobody checked must not run once. The answer says what became of it.
     fn take_back(&mut self, name: &str) -> String {
         match self.answered(SC, &["delete", name]) {
-            Ok((o, _))
-                if o.success()
-                    || o.code == Some(sc_exit::DOES_NOT_EXIST)
-                    || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
-            {
-                "it was deleted and not started".to_string()
+            Ok((o, _)) if o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+                "nothing of it is left".to_string()
             }
-            Ok((o, _)) => format!(
-                "it could not be deleted ({}) and was not started",
-                o.reason()
-            ),
-            Err(e) => format!("it could not be deleted (sc.exe {e}) and was not started"),
+            Ok((o, _)) if o.success() || o.code == Some(sc_exit::MARKED_FOR_DELETE) => {
+                "it was deleted".to_string()
+            }
+            Ok((o, _)) => format!("it could not be deleted ({})", o.reason()),
+            Err(e) => format!("it could not be deleted (sc.exe {e})"),
         }
     }
 
@@ -708,7 +710,7 @@ impl Backend for WindowsService {
             let removed = self.take_back(&config.name);
             log::error!(service = config.name.as_str(), error = why.as_str(), removed = removed.as_str(); "windows: a new service that nobody could check does not stay");
             return Err(RegisterError::UncheckedBeforeStart(format!(
-                "Windows did not answer while the service {} was set up ({why}), so nobody knows whether it is right; {removed}. Install it again",
+                "Windows did not answer while the service {} was set up ({why}), so nobody knows whether it is right; {removed}, and it was not started. Install it again",
                 config.name
             )));
         }

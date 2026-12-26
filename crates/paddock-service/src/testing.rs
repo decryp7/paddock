@@ -716,6 +716,8 @@ struct FilesInner {
     calls: Vec<String>,
     no_owner: bool,
     new_owner: Option<u32>,
+    hidden: Vec<PathBuf>,
+    refuse_copy: bool,
     tamper: bool,
     fail: Option<std::io::ErrorKind>,
     swap_after_open: Option<Vec<u8>>,
@@ -811,6 +813,18 @@ impl FakeFiles {
         self
     }
 
+    /// The program can be read, and the copy of it can't be written.
+    pub fn refuse_the_copy(&self) -> &Self {
+        self.lock().refuse_copy = true;
+        self
+    }
+
+    /// A look at these paths fails from now on.
+    pub fn hide(&self, paths: &[&Path]) -> &Self {
+        self.lock().hidden = paths.iter().map(|p| p.to_path_buf()).collect();
+        self
+    }
+
     /// Makes the next hash reads differ from what was written (a copy changed under the installer).
     pub fn tamper(&self, on: bool) -> &Self {
         self.lock().tamper = on;
@@ -843,6 +857,9 @@ impl crate::privileged::ProtectedFiles for FakeFiles {
     fn facts(&mut self, path: &Path) -> std::io::Result<Option<crate::privileged::FileFacts>> {
         let mut inner = self.lock();
         inner.calls.push(format!("facts {}", path.display()));
+        if inner.hidden.iter().any(|hidden| hidden == path) {
+            return Err(std::io::Error::other("the disk did not answer"));
+        }
         Ok(inner.entries.get(path).cloned())
     }
 
@@ -899,6 +916,9 @@ impl crate::privileged::ProtectedFiles for FakeFiles {
         Cut::step(cut);
         let mut inner = self.lock();
         inner.calls.push(format!("write {}", to.display()));
+        if inner.refuse_copy {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
         if let Some(kind) = inner.fail {
             return Err(std::io::Error::from(kind));
         }

@@ -17,8 +17,9 @@ Conventional Commits; one semver tag for the whole repo.
   changed. An error says "not known" where the answer to the delete or to the last change of the rights was lost. During the update only an administrator can start the
   service, and an update that ends early says so.
 - `paddock-service`: on every system a failed command, a refusal, a missing approval or the person's switch removes only a service that this
-  install made. One that was ours before an update stays, and the error says so; it goes only when it starts another program, or one that others
-  could change or that is not what was written. An update still switches a service that was off on again on Windows and Linux.
+  install made. One that was ours before an update stays, and the error says so; it goes only when it starts another program or one that others can
+  change, or when the program or the registration is not what was written. Whether others can change the program or its folder is looked at
+  whichever step failed. An update still switches a service that was off on again on Windows and Linux.
 - `paddock-service`: an install that can't find out what is there changes nothing and says so. One whose old service doesn't stop within 20 s
   replaces nothing. An uninstall asks again after a lost answer, and says "gone" only when the system says so.
 - `paddock-service`: `Backend::hold` (its answer is `Held`) and `Backend::update` are new (by default: nothing, and the same as `register`), and `Inspection::withdrawn` is no longer true for a job whose state isn't

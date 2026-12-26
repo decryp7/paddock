@@ -10,7 +10,8 @@ use super::layout::{CopyTarget, Layout};
 use super::trust::{self, Reason, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
-    ANSWER_PAUSE, Backend, Held, Inspection, Job, ONLY_ADMINISTRATORS, Registration, ask_again,
+    ANSWER_PAUSE, Backend, Held, Inspection, Job, OLD_IS_GONE, ONLY_ADMINISTRATORS, Registration,
+    ask_again,
 };
 use crate::port::{Output, RegisterError, RunError, System};
 use paddock_env::Os;
@@ -245,7 +246,7 @@ mod proof {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Shown {
-        /// It starts another program, or one that others could change or that is not what was written.
+        /// It starts another program, or one that others could change, or the registration or the program is not what was written.
         WrongProgram,
         /// The OS didn't take it, doesn't start it, wants an approval or has it switched off. The program is right.
         NotInUse,
@@ -320,6 +321,9 @@ mod proof {
                 | RegisterError::NeedsApproval
                 | RegisterError::NeedsElevation
                 | RegisterError::Declined => Some(Self(Shown::NotInUse)),
+                RegisterError::NotAsWritten(look) if look.definition_current == Some(false) => {
+                    Some(WRONG)
+                }
                 RegisterError::NotAsWritten(look) => Self::seen(look),
                 // Already taken back.
                 RegisterError::UncheckedBeforeStart(_)
@@ -392,6 +396,8 @@ pub struct Installer<'a> {
     before: Before,
     /// The users can't start the service, and the update that would let them again isn't done.
     kept_back: bool,
+    /// What the OS held before was removed for this install.
+    old_is_gone: bool,
     /// When this began.
     began: Duration,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
@@ -423,6 +429,7 @@ impl<'a> Installer<'a> {
             running_here: false,
             before: Before::Nothing,
             kept_back: false,
+            old_is_gone: false,
             registered: None,
             unanswered: None,
         }
@@ -465,7 +472,7 @@ impl<'a> Installer<'a> {
     ///
     /// # Errors
     /// An [`InstallError`]; a new registration that is shown to be bad is removed again. One nobody can say anything about stays, and so does
-    /// one that was there before, unless it starts a wrong program.
+    /// one that was there before, unless it starts a wrong program or one that others can change.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
         self.began = self.clock.monotonic();
         self.before = self.look_first()?;
@@ -475,24 +482,42 @@ impl<'a> Installer<'a> {
         let plan = plan_install(self.layout, existing);
         log::info!(os:? = self.layout.os, before:? = self.before, steps = plan.len(); "install starts");
         for step in plan {
-            if let Err(Stop { error, bad }) = self.run_step(step, Some(source)) {
+            if let Err(Stop { mut error, mut bad }) = self.run_step(step, Some(source)) {
                 log::error!(step:? = step, error:% = error; "install failed");
-                let registered =
-                    self.before == Before::Own || matches!(step, Step::Register | Step::Confirm);
-                let mut error = error;
+                let ours = self.before == Before::Own;
+                // The step may have failed before the update came to the folder and the program, and the service starts with the computer.
+                if ours
+                    && !bad.as_ref().is_some_and(|bad| bad.removes(self.before))
+                    && let Err(found) = self.protected()
+                {
+                    if found.bad.is_some() {
+                        error = error.and(&found.error.to_string());
+                        bad = found.bad;
+                    } else {
+                        log::warn!(step:? = step, error:% = found.error; "install: whether others can change the program is not known, so the service stays");
+                    }
+                }
+                let mut registered = ours || matches!(step, Step::Register | Step::Confirm);
                 match bad.filter(|_| registered) {
                     Some(bad) if bad.removes(self.before) => {
                         self.kept_back = false;
-                        self.remove_registration(step, bad);
+                        registered = false;
+                        let done = self.remove_registration(step, bad);
+                        if ours {
+                            error = error.and(&done);
+                        }
                     }
                     Some(_) => {
                         log::warn!(step:? = step; "install: the service was there before and stays, because it starts the right program");
-                        error = error.and(KEPT);
+                        error = error.and(self.kept());
                     }
                     None if registered => {
                         log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
                     }
                     None => {}
+                }
+                if self.old_is_gone && !registered {
+                    error = error.and(OLD_IS_GONE);
                 }
                 return Err(if self.kept_back {
                     error.and(ONLY_ADMINISTRATORS)
@@ -548,12 +573,34 @@ impl<'a> Installer<'a> {
     }
 
     /// Never leaves a registration that does not work: the next start would fail again and again.
-    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) {
+    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) -> String {
         if let Err(why) = self.backend.evict() {
             log::warn!(step:? = step, error:% = why; "install clean-up: the job could not be stopped");
         }
-        if let Err(why) = self.backend.unregister() {
-            log::warn!(step:? = step, error:% = why; "install clean-up: the registration could not be removed");
+        match self.backend.unregister() {
+            Ok(_) => "The service was removed. Install it again".into(),
+            Err(why) => {
+                log::warn!(step:? = step, error:% = why; "install clean-up: the registration could not be removed");
+                format!(
+                    "The service could not be removed ({why}). Remove it, then install it again"
+                )
+            }
+        }
+    }
+
+    /// What the user hears about a service that was there before and that this update doesn't remove.
+    fn kept(&mut self) -> &'static str {
+        match self.backend.inspect().registration {
+            Registration::Absent => "The service is no longer registered. Install it again.",
+            Registration::NeedsApproval | Registration::SwitchedOff
+                if self.layout.os == Os::MacOs =>
+            {
+                "The service stays registered. Switch it on in System Settings > General > Login Items."
+            }
+            Registration::NeedsApproval
+            | Registration::SwitchedOff
+            | Registration::Registered
+            | Registration::Unavailable(_) => KEPT,
         }
     }
 
@@ -838,6 +885,7 @@ impl<'a> Installer<'a> {
                     .backend
                     .unregister()
                     .map_err(|e| failed(Step::StopExisting, e))?;
+                self.old_is_gone = true;
                 log::info!(registration:? = after.registration, job:? = after.job; "stop: unregistered, read back");
             }
         }
@@ -993,23 +1041,54 @@ impl<'a> Installer<'a> {
         Ok(format!("sha256 {short}"))
     }
 
-    fn verify_program(&mut self) -> Result<String, Stop> {
-        let program = self.layout.program.clone();
-        let facts = self
-            .files
-            .facts(&program)
-            .map_err(|e| failed(Step::VerifyProgram, e))?;
-        verify_protected(facts.as_ref(), FileKind::File)
-            .map_err(|v| violation("the program", &program, &v))?;
-        if self.layout.os == Os::Windows {
-            // Windows reports no owner or mode on a file, so the line above only proved its kind: the trust rule reads the
-            // descriptor of the file and of every folder above it.
-            let text = program.to_string_lossy().into_owned();
-            let root = self.copy()?.folder.to_string_lossy().into_owned();
-            let port = self.trust_port()?;
-            trust::verify_chain(port, &text, FileKind::File, Some(&root), false)
-                .map_err(|e| untrusted("the installed program", &e))?;
+    /// Nobody but an administrator can change the folder of this install or the program in it. A violation that was read counts more than a
+    /// place that could not be looked at. The packaged program of Linux lies in a folder of the system, which is the package's.
+    fn protected(&mut self) -> Result<(), Stop> {
+        let folder = self.layout.copy.as_ref().map(|copy| copy.folder.clone());
+        let places = [
+            folder
+                .clone()
+                .map(|f| ("the folder", "the protected folder", f, FileKind::Dir)),
+            Some((
+                "the program",
+                "the installed program",
+                self.layout.program.clone(),
+                FileKind::File,
+            )),
+        ];
+        let mut not_known = None;
+        for (what, installed, path, kind) in places.into_iter().flatten() {
+            let mut found = match self.files.facts(&path) {
+                Ok(facts) => {
+                    verify_protected(facts.as_ref(), kind).map_err(|v| violation(what, &path, &v))
+                }
+                Err(e) => Err(failed(Step::VerifyProgram, e).into()),
+            };
+            if self.layout.os == Os::Windows && found.is_ok() {
+                // Windows reports no owner or mode on a file, so the look above only proved its kind: the trust rule reads the
+                // descriptor of the place and of every folder above it.
+                let root = folder.as_ref().map(|f| f.to_string_lossy().into_owned());
+                found = trust::verify_chain(
+                    self.trust_port()?,
+                    &path.to_string_lossy(),
+                    kind,
+                    root.as_deref(),
+                    false,
+                )
+                .map_err(|e| untrusted(installed, &e));
+            }
+            match found {
+                Ok(()) => {}
+                Err(stop) if stop.bad.is_some() => return Err(stop),
+                Err(stop) => not_known = not_known.or(Some(stop)),
+            }
         }
+        not_known.map_or(Ok(()), Err)
+    }
+
+    fn verify_program(&mut self) -> Result<String, Stop> {
+        self.protected()?;
+        let program = self.layout.program.clone();
         if let Some(written) = self.report.sha256.clone() {
             let now = self
                 .files

@@ -513,6 +513,9 @@ pub enum Held {
     MustGo,
 }
 
+/// What a user hears when the service that was there before was deleted and the new one was refused.
+pub(crate) const OLD_IS_GONE: &str = "The old service was deleted. Install it again.";
+
 /// What a user hears when an update ends between [`Held::ForAdministrators`] and the end of [`Backend::update`].
 pub(crate) const ONLY_ADMINISTRATORS: &str = "Until it is installed again, it starts with the computer, and otherwise only an administrator can start it.";
 
