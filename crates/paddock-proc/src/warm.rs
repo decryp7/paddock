@@ -38,7 +38,7 @@ struct Identity {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a memo key compared only with other keys made here, never shown or passed to a program; paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+    reason = "a memo key compared only with other keys made here, never shown or passed to a program"
 )]
 fn identity_of(exe: &OsStr) -> Option<Identity> {
     // Without its identity the program is only started once more at the next call, and that start says what is wrong with it.

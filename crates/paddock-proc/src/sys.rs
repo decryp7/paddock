@@ -74,7 +74,7 @@ mod unix {
     #[cfg(target_os = "macos")]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
         use std::os::unix::ffi::OsStringExt;
@@ -92,7 +92,7 @@ mod unix {
     #[cfg(not(target_os = "macos"))]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
         // conformance: dropped-error — `None` says that the system does not tell, and it refuses that for every process of another user

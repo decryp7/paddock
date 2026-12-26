@@ -454,7 +454,7 @@ fn mark(folder: &Path, me: ProcessId) -> Option<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let canonical = std::fs::canonicalize(folder);
     let written = canonical.and_then(|canonical| {
@@ -909,7 +909,7 @@ pub(crate) fn removable(
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let canonical = std::fs::canonicalize(folder);
     let unseen = |e: std::io::Error| format!("refused: it cannot be looked at: {e}");
@@ -1036,7 +1036,7 @@ impl Ends for OsEnds {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         #[expect(
             clippy::disallowed_methods,
-            reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+            reason = "a real canonical path of an existing file; Unix has no verbatim form"
         )]
         let home = home
             .as_deref()
@@ -1135,7 +1135,7 @@ fn serve(input: impl BufRead) -> i32 {
     };
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let keeper = cat().and_then(|c| std::fs::canonicalize(c).map_err(|e| e.to_string()));
     match keeper {
@@ -1146,7 +1146,7 @@ fn serve(input: impl BufRead) -> i32 {
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
+        reason = "a real canonical path of an existing file; Unix has no verbatim form"
     )]
     let me = std::env::current_exe().and_then(std::fs::canonicalize);
     if let Err(e) = &me {
