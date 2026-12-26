@@ -288,6 +288,190 @@ mod tests {
         assert!(difference(REGISTRY, RIGHTS, &c).is_some());
     }
 
+    /// The rights that the entries of a service's access list name (Microsoft, "ACE Strings").
+    const RIGHT_WORDS: [&str; 18] = [
+        "CC", "DC", "LC", "SW", "RP", "WP", "DT", "LO", "CR", "RC", "SD", "WD", "WO", "GA", "GR",
+        "GW", "GX", "AS",
+    ];
+
+    /// What the functions above can't read in what Windows printed about a service; a value that isn't there is no fault.
+    fn not_read(registry: &str, rights: &str) -> Vec<String> {
+        let mut faults = Vec::new();
+        let (values, _) = entries(registry);
+        let own = registry.lines().filter(|l| l.starts_with("    "));
+        let lines = own.count();
+        if lines != values.len() || lines == 0 {
+            faults.push(format!("{lines} lines, {} values", values.len()));
+        }
+        for name in [
+            "Type",
+            "Start",
+            "ErrorControl",
+            "ImagePath",
+            "ObjectName",
+            "DisplayName",
+        ] {
+            if values.get(name).is_none_or(|v| v.is_empty()) {
+                faults.push(format!("{name} is not there"));
+            }
+        }
+        for name in [
+            "Type",
+            "Start",
+            "ErrorControl",
+            "DelayedAutostart",
+            "ServiceSidType",
+            "FailureActionsOnNonCrashFailures",
+        ] {
+            if let Some(held) = values.get(name)
+                && number(held).is_none()
+            {
+                faults.push(format!("{name} is `{held}`"));
+            }
+        }
+        if let Some(held) = values.get("RequiredPrivileges") {
+            let good =
+                |w: &str| w.starts_with("Se") && w.ends_with("Privilege") && !w.contains(' ');
+            if !held.split(r"\0").filter(|w| !w.is_empty()).all(good) || held.is_empty() {
+                faults.push(format!("RequiredPrivileges is `{held}`"));
+            }
+        }
+        if let Some(held) = values.get("FailureActions")
+            && failure_actions(held).is_none()
+        {
+            faults.push(format!("FailureActions is `{held}`"));
+        }
+        match aces(rights) {
+            Some(all) if !all.is_empty() => {
+                for ace in all {
+                    let known = |w: &[u8]| RIGHT_WORDS.iter().any(|r| r.as_bytes() == w);
+                    if ace.len() != 6 || !ace[2].as_bytes().chunks(2).all(known) {
+                        faults.push(format!("an entry of its rights is {ace:?}"));
+                    }
+                }
+            }
+            _ => faults.push(format!("its rights are `{}`", rights.trim())),
+        }
+        faults
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_named() {
+        assert_eq!(not_read(REGISTRY, RIGHTS), Vec::<String>::new());
+        for (good, bad, says) in [
+            (
+                "Start    REG_DWORD    0x2",
+                "Start    REG_DWORD    two",
+                "Start is",
+            ),
+            (
+                "    ObjectName    REG_SZ    LocalSystem\r\n",
+                "",
+                "ObjectName is not there",
+            ),
+            ("Type    REG_DWORD", "Type\tREG_DWORD", "values"),
+            ("8051010000", "80510100", "FailureActions is"),
+            (
+                "SeChangeNotifyPrivilege\\0",
+                "SeChangeNotifyPrivilege ",
+                "RequiredPrivileges is",
+            ),
+        ] {
+            let faults = not_read(&REGISTRY.replacen(good, bad, 1), RIGHTS);
+            assert!(
+                faults.iter().any(|f| f.contains(says)),
+                "{says}: {faults:?}"
+            );
+        }
+        for rights in ["", "D:", "D:(A;;0x20005;;;IU)", "D:(A;;LCRP;;IU)"] {
+            assert!(!not_read(REGISTRY, rights).is_empty(), "{rights}");
+        }
+    }
+
+    /// The access list with its entries, and the rights in each, the other way round.
+    #[cfg(windows)]
+    fn turned_round(sddl: &str) -> String {
+        let list = sddl.trim().trim_start_matches("D:");
+        let list = list.split("S:").next().unwrap();
+        let turned = |ace: &str| {
+            let mut fields: Vec<String> = ace.split(';').map(str::to_string).collect();
+            fields[2] = fields[2]
+                .as_bytes()
+                .chunks(2)
+                .rev()
+                .map(|w| std::str::from_utf8(w).unwrap())
+                .collect();
+            format!("({})", fields.join(";"))
+        };
+        let aces: Vec<&str> = list.trim_matches(['(', ')']).split(")(").collect();
+        format!(
+            "D:{}",
+            aces.into_iter().rev().map(turned).collect::<String>()
+        )
+    }
+
+    /// The real thing: what this Windows says about services that every Windows has is read, each property of it. It only asks, and changes
+    /// nothing. Were its text another one, every update would delete the service and make it again.
+    #[cfg(windows)]
+    #[test]
+    fn what_this_windows_says_about_its_own_services_is_read() {
+        use crate::parse::sc_config;
+        use crate::paths::{REG, SC};
+        use crate::port::System as _;
+        let mut sys = crate::RealSystem::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in [
+            "EventLog",
+            "BFE",
+            "Dnscache",
+            "Schedule",
+            "LanmanServer",
+            "Spooler",
+        ] {
+            let key = key(name);
+            let mut ask = |program: &str, args: &[&str]| match sys.run(program, args) {
+                Ok(out) if out.success() => Ok(out.stdout),
+                Ok(out) => Err(format!("{program} {}: {}", args.join(" "), out.reason())),
+                Err(e) => Err(format!("{program} {}: {e}", args.join(" "))),
+            };
+            let (registry, rights, qc) = match (
+                ask(REG, &["query", &key]),
+                ask(SC, &["sdshow", name]),
+                ask(SC, &["qc", name]),
+            ) {
+                (Ok(registry), Ok(rights), Ok(qc)) => (registry, rights, qc),
+                (Err(why), ..) | (_, Err(why), _) | (.., Err(why)) => {
+                    paddock_testkit::not_measured!(&why);
+                }
+            };
+            assert_eq!(
+                not_read(&registry, &rights),
+                Vec::<String>::new(),
+                "{name}: {registry}"
+            );
+            let (values, _) = entries(&registry);
+            seen.extend(values.keys().map(|k| k.to_string()));
+            assert!(
+                aces(&rights).is_some_and(|a| Some(a) == aces(&turned_round(&rights))),
+                "{rights}"
+            );
+            let (program, start) = sc_config(&qc);
+            assert!(program.is_some() && start.is_some(), "{qc}");
+        }
+        for property in [
+            "RequiredPrivileges",
+            "ServiceSidType",
+            "FailureActions",
+            "DependOnService",
+            "Description",
+        ] {
+            assert!(
+                seen.contains(property),
+                "no service has {property}: {seen:?}"
+            );
+        }
+    }
+
     #[test]
     fn damaged_failure_actions_are_none() {
         for odd in [
