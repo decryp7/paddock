@@ -1016,6 +1016,10 @@ mod tests {
     fn probe_quit_store_closes_at_exit_counted() {
         quit(2);
     }
+    macro_rules! crowd {
+        ($($n:ident)*) => { $(#[test] fn $n() { quit(0); })* };
+    }
+    crowd!(crowd_00 crowd_01 crowd_02 crowd_03 crowd_04 crowd_05 crowd_06 crowd_07 crowd_08 crowd_09 crowd_10 crowd_11 crowd_12 crowd_13 crowd_14 crowd_15 crowd_16 crowd_17 crowd_18 crowd_19 crowd_20 crowd_21 crowd_22 crowd_23 crowd_24 crowd_25 crowd_26 crowd_27 crowd_28 crowd_29 crowd_30 crowd_31 crowd_32 crowd_33 crowd_34 crowd_35 crowd_36 crowd_37 crowd_38 crowd_39 crowd_40 crowd_41 crowd_42 crowd_43 crowd_44 crowd_45 crowd_46 crowd_47 crowd_48 crowd_49 crowd_50 crowd_51 crowd_52 crowd_53 crowd_54 crowd_55 crowd_56 crowd_57 crowd_58 crowd_59);
     #[test]
     fn probe_quit_slow_exit() {
         quit(3);

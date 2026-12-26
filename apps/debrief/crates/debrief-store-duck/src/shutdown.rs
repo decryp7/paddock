@@ -634,11 +634,11 @@ pub mod probe {
 
     #[cfg(unix)]
     extern "C" fn crashed(sig: libc::c_int) {
-        eprintln!(
-            "PROBE crash signal {sig} on thread {}\n{}",
-            me(),
-            std::backtrace::Backtrace::force_capture()
-        );
+        // A stack that can't be read ends here, not in a hang.
+        unsafe { libc::alarm(60) };
+        eprintln!("PROBE crash signal {sig} on thread {}, exit begun: {}", me(), super::down());
+        threads("at the crash");
+        eprintln!("PROBE stack\n{}", std::backtrace::Backtrace::force_capture());
         unsafe { libc::_exit(139) }
     }
 
