@@ -606,7 +606,7 @@ mod tests {
         let s = storage(&fx, standard(&fx));
         let ask = request(vec![choice("cache", false)]);
         assert_eq!(s.clear(&ask, &()), Err(StorageError::NoPreview));
-        assert!(fx.root.join("cache/a.bin").exists());
+        assert!(fx.root.join("cache/a.bin").try_exists().unwrap());
         s.scan(&()).unwrap();
         s.clear(&ask, &()).unwrap();
         assert_eq!(
@@ -645,12 +645,12 @@ mod tests {
             (10, 1)
         );
         assert!(
-            !fx.root.join("cache/a.bin").exists()
-                && !fx.root.join("cache/dir").exists()
-                && !fx.root.join("logs/old.log").exists()
+            !fx.root.join("cache/a.bin").try_exists().unwrap()
+                && !fx.root.join("cache/dir").try_exists().unwrap()
+                && !fx.root.join("logs/old.log").try_exists().unwrap()
         );
         assert!(
-            fx.root.join("logs/today.log").exists(),
+            fx.root.join("logs/today.log").try_exists().unwrap(),
             "the protected item stays"
         );
         assert!(
@@ -680,11 +680,11 @@ mod tests {
                 .contains("confirm")
         );
         assert!(
-            fx.root.join("logs/old.log").exists(),
+            fx.root.join("logs/old.log").try_exists().unwrap(),
             "unconfirmed data is untouched"
         );
         assert!(
-            !fx.root.join("cache/a.bin").exists(),
+            !fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the cache was cleared"
         );
         assert_eq!(result.freed_bytes, 175);
@@ -707,7 +707,10 @@ mod tests {
                 "{id:?}"
             );
         }
-        assert!(fx.root.join("cache/a.bin").exists(), "nothing was removed");
+        assert!(
+            fx.root.join("cache/a.bin").try_exists().unwrap(),
+            "nothing was removed"
+        );
         assert!(matches!(
             s.clear(
                 &request(vec![choice("cache", false), choice("cache", false)]),
@@ -778,7 +781,8 @@ mod tests {
                 .any(|r| r.contains("appeared after the preview"))
         );
         assert!(
-            fx.root.join("cache/dir/b.bin").exists() && fx.root.join("cache/appeared.bin").exists()
+            fx.root.join("cache/dir/b.bin").try_exists().unwrap()
+                && fx.root.join("cache/appeared.bin").try_exists().unwrap()
         );
     }
 
@@ -808,15 +812,15 @@ mod tests {
             .unwrap();
         assert!(result.cancelled);
         assert!(
-            !fx.root.join("cache/a.bin").exists(),
+            !fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the first item was removed"
         );
         assert!(
-            fx.root.join("cache/dir/b.bin").exists(),
+            fx.root.join("cache/dir/b.bin").try_exists().unwrap(),
             "the second was not"
         );
         assert!(
-            fx.root.join("logs/old.log").exists(),
+            fx.root.join("logs/old.log").try_exists().unwrap(),
             "the next category was not started"
         );
         assert_eq!(result.categories[0].removed_files, 1);
@@ -844,7 +848,7 @@ mod tests {
             .unwrap();
         assert!(result.cancelled);
         assert!(
-            fx.root.join("cache/a.bin").exists(),
+            fx.root.join("cache/a.bin").try_exists().unwrap(),
             "the item being removed when Cancel came stays"
         );
         assert_eq!(result.freed_bytes, 0);
@@ -876,7 +880,8 @@ mod tests {
             .unwrap();
         assert_eq!(ok.lock().unwrap().len(), 1);
         assert!(
-            !fx.root.join("models/m1.gguf").exists() && fx.root.join("models/m2.gguf").exists()
+            !fx.root.join("models/m1.gguf").try_exists().unwrap()
+                && fx.root.join("models/m2.gguf").try_exists().unwrap()
         );
         assert_eq!(result.categories[0].freed_bytes, 40);
         assert_eq!(
@@ -939,14 +944,16 @@ mod tests {
             CategoryClearResult::new("missing"),
             "a missing folder has nothing to clear"
         );
-        assert!(outside.path().join("precious.txt").exists());
+        assert!(outside.path().join("precious.txt").try_exists().unwrap());
         // Without any boundary nothing is cleared.
         let bare = Storage::new(Arc::new(standard(&fx)));
         bare.scan(&()).unwrap();
         let r = bare
             .clear(&request(vec![choice("cache", false)]), &())
             .unwrap();
-        assert!(r.categories[0].error.is_some() && fx.root.join("cache/a.bin").exists());
+        assert!(
+            r.categories[0].error.is_some() && fx.root.join("cache/a.bin").try_exists().unwrap()
+        );
     }
 
     #[cfg(unix)]
@@ -970,7 +977,7 @@ mod tests {
         let usage = s.scan(&()).unwrap();
         assert!(!usage.categories[0].clearable, "{:?}", usage.categories[0]);
         s.clear(&request(vec![choice("l", true)]), &()).unwrap();
-        assert!(outside.path().join("precious.txt").exists());
+        assert!(outside.path().join("precious.txt").try_exists().unwrap());
     }
 
     #[test]

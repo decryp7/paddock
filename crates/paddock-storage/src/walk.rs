@@ -384,7 +384,7 @@ pub(crate) mod tests {
         write(&d.path().join("x/y/b.bin"), 7);
         let mut out = Removal::default();
         assert!(remove(&d.path().join("x"), &(), &mut out));
-        assert!(!d.path().join("x").exists());
+        assert!(!d.path().join("x").try_exists().unwrap());
         assert_eq!(
             (out.freed_bytes, out.removed_files, out.skipped_count),
             (12, 2, 0)
@@ -409,7 +409,7 @@ pub(crate) mod tests {
         );
         let mut out = Removal::default();
         assert!(remove(&root, &(), &mut out));
-        assert!(!root.exists());
+        assert!(!root.try_exists().unwrap());
         assert!(
             paddock_testkit::path::is_file(outside.join("keep.bin")),
             "the link's target must survive"
@@ -449,8 +449,11 @@ pub(crate) mod tests {
                 out.skipped_count >= 1 && out.skipped[0].reason.contains("not permitted"),
                 "{out:?}"
             );
-            assert!(!d.path().join("x/b.bin").exists(), "the rest was removed");
-            assert!(d.path().join("x/locked").exists());
+            assert!(
+                !d.path().join("x/b.bin").try_exists().unwrap(),
+                "the rest was removed"
+            );
+            assert!(d.path().join("x/locked").try_exists().unwrap());
         }
     }
 

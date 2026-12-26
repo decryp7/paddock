@@ -82,7 +82,7 @@ mod tests {
     fn seen_of(path: &Path) -> Seen {
         let size = size_of(path, &mut standard(), &());
         Seen {
-            folder: path.is_dir(),
+            folder: paddock_testkit::path::is_dir(path),
             newest: size.newest,
         }
     }
