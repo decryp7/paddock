@@ -382,10 +382,20 @@ pub fn fit_popover<R: Runtime>(
     let new_h = logical * scale;
     if (new_h - old_h).abs() >= 1.0 {
         let top = refit_top(f64::from(pos.y), old_h, new_h, below, monitor);
-        w.set_size(LogicalSize::new(width, logical))?;
-        w.set_position(PhysicalPosition::new(pos.x, top.round() as i32))?;
+        let place = || w.set_position(PhysicalPosition::new(pos.x, top.round() as i32));
+        fitted(w.set_size(LogicalSize::new(width, logical)), place)?;
     }
     Ok(logical)
+}
+
+/// A popover that took its size and not its place still has the size: that is the answer, and the place is only logged.
+pub(super) fn fitted(
+    size: ::tauri::Result<()>,
+    place: impl FnOnce() -> ::tauri::Result<()>,
+) -> Result<(), WindowError> {
+    size?;
+    warned("A popover has its new size and not its new place", place());
+    Ok(())
 }
 
 /// Closes popover `label` with a short fade (the page animates `data-popover-open`), then destroys the window off the
