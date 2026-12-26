@@ -142,7 +142,7 @@ impl FsLocks {
                 .find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
         };
         Some(OwnerInfo {
-            // conformance: dropped-error — a record whose number is no number is a record that is not whole
+            // a record whose number is no number is a record that is not whole
             pid: field("pid")?.parse().ok()?,
             token: field("token")?.to_string(),
             owner: PathBuf::from(field("owner")?),

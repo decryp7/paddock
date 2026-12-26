@@ -125,7 +125,7 @@ fn spans_and_bridged_records_become_clef_properties_in_the_days_file() {
         (Some("Error"), Some("hyper::client"))
     );
     assert!(paddock_testkit::path::is_file(
-        &rig.dir.path().join("demo.2026-10-20.log")
+        rig.dir.path().join("demo.2026-10-20.log")
     ));
 }
 
@@ -526,7 +526,7 @@ fn other_processes_write_their_own_file_and_the_handle_is_the_one_installed() {
         assert_eq!(log.active_file(), handle.active_file());
     });
     assert!(paddock_testkit::path::is_file(
-        &rig.dir.path().join("demo-server.2026-10-20.log")
+        rig.dir.path().join("demo-server.2026-10-20.log")
     ));
 }
 
