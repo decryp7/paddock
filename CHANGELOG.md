@@ -4,6 +4,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: nothing is ended or removed for an answer that is not known (roadmap 1799 and 1793)
+
+- `paddock-proc`: on Linux a program whose first thread has ended still runs while it has other threads. Before, it counted as gone, so what it held
+  could be taken from it. When the number of its threads can't be read, the answer is "not known".
+- `paddock-service`: an update of a privileged service keeps the service's registration. Whenever it is cut off, or a command gives no answer, the system
+  still starts the old or the new program with the computer, and running the update again ends as one full run. On Windows the service is set up again in
+  place and read back. Only when it can't be given the state of a new one is it deleted and made again, with a short time without a service, as before.
+- `paddock-service`: an install that can't find out what is there changes nothing and says so. One whose old service doesn't stop within 20 s
+  replaces nothing. An uninstall asks again after a lost answer, and says "gone" only when the system says so.
+- `paddock-service`: `Backend::update` is new (by default the same as `register`), and `Inspection::withdrawn` is no longer true for a job whose state isn't
+  known. Test support: `FakeScm`, a service manager that remembers, and `Cut`, which ends the work before a step.
+
 ### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
 
 - Conformance C202 refuses `Err(_)`, and, where no `Err` is named, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))`.

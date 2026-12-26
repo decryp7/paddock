@@ -411,6 +411,29 @@ mod tests {
         }
     }
 
+    /// Whoever has the old program open keeps the old bytes: it is replaced as a whole and never written into, so a computer that loses
+    /// power finds the old or the new one.
+    #[test]
+    fn a_program_is_replaced_as_a_whole() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program");
+        RealFiles.write_program(b"old", &program, 0o755).unwrap();
+        let mut old = std::fs::File::open(&program).unwrap();
+        RealFiles
+            .write_program(b"new one", &program, 0o755)
+            .unwrap();
+        let mut held = String::new();
+        old.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "old");
+        assert_eq!(std::fs::read(&program).unwrap(), b"new one");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // The new one can't be written: the one that is there stays.
+        std::fs::create_dir(temp_name(&program)).unwrap();
+        assert!(RealFiles.write_program(b"third", &program, 0o755).is_err());
+        assert_eq!(std::fs::read(&program).unwrap(), b"new one");
+    }
+
     #[test]
     fn the_real_disk_copies_hashes_and_removes() {
         let dir = tempfile::tempdir().unwrap();

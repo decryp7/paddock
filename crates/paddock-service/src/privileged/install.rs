@@ -1,14 +1,16 @@
 //! The install, update and removal of a privileged service as a pure plan ([`plan_install`], [`plan_uninstall`]) and the
 //! [`Installer`] that runs it over [`ProtectedFiles`], a [`Backend`] and the OS ([`System`], for `icacls`). The install is
 //! idempotent: run again it takes over an older registration (a 0.x helper under the same label, the previous version)
-//! and is therefore also the update. Every phase is logged with its duration and ends in the [`Report`] (ER-27).
+//! and is therefore also the update. The registration of an earlier version of this very program stays all the time:
+//! whenever an update is cut off, the OS starts the old or the new program with the computer, both checked and in the
+//! protected folder ([`Before::Own`]). Every phase is logged with its duration and ends in the [`Report`] (ER-27).
 
 use super::files::{FileKind, HeldSource, ProtectedFiles, Violation, hash_bytes, verify_protected};
 use super::layout::{CopyTarget, Layout};
-use super::trust::{self, Style, TrustPort, Untrusted};
+use super::trust::{self, Reason, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
-use crate::backend::{Backend, Inspection, Job, Registration};
-use crate::port::{RegisterError, System};
+use crate::backend::{ANSWER_PAUSE, Backend, Inspection, Job, Registration, ask_again};
+use crate::port::{Output, RegisterError, RunError, System};
 use paddock_env::Os;
 use paddock_health::{Clock, SystemClock};
 use std::path::Path;
@@ -115,7 +117,7 @@ pub struct Waits {
     /// How often the OS is asked while waiting.
     pub poll: Duration,
     /// When an update, counted from its start, has to have the answers that it begins with. Whoever started it may end it (Dyno's
-    /// installer after 120 s), and between "delete" and "create" there would be no service.
+    /// installer after 120 s), and the service would stay stopped until the computer starts again.
     pub begin: Duration,
 }
 
@@ -201,10 +203,22 @@ fn failed(phase: Phase, why: impl std::fmt::Display) -> InstallError {
     }
 }
 
-/// Proof that the registration an install made is of no use. The installer removes one only with it, and only what the OS answered makes one:
+/// What the OS holds before an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// Nothing.
+    Nothing,
+    /// A registration of the program that is installed here. It is stopped, stays, and is set up again.
+    Own,
+    /// A registration of another program (a 0.x helper), or only a job. It is removed first.
+    Others,
+}
+
+/// Proof that a registration is of no use. The installer removes one only with it, and only what the OS answered makes one:
 /// a question it did not answer removes nothing. One removal stands before it, in the Windows backend: a service that was never started and
 /// that is not what was written, or that nobody could check, is deleted there (`WindowsService::take_back`).
 mod proof {
+    use super::{Reason, Untrusted, Violation};
     use crate::backend::{Inspection, Job, Registration};
     use crate::port::RegisterError;
 
@@ -214,16 +228,51 @@ mod proof {
     impl ProvenBad {
         /// From a look at a registration that did not pass: `None` when the look doesn't show what is registered or whether it runs.
         pub(super) fn seen(look: &Inspection) -> Option<Self> {
-            let not_shown = matches!(
-                (&look.registration, look.points_here, look.job),
-                (Registration::Unavailable(_), ..)
-                    | (Registration::Registered, Some(true) | None, Job::Unknown)
-            );
-            (!not_shown).then_some(Self(()))
+            // No `_` for a state, here and below: a new one has to be judged by whoever adds it.
+            match (&look.registration, look.job) {
+                (Registration::Unavailable(_), _) => None,
+                (Registration::Registered, Job::Unknown) => {
+                    (look.points_here == Some(false)).then_some(Self(()))
+                }
+                (
+                    Registration::Registered,
+                    Job::Absent | Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_),
+                )
+                | (
+                    Registration::Absent | Registration::NeedsApproval | Registration::SwitchedOff,
+                    _,
+                ) => Some(Self(())),
+            }
         }
 
-        /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof. No `_` here: a new kind has
-        /// to be judged by whoever adds it.
+        /// The folder or the program could be changed by others, or isn't there.
+        pub(super) fn unprotected(_: &Violation) -> Self {
+            Self(())
+        }
+
+        /// The same by the trust rule of Windows: `None` when it could not look.
+        pub(super) fn untrusted(why: &Untrusted) -> Option<Self> {
+            match &why.reason {
+                Reason::Unreadable(_) => None,
+                Reason::Missing
+                | Reason::Link
+                | Reason::WrongKind(_)
+                | Reason::UntrustedOwner(_)
+                | Reason::NullDacl
+                | Reason::Grants { .. }
+                | Reason::Writable(_)
+                | Reason::AclWrite
+                | Reason::OutsideRoot
+                | Reason::Redirected(_) => Some(Self(())),
+            }
+        }
+
+        /// The program was read back, and it is not what was written.
+        pub(super) fn other_bytes() -> Self {
+            Self(())
+        }
+
+        /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof.
         pub(super) fn not_written(error: &RegisterError) -> Option<Self> {
             match error {
                 RegisterError::Refused(_)
@@ -258,8 +307,11 @@ impl From<InstallError> for Stop {
 /// What the user hears when nobody could say whether a new registration is good.
 const STAYS: &str = "The registration stays. If the service doesn't work, install it again.";
 
-fn violation(what: &str, path: &Path, v: &Violation) -> InstallError {
-    InstallError::Refused(format!("{what} {} is not protected: {v}", path.display()))
+fn violation(what: &str, path: &Path, v: &Violation) -> Stop {
+    Stop {
+        bad: Some(ProvenBad::unprotected(v)),
+        error: InstallError::Refused(format!("{what} {} is not protected: {v}", path.display())),
+    }
 }
 
 /// `\\?\C:\x` as `C:\x` (what `canonicalize` returns on Windows is the verbatim form, which neither the trust rule's path
@@ -272,9 +324,12 @@ pub fn without_verbatim_prefix(path: &str) -> &str {
 }
 
 /// A Windows path that failed the trust rule, in words with the next step.
-fn untrusted(what: &str, e: &Untrusted) -> InstallError {
+fn untrusted(what: &str, e: &Untrusted) -> Stop {
     log::error!(what = what, path = e.path.as_str(), reason:% = e.reason; "install: not a protected place");
-    InstallError::Refused(format!("{what}: {}", e.describe()))
+    Stop {
+        bad: ProvenBad::untrusted(e),
+        error: InstallError::Refused(format!("{what}: {}", e.describe())),
+    }
 }
 
 /// Runs the plans.
@@ -290,6 +345,7 @@ pub struct Installer<'a> {
     clock: Arc<dyn Clock>,
     report: Report,
     running_here: bool,
+    before: Before,
     /// When this began.
     began: Duration,
     /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
@@ -319,6 +375,7 @@ impl<'a> Installer<'a> {
             clock: Arc::new(SystemClock),
             report: Report::default(),
             running_here: false,
+            before: Before::Nothing,
             registered: None,
             unanswered: None,
         }
@@ -359,17 +416,20 @@ impl<'a> Installer<'a> {
     /// An [`InstallError`]; a registration that is shown to be bad is removed again, and one nobody can say anything about stays.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
         self.began = self.clock.monotonic();
-        let existing = self.backend.inspect().present();
+        self.before = self.look_first()?;
+        let existing = self.before != Before::Nothing;
         self.report.replaced_existing = existing;
         self.check_source(source)?;
         let plan = plan_install(self.layout, existing);
-        log::info!(os:? = self.layout.os, existing = existing, steps = plan.len(); "install starts");
+        log::info!(os:? = self.layout.os, before:? = self.before, steps = plan.len(); "install starts");
         for step in plan {
             if let Err(Stop { error, bad }) = self.run_step(step, Some(source)) {
                 log::error!(step:? = step, error:% = error; "install failed");
-                match bad {
+                let registered =
+                    self.before == Before::Own || matches!(step, Step::Register | Step::Confirm);
+                match bad.filter(|_| registered) {
                     Some(bad) => self.remove_registration(step, bad),
-                    None if matches!(step, Step::Register | Step::Confirm) => {
+                    None if registered => {
                         log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
                     }
                     None => {}
@@ -378,6 +438,43 @@ impl<'a> Installer<'a> {
             }
         }
         Ok(self.report)
+    }
+
+    /// What is there before anything is changed. It is asked until the OS says it, for as long as an update may take to begin.
+    fn look_first(&mut self) -> Result<Before, InstallError> {
+        let mut wait = self.wait();
+        loop {
+            let look = self.backend.inspect();
+            let why = match (&look.registration, look.points_here) {
+                (Registration::Absent, _) if !look.present() => return Ok(Before::Nothing),
+                (Registration::Absent, _) => return Ok(Before::Others),
+                (Registration::Unavailable(why), _) => why.clone(),
+                (
+                    Registration::Registered
+                    | Registration::NeedsApproval
+                    | Registration::SwitchedOff,
+                    here,
+                ) => match here {
+                    Some(true) => return Ok(Before::Own),
+                    Some(false) => return Ok(Before::Others),
+                    // The plist or the unit was read, and it names no program: damaged. A file that can't be read is `Unavailable`.
+                    None if self.layout.os != Os::Windows => return Ok(Before::Others),
+                    None => "the system does not say which program the service starts".into(),
+                },
+            };
+            let passed = self.passed(&wait);
+            if passed >= self.waits.begin {
+                return Err(failed(
+                    Step::StopExisting,
+                    format!(
+                        "whether a service is there, and whose, could not be found out for {} s ({why}); nothing was changed; try again; if it says the same then, remove the service and install it again",
+                        passed.as_secs()
+                    ),
+                ));
+            }
+            log::debug!(why = why.as_str(); "install: what is there is not known yet");
+            self.pause(&mut wait);
+        }
     }
 
     /// Never leaves a registration that does not work: the next start would fail again and again.
@@ -628,7 +725,9 @@ impl<'a> Installer<'a> {
     }
 
     fn stop_existing(&mut self) -> Result<String, InstallError> {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        // Otherwise an update that is cut off, or that gets no answer, would leave the user without a service.
+        let stays = self.before == Before::Own;
         // Read before the stop: afterwards the OS may not name the process any more. The process that runs these steps is not waited for.
         let running = if self.running_here {
             None
@@ -649,15 +748,28 @@ impl<'a> Installer<'a> {
             if let Err(e) = self.backend.evict() {
                 notes.push(format!("stop: {e}"));
             }
-            let after = self
-                .backend
-                .unregister()
-                .map_err(|e| failed(Step::StopExisting, e))?;
-            log::info!(registration:? = after.registration, job:? = after.job; "stop: unregistered, read back");
+            if !stays {
+                let after = self
+                    .backend
+                    .unregister()
+                    .map_err(|e| failed(Step::StopExisting, e))?;
+                log::info!(registration:? = after.registration, job:? = after.job; "stop: unregistered, read back");
+            }
         }
         let mut wait = self.wait();
         while !self.backend.job_gone() {
-            if self.passed(&wait) >= self.waits.gone {
+            let passed = self.passed(&wait);
+            if passed >= self.waits.gone {
+                if stays {
+                    let said = notes.first().map(|n| format!(" ({n})")).unwrap_or_default();
+                    return Err(failed(
+                        Step::StopExisting,
+                        format!(
+                            "the system did not say for {} s that the service has stopped{said}; nothing was replaced; restart the computer and try again",
+                            passed.as_secs()
+                        ),
+                    ));
+                }
                 notes.push("the OS still holds the job".into());
                 break;
             }
@@ -693,14 +805,18 @@ impl<'a> Installer<'a> {
                 self.pause(&mut wait);
             }
         }
-        Ok(if notes.is_empty() {
-            "removed".into()
-        } else {
-            notes.join("; ")
-        })
+        if notes.is_empty() {
+            let done = if stays {
+                "stopped, and it stays registered"
+            } else {
+                "removed"
+            };
+            notes.push(done.into());
+        }
+        Ok(notes.join("; "))
     }
 
-    fn ensure_folder(&mut self) -> Result<String, InstallError> {
+    fn ensure_folder(&mut self) -> Result<String, Stop> {
         let copy = self.copy()?.clone();
         if self.layout.os == Os::Windows {
             // Program Files itself: nobody but administrators may replace what the install makes in it.
@@ -740,20 +856,16 @@ impl<'a> Installer<'a> {
         })
     }
 
-    fn apply_acl(&mut self) -> Result<String, InstallError> {
+    fn apply_acl(&mut self) -> Result<String, Stop> {
         let folder = self.copy()?.folder.clone();
         let args = acl_command(&folder);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        match self.sys.run(ICACLS, &refs) {
-            Ok(o) if o.success() => {}
-            Ok(o) => return Err(failed(Step::ApplyAcl, format!("icacls: {}", o.reason()))),
-            Err(e) => return Err(failed(Step::ApplyAcl, format!("icacls {e}"))),
+        let set = self.icacls(&refs)?;
+        if !set.success() {
+            return Err(failed(Step::ApplyAcl, format!("icacls: {}", set.reason())).into());
         }
         let folder_text = folder.to_string_lossy().into_owned();
-        let listing = self
-            .sys
-            .run(ICACLS, &[&folder_text])
-            .map_err(|e| failed(Step::ApplyAcl, format!("icacls {e}")))?;
+        let listing = self.icacls(&[&folder_text])?;
         acl_shape_ok(&listing.stdout).map_err(|why| failed(Step::ApplyAcl, why))?;
         // The listing says what was set; the trust rule reads the real security descriptor from the open folder (owner,
         // inheritance, every ancestor) and is what proves nobody else can change it.
@@ -762,6 +874,19 @@ impl<'a> Installer<'a> {
         trust::verify_chain(port, &text, FileKind::Dir, Some(&text), false)
             .map_err(|e| untrusted("the protected folder", &e))?;
         Ok("set and checked".into())
+    }
+
+    /// Runs `icacls` until it answers: both of its steps may be run twice.
+    fn icacls(&mut self, args: &[&str]) -> Result<Output, InstallError> {
+        let mut tries = 1;
+        loop {
+            let got: Result<Output, RunError> = self.sys.run(ICACLS, args);
+            if !ask_again(ICACLS, args, &got, tries) {
+                return got.map_err(|e| failed(Step::ApplyAcl, format!("icacls {e}")));
+            }
+            tries += 1;
+            self.sys.pause(ANSWER_PAUSE);
+        }
     }
 
     fn copy_program(&mut self, source: Option<&Path>) -> Result<String, InstallError> {
@@ -783,7 +908,7 @@ impl<'a> Installer<'a> {
         Ok(format!("sha256 {short}"))
     }
 
-    fn verify_program(&mut self) -> Result<String, InstallError> {
+    fn verify_program(&mut self) -> Result<String, Stop> {
         let program = self.layout.program.clone();
         let facts = self
             .files
@@ -806,17 +931,25 @@ impl<'a> Installer<'a> {
                 .sha256(&program)
                 .map_err(|e| failed(Step::VerifyProgram, e))?;
             if now != written {
-                return Err(failed(
-                    Step::VerifyProgram,
-                    "the copy differs from what was written",
-                ));
+                return Err(Stop {
+                    bad: Some(ProvenBad::other_bytes()),
+                    error: failed(
+                        Step::VerifyProgram,
+                        "the copy differs from what was written",
+                    ),
+                });
             }
         }
         Ok("owner, mode and hash checked".into())
     }
 
     fn register(&mut self) -> Result<String, Stop> {
-        match self.backend.register() {
+        let done = if self.before == Before::Own {
+            self.backend.update()
+        } else {
+            self.backend.register()
+        };
+        match done {
             Ok(after) => {
                 log::info!(registration:? = after.registration, job:? = after.job; "install: registered, read back");
                 self.registered = Some(after);
@@ -928,7 +1061,15 @@ impl<'a> Installer<'a> {
     }
 
     fn confirm_gone(&mut self) -> Result<String, InstallError> {
-        let look = self.backend.inspect();
+        let mut wait = self.wait();
+        // One question that failed says nothing: it is asked again until the wait ends.
+        let look = loop {
+            let look = self.backend.inspect();
+            if !look.not_known() || self.running_here || self.passed(&wait) >= self.waits.gone {
+                break look;
+            }
+            self.pause(&mut wait);
+        };
         log::info!(registration:? = look.registration, job:? = look.job; "confirm gone: read back");
         // A packaged unit stays on disk, switched off; anything registered or running is not gone. A service removing
         // itself is still the job, whose stop is in flight: only its registration is judged.
@@ -940,6 +1081,12 @@ impl<'a> Installer<'a> {
         } else {
             look.withdrawn()
         };
+        if !gone && look.not_known() {
+            return Err(failed(
+                Step::ConfirmGone,
+                "the system does not say whether the service is gone; remove it again",
+            ));
+        }
         if !gone {
             return Err(failed(
                 Step::ConfirmGone,

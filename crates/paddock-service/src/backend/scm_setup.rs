@@ -1,0 +1,300 @@
+//! What Windows keeps about a service, judged against what this copy would make: whether a service that was set up again in place
+//! ([`set_up_again`]) is now the same as a new one ([`difference`]). Pure text, read where the Service Control Manager keeps it, in the
+//! registry: one question, and its names and numbers don't depend on the display language as those of `sc qc` do.
+
+use crate::render::{ScmConfig, sc_commands};
+use crate::spec::WindowsStart;
+use std::collections::BTreeMap;
+
+/// `SERVICE_WIN32_OWN_PROCESS`, `SERVICE_AUTO_START` and `SERVICE_ERROR_NORMAL`: what `sc create` gives a service.
+const NEW: [(&str, u64); 3] = [("Type", 0x10), ("Start", 2), ("ErrorControl", 1)];
+
+/// The key that holds the service.
+pub(super) fn key(name: &str) -> String {
+    format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}")
+}
+
+/// The `sc` calls that give a service that is there the state of a new one. `sc config` changes only what it is given, so every property that
+/// `sc create` sets by itself is given here. What these calls can't set back, [`difference`] finds.
+pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
+    let own = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut calls = vec![
+        own(&[
+            "config",
+            &c.name,
+            "type=",
+            "own",
+            "start=",
+            c.start.sc_word(),
+            "error=",
+            "normal",
+            "binPath=",
+            &c.command_line,
+            // No other service.
+            "depend=",
+            "/",
+            "obj=",
+            "LocalSystem",
+            "DisplayName=",
+            &c.display_name,
+        ]),
+        own(&["sidtype", &c.name, "none"]),
+    ];
+    for mut call in sc_commands(c).into_iter().skip(1) {
+        if call[0] == "failure" {
+            // Without these two it keeps a program that Windows runs, and a message that it shows, after a failure.
+            call.extend(own(&["reboot=", "", "command=", ""]));
+        }
+        calls.push(call);
+    }
+    calls
+}
+
+/// What is different from a new service, in words for the log; `None`: nothing. `registry` is what `reg query` prints for [`key`], `rights` what
+/// `sc sdshow` prints. A value that a new service doesn't have is a difference too, whatever it means.
+pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
+    let (values, keys) = entries(registry);
+    let number = |name: &str| values.get(name).map_or(Some(0), |v| number(v));
+    let text = |name: &str| values.get(name).copied().unwrap_or_default();
+    let list = |name: &str| {
+        let mut all: Vec<&str> = text(name).split(r"\0").filter(|w| !w.is_empty()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    let mut privileges: Vec<&str> = c.privileges.iter().map(String::as_str).collect();
+    privileges.sort_unstable();
+    privileges.dedup();
+    let delayed = u64::from(c.start == WindowsStart::Delayed);
+    let same = |name: &str| match name {
+        "Type" | "Start" | "ErrorControl" => NEW
+            .iter()
+            .any(|(n, new)| *n == name && number(name) == Some(*new)),
+        "DelayedAutostart" => number(name) == Some(delayed),
+        "ServiceSidType" => number(name) == Some(0),
+        "FailureActionsOnNonCrashFailures" => number(name) == Some(1),
+        "ImagePath" => text(name).eq_ignore_ascii_case(c.command_line.trim()),
+        "ObjectName" => text(name).eq_ignore_ascii_case("LocalSystem"),
+        "DisplayName" => text(name) == c.display_name,
+        "Description" => text(name) == c.description,
+        "DependOnService" | "DependOnGroup" | "FailureCommand" | "RebootMessage" => {
+            text(name).is_empty()
+        }
+        "RequiredPrivileges" => list(name) == privileges,
+        "FailureActions" => failure_actions(text(name)).as_ref() == Some(&planned_actions(c)),
+        // A new service doesn't have it.
+        _ => false,
+    };
+    // Those that a new service has, and those that are there.
+    let has = [
+        "Type",
+        "Start",
+        "ErrorControl",
+        "ImagePath",
+        "ObjectName",
+        "DisplayName",
+        "Description",
+        "DelayedAutostart",
+        "RequiredPrivileges",
+        "FailureActions",
+        "FailureActionsOnNonCrashFailures",
+    ];
+    if let Some(name) = has
+        .into_iter()
+        .chain(values.keys().copied())
+        .find(|n| !same(n))
+    {
+        return Some(match values.get(name) {
+            Some(held) => format!("{name} is `{held}`"),
+            None => format!("{name} is not set"),
+        });
+    }
+    if let Some(name) = keys.iter().find(|k| !k.eq_ignore_ascii_case("Security")) {
+        return Some(format!("it has the key {name}"));
+    }
+    match &c.sddl {
+        Some(sddl) if aces(sddl).is_some() && aces(sddl) == aces(rights) => None,
+        Some(_) => Some(format!("its rights are `{}`", rights.trim())),
+        // What Windows gives a new service isn't written down here, so nobody can say whether they were changed.
+        None => Some("its rights can't be set back".into()),
+    }
+}
+
+/// The values (name and data) and the names of the keys below it in what `reg query <key>` prints.
+fn entries(registry: &str) -> (BTreeMap<&str, &str>, Vec<&str>) {
+    let mut values = BTreeMap::new();
+    let mut keys = Vec::new();
+    for line in registry.lines().map(str::trim_end) {
+        if let Some(value) = line.strip_prefix("    ") {
+            if let Some((name, rest)) = value.split_once("    REG_") {
+                values.insert(name, rest.split_once("    ").map_or("", |(_, data)| data));
+            }
+        } else if line.starts_with("HKEY_") {
+            keys.push(line);
+        }
+    }
+    // The first is the service's own.
+    let below = keys.into_iter().skip(1);
+    let last = |k: &'_ str| k.rsplit('\\').next().map(str::len).unwrap_or_default();
+    (values, below.map(|k| &k[k.len() - last(k)..]).collect())
+}
+
+fn number(data: &str) -> Option<u64> {
+    let data = data.trim();
+    match data.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => data.parse().ok(),
+    }
+}
+
+/// When failures are forgotten (seconds), and each action (1: restart) with its delay (milliseconds).
+type Actions = (u32, Vec<(u32, u32)>);
+
+fn planned_actions(c: &ScmConfig) -> Actions {
+    let millis = |d: &std::time::Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX);
+    (
+        u32::try_from(c.reset_after.as_secs()).unwrap_or(u32::MAX),
+        c.restart_delays.iter().map(|d| (1, millis(d))).collect(),
+    )
+}
+
+/// `SERVICE_FAILURE_ACTIONS` as the registry holds it: numbers of 4 bytes, the reset time, two for the texts (they stand in values of their
+/// own), how many actions, where they begin, and the actions.
+fn failure_actions(hex: &str) -> Option<Actions> {
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    let numbers: Vec<u32> = bytes
+        .chunks(4)
+        .map(|b| Some(u32::from_le_bytes(b.try_into().ok()?)))
+        .collect::<Option<_>>()?;
+    let [reset, _, _, count, _, actions @ ..] = numbers.as_slice() else {
+        return None;
+    };
+    let actions: Vec<(u32, u32)> = actions
+        .chunks(2)
+        .map(|a| Some((a[0], *a.get(1)?)))
+        .collect::<Option<_>>()?;
+    (usize::try_from(*count).ok()? == actions.len()).then_some((*reset, actions))
+}
+
+/// The entries of the access list (`D:`) of a security descriptor, sorted, and the rights in each sorted too: Windows writes them in an order
+/// of its own. `None` when the text has no such list or one that isn't understood. The list for auditing (`S:`) gives nobody a right.
+fn aces(sddl: &str) -> Option<Vec<Vec<String>>> {
+    let list = sddl.trim().strip_prefix("D:")?;
+    let list = list.split("S:").next()?;
+    let mut all = Vec::new();
+    for ace in list.split_inclusive(')') {
+        let mut fields: Vec<String> = ace
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .split(';')
+            .map(str::to_string)
+            .collect();
+        let rights = fields.get_mut(2)?;
+        let mut words: Vec<String> = rights
+            .as_bytes()
+            .chunks(2)
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect();
+        words.sort();
+        *rights = words.concat();
+        all.push(fields);
+    }
+    all.sort();
+    Some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn config() -> ScmConfig {
+        ScmConfig {
+            name: "Pitwall".into(),
+            display_name: "Pitwall server".into(),
+            description: "Serves models.".into(),
+            command_line: r#""C:\Program Files\Pitwall\pitwall-server.exe" --service"#.into(),
+            restart_delays: [10, 60, 300].map(Duration::from_secs),
+            reset_after: Duration::from_secs(86_400),
+            privileges: vec![
+                "SeImpersonatePrivilege".into(),
+                "SeChangeNotifyPrivilege".into(),
+            ],
+            sddl: Some("D:(A;;CCLCSW;;;SY)(A;;LCRP;;;IU)".into()),
+            start: WindowsStart::Delayed,
+        }
+    }
+
+    /// As `reg query` prints the key of a service that was made with `sc create` and the calls after it.
+    const REGISTRY: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n    Type    REG_DWORD    0x10\r\n    Start    REG_DWORD    0x2\r\n    ErrorControl    REG_DWORD    0x1\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Pitwall\\pitwall-server.exe\" --service\r\n    DisplayName    REG_SZ    Pitwall server\r\n    ObjectName    REG_SZ    LocalSystem\r\n    DelayedAutostart    REG_DWORD    0x1\r\n    Description    REG_SZ    Serves models.\r\n    RequiredPrivileges    REG_MULTI_SZ    SeChangeNotifyPrivilege\\0SeImpersonatePrivilege\r\n    FailureActions    REG_BINARY    805101000000000000000000030000001400000001000000102700000100000060EA000001000000E0930400\r\n    FailureActionsOnNonCrashFailures    REG_DWORD    0x1\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\\Security\r\n";
+    const RIGHTS: &str = "\r\nD:(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)S:(AU;FA;CC;;;WD)\r\n";
+
+    #[test]
+    fn a_service_that_was_just_made_has_no_difference() {
+        assert_eq!(difference(REGISTRY, RIGHTS, &config()), None);
+        // An empty value that `sc config` may leave.
+        let more = REGISTRY.replace(
+            "    Start  ",
+            "    DependOnService    REG_MULTI_SZ    \r\n    FailureCommand    REG_SZ    \r\n    Start  ",
+        );
+        assert_eq!(difference(&more, RIGHTS, &config()), None);
+    }
+
+    /// Each line of the good text is missing once, and damaged once: every one of them counts.
+    #[test]
+    fn every_property_that_is_missing_or_other_is_named() {
+        let lines: Vec<&str> = REGISTRY.lines().filter(|l| l.starts_with("    ")).collect();
+        assert_eq!(lines.len(), 11);
+        for line in lines {
+            let name = line.trim_start().split("    ").next().unwrap();
+            for other in [String::new(), format!("{line}9")] {
+                let changed = REGISTRY.replacen(line, &other, 1);
+                let why = difference(&changed, RIGHTS, &config());
+                assert!(
+                    why.as_ref().is_some_and(|w| w.starts_with(name)),
+                    "{name}: {why:?}"
+                );
+            }
+        }
+        for odd in ["", "ERROR: Access is denied.", "HKEY_LOCAL_MACHINE\\X"] {
+            assert!(difference(odd, RIGHTS, &config()).is_some(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn rights_that_are_other_or_not_understood_are_a_difference() {
+        for odd in [
+            "D:(A;;LCRP;;;IU)",
+            "D:(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)(A;;GA;;;WD)",
+            "D:(A;;LCRPWD;;;IU)(A;;SWLCCC;;;SY)",
+            "D:PAI(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)",
+            "D:(A;;LCRP;;;IU",
+            "D:(A)",
+            "",
+        ] {
+            assert!(difference(REGISTRY, odd, &config()).is_some(), "{odd}");
+        }
+        // Not known what they were.
+        let c = ScmConfig {
+            sddl: None,
+            ..config()
+        };
+        assert!(difference(REGISTRY, RIGHTS, &c).is_some());
+    }
+
+    #[test]
+    fn damaged_failure_actions_are_none() {
+        for odd in [
+            "",
+            "8",
+            "80510100",
+            "8051010000000000000000000300000014000000",
+            "ä1510100",
+        ] {
+            assert_eq!(failure_actions(odd), None, "{odd}");
+        }
+    }
+}

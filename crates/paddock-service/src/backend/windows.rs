@@ -11,6 +11,7 @@
     )
 )]
 
+use super::scm_setup;
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
     Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, as_written,
@@ -352,13 +353,13 @@ fn no_setup(why: &str) -> String {
 }
 
 impl WindowsService {
-    /// Runs `sc` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
+    /// Runs `program` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
     /// system itself: an app's audit of the elevated step reads them here.
-    fn answered(&mut self, args: &[&str]) -> Result<(Output, u32), RunError> {
+    fn answered(&mut self, program: &str, args: &[&str]) -> Result<(Output, u32), RunError> {
         let mut tries = 1;
         loop {
-            let got = self.sys.run(SC, args);
-            if !ask_again(SC, args, &got, tries) {
+            let got = self.sys.run(program, args);
+            if !ask_again(program, args, &got, tries) {
                 return got.map(|out| (out, tries));
             }
             tries += 1;
@@ -373,7 +374,7 @@ impl WindowsService {
     fn make(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         for call in sc_commands(config) {
             let args: Vec<&str> = call.iter().map(String::as_str).collect();
-            match self.answered(&args).map_err(|e| no_answer(SC, &e))? {
+            match self.answered(SC, &args).map_err(|e| no_answer(SC, &e))? {
                 (o, _) if o.success() => {}
                 // The try that gave no answer has made it.
                 (o, tries)
@@ -385,11 +386,59 @@ impl WindowsService {
         self.verify_before_start(config)
     }
 
+    /// Gives a service that is there the state of a new one, and reads it back. The answer says why that didn't work; `None`: it did.
+    ///
+    /// # Errors
+    /// [`RegisterError::NoAnswer`]: Windows didn't say, also after several tries.
+    fn set_up_again(&mut self, config: &ScmConfig) -> Result<Option<String>, RegisterError> {
+        for call in scm_setup::set_up_again(config) {
+            let args: Vec<&str> = call.iter().map(String::as_str).collect();
+            let (out, _) = self.answered(SC, &args).map_err(|e| no_answer(SC, &e))?;
+            if !out.success() {
+                return Ok(Some(format!("sc {}: {}", args[0], out.reason())));
+            }
+        }
+        let (registry, _) = self
+            .answered(REG, &["query", &scm_setup::key(&config.name)])
+            .map_err(|e| no_answer(REG, &e))?;
+        let (rights, _) = self
+            .answered(SC, &["sdshow", &config.name])
+            .map_err(|e| no_answer(SC, &e))?;
+        for (what, out) in [("reg query", &registry), ("sc sdshow", &rights)] {
+            if !out.success() {
+                return Ok(Some(format!("{what}: {}", out.reason())));
+            }
+        }
+        Ok(scm_setup::difference(
+            &registry.stdout,
+            &rights.stdout,
+            config,
+        ))
+    }
+
+    /// Starts the service and looks at it.
+    fn start(&mut self, name: &str) -> Result<Inspection, RegisterError> {
+        let late = match self.sys.run(SC, &["start", name]) {
+            // 1056: already running.
+            Ok(o) if o.success() || o.code == Some(1056) => None,
+            Ok(o) => return Err(sc_failure("sc start", &o)),
+            // Whether it started is not known; the look below and the caller's wait for the start say it.
+            Err(e) if e.was_started() => {
+                log::warn!(service = name, error:% = e; "windows: sc start gave no answer; the service is looked at");
+                Some(no_answer("sc start", &e))
+            }
+            Err(e) => return Err(no_answer(SC, &e)),
+        };
+        let after = self.inspect();
+        log::info!(service = name, registration:? = after.registration, job:? = after.job; "windows: service registered, read back");
+        as_started(after, false, late)
+    }
+
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
     /// command line that was written, the checked program with its arguments.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         let (out, _) = self
-            .answered(&["qc", &config.name])
+            .answered(SC, &["qc", &config.name])
             .map_err(|e| no_answer(SC, &e))?;
         let held = out
             .success()
@@ -414,7 +463,7 @@ impl WindowsService {
     /// Deletes a service that was made and never started, because it is not what was written or because nobody could check it: Windows would
     /// start it with the computer, and it runs as the system, so a service nobody checked must not run once. The answer says what became of it.
     fn take_back(&mut self, name: &str) -> String {
-        match self.answered(&["delete", name]) {
+        match self.answered(SC, &["delete", name]) {
             Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
@@ -437,7 +486,7 @@ impl WindowsService {
             return Ok(());
         }
         let (out, _) = self
-            .answered(&["qprivs", name])
+            .answered(SC, &["qprivs", name])
             .map_err(|e| no_answer(SC, &e))?;
         if !out.success() {
             return Err(sc_failure("sc qprivs", &out));
@@ -562,20 +611,27 @@ impl Backend for WindowsService {
                 config.name
             )));
         }
-        let late = match self.sys.run(SC, &["start", &config.name]) {
-            // 1056: already running.
-            Ok(o) if o.success() || o.code == Some(1056) => None,
-            Ok(o) => return Err(sc_failure("sc start", &o)),
-            // Whether it started is not known; the look below and the caller's wait for the start say it.
-            Err(e) if e.was_started() => {
-                log::warn!(service = config.name.as_str(), error:% = e; "windows: sc start gave no answer; the service is looked at");
-                Some(no_answer("sc start", &e))
-            }
-            Err(e) => return Err(no_answer(SC, &e)),
+        self.start(&config.name)
+    }
+
+    /// The service was there before, and stays there: it is set up again in place, so that whenever this is cut off Windows still has a
+    /// service that it starts with the computer. Only one that can't be given the state of a new one is deleted and made again. While Windows
+    /// doesn't answer, nothing is deleted.
+    fn update(&mut self) -> Result<Inspection, RegisterError> {
+        let config = scm_config(&self.spec, &self.target.exe_text());
+        self.register_event_source();
+        let Some(why) = self.set_up_again(&config)? else {
+            log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
+            return self.start(&config.name);
         };
-        let after = self.inspect();
-        log::info!(service = config.name.as_str(), registration:? = after.registration, job:? = after.job; "windows: service registered, read back");
-        as_started(after, false, late)
+        log::warn!(service = config.name.as_str(), why = why.as_str(); "windows: the service can't be given the state of a new one; it is deleted and made again");
+        let (out, _) = self
+            .answered(SC, &["delete", &config.name])
+            .map_err(|e| no_answer(SC, &e))?;
+        if !out.success() && out.code != Some(sc_exit::DOES_NOT_EXIST) {
+            return Err(sc_failure("sc delete", &out));
+        }
+        self.register()
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {
@@ -593,8 +649,8 @@ impl Backend for WindowsService {
             }
             Ok(_) => {}
         }
-        match self.sys.run(SC, &["delete", &name]) {
-            Ok(o)
+        match self.answered(SC, &["delete", &name]) {
+            Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
                     || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
@@ -607,7 +663,7 @@ impl Backend for WindowsService {
                 }
                 Ok(after)
             }
-            Ok(o) => Err(UnregisterError::Failed(
+            Ok((o, _)) => Err(UnregisterError::Failed(
                 sc_failure("sc delete", &o).to_string(),
             )),
             Err(e) => Err(UnregisterError::Failed(format!("sc.exe {e}"))),
