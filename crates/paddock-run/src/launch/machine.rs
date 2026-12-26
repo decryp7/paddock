@@ -132,20 +132,20 @@ fn pressure() -> Reading<u64> {
     if !cfg!(target_os = "linux") {
         return Err(Unread::NotOffered);
     }
-    match std::fs::read_to_string("/proc/pressure/cpu") {
-        Ok(text) => waited(&text).ok_or(Unread::Failed),
-        Err(e) => Err(no_pressure(e.kind())),
-    }
+    pressure_of(std::fs::read_to_string("/proc/pressure/cpu"))
 }
 
-/// What it says when the pressure file cannot be read.
-fn no_pressure(why: std::io::ErrorKind) -> Unread {
+/// What the pressure file says, or why it says nothing.
+fn pressure_of(file: std::io::Result<String>) -> Reading<u64> {
     use std::io::ErrorKind::{NotFound, PermissionDenied, Unsupported};
-    match why {
-        PermissionDenied => Unread::NotAllowed,
-        // A kernel without it, or one that has it switched off.
-        NotFound | Unsupported => Unread::NotOffered,
-        _ => Unread::Failed,
+    match file {
+        Ok(text) => waited(&text).ok_or(Unread::Failed),
+        Err(e) => Err(match e.kind() {
+            PermissionDenied => Unread::NotAllowed,
+            // A kernel without it, or one that has it switched off.
+            NotFound | Unsupported => Unread::NotOffered,
+            _ => Unread::Failed,
+        }),
     }
 }
 
@@ -180,8 +180,11 @@ mod tests {
             (ErrorKind::Interrupted, Unread::Failed),
         ];
         for (kind, reads) in said {
-            assert_eq!(no_pressure(kind), reads, "{kind:?}");
+            assert_eq!(pressure_of(Err(kind.into())), Err(reads), "{kind:?}");
         }
+        let text = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1234\n";
+        assert_eq!(pressure_of(Ok(text.into())), Ok(1234));
+        assert_eq!(pressure_of(Ok("other".into())), Err(Unread::Failed));
     }
 
     /// Whatever this machine can say lies within what it has.

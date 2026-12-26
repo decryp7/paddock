@@ -41,6 +41,8 @@ pub enum FoundKind {
     Running,
     /// Running, but it speaks another client contract version.
     Incompatible,
+    /// Its data folder exists, and whether it runs is not known; [`LinkView::problem`] says why.
+    Unclear,
 }
 
 /// A pairing that waits for the user's approval in Pitwall.
@@ -317,7 +319,7 @@ impl Link {
             port: None,
             spec: None,
         };
-        let (port, installed) = match self.cfg.locator.look() {
+        let (port, installed, note) = match self.cfg.locator.look() {
             Found::Absent => return nothing(v),
             Found::Discovered(d) if d.api_version != API_VERSION => {
                 v.found = FoundKind::Incompatible;
@@ -325,22 +327,40 @@ impl Link {
                 v.problem = Some(self.incompatible(&d.version, d.api_version));
                 return nothing(v);
             }
-            Found::Discovered(d) => (Some(d.port), true),
+            Found::Discovered(d) => (Some(d.port), true, None),
             Found::Guess {
-                port, installed, ..
-            } => (port, installed),
+                port,
+                installed,
+                note,
+            } => (port, installed, note),
         };
         v.found = if installed {
             FoundKind::Installed
         } else {
             FoundKind::Absent
         };
-        let Some(port) = port else { return nothing(v) };
-        let health = match self.client(port, None).health() {
-            Ok(h) => h,
-            // Something else on the port, or nothing: not Pitwall.
-            // conformance: dropped-error — what is there, if anything, does not answer as Pitwall: the view says that it is not running, and the next look asks again
-            Err(_) => return nothing(v),
+        let health = port.map(|port| self.client(port, None).health());
+        let (port, health) = match (port, health) {
+            (Some(port), Some(Ok(health))) => (port, health),
+            (_, health) => {
+                // Only a refused connection says that nothing is there. A file that cannot be used may name another port.
+                let failed = health
+                    .and_then(Result::err)
+                    .filter(|e| *e != PitwallError::NotRunning)
+                    .map(|e| e.user_message(self.app_name()));
+                let why: Vec<String> = [failed, note]
+                    .iter()
+                    .flatten()
+                    .map(|w| sentence(w))
+                    .collect();
+                if !why.is_empty() {
+                    if installed {
+                        v.found = FoundKind::Unclear;
+                    }
+                    v.problem = Some(why.join(" "));
+                }
+                return nothing(v);
+            }
         };
         v.version = Some(health.version.chars().take(64).collect());
         if health.api_version != API_VERSION {
@@ -460,7 +480,7 @@ impl Link {
     fn not_ready(&self, v: &LinkView) -> PitwallError {
         match v.found {
             FoundKind::Absent | FoundKind::Installed => PitwallError::NotRunning,
-            FoundKind::Incompatible => {
+            FoundKind::Incompatible | FoundKind::Unclear => {
                 PitwallError::NotReady(v.problem.clone().unwrap_or_default())
             }
             FoundKind::Running if !v.paired => PitwallError::NeedsPairing,
@@ -533,7 +553,7 @@ impl Link {
         }
         let port = match (view.found, self.inner().port) {
             (FoundKind::Running, Some(p)) => p,
-            (FoundKind::Incompatible, _) => {
+            (FoundKind::Incompatible | FoundKind::Unclear, _) => {
                 return Err(PitwallError::NotReady(view.problem.unwrap_or_default()));
             }
             _ => return Err(PitwallError::NotRunning),
@@ -563,6 +583,7 @@ impl Link {
         std::thread::Builder::new()
             .name("pitwall-pairing".into())
             .spawn(move || {
+                let mut failed = None;
                 // The poll ends with an outcome, a cancel, the expiry or the owner going away.
                 loop {
                     sleeper.sleep(every, &cancel);
@@ -570,8 +591,7 @@ impl Link {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let Some(outcome) =
-                        link.poll_once(port, &start.pairing_id, &start.poll_token, give_up_at)
+                    let Some(outcome) = link.poll_once(port, &start, give_up_at, &mut failed)
                     else {
                         continue;
                     };
@@ -583,19 +603,32 @@ impl Link {
         Ok(self.view())
     }
 
-    /// One poll of a waiting pairing: `None` keeps waiting, `Some` ends it.
+    /// One poll of a waiting pairing: `None` keeps waiting, `Some` ends it. `failed` keeps why the last poll failed, for the end of
+    /// the pairing's time.
     fn poll_once(
         &self,
         port: u16,
-        id: &str,
-        token: &str,
+        start: &crate::wire::Pairing,
         give_up_at: u64,
+        failed: &mut Option<PitwallError>,
     ) -> Option<Result<(), PitwallError>> {
         if self.cfg.clock.now_ms() > give_up_at {
-            return Some(Err(PitwallError::PairingExpired));
+            return Some(Err(match failed.take() {
+                None => PitwallError::PairingExpired,
+                Some(why) => PitwallError::NotReady(format!(
+                    "the pairing request expired, and the last look at it failed. {}. Choose Connect to try again",
+                    why.user_message(self.app_name())
+                )),
+            }));
         }
-        match self.client(port, None).poll_pairing(id, token) {
-            Ok(PairPoll::Pending) => None,
+        let poll = self
+            .client(port, None)
+            .poll_pairing(&start.pairing_id, &start.poll_token);
+        match poll {
+            Ok(PairPoll::Pending) => {
+                *failed = None;
+                None
+            }
             Ok(PairPoll::Approved(Some(key))) => Some(
                 self.keys
                     .set(&key)
@@ -604,8 +637,11 @@ impl Link {
             Ok(PairPoll::Approved(None)) => Some(Err(PitwallError::NotReady("Pitwall says the key was already delivered; connect again".into()))),
             Ok(PairPoll::Denied) => Some(Err(PitwallError::PairingDenied)),
             Err(e) if e.is_gone() => Some(Err(e)),
-            // conformance: dropped-error — a hiccup of one poll is not the end of the pairing: the next one asks again, until it expires
-            Err(_) => None,
+            // A hiccup of one poll is not the end of the pairing: the next one asks again, until it expires.
+            Err(e) => {
+                *failed = Some(e);
+                None
+            }
         }
     }
 

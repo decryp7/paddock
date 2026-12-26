@@ -13,6 +13,8 @@ pub const PASSED_VAR: &str = "DEVKIT_FRONT_PASSED";
 pub struct Own {
     /// The program files of the fronts of this call: the running one ([`std::env::current_exe`]) first.
     exes: Vec<PathBuf>,
+    /// The same as one text: what the next front of this call is told in [`PASSED_VAR`].
+    passed: OsString,
     /// The folder the shim was started from when its path was explicit (`<dir>/cargo` and not a bare `cargo`).
     invoked_dir: Option<PathBuf>,
 }
@@ -22,7 +24,8 @@ impl Own {
     ///
     /// # Errors
     ///
-    /// When the front doesn't know its own file: then it can't be told from the real tool and could start itself again and again.
+    /// When the front doesn't know its own file, or the next front could not be told of it: then it can't be told from the real tool, and
+    /// fronts could start each other again and again.
     pub fn new(
         exe: std::io::Result<PathBuf>,
         invoked_dir: Option<PathBuf>,
@@ -39,13 +42,22 @@ impl Own {
                 exes.push(p);
             }
         }
-        Ok(Own { exes, invoked_dir })
+        let passed = std::env::join_paths(&exes).map_err(|why| {
+            format!(
+                "the next front could not be told of {}, so the two could start each other instead of the real tool: {why}. Next: run the tool by its full path, and install the front in a folder whose name is without that character",
+                exes[0].display()
+            )
+        })?;
+        Ok(Own {
+            exes,
+            passed,
+            invoked_dir,
+        })
     }
 
     /// What the next front of this call is told in [`PASSED_VAR`].
-    pub fn passed(&self) -> OsString {
-        // conformance: dropped-error — a folder whose name holds the separator cannot stand on PATH, so none was found there
-        std::env::join_paths(&self.exes).unwrap_or_default()
+    pub fn passed(&self) -> &OsStr {
+        &self.passed
     }
 }
 
@@ -108,13 +120,13 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(x.len() == y.len() && std::fs::read(a)? == std::fs::read(b)?)
 }
 
-/// The program that `tool` runs when it is found in the folder `dir`. One that nobody can look at is passed over: this system would not start it
-/// either.
+/// The program that `tool` runs when it is found in the folder `dir`.
 pub(super) fn tool_in(dir: &Path, tool: &str) -> Option<PathBuf> {
     names(tool)
         .into_iter()
         .map(|n| dir.join(n))
-        .find(|file| matches!(is_runnable(file), Ok(true)))
+        // conformance: dropped-error — a file that nobody can look at is passed over, as the system passes it over when it starts a program by name
+        .find(|file| is_runnable(file).is_ok_and(|yes| yes))
 }
 
 /// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor a shim of this call.

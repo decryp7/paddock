@@ -67,12 +67,10 @@ pub fn teardown_step_on(
         done: done.clone(),
         panicked: panicked.clone(),
     };
-    let spawned = std::thread::Builder::new()
-        .name(format!("paddock-teardown-{step}"))
-        .spawn(move || {
-            let _finished = finished;
-            f();
-        });
+    let spawned = spawn(format!("paddock-teardown-{step}"), move || {
+        let _finished = finished;
+        f();
+    });
     let end = match spawned {
         Err(why) => {
             log::warn!(Step = step, error:% = why; "Teardown: no thread could start for {step}");
@@ -98,6 +96,14 @@ pub fn teardown_step_on(
         }
     }
     end
+}
+
+fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::NO_THREAD.get() {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new().name(name).spawn(f).map(drop)
 }
 
 /// The once-only flags of one app's exit: the watchdog is armed once, the teardown runs once (the watchdog and the
@@ -158,7 +164,21 @@ pub fn end_stalled_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Whether this test's system can start no thread.
+        pub(super) static NO_THREAD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_step_that_gets_no_thread_has_failed_and_holds_nothing_up() {
+        NO_THREAD.set(true);
+        // A clock that nobody moves on: a wait would never end.
+        let clock = paddock_jobs::time::FakeClock::new();
+        let end = teardown_step_on(&clock, "no thread", EXIT_STALL_LIMIT, || {});
+        assert_eq!(end, StepEnd::Failed);
+    }
 
     #[test]
     fn teardown_steps_are_bounded_and_say_how_they_ended() {

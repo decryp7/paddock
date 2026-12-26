@@ -485,7 +485,7 @@ impl Capture {
         at.intr = intr;
         at.capture = None;
         at.trace.push(line);
-        let (rec, damaged) = self.rec.peek();
+        let (rec, damaged) = (self.rec.load(), self.rec.peek().is_err());
         self.snaps.push((intr, at, rec, damaged));
     }
 }
@@ -797,18 +797,18 @@ impl Backend for SimBackend {
 
     /// The process of the job the OS runs: the old build's job that outlived a removal has its own, older identity, so the
     /// settle check can tell it from the job this registration started (ADR 0056 P1-4).
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let sim = lk(&self.s);
         let w = &sim.w;
         if w.job != Job::Running {
-            return None;
+            return Ok(None);
         }
         let pid = 1000 + w.job_ver as u32;
         let started = if w.job_ver == w.owner { u64::MAX } else { 1 };
-        Some(paddock_proc::ProcessId::new(
+        Ok(Some(paddock_proc::ProcessId::new(
             pid,
             paddock_proc::StartTime::from_micros(started),
-        ))
+        )))
     }
     fn pause(&mut self, how_long: Duration) {
         advance(
@@ -1184,7 +1184,7 @@ fn run(
         }
     };
     let s = lk(&sim);
-    let (recorded, damaged) = rec.peek();
+    let (recorded, damaged) = (rec.load(), rec.peek().is_err());
     let edge = conclude(
         &entry,
         ev,

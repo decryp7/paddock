@@ -854,6 +854,73 @@ fn every_way_pitwall_can_be_absent_is_a_state_with_a_fix() {
     ));
 }
 
+/// Only a refused connection says that Pitwall is not running. Any other answer, and a file of its place that cannot be used, leaves that
+/// open, and the user reads why.
+#[test]
+fn a_pitwall_that_nobody_can_tell_about_is_not_called_not_running() {
+    let link_in = |dir: &std::path::Path, port| {
+        Link::new(LinkConfig::new(
+            app(),
+            Locator::in_dir(dir, port, Arc::new(|p| p == 42)),
+            Arc::new(MemorySecrets::new("Debrief")),
+        ))
+    };
+    let failing = || {
+        rig(FakeState {
+            failures: vec![(
+                "/x/v1/health".into(),
+                Failure {
+                    status: 500,
+                    code: "engine_error".into(),
+                    message: "no disk left".into(),
+                    retry_after: None,
+                },
+            )],
+            ..keyed()
+        })
+    };
+    let unclear = |link: &Link, why: &str| {
+        let v = link.view();
+        let state = AiState::from_view(&v, link.needs(), false);
+        assert!(
+            matches!(&state, AiState::Unavailable { message } if message.contains(why)),
+            "{state:?}"
+        );
+        let e = link.ready(Priority::Interactive).unwrap_err();
+        assert!(
+            matches!(&e, PitwallError::NotReady(m) if m.contains(why)),
+            "{e:?}"
+        );
+    };
+    let r = failing();
+    r.link.probe();
+    unclear(&r.link, "no disk left");
+    let e = failing().link.connect(true).unwrap_err();
+    assert!(matches!(e, PitwallError::NotReady(m) if m.contains("no disk left")));
+
+    // The file cannot be used, so on which port Pitwall answers is not known: with no port to try, and with one where nothing listens.
+    let r = rig(keyed());
+    std::fs::write(r.dir.path().join(FILE_NAME), "{").unwrap();
+    r.fake.kill();
+    for port in [None, Some(r.fake.port)] {
+        let link = link_in(r.dir.path(), port);
+        link.probe();
+        unclear(&link, "discovery file is damaged");
+    }
+    // Without the file nothing is open: installed, and nothing answers.
+    std::fs::remove_file(r.dir.path().join(FILE_NAME)).unwrap();
+    let link = link_in(r.dir.path(), Some(r.fake.port));
+    let v = link.probe();
+    assert_eq!((v.found, v.problem), (FoundKind::Installed, None));
+
+    // Pitwall was never here, and another program has its port: still not installed.
+    let r = failing();
+    let link = link_in(&r.dir.path().join("missing"), Some(r.fake.port));
+    let v = link.probe();
+    assert_eq!(v.found, FoundKind::Absent);
+    assert!(v.problem.unwrap().contains("no disk left"));
+}
+
 #[test]
 fn paused_stopped_and_no_model_are_states_not_errors() {
     let r = rig(FakeState {
@@ -1609,6 +1676,43 @@ fn the_snapshot_the_shared_component_draws_follows_the_session() {
     );
     assert_eq!(paddock_pitwall::status::COMMANDS[0], "pitwall_state");
     drop(r.ticks);
+}
+
+#[test]
+fn a_pairing_that_expires_names_the_last_poll_that_failed() {
+    let failure = Failure {
+        status: 500,
+        code: "engine_error".into(),
+        message: "no disk left".into(),
+        retry_after: None,
+    };
+    for (polls_after, named) in [(0, true), (1, false)] {
+        let r = rig_with(
+            FakeState {
+                pair: PairMode::Pending,
+                pending_polls: 0,
+                failures: vec![("/x/v1/pair/pr1-abc".into(), failure.clone())],
+                ..FakeState::default()
+            },
+            true,
+            42,
+            1,
+        );
+        r.link.connect(true).unwrap();
+        let tx = r.ticks.as_ref().unwrap();
+        for poll in 0..=polls_after {
+            tx.send(()).unwrap();
+            while r.fake.requests_to("/x/v1/pair/pr1-abc").len() <= poll {
+                std::thread::yield_now();
+            }
+        }
+        r.clock.advance(Duration::from_millis(300_001));
+        tx.send(()).unwrap();
+        next_event(&r, |_| r.link.view().pairing.is_none());
+        let why = r.link.view().problem.unwrap();
+        assert!(why.contains("expired"), "{why}");
+        assert_eq!(why.contains("no disk left"), named, "{why}");
+    }
 }
 
 #[test]

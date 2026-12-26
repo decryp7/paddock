@@ -1094,11 +1094,11 @@ impl Accepting {
                     return;
                 }
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((stream, peer)) => {
                         // mio accepts in non-blocking mode; the connection's reads and writes block (in slices).
                         let stream = TcpStream::from(stream);
                         match stream.set_nonblocking(false) {
-                            Ok(()) => self.serve(stream),
+                            Ok(()) => self.serve(stream, peer),
                             Err(e) => {
                                 log::warn!(
                                     "paddock_mcp: an accepted connection could not be served: {e} ({:?}); it is closed",
@@ -1134,15 +1134,14 @@ impl Accepting {
 
     /// Serves one accepted connection on its own thread: paired or refused with `key`/`handshake` by
     /// [`serve_connection`], or refused `busy` here and drained.
-    fn serve(&self, mut stream: TcpStream) {
+    fn serve(&self, mut stream: TcpStream, peer: SocketAddr) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(gate) = &self.bounds.act_gate {
             gate(&stream);
         }
         let accepted = Instant::now();
         let id = endlog::next_accept_number();
-        // conformance: dropped-error — a caller whose address nobody can tell is refused, and the line below says so
-        if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
+        if !peer.ip().is_loopback() {
             log_end(
                 id,
                 accepted,
@@ -1162,10 +1161,9 @@ impl Accepting {
         // Checked under the lock the stop takes the list with: a connection accepted while the listener stops gets no thread
         // the stop would not wait for; it is closed here.
         if self.stop.load(Ordering::SeqCst) {
-            // conformance: dropped-error — port 0 in the line says that it is not known
-            let peer = stream.peer_addr().map_or(0, |p| p.port());
             log::info!(
-                "paddock_mcp: a connection from port {peer} closed: the listener is stopping"
+                "paddock_mcp: a connection from port {} closed: the listener is stopping",
+                peer.port()
             );
             log_end(
                 id,
@@ -2330,7 +2328,7 @@ mod tests {
         let accepting = accepting_of(&serving);
         let (server_end, mut client) = pair();
         serving.stop.store(true, Ordering::SeqCst);
-        accepting.serve(server_end);
+        accepting.serve(server_end, client.local_addr().unwrap());
         assert!(
             serving.conns.lock().unwrap().is_empty(),
             "a thread was started for a connection accepted during the stop"

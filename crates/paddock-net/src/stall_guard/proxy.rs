@@ -255,12 +255,7 @@ fn pump(
                     break;
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
+            Err(e) if nothing_yet(&e) => {
                 let now = shared.clock.instant();
                 let verdict = lock(watch).verdict(now, limits.stall);
                 match verdict {
@@ -304,6 +299,12 @@ fn pump(
     }
 }
 
+/// Whether a read ended without a word about the connection: its [`TICK`] is over, or a signal came.
+fn nothing_yet(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
+}
+
 /// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to; else why the last one
 /// failed.
 fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
@@ -321,6 +322,15 @@ fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
 mod tests {
     use super::*;
     use paddock_env::clock::ManualClock;
+
+    #[test]
+    fn a_signal_does_not_cut_a_connection() {
+        use std::io::ErrorKind::{ConnectionReset, Interrupted, TimedOut, WouldBlock};
+        for kind in [WouldBlock, TimedOut, Interrupted] {
+            assert!(nothing_yet(&kind.into()), "{kind:?}");
+        }
+        assert!(!nothing_yet(&ConnectionReset.into()));
+    }
 
     #[test]
     fn a_port_that_only_fails_is_said_once_per_cause_and_the_guard_ends_at_the_idle_limit() {

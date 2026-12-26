@@ -202,8 +202,11 @@ impl Manager {
     }
 
     /// What the state file remembers.
-    pub fn recorded(&self) -> Recorded {
-        self.record.peek().0
+    ///
+    /// # Errors
+    /// It is there and cannot be used; the text says why.
+    pub fn recorded(&self) -> Result<Recorded, String> {
+        self.record.peek()
     }
 
     fn decide(&mut self, waited: bool, resuming: bool) -> (Inspection, bool, Plan) {
@@ -220,7 +223,10 @@ impl Manager {
     ) -> (Inspection, bool, Plan) {
         let answers = (self.answers)();
         let covered = (self.cover)();
-        let (recorded, record_damaged) = self.record.peek();
+        let recorded = self.record.peek();
+        let record_damaged = recorded.is_err();
+        // conformance: dropped-error — the plan is told that the record can't be used, and why is in the log of the writer's `load`
+        let recorded = recorded.unwrap_or_default();
         // The job that runs must be the one this attempt's register call started (not the old build's that outlived the removal).
         let job_after_register = self.job_after_register(recorded.registered_at);
         self.backend.know_copy(
@@ -261,16 +267,30 @@ impl Manager {
     /// Whether the running job started at or after the attempt's register call (`None`: no register time, or the OS cannot say).
     pub(crate) fn job_after_register(&mut self, registered_at: Option<u64>) -> Option<bool> {
         let at = registered_at?;
-        self.backend
-            .job_process()
-            .map(|p| p.started().as_micros() >= at)
+        match self.backend.job_process() {
+            Ok(process) => process.map(|p| p.started().as_micros() >= at),
+            Err(why) => {
+                log::debug!(why = why.as_str(); "whether the job is the one just registered is not known");
+                None
+            }
+        }
+    }
+
+    /// Whether the running job can be the one this attempt's register call started: not when it began before that call.
+    ///
+    /// # Errors
+    /// The record cannot be used, so when the call was made is not known; the text says why.
+    fn job_may_be_ours(&mut self) -> Result<bool, String> {
+        let at = self.record.peek()?.registered_at;
+        Ok(self.job_after_register(at) != Some(false))
     }
 
     /// Rule R2: a job that runs while the service does not answer settles nothing on one look. This look names the process; it
     /// counts only when the last look named the same one (pid and start time, rule 53). A backend that cannot name the process
     /// leaves the look alone, as the repair's own wait does.
     pub(crate) fn running_twice(&mut self) -> bool {
-        let Some(process) = self.backend.job_process() else {
+        // conformance: dropped-error — not known leaves the look alone too, as above
+        let Ok(Some(process)) = self.backend.job_process() else {
             return true;
         };
         let same = self.seen_job == Some(process);
@@ -304,7 +324,8 @@ impl Manager {
     pub fn pending(&mut self) -> bool {
         // Past the attempts the wait ends in a hold, so nothing is coming: not pending. A replace that the start will make is
         // pending already, so the link does not start an agent of its own in the seconds before the start repair runs.
-        let rec = self.record.peek().0;
+        // conformance: dropped-error — not known counts as nothing begun, as the start itself counts it; one that can't be written is asked below
+        let rec = self.record.peek().unwrap_or_default();
         let paid_tail = matches!(
             rec.phase_of(&self.version),
             Some(Phase::Registering | Phase::RemovingOld { paid: true, .. })
@@ -320,10 +341,12 @@ impl Manager {
     }
 
     /// The proof that the service is this version's and this copy's (ADR 0056 rule B): it answers or runs, its job started at
-    /// or after this attempt's register call, and the registration points at this copy.
+    /// or after this attempt's register call, and the registration points at this copy. A record that cannot be used does not say when
+    /// that call was, so it proves nothing.
     pub(crate) fn proves_ours(&mut self, i: &Inspection, answers: bool) -> bool {
-        let at = self.record.peek().0.registered_at;
-        (answers || (i.job == crate::backend::Job::Running && self.running_twice())) && self.job_after_register(at) != Some(false)
+        (answers || (i.job == crate::backend::Job::Running && self.running_twice()))
+            // conformance: dropped-error — a record that cannot be used proves nothing; its text is in the log of the writer's `load`
+            && self.job_may_be_ours().is_ok_and(|ours| ours)
             && i.points_here != Some(false)
             // On a mechanism that can tell, the registration is this version's definition.
             && i.definition_current != Some(false)
@@ -818,12 +841,14 @@ impl Manager {
         let mut polled = Duration::ZERO;
         // The decision's look is not this wait's first: a job that runs is named by two looks of the wait, a poll apart (rule R2).
         self.seen_job = None;
+        let mut unusable = None;
         let (up, why) = loop {
             // The old build's job that outlived the removal answers too: only a job started by this register settles it.
-            let ours = {
-                let at = self.record.peek().0.registered_at;
-                self.job_after_register(at) != Some(false)
-            };
+            // Nor is it known for this one while the record cannot be used: the wait goes on, and the plan is made again after it.
+            let ours = self.job_may_be_ours().unwrap_or_else(|why| {
+                unusable = Some(why);
+                false
+            });
             if ours && (self.answers)() {
                 break (true, "the service answers");
             }
@@ -844,6 +869,9 @@ impl Manager {
             self.backend.pause(self.timings.start_poll);
             polled += self.timings.start_poll;
         };
+        if let Some(why) = unusable {
+            log::warn!(why = why.as_str(); "the service state file could not be used during the wait, so whose job runs was not known");
+        }
         log::info!(up = up, why = why, waited_ms = u64::try_from(polled.max(self.clock.monotonic().saturating_sub(began)).as_millis()).unwrap_or(u64::MAX); "waited for a registration this version made");
         up
     }

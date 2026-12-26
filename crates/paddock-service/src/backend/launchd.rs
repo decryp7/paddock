@@ -13,7 +13,7 @@
 use super::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
     Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
-    as_started, as_written, no_answer, with_failure,
+    as_started, as_written, identified, no_answer, with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -102,10 +102,15 @@ fn stop_of(sys: &mut dyn System, target: String) -> Result<Option<StopMechanism>
     }
 }
 
-/// The process launchd runs for the job (`pid =` of `launchctl print`), by identity; `None` when none runs or it cannot be read.
-fn process_of(sys: &mut dyn System, target: &str) -> Option<paddock_proc::ProcessId> {
-    let pid = job_report(sys, target).and_then(|r| r.pid)?;
-    sys.process(pid)
+/// The process launchd runs for the job (`pid =` of `launchctl print`), by identity; `None` when none runs.
+fn process_of(
+    sys: &mut dyn System,
+    target: &str,
+) -> Result<Option<paddock_proc::ProcessId>, String> {
+    let report =
+        ask_job(sys, target).map_err(|why| format!("`launchctl print {target}`: {why}"))?;
+    let pid = report.pid;
+    pid.map(|pid| identified(sys, pid)).transpose()
 }
 
 /// Whether launchd holds the job (a job that could not be asked about is not found).
@@ -260,7 +265,7 @@ impl Backend for LaunchdBundled {
         true
     }
 
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let target = self.target();
         process_of(self.sys.as_mut(), &target)
     }
@@ -492,7 +497,7 @@ impl Backend for LaunchdFile {
         Some(Self::definition(self))
     }
 
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let target = self.launchd_target();
         process_of(self.sys.as_mut(), &target)
     }

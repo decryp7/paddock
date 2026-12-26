@@ -95,6 +95,13 @@ impl fmt::Display for RegisterError {
 
 impl std::error::Error for RegisterError {}
 
+/// The system started no thread for the feed.
+impl From<std::io::Error> for RegisterError {
+    fn from(why: std::io::Error) -> Self {
+        Self::Thread(why.to_string())
+    }
+}
+
 /// Puts `hub` on `channel`: managed for `live_snapshot`, and a thread named `paddock-live-<channel>` emits its frames until the
 /// hub is closed (then the thread ends; join the handle at shutdown after [`Hub::close`]).
 ///
@@ -117,7 +124,7 @@ pub fn register<R: Runtime, S: LiveState>(
         return Err(RegisterError::Duplicate);
     }
     let app = app.clone();
-    std::thread::Builder::new()
+    let forwarding = std::thread::Builder::new()
         .name(format!("paddock-live-{}", channel.as_str()))
         .spawn(move || {
             while let Some(frame) = sub.next() {
@@ -128,7 +135,8 @@ pub fn register<R: Runtime, S: LiveState>(
                 let _ = app.emit(&event, &frame);
             }
         })
-        .map_err(|e| RegisterError::Thread(e.to_string()))
+;
+    Ok(forwarding?)
 }
 
 /// Why a live command could not answer. On the wire `{ code, message, retryable }`, like a command refusal.

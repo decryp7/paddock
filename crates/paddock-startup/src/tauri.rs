@@ -43,6 +43,27 @@ pub(crate) const DISMISS_TRIES: u32 = 10;
 pub(crate) const DISMISS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub(crate) const DISMISS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Whether a dialog was taken down: `ask` asks the main thread, which sends its answer, up to [`DISMISS_TRIES`] times; `false` when it cannot.
+fn taken_down(
+    wait: std::time::Duration,
+    every: std::time::Duration,
+    mut ask: impl FnMut(std::sync::mpsc::Sender<bool>) -> bool,
+) -> bool {
+    // One line for every look: a busy main thread may close the dialog after its wait, and then the next look finds none.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for _ in 0..DISMISS_TRIES {
+        if !ask(tx.clone()) {
+            return false;
+        }
+        // conformance: dropped-error — no answer in time is "not yet": it is asked again
+        if rx.recv_timeout(wait).unwrap_or(false) {
+            return true;
+        }
+        std::thread::sleep(every);
+    }
+    false
+}
+
 /// Called with `true` when the watchdog gives up on a window's page (start-up question, or unresponsive after ready) and
 /// with `false` when the page answers again: `paddock_dialogs::tauri::page_unresponsive` lets a dialog be closed by the
 /// OS close meanwhile (rule 19).
@@ -445,24 +466,19 @@ impl<R: Runtime> Startup<R> {
         // The dialog may not be up yet (the OS shows it from another thread): look for it a few times, off the main thread.
         let (app, label) = (app.clone(), label.to_string());
         let spawned = std::thread::Builder::new().name("paddock-startup-dismiss".into()).spawn(move || {
-            for _ in 0..DISMISS_TRIES {
-                let (tx, rx) = std::sync::mpsc::channel();
+            let gone = taken_down(DISMISS_WAIT, DISMISS_EVERY, |tx| {
                 let (app2, label2, asker2) = (app.clone(), label.clone(), asker.clone());
-                let queued = app.run_on_main_thread(move || {
+                app.run_on_main_thread(move || {
                     paddock_env::nobody_waits(tx.send(asker2.dismiss(&app2, &label2, seq)));
-                });
-                if queued.is_err() {
-                    break;
+                })
+                .is_ok()
+            });
+            if gone {
+                log::info!(Window = label.as_str(), Seq = seq; "Question {seq} about window {label}: dialog taken down");
+                if let Some(s) = app.try_state::<Startup<R>>() {
+                    s.with(|w| w.question_dismissed(&label, seq));
                 }
-                // conformance: dropped-error — no answer in time is "not yet": it is asked again, a few times
-                if rx.recv_timeout(DISMISS_WAIT).unwrap_or(false) {
-                    log::info!(Window = label.as_str(), Seq = seq; "Question {seq} about window {label}: dialog taken down");
-                    if let Some(s) = app.try_state::<Startup<R>>() {
-                        s.with(|w| w.question_dismissed(&label, seq));
-                    }
-                    return;
-                }
-                std::thread::sleep(DISMISS_EVERY);
+                return;
             }
             log::warn!(Window = label.as_str(), Seq = seq; "Question {seq} about window {label} could not be closed; it stays up until answered and its answer is ignored");
         });

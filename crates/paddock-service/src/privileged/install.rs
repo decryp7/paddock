@@ -543,10 +543,39 @@ impl<'a> Installer<'a> {
             .ok_or_else(|| InstallError::Refused("this OS has no protected copy to make".into()))
     }
 
+    /// The process that a stop has to wait for; `None`: the job runs none.
+    fn process_to_end(&mut self) -> Result<Option<paddock_proc::ProcessId>, InstallError> {
+        let mut waited = Duration::ZERO;
+        loop {
+            match self.backend.job_process() {
+                Ok(process) => return Ok(process),
+                Err(why) if waited >= self.waits.gone => {
+                    return Err(failed(
+                        Step::StopExisting,
+                        format!(
+                            "which process the service runs could not be found out for {} s ({why}); nothing was changed; restart the computer and try again; if it says the same then, the service manager itself needs repair: the command named here has to answer before the service can be removed safely",
+                            self.waits.gone.as_secs()
+                        ),
+                    ));
+                }
+                // It may have ended in this moment, and the OS starts it again.
+                Err(why) => {
+                    log::debug!(why = why.as_str(); "stop: the service's process is not known yet")
+                }
+            }
+            self.backend.pause(self.waits.poll);
+            waited += self.waits.poll;
+        }
+    }
+
     fn stop_existing(&mut self) -> Result<String, InstallError> {
         let mut notes = Vec::new();
-        // Read before the stop: afterwards the OS may not name the process any more.
-        let running = self.backend.job_process();
+        // Read before the stop: afterwards the OS may not name the process any more. The process that runs these steps is not waited for.
+        let running = if self.running_here {
+            None
+        } else {
+            self.process_to_end()?
+        };
         if self.running_here {
             // The stop ends the process that is running these steps: take the registration away first.
             let after = self
@@ -579,7 +608,7 @@ impl<'a> Installer<'a> {
         // The entry being gone is not the process being gone: wait for that process itself, by identity, before anything
         // is removed (Windows cannot delete a program a process still runs; an ended process whose handle someone keeps does not lock it:
         // paddock-proc identity test `the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted`).
-        if let Some(process) = running.filter(|_| !self.running_here) {
+        if let Some(process) = running {
             let mut waited = Duration::ZERO;
             loop {
                 let look = self.backend.process_presence(process);

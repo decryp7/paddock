@@ -11,8 +11,8 @@
 
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
-    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, ask_again, no_answer,
-    with_failure,
+    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, ask_again,
+    identified, no_answer, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -376,22 +376,19 @@ impl Backend for Systemd {
         }
     }
 
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let unit = self.spec.unit_file_name();
-        // `None` says that the process cannot be named, which is so when systemd does not answer; why is in the log.
-        let out = match self.ctl(&["show", "-p", "MainPID", &unit]) {
-            Ok(o) if o.success() => o,
-            Ok(o) => {
-                log::debug!(unit = unit.as_str(), why = o.reason().as_str(); "systemd: the unit's process could not be read");
-                return None;
-            }
-            Err(e) => {
-                log::debug!(unit = unit.as_str(), error:% = e; "systemd: the unit's process could not be read");
-                return None;
-            }
-        };
-        let pid = crate::parse::parse_main_pid(&out.stdout)?;
-        self.sys.process(pid)
+        match self.ctl(&["show", "-p", "MainPID", &unit]) {
+            Ok(o) if o.success() => crate::parse::parse_main_pid(&o.stdout)
+                .ok_or("systemctl show does not say which process the service has")?
+                .map(|pid| identified(self.sys.as_mut(), pid))
+                .transpose(),
+            Ok(o) => Err(format!(
+                "`systemctl show {unit}`: {}",
+                explain_systemctl(&o.stderr)
+            )),
+            Err(e) => Err(format!("`systemctl show {unit}` {e}")),
+        }
     }
 
     fn job_gone(&mut self) -> bool {

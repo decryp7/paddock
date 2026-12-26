@@ -794,7 +794,14 @@ pub fn replace_bounded<'w>(
                 } else {
                     b.inspect().job
                 };
-                let process = if answered { b.job_process() } else { None };
+                let process = if answered {
+                    b.job_process().unwrap_or_else(|why| {
+                        log::debug!(why = why.as_str(); "service repair: the service's process is not known");
+                        None
+                    })
+                } else {
+                    None
+                };
                 log::info!(answers = answered, pid:? = process.map(|p| p.pid()); "service repair: look at the service (the pid is absent when the backend cannot name it)");
                 OsResult::Looked {
                     answers: answered,
@@ -1158,8 +1165,8 @@ mod tests {
                 Ok(())
             }
         }
-        fn job_process(&mut self) -> Option<ProcessId> {
-            self.process
+        fn job_process(&mut self) -> Result<Option<ProcessId>, String> {
+            Ok(self.process)
         }
         fn observe_start(&mut self) -> Option<crate::backend::StartFacts> {
             self.calls.push("observe");

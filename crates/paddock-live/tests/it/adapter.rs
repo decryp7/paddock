@@ -188,7 +188,7 @@ fn a_channel_registers_once_and_its_name_is_checked() {
     ] {
         assert!(!e.to_string().is_empty());
     }
-    let full = RegisterError::Thread("too many threads".into());
+    let full = RegisterError::from(std::io::Error::other("too many threads"));
     assert!(full.to_string().contains("too many threads"), "{full}");
     hub.close();
 }
