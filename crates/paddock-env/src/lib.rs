@@ -62,6 +62,8 @@ pub mod program_file;
 pub mod secret_names;
 pub mod starts;
 pub mod test_fixture;
+#[cfg(test)]
+mod test_log;
 pub mod text_busy;
 mod there;
 mod versioned;

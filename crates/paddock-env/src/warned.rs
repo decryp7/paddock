@@ -28,33 +28,16 @@ pub fn known<T, E: Display>(what: &str, result: Result<T, E>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::{known, warned};
-    use std::sync::Mutex;
-
-    struct Kept(Mutex<Vec<String>>);
-
-    impl log::Log for Kept {
-        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-            true
-        }
-        fn log(&self, record: &log::Record<'_>) {
-            let line = format!("{} {}", record.level(), record.args());
-            self.0.lock().unwrap().push(line);
-        }
-        fn flush(&self) {}
-    }
-
-    static KEPT: Kept = Kept(Mutex::new(Vec::new()));
+    use crate::test_log;
 
     #[test]
     fn a_failure_is_a_warning_with_its_cause_and_a_success_is_none() {
-        log::set_logger(&KEPT).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
+        test_log::capture();
         warned("The old key stays", Ok::<(), &str>(()));
         warned("The old key stays", Err("the store is locked"));
         assert_eq!(known("The old key", Ok::<_, &str>(1)), Some(1));
         assert_eq!(known::<u8, _>("The old key", Err("not there")), None);
-        let kept = KEPT.0.lock().unwrap();
-        let kept: Vec<_> = kept.iter().filter(|l| l.contains("old key")).collect();
+        let kept = test_log::lines("old key");
         assert_eq!(
             kept,
             [
