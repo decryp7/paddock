@@ -24,5 +24,5 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let Args { target_dir, windows, root } = args;
-    Flow::Report(types::command(root, target_dir, windows))
+    Flow::Report(types::command(root, target_dir, windows, &types::start))
 }

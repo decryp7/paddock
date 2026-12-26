@@ -5,11 +5,12 @@
 //! excuses its place, and tests and their helpers are not looked at. As `disallowed-methods` in `crates/clippy.toml` the same ban could do
 //! none of these three.
 //!
-//! **It reads what one system builds.** `cfg(windows)` code is seen only by a run on Windows (or `--windows`), so CI runs it on every system.
+//! **It reads what one system builds**, with every feature on: `cfg(windows)` code is seen only by a run on Windows (or with `--windows`), so
+//! the job `crate` of ci.yml runs it on each system. Of build scripts it only names the places: C202 reads none.
 //! `--force-warn` puts the lint above every `allow` in the code: an exception to another ban of `disallowed_methods` hides nothing here.
 //!
 //! **When it could not look, it says "not measured"** (exit 7), never "no finds": Clippy failed or was ended, its answer is cut short, a crate that
-//! C202 holds is not among those it read, or it no longer finds the four planted places of a small crate of its own ([`CONTROL`]).
+//! C202 reads is not among those it read, or it no longer finds the four planted places of a small crate of its own ([`CONTROL`]).
 //!
 //! It has a build folder of its own (`dropped-errors` in the folder of the crates, where the clean-up of that folder reaches it), because
 //! another `clippy.toml` makes Clippy read every crate again.
@@ -20,14 +21,23 @@ use crate::check::config::Config;
 use crate::check::inline_waiver::CommentView;
 use crate::check::tree::Tree;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::held_lock::HeldLock;
 use paddock_proc::{Limits, command as program, run_bounded};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
+use std::time::Duration;
 
-/// The most that one answer of Clippy may hold: over ten times the answer for all crates (docs/benchmarks.md).
+/// The most that one answer of Clippy may hold; an answer that is cut there lacks its end, and [`said`] refuses it.
 const MAX_OUTPUT: usize = 256 << 20;
+
+/// How many of the last lines of a run that failed are shown.
+const TAIL_LINES: usize = 40;
+
+/// How long one look waits for another in the same folder. A cold one takes well under a minute here (docs/benchmarks.md).
+const WAIT: Duration = Duration::from_secs(600);
 
 /// The target that `--windows` reads.
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
@@ -69,6 +79,8 @@ pub struct ByType {
     pub nothing_lost: usize,
     /// How many finds stand in tests or their helpers.
     pub in_tests: usize,
+    /// The build scripts of the shared crates with finds, and how many: C202 does not judge them.
+    pub in_build_scripts: BTreeMap<String, usize>,
 }
 
 /// Judges the finds of Clippy like the other forms. `built`: the files Clippy read as the root of a crate.
@@ -93,13 +105,18 @@ pub fn judge(ctx: &Ctx, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Re
         findings: Vec::new(),
         nothing_lost: 0,
         in_tests: 0,
+        in_build_scripts: BTreeMap::new(),
     };
     for f in found {
         let Some(file) = product.get(&*f.file) else {
             if all.binary_search(&f.file).is_err() {
                 return Err(format!("Clippy names a file that the tree does not have: {}", f.file));
             }
-            out.in_tests += 1;
+            if build_script(&f.file) {
+                *out.in_build_scripts.entry(f.file.clone()).or_default() += 1;
+            } else {
+                out.in_tests += 1;
+            }
             continue;
         };
         if file.scanned.tests.iter().any(|[from, to]| (*from..*to).contains(&f.at)) {
@@ -112,10 +129,10 @@ pub fn judge(ctx: &Ctx, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Re
                 continue;
             }
             Some(Perhaps { site: Some(site), .. }) => site.clone(),
-            // Written by a macro: the text does not show the method here.
+            // A macro writes it, or a path calls it by another name than `Result`: the text does not show the method here.
             None => Site {
                 line: f.at.0,
-                form: Form::ByMacro,
+                form: Form::NotShown,
                 of: None,
             },
         };
@@ -123,6 +140,11 @@ pub fn judge(ctx: &Ctx, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Re
             .push(judge_site(&f.file, &CommentView::of(&file.text, Kind::Rust), &site));
     }
     Ok(out)
+}
+
+/// Whether a file is the build script of a crate.
+fn build_script(rel: &str) -> bool {
+    rel.ends_with("/build.rs") && !rel.contains("/src/")
 }
 
 /// The `clippy.toml` of this run.
@@ -171,7 +193,7 @@ pub fn said(text: &str) -> Result<Said, String> {
         Ok(out)
     } else {
         Err(format!(
-            "its answer does not end with the word that the build ended well; it is cut off after {MAX_OUTPUT} bytes"
+            "its answer does not end with the word that the build ended well (what goes over {MAX_OUTPUT} bytes is cut off)"
         ))
     }
 }
@@ -185,17 +207,35 @@ fn place_of(span: &Value) -> Option<(PathBuf, (usize, usize))> {
     ))
 }
 
+/// Runs a command to its end and gives its standard output; else why there is none. The real one is [`start`].
+pub type Start<'a> = &'a dyn Fn(Command) -> Result<String, String>;
+
+/// Starts cargo for real.
+pub fn start(c: Command) -> Result<String, String> {
+    let out = run_bounded(c, Limits::hang_guarded().max_output(MAX_OUTPUT)).map_err(|why| format!("it did not run: {why}"))?;
+    if out.success() {
+        return Ok(out.stdout_text());
+    }
+    let errors = first_errors(&out.stdout_text());
+    let text = out.stderr_text();
+    let end: Vec<&str> = text.lines().rev().take(TAIL_LINES).collect();
+    let end: Vec<&str> = end.into_iter().rev().collect();
+    Err(format!("it failed ({:?}).\n{errors}{}", out.outcome, end.join("\n")))
+}
+
 /// How Clippy is started.
-pub struct Clippy {
+pub struct Clippy<'a> {
     /// The workspace of the shared crates.
     pub crates: PathBuf,
     /// The build folder of this run alone.
     pub target: PathBuf,
     /// Read what Windows builds, from another system (`cargo xwin`).
     pub windows: bool,
+    /// What runs cargo.
+    pub start: Start<'a>,
 }
 
-impl Clippy {
+impl Clippy<'_> {
     /// Runs Clippy over the workspace of `manifest`.
     fn run(&self, manifest: &Path) -> Result<Said, String> {
         let mut c = program("cargo");
@@ -218,15 +258,21 @@ impl Clippy {
         c.args(["-A", "clippy::all", "--force-warn", "clippy::disallowed_methods"]);
         // The folder decides which toolchain and which settings of cargo hold.
         c.current_dir(&self.crates).env("CLIPPY_CONF_DIR", &self.target);
-        let out = run_bounded(c, Limits::hang_guarded().max_output(MAX_OUTPUT)).map_err(|why| format!("it did not run: {why}"))?;
-        if !out.success() {
-            let errors = first_errors(&out.stdout_text());
-            let text = out.stderr_text();
-            let end: Vec<&str> = text.lines().rev().take(crate::ci_tool::TAIL_LINES).collect();
-            let end: Vec<&str> = end.into_iter().rev().collect();
-            return Err(format!("it failed ({:?}).\n{errors}{}", out.outcome, end.join("\n")));
-        }
-        said(&out.stdout_text())
+        said(&(self.start)(c)?)
+    }
+
+    /// The folder for this look alone.
+    fn lock(&self, wait: Duration) -> Result<HeldLock, String> {
+        std::fs::create_dir_all(&self.target).map_err(|why| format!("{} can't be made: {why}", self.target.display()))?;
+        let file = self.target.join("look.lock");
+        let waits = || eprintln!("dropped-errors: another look uses {}; waiting for it", self.target.display());
+        crate::waiting_lock::lock_file(&file, wait, waits, || {
+            format!(
+                "another look has held {} for {} s: end it, or give another `--target-dir`",
+                file.display(),
+                wait.as_secs()
+            )
+        })
     }
 
     /// Writes the configuration and [`CONTROL`], and has Clippy find the places planted there.
@@ -260,6 +306,8 @@ impl Clippy {
     /// # Errors
     /// Clippy could not look, or its answer is not whole: why.
     pub fn look(&self, root: &Path) -> Result<(BTreeSet<Found>, BTreeSet<String>), String> {
+        // Held from the control to the end: another look would write the configuration that this one reads.
+        let _held = self.lock(WAIT)?;
         self.control().map_err(|why| format!("Clippy over the control crate: {why}"))?;
         let said = self
             .run(&self.crates.join("Cargo.toml"))
@@ -302,24 +350,20 @@ fn first_errors(text: &str) -> String {
 }
 
 /// The build folder that cargo uses for the crates: what a machine or a CI job has set, or its default.
-fn cargo_folder(crates: &Path) -> Result<PathBuf, String> {
+fn cargo_folder(crates: &Path, start: Start<'_>) -> Result<PathBuf, String> {
     let mut c = program("cargo");
     c.args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
         .current_dir(crates);
-    let out =
-        run_bounded(c, Limits::hang_guarded().max_output(MAX_OUTPUT)).map_err(|why| format!("`cargo metadata` did not run: {why}"))?;
-    if !out.success() || out.truncated {
-        return Err(format!("`cargo metadata` failed ({:?}): {}", out.outcome, out.stderr_text().trim()));
-    }
-    let said: Value = serde_json::from_slice(&out.stdout).map_err(|why| format!("the answer of `cargo metadata` is not JSON: {why}"))?;
+    let said = start(c).map_err(|why| format!("`cargo metadata`: {why}"))?;
+    let said: Value = serde_json::from_str(&said).map_err(|why| format!("the answer of `cargo metadata` is not JSON: {why}"))?;
     let folder = said["target_directory"]
         .as_str()
         .ok_or("`cargo metadata` names no target_directory")?;
     Ok(PathBuf::from(folder))
 }
 
-/// `./dev check dropped-errors`.
-pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool) -> Result<Report, CliError> {
+/// `./dev check dropped-errors`; `start`: what runs cargo.
+pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, start: Start<'_>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let not_measured = |why: String| {
         CliError::new(Exit::CheckBroken, format!("::error::C202 by type: not measured. {why}"))
@@ -329,10 +373,16 @@ pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool) ->
     let root = paddock_env::winpath::real(&root).map_err(|why| not_measured(format!("{} can't be read: {why}", root.display())))?;
     let crates = root.join("crates");
     let target = match target {
-        Some(dir) => dir,
-        None => cargo_folder(&crates).map_err(not_measured)?.join("dropped-errors"),
+        // Cargo starts in the folder of the crates, where a relative path would mean another folder.
+        Some(dir) => std::path::absolute(&dir).map_err(|why| not_measured(format!("{} is no path: {why}", dir.display())))?,
+        None => cargo_folder(&crates, start).map_err(not_measured)?.join("dropped-errors"),
     };
-    let clippy = Clippy { crates, target, windows };
+    let clippy = Clippy {
+        crates,
+        target,
+        windows,
+        start,
+    };
     let (found, built) = clippy.look(&root).map_err(not_measured)?;
     let tree = Tree::open(&root);
     if !tree.listing_complete() {
@@ -363,17 +413,25 @@ fn report(judged: &ByType, reads: &str, found: usize, built: usize) -> Report {
             f.file, f.line, f.check, f.file, f.line, f.message, f.fix
         )
     }));
+    text.extend(
+        judged
+            .in_build_scripts
+            .iter()
+            .map(|(file, n)| format!("not judged {file}: {n} in a build script")),
+    );
     text.push(format!(
-        "C202 by type, what {reads} builds: Clippy read {built} files as the root of a crate and found {found} places: {} open, {} with a reason, {} where nothing is lost, {} in tests.",
+        "C202 by type, what {reads} builds: Clippy read {built} files as the root of a crate and found {found} places: {} open, {} with a reason, {} where nothing is lost, {} in tests, {} in build scripts.",
         open.len(),
         excused.len(),
         judged.nothing_lost,
-        judged.in_tests
+        judged.in_tests,
+        judged.in_build_scripts.values().sum::<usize>()
     ));
     let data = json!({
         "open": open.iter().map(|f| f.json()).collect::<Vec<_>>(),
         "excused": excused.iter().map(|f| f.json()).collect::<Vec<_>>(),
         "found": found, "built": built, "nothingLost": judged.nothing_lost, "inTests": judged.in_tests,
+        "inBuildScripts": judged.in_build_scripts,
     });
     Report::new(data, text.join("\n")).with_exit(if open.is_empty() { Exit::Ok } else { Exit::Findings })
 }

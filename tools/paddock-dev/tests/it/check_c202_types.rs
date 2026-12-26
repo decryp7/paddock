@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
 use paddock_dev::check::Ctx;
-use paddock_dev::check::c202::types::{ByType, Clippy, Found, command, judge, said};
+use paddock_dev::check::c202::types::{ByType, Clippy, Found, command, judge, said, start};
 use paddock_dev::check::config::Config;
 use paddock_dev::check::tree::Tree;
 use std::collections::BTreeSet;
@@ -111,9 +111,15 @@ fn a_find_in_a_file_of_tests_is_counted_and_no_finding() {
         ("crates/a/src/tests.rs", ""),
         ("crates/paddock-testkit/src/lib.rs", ""),
     ];
-    let found: Vec<(&str, usize, usize)> = files[1..].iter().map(|(f, _)| (*f, 1, 1)).collect();
-    let out = judged(&files, &found, &[ROOT]).unwrap();
+    let script = ("crates/a/build.rs", "fn main() {}\n");
+    let found: Vec<(&str, usize, usize)> = files[1..].iter().chain([&script]).map(|(f, _)| (*f, 1, 1)).collect();
+    let out = judged(&[&files[..], &[script]].concat(), &found, &[ROOT]).unwrap();
     assert_eq!((out.findings.len(), out.in_tests), (0, 3));
+    assert_eq!(
+        out.in_build_scripts,
+        [(script.0.to_owned(), 1)].into(),
+        "nobody judges a build script, so it is named"
+    );
 }
 
 /// Each of these is "not measured", never "no finds".
@@ -185,6 +191,7 @@ fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
         crates: root.join("crates"),
         target: root.join("target"),
         windows: false,
+        start: &start,
     };
     let (found, built) = clippy.look(&root)?;
     let (tree, config) = (Tree::open(&root), Config::bare("fixture"));
@@ -239,13 +246,14 @@ fn build_the_command_says_by_its_exit_what_it_found() {
     let run = |lib: &str| {
         let root = workspace(dir.path(), lib);
         let target = root.join("target");
-        command(Some(root), Some(target), false)
+        command(Some(root), Some(target), false, &start)
     };
     let open = run(&format!("{HEAD}{LIB}")).unwrap();
     assert_eq!(open.exit, Exit::Findings);
     assert!(open.text.contains("::error file=crates/a/src/lib.rs,line=4::C202"), "{}", open.text);
     assert!(
-        open.text.contains("5 open, 1 with a reason, 1 where nothing is lost, 1 in tests"),
+        open.text
+            .contains("5 open, 1 with a reason, 1 where nothing is lost, 1 in tests, 0 in build scripts"),
         "{}",
         open.text
     );
@@ -265,5 +273,56 @@ fn build_the_command_says_by_its_exit_what_it_found() {
             assert_eq!(unread.exit, Exit::CheckBroken);
             assert!(unread.message.contains("locked"), "{}", unread.message);
         }
+    }
+}
+
+/// Clippy looks and finds nothing any more: then its answer is no answer.
+#[test]
+fn build_a_clippy_that_finds_no_planted_place_is_not_measured() {
+    paddock_testkit::build_cost::charge("cargo clippy");
+    let dir = tempfile::tempdir().unwrap();
+    let root = workspace(dir.path(), &format!("{HEAD}{LIB}"));
+    std::fs::create_dir(root.join("crates/.cargo")).unwrap();
+    let blind = "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n";
+    std::fs::write(root.join("crates/.cargo/config.toml"), blind).unwrap();
+    let out = command(Some(root.clone()), Some(root.join("target")), false, &start).unwrap_err();
+    assert_eq!(out.exit, Exit::CheckBroken);
+    assert!(out.message.contains("[2, 3, 4, 6] it found []"), "{}", out.message);
+}
+
+/// What cargo is started with, over a stand-in that finds the planted places and nothing else.
+#[test]
+fn the_command_reads_what_windows_builds_when_it_is_asked_to_and_waits_for_another_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = workspace(dir.path(), HEAD);
+    let control = [2, 3, 4, 6].map(|n| FOUND.replace(":3", &format!(":{n}"))).join("\n");
+    let built = ["lib", "main"].map(|f| {
+        let at = root.join(format!("crates/a/src/{f}.rs"));
+        serde_json::json!({"reason": "compiler-artifact", "target": {"src_path": at}}).to_string()
+    });
+    for (windows, words, reads) in [
+        (true, "xwin clippy --target x86_64-pc-windows-msvc", "windows"),
+        (false, "clippy", std::env::consts::OS),
+    ] {
+        let runs = std::cell::Cell::new(0);
+        let stand_in = |c: std::process::Command| {
+            let args: Vec<String> = c.get_args().map(|a| a.to_str().unwrap().into()).collect();
+            assert!(args.join(" ").starts_with(&format!("{words} --manifest-path ")), "{args:?}");
+            let lock = std::fs::File::open(root.join("target/look.lock")).unwrap();
+            let free = paddock_env::held_lock::HeldLock::try_lock(lock, paddock_env::held_lock::Mode::Exclusive).unwrap();
+            assert!(free.is_none(), "one lock over the control and the look");
+            runs.set(runs.get() + 1);
+            Ok(match runs.get() {
+                1 => format!("{control}\n{ENDED}"),
+                _ => format!("{}\n{ENDED}", built.join("\n")),
+            })
+        };
+        let out = command(Some(root.clone()), Some(root.join("target")), windows, &stand_in).unwrap();
+        assert_eq!((out.exit, runs.get()), (Exit::Ok, 2));
+        assert!(
+            out.text.contains(&format!("what {reads} builds: Clippy read 2 files")),
+            "{}",
+            out.text
+        );
     }
 }

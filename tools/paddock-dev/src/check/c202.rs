@@ -143,8 +143,8 @@ pub enum Form {
     IsOkAnd,
     /// `.map_or(..)`.
     MapOr,
-    /// One of these methods, in code that a macro writes.
-    ByMacro,
+    /// One of these methods, where the text does not show it: a macro writes it, or a path names it otherwise.
+    NotShown,
 }
 
 /// The methods that `Option` or another type has too, so that only the compiler knows which of them throw an error away
@@ -167,7 +167,7 @@ impl Form {
             Form::UnwrapOrDefault => ".unwrap_or_default()",
             Form::IsOkAnd => ".is_ok_and(..)",
             Form::MapOr => ".map_or(..)",
-            Form::ByMacro => "a method in what this macro writes",
+            Form::NotShown => "unwrap_or, unwrap_or_default, is_ok_and or map_or, written by a macro or under another name,",
         }
     }
 }
