@@ -629,7 +629,10 @@ impl Span {
     fn parts(&self) -> Option<(u32, u64, Option<u32>)> {
         let mut parts = self.0.split('-');
         let (pid, start) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        let n = parts.next().map(str::parse).transpose().ok()?;
+        let n = match parts.next() {
+            Some(n) => Some(n.parse().ok()?),
+            None => None,
+        };
         parts.next().is_none().then_some((pid, start, n))
     }
 }
@@ -1346,6 +1349,7 @@ impl Fact {
             }
             Fact::Leftover(still) => {
                 o.reading("Programs", still.map(|s| s.programs));
+                // conformance: dropped-error — the reading above writes it down
                 if let Ok(still) = still {
                     o.flag("OthersUnknown", still.others_unknown);
                 }

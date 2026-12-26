@@ -474,10 +474,10 @@ mod tests {
         assert!(h.log.on_disk(move || wait.recv().is_err()).is_err());
         let why = learn(&h, "tests x", Some(5)).unwrap_err().to_string();
         assert!(why.contains("a write before it still waits"), "{why}");
-        assert!(!memory(&h).path().exists());
+        assert!(!memory(&h).path().try_exists().unwrap());
         drop(go);
         paddock_testkit::wait::wait_until("it is written when the disk answers", || {
-            memory(&h).path().exists()
+            memory(&h).path().try_exists().unwrap()
         });
     }
 

@@ -11,7 +11,9 @@
     )
 )]
 
+use paddock_env::{There, there};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 /// What a discovery file says about its writer.
 pub trait Hint {
@@ -24,17 +26,44 @@ pub trait Hint {
 /// The most a hint file may hold; a larger file is not one.
 pub const MAX_HINT_BYTES: u64 = 16 * 1024;
 
-/// The bytes of a hint file, `None` when missing, unreadable, not a regular file or larger than [`MAX_HINT_BYTES`]. The
-/// file is opened once and read through that handle, so what was checked is what is read.
+/// The bytes of a hint file, `None` when there is no usable one: it is missing, unreadable, not a regular file or larger than
+/// [`MAX_HINT_BYTES`]. No hint proves nothing, neither that somebody runs nor that nobody does; a file that is there and cannot be used is
+/// named in a warning with the reason. The file is opened once and read through that handle, so what was checked is what is read.
 pub fn read_bounded(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    match there(read_checked(path)) {
+        There::Yes(bytes) => Some(bytes),
+        There::No => None,
+        There::NotKnown(e) => {
+            say_once(format!("{} cannot be used as a hint: {e}", path.display()));
+            None
+        }
+    }
+}
+
+/// Whoever waits for a hint asks again and again: the same words are said once, until others come.
+fn say_once(what: String) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if *last != what {
+        log::warn!("{what}");
+        *last = what;
+    }
+}
+
+fn read_checked(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, Read};
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::other("it is no regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_HINT_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= MAX_HINT_BYTES).then_some(bytes)
+    file.take(MAX_HINT_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_HINT_BYTES {
+        return Err(Error::other(format!(
+            "it holds more than {MAX_HINT_BYTES} bytes"
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Whether the hint was written after a wait began at `since_ms`: a file from before that is an old instance's.
@@ -108,11 +137,11 @@ mod tests {
         let path = tmp.path().join("agent.json");
         write_private_atomic(&path, b"7,5").unwrap();
         remove_if_same(&path, &H(7, 6), read);
-        assert!(path.exists(), "a newer start is not removed");
+        assert!(path.try_exists().unwrap(), "a newer start is not removed");
         remove_if_same(&path, &H(8, 5), read);
-        assert!(path.exists(), "another pid is not removed");
+        assert!(path.try_exists().unwrap(), "another pid is not removed");
         remove_if_same(&path, &H(7, 5), read);
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
         remove_if_same(&path, &H(7, 5), read);
     }
 
@@ -122,10 +151,10 @@ mod tests {
         let path = tmp.path().join("agent.json");
         write_private_atomic(&path, format!("{},1", std::process::id() + 1).as_bytes()).unwrap();
         remove_if_mine(&path, read);
-        assert!(path.exists());
+        assert!(path.try_exists().unwrap());
         write_private_atomic(&path, format!("{},1", std::process::id()).as_bytes()).unwrap();
         remove_if_mine(&path, read);
-        assert!(!path.exists());
+        assert!(!path.try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -187,5 +216,20 @@ mod tests {
             "only `sub` and `folder` remain"
         );
         assert!(read_bounded(&folder).is_none(), "a folder is not a hint");
+    }
+
+    /// Without a word a damaged file reads as "nobody is there".
+    #[test]
+    fn a_file_that_cannot_be_used_is_named_once_and_a_missing_one_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::testchild::log_lines();
+        assert!(read_bounded(&tmp.path().join("missing")).is_none());
+        assert_eq!(crate::testchild::log_lines(), Vec::<String>::new());
+        for _ in 0..3 {
+            assert!(read_bounded(tmp.path()).is_none());
+        }
+        let said = crate::testchild::log_lines();
+        let said: Vec<_> = said.iter().filter(|l| l.contains("as a hint")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
     }
 }

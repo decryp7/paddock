@@ -259,7 +259,8 @@ fn only_its_parent_running_the_same_executable_is_served() {
         )
         .is_err()
     );
-    assert!(check_owner(owner, owner.pid(), true, None, Some(exe)).is_err());
+    let why = check_owner(owner, owner.pid(), true, None, Some(exe)).unwrap_err();
+    assert!(why.contains("not known"), "{why}");
     // The pid names another process now (rule 53).
     assert!(check_owner(owner, owner.pid(), false, Some(exe), Some(exe)).is_err());
 }
@@ -288,7 +289,10 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     )]
     let plain = std::fs::canonicalize(d.path()).unwrap().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
-    assert!(removable(&plain, owner, None).is_err());
+    let why = removable(&plain, owner, None).unwrap_err();
+    assert!(why.contains("its marker cannot be read"), "{why}");
+    let why = removable(&plain.join("x\0y"), owner, None).unwrap_err();
+    assert!(why.contains("cannot be looked at"), "{why}");
     // The marker of another owner.
     let other = marked(
         d.path(),
@@ -343,12 +347,13 @@ fn the_log_is_never_opened_through_a_link_or_in_a_shared_folder() {
     std::fs::write(&target, "").unwrap();
     let linked = dir.join("linked.log");
     std::os::unix::fs::symlink(&target, &linked).unwrap();
-    assert!(open_log(&linked).is_none());
+    assert!(open_log(&linked).is_err());
     // A folder others can write to (as /tmp).
     let shared = d.path().join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
-    assert!(open_log(&shared.join("guardian.log")).is_none());
+    let why = open_log(&shared.join("guardian.log")).unwrap_err();
+    assert!(why.to_string().contains("others can write to it"), "{why}");
 }
 
 /// A guardian started by someone who is not its owner (a forged environment naming another process, any input) does
@@ -424,7 +429,7 @@ fn forged_owner(act_as_user: bool) {
     let alive =
         crate::statewait::still_running_after(victim_id, || ended = Some(g.wait().unwrap()));
     let status = ended.unwrap();
-    let kept = folder.exists();
+    let kept = folder.try_exists().unwrap();
     // Ended through the handles of this test's own children before any assert can fail (ER-14).
     let _ = keeper.kill();
     let _ = keeper.wait();
@@ -716,7 +721,7 @@ fn owner_killed(act_as_user: bool) {
         .iter()
         .all(|id| crate::statewait::wait_exited(*id, paddock_testkit::wait::HANG_GUARD))
         && paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     if !gone {
         fail(
@@ -766,7 +771,7 @@ fn an_owner_killed_the_moment_its_guarded_spawn_returns_leaves_no_child() {
     // is the only order, so the report has to carry the child's identity, which no look-up of the pid can give any more.
     let guarded =
         paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            folders.iter().all(|f| !f.exists())
+            folders.iter().all(|f| !f.try_exists().unwrap())
         });
     let mut ids = Vec::new();
     for line in BufReader::new(owner.stdout.take().unwrap()).lines() {
@@ -842,7 +847,7 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
         "the keeper is ended and reaped with the registration"
     );
     assert!(
-        folder.exists(),
+        folder.try_exists().unwrap(),
         "a child its owner ended keeps its folder for the owner"
     );
 }
@@ -1114,7 +1119,10 @@ fn a_folder_whose_marker_cannot_be_written_is_not_guarded() {
     // The marker's place is taken by a link: it is never written through (O_NOFOLLOW).
     std::os::unix::fs::symlink(folder.join("elsewhere"), folder.join(MARKER)).unwrap();
     assert_eq!(mark(&folder, me()), None);
+    crate::testchild::log_lines();
     assert_eq!(mark(&folder.join("missing"), me()), None);
+    let said = crate::testchild::log_lines().join("\n");
+    assert!(said.contains("cannot be marked"), "{said}");
 }
 
 /// A guardian that is refused starts (this binary on [`ENTRY`], acting as the user) and ends with code 2 and a log line.
@@ -1250,7 +1258,7 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("gate.waiting");
     let held = paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     });
     if !held {
         fail(&[owner_id], "the owner's guardian never reached the gate");
@@ -1346,7 +1354,7 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     let owner_id = ProcessId::of(owner.id()).unwrap();
     let waiting = dir.path().join("hold.waiting");
     if !paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-        waiting.exists()
+        waiting.try_exists().unwrap()
     }) {
         fail(
             &[owner_id],

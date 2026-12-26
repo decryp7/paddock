@@ -54,6 +54,7 @@ pub mod hang_guard;
 pub mod held_lock;
 pub mod home_guard;
 pub mod lifeline;
+mod nobody_waits;
 pub mod not_measured;
 pub mod private;
 mod process_vars;
@@ -79,11 +80,12 @@ pub use folder::{
     FolderFacts, Links, Refusal, check_data_folder, check_folder, check_folder_with,
     check_own_folder, create_private_dir_all, current_uid, decide, read_folder,
 };
+pub use nobody_waits::nobody_waits;
 pub use private::{
     PrivateDir, PrivateError, PrivateFile, check_temp_parent, private_fallback_dir,
     private_fallback_dir_as,
 };
-pub use process_vars::{vars, vars_skipping};
+pub use process_vars::{var, vars, vars_skipping};
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

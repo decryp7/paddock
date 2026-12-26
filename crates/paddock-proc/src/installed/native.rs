@@ -481,10 +481,27 @@ pub fn stop_all_here(dir: &Path, images: &[String], bounds: &Bounds) -> StopRepo
         clippy::disallowed_methods,
         reason = "Windows only: the folder is compared by components through installed.rs `parts` (which handles the verbatim prefix), not text-stripped; it moves to winpath in WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
     )]
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|e| {
+        // One that is not there has no program that runs from it.
+        if e.kind() != std::io::ErrorKind::NotFound {
+            log::warn!(
+                "{} is compared as it was given, so a program that runs from it may not be found: {e}",
+                dir.display()
+            );
+        }
+        dir.to_path_buf()
+    });
     let own = ProcessId::of(std::process::id())
         .unwrap_or_else(|| ProcessId::new(std::process::id(), StartTime::from_micros(0)));
-    let own_image = std::env::current_exe().ok();
+    let own_image = match std::env::current_exe() {
+        Ok(image) => Some(image),
+        Err(e) => {
+            log::warn!(
+                "This program's own file is not known, so the Restart Manager may name this program too: {e}"
+            );
+            None
+        }
+    };
     let own_session = own_session_id();
     let spare = ancestors_of(own);
     let req = Request {

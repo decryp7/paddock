@@ -3,6 +3,7 @@
 
 use aho_corasick::AhoCorasick;
 use paddock_env::secret_names::is_secret_name;
+use paddock_env::{There, there};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -118,13 +119,16 @@ impl std::fmt::Debug for Secrets {
 }
 
 impl Secrets {
-    /// The secrets among `vars`. The path of something that exists is none (`SSH_AUTH_SOCK`): it says where, not what.
+    /// The secrets among `vars`. The path of something that exists is none (`SSH_AUTH_SOCK`): it says where, not what. Where nobody can tell
+    /// whether it exists, the value stays hidden.
     pub fn of(vars: impl IntoIterator<Item = (String, String)>) -> Secrets {
         let mut out: Vec<Vec<u8>> = vars
             .into_iter()
             .filter(|(name, value)| {
                 let path = Path::new(value);
-                is_secret_name(name) && !(path.is_absolute() && path.exists())
+                let place =
+                    || path.is_absolute() && matches!(there(path.metadata()), There::Yes(_));
+                is_secret_name(name) && !place()
             })
             .flat_map(|(_, value)| {
                 value
@@ -147,6 +151,7 @@ impl Secrets {
             .chain(PREFIXES.iter().map(|p| p.as_bytes()));
         Secrets(Arc::new(Known {
             values: values.len(),
+            // conformance: dropped-error — without the patterns `found` takes everything for a secret
             patterns: AhoCorasick::new(all).ok(),
         }))
     }

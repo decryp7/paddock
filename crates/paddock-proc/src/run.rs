@@ -111,7 +111,7 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// Standard error, at most [`Limits::max_output`] bytes.
     pub stderr: Vec<u8>,
-    /// Some output beyond the cap was dropped.
+    /// Some output is missing: it was beyond the cap, or it could not be read (the log says why).
     pub truncated: bool,
 }
 
@@ -193,6 +193,21 @@ enum Event {
     Drained,
 }
 
+/// Reads what is there next. A signal that comes in between is no end.
+pub(crate) fn read_some(from: &mut impl Read, into: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match from.read(into) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
+    }
+}
+
+/// What stands in the place of error output that could not be read.
+pub(crate) fn unread(why: &std::io::Error) -> String {
+    format!(" (the rest of its error output could not be read: {why})")
+}
+
 fn drain(
     mut r: impl Read + Send + 'static,
     max: usize,
@@ -205,11 +220,17 @@ fn drain(
         let mut chunk = [0u8; 8192];
         let mut told = false;
         loop {
-            let n = match r.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
+            let n = read_some(&mut r, &mut chunk);
             let mut c = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let n = match n {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    log::warn!("The output of a program could not be read to its end: {e}");
+                    c.truncated = true;
+                    break;
+                }
+            };
             c.seen = c.seen.saturating_add(n as u64);
             let room = max.saturating_sub(c.bytes.len());
             c.bytes.extend_from_slice(&chunk[..n.min(room)]);
@@ -217,15 +238,11 @@ fn drain(
                 c.truncated = true;
                 if stop_on_cap && !told {
                     told = true;
-                    // silent: the receiver is gone once the run has ended, and nothing waits for the event then
-                    #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-                    let _ = tx.send(Event::Cap);
+                    paddock_env::nobody_waits(tx.send(Event::Cap));
                 }
             }
         }
-        // silent: the receiver is gone once the run has ended, and nothing waits for the event then
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-        let _ = tx.send(Event::Drained);
+        paddock_env::nobody_waits(tx.send(Event::Drained));
     });
     cap
 }
@@ -352,9 +369,8 @@ fn run_bounded_inner(
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         std::thread::spawn(move || {
             use std::io::Write;
-            // silent: a child that stopped reading (or ended) closes the pipe; its outcome is what the run reports
-            #[allow(clippy::let_underscore_must_use)]
-            let _: std::io::Result<()> = stdin.write_all(&bytes);
+            // A child that stopped reading (or ended) closes the pipe; its outcome is what the run reports.
+            crate::cleanup::logged("writing the input of a program", stdin.write_all(&bytes));
         });
     }
     let (tx, rx) = mpsc::channel();
@@ -375,9 +391,8 @@ fn run_bounded_inner(
         if !delay.is_zero() {
             std::thread::sleep(delay);
         }
-        // silent: the receiver is gone once the run has ended (the tree was killed), and nothing waits for the event then
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-        let _ = waiter.send(Event::Exit(child.wait(), child));
+        // Gone once the run has ended: the tree was killed.
+        paddock_env::nobody_waits(waiter.send(Event::Exit(child.wait(), child)));
     });
     drop(tx);
 
@@ -652,6 +667,49 @@ mod tests {
     use super::*;
     use crate::testchild::{Mode, child, lines};
 
+    /// Gives each of these in turn, then the end.
+    struct Reads(Vec<std::io::Result<&'static [u8]>>);
+
+    impl Read for Reads {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let bytes = self.0.remove(0)?;
+            into[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    /// What was read of a program whose output gives `reads`, and whether some of it is missing.
+    fn drained(reads: Vec<std::io::Result<&'static [u8]>>) -> (Vec<u8>, bool) {
+        let (tx, rx) = mpsc::channel();
+        let kept = drain(Reads(reads), 100, false, tx);
+        let over = rx.recv_timeout(paddock_testkit::HANG_GUARD);
+        assert!(matches!(over, Ok(Event::Drained)));
+        let kept = kept.lock().unwrap();
+        (kept.bytes.clone(), kept.truncated)
+    }
+
+    #[test]
+    fn output_that_cannot_be_read_to_its_end_is_not_whole() {
+        let broken = || Err(std::io::Error::other("the disk is gone"));
+        assert_eq!(
+            drained(vec![Ok(b"one"), Ok(b"two")]),
+            (b"onetwo".to_vec(), false)
+        );
+        assert_eq!(
+            drained(vec![Ok(b"one"), broken(), Ok(b"two")]),
+            (b"one".to_vec(), true)
+        );
+        // A signal in between is no end.
+        let signal = || Err(std::io::ErrorKind::Interrupted.into());
+        assert_eq!(
+            drained(vec![Ok(b"one"), signal(), signal(), Ok(b"two")]),
+            (b"onetwo".to_vec(), false)
+        );
+    }
+
     fn limits() -> Limits {
         Limits::new(Duration::from_secs(120))
     }
@@ -662,10 +720,10 @@ mod tests {
     fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
         let ended = || id.is_some_and(ended_unreaped);
         let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-            ready.exists() || ended()
+            ready.try_exists().unwrap() || ended()
         });
         let ok = seen
-            && ready.exists()
+            && ready.try_exists().unwrap()
             && (!program_ends
                 || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, ended));
         if !ok {
@@ -1097,7 +1155,7 @@ mod tests {
                 paddock_testkit::wait_until_within(
                     "the endless writer's first output",
                     paddock_testkit::HANG_GUARD,
-                    || ready.exists(),
+                    || ready.try_exists().unwrap(),
                 );
             },
         )
@@ -1189,7 +1247,7 @@ mod tests {
         );
         // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).
         assert!(
-            !crate::testchild::lived_marker(&ready).exists(),
+            !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
             "the helper ran to the end of its lifetime: the limit never ended it"
         );
     }

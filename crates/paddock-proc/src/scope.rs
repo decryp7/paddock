@@ -944,7 +944,7 @@ mod unix_tests {
         owner.kill().unwrap();
         owner.wait().unwrap();
         let gone = poll_until_within(HANG_GUARD, || {
-            ids.iter().all(|id| crate::own::has_ended(*id)) && !folder.exists()
+            ids.iter().all(|id| crate::own::has_ended(*id)) && !folder.try_exists().unwrap()
         });
         if !gone {
             let left: Vec<u32> = ids
@@ -957,7 +957,7 @@ mod unix_tests {
             }
             panic!(
                 "the killed owner's scope left processes {left:?} or its folder (there: {}); guardian log:\n{}",
-                folder.exists(),
+                folder.try_exists().unwrap(),
                 std::fs::read_to_string(&log).unwrap_or_default()
             );
         }

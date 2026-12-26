@@ -132,7 +132,7 @@ impl Local {
 /// The reader of [`Local::list`].
 fn programs_of_the_machine() -> Box<dyn FnMut() -> Table + Send> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-    let mut system = sysinfo::System::new().ok();
+    let mut system = crate::machine::system();
     Box::new(move || {
         let Some(system) = system.as_mut() else {
             return Table::new();
@@ -237,6 +237,7 @@ pub fn read_local(text: &str) -> LocalFacts {
     let mut out = LocalFacts::default();
     for line in text
         .lines()
+        // conformance: dropped-error — a step that was killed leaves its last line half written, and each line here stands for itself
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
     {
         let pairs = |key: &str| {

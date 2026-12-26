@@ -289,11 +289,16 @@ mod tests {
             failed: vec![],
         };
         assert_eq!(first, want);
-        assert!(gone.iter().all(|p| !p.exists()));
-        assert!(!record_of(&gone[0]).exists() && record_of(&stays[0]).exists());
-        assert!(stays.iter().all(|p| p.exists()) && running.path().exists());
+        assert!(gone.iter().all(|p| !p.try_exists().unwrap()));
         assert!(
-            fresh.exists(),
+            !record_of(&gone[0]).try_exists().unwrap()
+                && record_of(&stays[0]).try_exists().unwrap()
+        );
+        assert!(
+            stays.iter().all(|p| p.try_exists().unwrap()) && running.path().try_exists().unwrap()
+        );
+        assert!(
+            fresh.try_exists().unwrap(),
             "somebody has just made it, to write into it"
         );
         // Once a day is enough, and the next day it is due again; the log is old now and its run is over.
@@ -310,7 +315,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let next = clean_when_due(runs, now + CLEAN_EVERY).unwrap();
-        assert_eq!((next.logs, quiet.exists()), (1, false));
+        assert_eq!((next.logs, quiet.try_exists().unwrap()), (1, false));
     }
 
     /// The log is there, only what it leads to is not: `exists()` follows a link and says no to both, and the record went.
@@ -327,7 +332,8 @@ mod tests {
         std::os::unix::fs::symlink(log("itself"), log("itself")).unwrap();
         // clock: data — the time of day the sweep is told
         clean(d.path(), SystemTime::now());
-        let left = ["nowhere", "itself", "gone"].map(|name| record_of(&log(name)).exists());
+        let left =
+            ["nowhere", "itself", "gone"].map(|name| record_of(&log(name)).try_exists().unwrap());
         assert_eq!(left, [true, true, false]);
     }
 
@@ -353,7 +359,11 @@ mod tests {
             std::fs::create_dir_all(record_of(&log).join("r-1")).unwrap();
             // clock: data — the time of day the sweep is told
             let said = clean_by(d.path(), SystemTime::now(), look);
-            assert_eq!(record_of(&log).join("r-1").exists(), stays, "{what}");
+            assert_eq!(
+                record_of(&log).join("r-1").try_exists().unwrap(),
+                stays,
+                "{what}"
+            );
             let failed: Vec<&Path> = said.failed.iter().map(|(p, _)| p.as_path()).collect();
             assert_eq!(failed == [log.as_path()], named, "{what}: {failed:?}");
             assert_eq!(failed.is_empty(), !named, "{what}: {failed:?}");
@@ -398,7 +408,7 @@ mod tests {
         let mut out = Cleaned::default();
         clean_own_logs(d.path(), now, &mut out);
         assert_eq!((out.logs, files(d.path()).unwrap().len()), (1, 3));
-        assert!(!d.path().join("run.2026-11-01.log").exists());
+        assert!(!d.path().join("run.2026-11-01.log").try_exists().unwrap());
     }
 
     /// A link leads out of the folder, and a folder that only looks like a record is somebody else's.
@@ -434,7 +444,7 @@ mod tests {
             ..Cleaned::default()
         };
         assert_eq!(clean(d.path(), now), want);
-        assert!(!gone.exists());
+        assert!(!gone.try_exists().unwrap());
         for path in &mut stays {
             assert!(path.symlink_metadata().is_ok(), "{}", path.display());
         }

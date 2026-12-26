@@ -4,7 +4,7 @@
 //! what its runner sets), which would end a tool before it printed a line. [`vars`] skips such a pair and warns once on standard
 //! error with the variable's name: a variable that cannot be read as text is one no caller of this reader reads either.
 //! Clippy forbids `std::env::vars` in every Paddock workspace (`lint/clippy.toml`), so this is the one reader of the whole
-//! environment as text.
+//! environment as text, and [`var`] is the one of a single variable.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -23,6 +23,25 @@ pub fn vars() -> impl Iterator<Item = (String, String)> {
             "warning: the environment variable {name:?} is not valid Unicode and is skipped"
         );
     })
+}
+
+/// The variable `name` as text; `None` when it is not set. One whose value is no valid Unicode is `None` too, because nobody can use it as
+/// text, and a warning in the log names it: without a word it would look as if it was not set. The value itself is never written down.
+pub fn var(name: &str) -> Option<String> {
+    text_or(std::env::var_os(name), || {
+        log::warn!(
+            "The environment variable {name} is set, but its value is not valid Unicode: it counts as not set"
+        );
+    })
+}
+
+/// `value` as text; `skipped` is told that there is one which is none.
+fn text_or(value: Option<OsString>, skipped: impl FnOnce()) -> Option<String> {
+    let text = value?.into_string().ok();
+    if text.is_none() {
+        skipped();
+    }
+    text
 }
 
 /// `vars_os`-shaped pairs as text; `skipped` is told the name of each pair left out (a test gives its own pairs).
@@ -50,6 +69,17 @@ mod tests {
     #[cfg(windows)]
     fn not_unicode() -> OsString {
         std::os::windows::ffi::OsStringExt::from_wide(&[0x42, 0xD800, 0x44])
+    }
+
+    #[test]
+    fn one_variable_that_is_not_unicode_counts_as_not_set_and_is_said() {
+        let said = std::cell::Cell::new(0);
+        let read = |value: Option<OsString>| text_or(value, || said.set(said.get() + 1));
+        assert_eq!(read(Some("1".into())), Some("1".to_string()));
+        assert_eq!(read(None), None);
+        assert_eq!(said.get(), 0, "one that is not set needs no word");
+        assert_eq!(read(Some(not_unicode())), None);
+        assert_eq!(said.get(), 1);
     }
 
     #[test]

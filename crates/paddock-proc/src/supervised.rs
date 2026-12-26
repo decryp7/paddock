@@ -219,16 +219,22 @@ impl Watcher {
                         }
                     }
                 }
-            })
-            .map_err(|e| log::error!("the memory watcher thread could not be started, so the cap is not enforced: {e}"))
-            .ok();
+            });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(e) => {
+                log::error!(
+                    "the memory watcher thread could not be started, so the cap is not enforced: {e}"
+                );
+                None
+            }
+        };
         Watcher { stop, thread }
     }
 
     fn finish(mut self) {
-        // silent: the watcher thread has already ended when its receiver is gone (it stopped the child itself)
-        #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-        let _ = self.stop.send(());
+        // Its receiver is gone when the watcher has already ended (it stopped the child itself).
+        paddock_env::nobody_waits(self.stop.send(()));
         if let Some(t) = self.thread.take()
             && crate::cleanup::join("the memory watcher thread", t)
         {
@@ -247,6 +253,8 @@ pub struct Supervised {
     pid: u32,
     /// The root by identity; `None` only when the OS would not say when the child started.
     process: Option<ProcessId>,
+    /// The log has said that the end of the child cannot be read.
+    unread: bool,
     registry: Registry,
     watcher: Option<Watcher>,
     shared: Arc<Shared>,
@@ -424,7 +432,12 @@ impl Supervised {
                         format!("cannot set the hard memory limit in the child's job object: {e}"),
                     ));
                 }
-                Err(_) => None,
+                Err(e) => {
+                    log::warn!(
+                        "Child {pid} has no job object, so programs that it leaves behind may run on: {e}"
+                    );
+                    None
+                }
             }
         };
         let shared = Arc::new(Shared::default());
@@ -448,6 +461,7 @@ impl Supervised {
             job,
             pid,
             process,
+            unread: false,
             registry: registry.clone(),
             watcher,
             shared,
@@ -526,9 +540,19 @@ impl Supervised {
     /// The exit status of a child that has ended, without taking it over: on Unix the root may be reaped, but the guard,
     /// the job and the registry entry are kept, so [`Supervised::kill`] or [`Supervised::terminate`] afterwards still end
     /// the rest of its group (helpers it left behind). `None` while it runs, after [`Supervised::wait`] or
-    /// [`Supervised::kill`] took the child, or when the OS cannot say. Repeated calls give the same status.
+    /// [`Supervised::kill`] took the child, or when the OS cannot say, which the log names once; [`Supervised::peek`] gives that as an error.
+    /// Repeated calls give the same status.
     pub fn exit_status(&mut self) -> Option<ExitStatus> {
-        self.child.as_mut()?.try_wait().ok().flatten()
+        let child = self.child.as_mut()?;
+        match child.try_wait() {
+            Ok(status) => status,
+            Err(e) => {
+                if !std::mem::replace(&mut self.unread, true) {
+                    log::warn!("Whether child {} has ended is not known: {e}", child.id());
+                }
+                None
+            }
+        }
     }
 
     /// The exit status of a child that has ended, and nothing else: it is not reaped, so [`Supervised::kill`] still knows its whole tree
@@ -596,10 +620,19 @@ impl Supervised {
     }
 
     /// Waits for the child to end (a memory stop or [`Supervised::kill`] from elsewhere ends it too), reaps it and
-    /// forgets the tree. `None` if it was already reaped.
+    /// forgets the tree. `None` if it was already reaped, or when the OS cannot say how it ended (the log has the reason).
     pub fn wait(&mut self) -> Option<ExitStatus> {
         let mut c = self.child.take()?;
-        let status = c.wait().ok();
+        let status = match c.wait() {
+            Ok(status) => Some(status),
+            Err(e) => {
+                log::warn!(
+                    "How child {} ended is not known, because it could not be waited for: {e}",
+                    c.id()
+                );
+                None
+            }
+        };
         if let Some(left) = self.release() {
             left.logged("what a program left behind");
         }
@@ -911,6 +944,27 @@ mod tests {
             s.peek().is_err(),
             "once waited for, there is nothing to look at"
         );
+    }
+
+    /// Somebody else collected the child, so the system does not say any more how it ended.
+    #[cfg(unix)]
+    #[test]
+    fn an_end_that_the_system_does_not_tell_is_named_in_the_log() {
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Complain), None).unwrap();
+        paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+        let pid = i32::try_from(s.pid).unwrap();
+        // SAFETY: the pid of this test's own child, which has ended and is not collected; no status is asked for.
+        let got = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert_eq!(got, pid);
+        let said = |words: &str| {
+            let lines = crate::testchild::log_lines();
+            lines.iter().filter(|l| l.contains(words)).count()
+        };
+        said("");
+        assert_eq!((s.exit_status(), s.exit_status()), (None, None));
+        assert_eq!(said("has ended is not known"), 1, "once");
+        assert_eq!(s.wait(), None);
+        assert_eq!(said("could not be waited for"), 1);
     }
 
     /// The root exits and its status is read, leaving a sleeping grandchild: the status stays, and `kill` afterwards still

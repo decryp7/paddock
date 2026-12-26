@@ -7,6 +7,7 @@ use paddock_run::machine::FakeLoad;
 use paddock_run::session::{Request, Session};
 use paddock_run::testing::Logger;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Rig {
@@ -26,6 +27,21 @@ impl Agent {
     }
 }
 
+/// A folder of its own whose name has figures only. The usual random letters now and then make a word such as `Pw`, and a command with such
+/// a word in it is hidden.
+fn folder() -> tempfile::TempDir {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    // clock: data — it only makes the name a new one
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let name = format!("{}-{n}-{}", std::process::id(), at.unwrap().as_nanos());
+    let made = tempfile::Builder::new()
+        .prefix(&name)
+        .rand_bytes(0)
+        .tempdir();
+    made.expect("a folder for the test")
+}
+
 impl Rig {
     pub fn new() -> Rig {
         let now = std::time::SystemTime::now()
@@ -33,7 +49,7 @@ impl Rig {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1_800_000_000, |d| d.as_secs());
         Rig {
-            dir: tempfile::tempdir().expect("tempdir"),
+            dir: folder(),
             clock: Arc::new(FakeClock::at_secs(now)),
             load: Arc::new(FakeLoad::new(1.0)),
         }

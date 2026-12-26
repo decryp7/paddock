@@ -207,7 +207,9 @@ fn usual_in_full() -> Result<PathBuf, String> {
 
 /// The checkout in which the caller calls this program as `called`; `None` for a program that is called by its own name anywhere.
 fn called_in(called: &str) -> Option<PathBuf> {
+    // conformance: dropped-error — without a checkout the line names the program by its full path, which works in any folder
     let here = (called != NAME).then(std::env::current_dir)?.ok()?;
+    // conformance: dropped-error — as above
     Some(crate::rules::copy::Checkout::of(&here).ok()??.root)
 }
 
@@ -245,8 +247,8 @@ fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
 fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::Ways {
     use crate::rules::{copy::quoted, status::Ways};
     let (exe, installed) = own_place();
-    // Where that cannot be read, the line does without it: this is the way back from such a folder too.
     // It comes first, whoever asks: the folder that somebody stands in need not be the checkout that the program is from.
+    // conformance: dropped-error — the line does without it: this is the way back from a folder that cannot be read too
     let left = crate::front::settings::left(dir).ok().flatten();
     let (called, tree) = match left {
         Some(left) => (left.called, left.tree),
@@ -263,6 +265,7 @@ fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::W
         _ => (None, None),
     };
     let Some(tree) = tree else {
+        // conformance: dropped-error — then its name stands there, which a terminal finds on its path
         let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
         let from = hidden.map_or(String::new(), |(tree, why)| {
             format!(
@@ -290,8 +293,15 @@ const ONCE_MORE: &str = "Next: install it once more from a checkout of the proje
 pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String {
     use crate::rules::copy::{Checkout, quoted};
     let line = repair_line(called, None, dir, rules);
-    let Ok(Some(found)) = Checkout::of(tree) else {
-        return ONCE_MORE.into();
+    let found = match Checkout::of(tree) {
+        Ok(Some(found)) => found,
+        Ok(None) => return ONCE_MORE.into(),
+        Err(why) => {
+            return format!(
+                "Whether {} is a checkout is not known: {why}. {ONCE_MORE}",
+                tree.display()
+            );
+        }
     };
     if found.main {
         return format!(
@@ -326,7 +336,9 @@ fn may_be_the_same(a: &Path, b: &Path) -> bool {
         (there, rest)
     };
     let ((there_a, rest_a), (there_b, rest_b)) = (split(a), split(b));
-    a == b || (rest_a == rest_b && crate::front::resolve::same_file(&there_a, &there_b))
+    // Where nobody can tell, they may be.
+    let one = || crate::front::resolve::same_file(&there_a, &there_b).unwrap_or(true);
+    a == b || (rest_a == rest_b && one())
 }
 
 /// Why an agent may not change the folder of the fronts `dir`, if that is the one that everybody uses. This stands against a mistake, such as
@@ -354,7 +366,13 @@ fn not_for_agents(dir: &Path) -> Option<String> {
 fn git(tree: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = paddock_proc::command("git");
     cmd.arg("-C").arg(tree).args(args);
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()).ok()?;
+    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
+        Ok(out) => out,
+        Err(why) => {
+            log::warn!("git could not be asked in {}: {why}", tree.display());
+            return None;
+        }
+    };
     out.success().then(|| out.stdout_text().trim().to_string())
 }
 
@@ -700,6 +718,10 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
     let run_id = boot::run_id(&env, &SystemClock, std::process::id());
     let target = Arc::clone(&given.target);
     let say = move |m: &str| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the caller's errors are the only place for these lines; the log of the run has what matters"
+        )]
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
     };
     let h = Session {
@@ -709,14 +731,14 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
     let cwd = (given.command)(args.raw())
         .get_current_dir()
         .map(Path::to_path_buf);
-    let cwd = cwd.or_else(|| std::env::current_dir().ok());
-    let req = Request::new(&h.cfg, name, &cwd.unwrap_or_default(), &args, row);
+    let cwd = cwd.unwrap_or_else(boot::here);
+    let req = Request::new(&h.cfg, name, &cwd, &args, row);
     step(&h, &req, given, opts, stop)
 }
 
 /// Runs the command of `r`, or refuses it.
 fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = boot::here();
     let home = env_get("HOME")
         .or_else(|| env_get("USERPROFILE"))
         .map(PathBuf::from);
@@ -823,6 +845,31 @@ mod tests {
         });
         assert!(one != two && may_be_the_same(&one, &two), "{one:?} {two:?}");
         assert!(!may_be_the_same(&one, &two.with_file_name("mine")));
+    }
+
+    /// Two names that lead in a circle are there, and nobody can say what they are.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_may_be_the_same() {
+        let t = tempfile::tempdir().unwrap();
+        let [round, plain] = ["round", "plain"].map(|name| t.path().join(name));
+        std::os::unix::fs::symlink(&round, &round).unwrap();
+        std::fs::create_dir(&plain).unwrap();
+        assert!(may_be_the_same(&round, &plain));
+        assert!(!may_be_the_same(t.path(), &plain));
+    }
+
+    #[test]
+    fn a_checkout_that_cannot_be_read_is_named_with_the_reason() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join(".git"), "no name of a folder").unwrap();
+        let line = renew_step("./dev run", t.path(), t.path(), t.path());
+        assert!(
+            line.contains("is a checkout is not known")
+                && line.contains("does not name a git folder"),
+            "{line}"
+        );
+        assert!(line.ends_with(ONCE_MORE), "{line}");
     }
 
     /// The way back names the checkout that the program is from. One that cannot be looked at is not taken for one that is gone.

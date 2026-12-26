@@ -69,7 +69,7 @@ impl Project {
         std::fs::write(self.server.join(".agent-commands.toml"), text).unwrap();
         git(&self.server, &["add", "."]);
         git(&self.server, &["commit", "-qm", "rules", "--allow-empty"]);
-        if self.here.exists() {
+        if self.here.try_exists().unwrap() {
             git(&self.here, &["fetch", "-q"]);
         }
         git(&self.server, &["rev-parse", "HEAD"])
@@ -455,15 +455,15 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
         let (done, said) = ask(&["front", "install", folder]);
         assert!(!done && said.contains("a folder of your own"), "{said}");
     }
-    assert!(!p.front.exists() && !p.here.join(COPY).exists());
+    assert!(!p.front.try_exists().unwrap() && !p.here.join(COPY).try_exists().unwrap());
     assert!(ask(&["front", "install", own]).0);
     assert!(ask(&["front", "remove", own]).0);
     let landing = [&p.install_args()[..], &["--landed", "abc"]].concat();
     assert!(ask(&landing).0);
     let (done, said) = ask(&["front", "remove", front]);
-    assert!(!done && p.run().exists(), "{said}");
+    assert!(!done && p.run().try_exists().unwrap(), "{said}");
     let mut person = p.command(Path::new(BIN), &["front", "remove", front], "");
-    assert!(person.output().unwrap().status.success() && !p.front.exists());
+    assert!(person.output().unwrap().status.success() && !p.front.try_exists().unwrap());
 }
 
 /// The folder of the fronts may be a link to another disk: it is one folder, with one lock, by both of its names.
@@ -483,7 +483,7 @@ fn a_linked_folder_of_the_fronts_is_one_folder() {
         far.with_file_name("far.lock"),
         p.front.with_file_name("front.lock"),
     ];
-    assert_eq!(locks.map(|l| l.exists()), [true, false]);
+    assert_eq!(locks.map(|l| l.try_exists().unwrap()), [true, false]);
     assert_eq!(p.hook("ls"), "");
 }
 
@@ -519,7 +519,7 @@ fn a_folder_that_cannot_be_told_is_refused() {
         );
         assert!(said.contains("leads to nothing"), "{said}");
     }
-    assert!(!away.exists());
+    assert!(!away.try_exists().unwrap());
     dead(&p.w.path("away/other"), &home.join("other"));
     for name in ["other", "other/"] {
         let said = ask("install", &home.join(name), "");
@@ -586,7 +586,10 @@ fn an_agent_without_a_known_home_is_told_to_ask() {
         .output()
         .unwrap();
     let said = all(&out);
-    assert!(!out.status.success() && !own.exists(), "{said}");
+    assert!(
+        !out.status.success() && !own.try_exists().unwrap(),
+        "{said}"
+    );
     assert!(
         said.contains(NOT_KNOWN) && said.contains("tell the user"),
         "{said}"
@@ -701,7 +704,7 @@ fn settings_that_cannot_be_read_are_said_and_not_taken_for_none() {
         done && said.contains("config.toml") && said.contains("None of its settings hold"),
         "{said}"
     );
-    assert!(left.is_file());
+    assert!(paddock_testkit::path::is_file(&left));
 }
 
 /// What a removal did not do is no success, and a folder without a front is said.

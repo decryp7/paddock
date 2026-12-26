@@ -115,7 +115,7 @@ fn a_recorded_command_leaves_a_line_that_does_it_again() {
     while let Some(dir) = folders.pop() {
         for e in std::fs::read_dir(dir).unwrap() {
             let e = e.unwrap();
-            if e.path().is_dir() {
+            if paddock_testkit::path::is_dir(e.path()) {
                 folders.push(e.path());
             } else if e.file_name().to_string_lossy().starts_with("local-") {
                 local.push(e.path());

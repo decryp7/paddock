@@ -10,12 +10,21 @@ use crate::places::{self, Host};
 use crate::program::Around;
 use crate::programs::About;
 use crate::session::Session;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One variable of the environment; an empty one is not set.
 pub fn env_get(k: &str) -> Option<String> {
-    std::env::var(k).ok().filter(|v| !v.is_empty())
+    paddock_env::var(k).filter(|v| !v.is_empty())
+}
+
+/// The folder this process stands in; the empty path, with a warning, when the system does not say (it was removed meanwhile).
+pub(crate) fn here() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|why| {
+        log::warn!("The folder this runs in is not known: {why}");
+        PathBuf::new()
+    })
 }
 
 /// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
@@ -120,6 +129,10 @@ pub fn lines_of(who: &str, line: &str) -> String {
 /// dropped. `eprintln!` would end this program there, in the middle of a step it has to see to.
 pub(crate) fn to_errors(line: &str) {
     use std::io::Write;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "this is the last place to tell somebody; when it is closed, nobody listens any more"
+    )]
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 

@@ -46,11 +46,18 @@ pub fn requested<S: AsRef<str>>(args: &[S]) -> bool {
     args.first().is_some_and(|a| a.as_ref() == FLAG)
 }
 
-/// Runs the checks, writes the report to `out` and returns the exit code: 0 when every check passed, 1 otherwise. The
+/// Runs the checks, writes the report to `out` and returns the exit code: 0 when every check passed and the whole report
+/// could be written, 1 otherwise (a report that nobody got proves nothing). The
 /// executable itself is always checked first (it can name its own path), so a sidecar with no checks of its own still
 /// proves that it starts.
 pub fn run(name: &str, version: &str, checks: &[Check], out: &mut dyn Write) -> i32 {
-    let _ = writeln!(out, "{name} {version} self-test");
+    let mut unwritten = None;
+    let mut say = |line: String| {
+        if let Err(e) = writeln!(out, "{line}") {
+            unwritten.get_or_insert(e);
+        }
+    };
+    say(format!("{name} {version} self-test"));
     let mut failed = 0;
     let own = Check::new("executable", || {
         std::env::current_exe()
@@ -60,12 +67,10 @@ pub fn run(name: &str, version: &str, checks: &[Check], out: &mut dyn Write) -> 
     for check in std::iter::once(&own).chain(checks) {
         let outcome = catch_unwind(AssertUnwindSafe(|| (check.run)()));
         match outcome {
-            Ok(Ok(())) => {
-                let _ = writeln!(out, "ok {}", check.name);
-            }
+            Ok(Ok(())) => say(format!("ok {}", check.name)),
             Ok(Err(reason)) => {
                 failed += 1;
-                let _ = writeln!(out, "FAIL {}: {reason}", check.name);
+                say(format!("FAIL {}: {reason}", check.name));
             }
             Err(panic) => {
                 failed += 1;
@@ -74,11 +79,16 @@ pub fn run(name: &str, version: &str, checks: &[Check], out: &mut dyn Write) -> 
                     .map(|s| s.to_string())
                     .or_else(|| panic.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "panicked".to_string());
-                let _ = writeln!(out, "FAIL {}: panicked: {reason}", check.name);
+                say(format!("FAIL {}: panicked: {reason}", check.name));
             }
         }
     }
-    i32::from(failed > 0)
+    if let Some(e) = &unwritten {
+        log::error!(
+            "The report of the self-test could not be written, so it counts as failed: {e}"
+        );
+    }
+    i32::from(failed > 0 || unwritten.is_some())
 }
 
 /// For `main`: when the process was started with the flag, runs the checks, prints the report to standard output and
@@ -86,4 +96,39 @@ pub fn run(name: &str, version: &str, checks: &[Check], out: &mut dyn Write) -> 
 pub fn handle(name: &str, version: &str, checks: &[Check]) -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     requested(&args).then(|| run(name, version, checks, &mut std::io::stdout()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes `room` bytes and then no more, as a full disk or a pipe that nobody reads.
+    struct Full {
+        room: usize,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.room {
+                return Err(std::io::Error::other("no room"));
+            }
+            self.room -= bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_written_is_no_pass() {
+        let good = [Check::new("well", || Ok(()))];
+        assert_eq!(run("side", "1", &good, &mut Vec::new()), 0);
+        crate::testchild::log_lines();
+        for room in [0, "side 1 self-test\n".len()] {
+            assert_eq!(run("side", "1", &good, &mut Full { room }), 1, "{room}");
+            let said = crate::testchild::log_lines().join("\n");
+            assert!(said.contains("no room"), "{said}");
+        }
+    }
 }

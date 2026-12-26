@@ -21,7 +21,7 @@ use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Options of one run.
@@ -176,13 +176,17 @@ fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
 
 /// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
 pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
-    let mark = RunMark::make(&h.cfg.root, name).map_err(|why| {
-        h.log.warn(
-            "run.run",
-            "this step is not among the running ones: one that waits does not name it",
-            &[("Error", Field::from(h.own(&why.to_string())))],
-        );
-    });
+    let mark = match RunMark::make(&h.cfg.root, name) {
+        Ok(mark) => Some(mark),
+        Err(why) => {
+            h.log.warn(
+                "run.run",
+                "this step is not among the running ones: one that waits does not name it",
+                &[("Error", Field::from(h.own(&why.to_string())))],
+            );
+            None
+        }
+    };
     let running = RunMark::running(&h.cfg.root);
     h.log.info(
         "run.run",
@@ -204,7 +208,7 @@ pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
             ("Load", Field::from(h.own(&load_now(h)))),
         ],
     );
-    mark.ok()
+    mark
 }
 
 /// The load averages as text.
@@ -293,7 +297,10 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
     let mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
     let over = run_into(h, req, given, opts, stop, run_log, &room);
-    // Its lock ends with this process at the latest, so a mark that stays misleads nobody.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "its lock ends with this process at the latest, so a mark that stays misleads nobody; a disk that is silent is said below"
+    )]
     let _ = h.log.on_disk(move || drop(mark));
     if h.log.is_silent() {
         let root = h.cfg.root.display();
@@ -762,8 +769,10 @@ fn exec(
             h.log.warn("run.run", h.own(said), &[]);
         }
     }
-    let tail = target.tail.as_ref().and_then(|t| t.lock().ok());
-    let tail = tail.map(|t| safe_tail(&t, &h.cfg.secrets));
+    let tail = target.tail.as_ref().map(|t| {
+        let kept = t.lock().unwrap_or_else(PoisonError::into_inner);
+        safe_tail(&kept, &h.cfg.secrets)
+    });
     Ended::Ran(Ran {
         tail: tail.filter(|t| end.code != 0 && !t.as_str().is_empty()),
         end,
@@ -1280,7 +1289,7 @@ mod tests {
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() {
+                if paddock_testkit::path::is_dir(&path) {
                     folders.push(path);
                 } else {
                     text.push_str(&std::fs::read_to_string(path).unwrap());

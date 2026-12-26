@@ -57,7 +57,7 @@ impl Coverage {
         let get = &crate::boot::env_get;
         let path = std::env::var_os("PATH").unwrap_or_default();
         let days = [now_secs, now_secs.saturating_sub(24 * 60 * 60)].map(crate::timefmt::day_text);
-        let here = std::env::current_dir().unwrap_or_default();
+        let here = crate::boot::here();
         let off = super::shim::switched_off(&here, get, &|p| p.metadata().map(drop));
         Coverage::of(&path, why_off(crate::boot::records(get), off), cfg, &days)
     }
@@ -187,6 +187,7 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
                 out.damaged += usize::from(!whole && !line.is_empty());
                 continue;
             }
+            // conformance: dropped-error — a line that cannot be read is counted as damaged, and the view says how many there are
             let Ok(line) = serde_json::from_str::<Value>(line) else {
                 if line.contains(&missing) {
                     // Damaged: it spoke of a typed command, and what it said is gone.

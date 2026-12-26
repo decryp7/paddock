@@ -67,7 +67,9 @@ impl log::Log for Warnings {
         }
         let mut beside = Beside::default();
         // A value that cannot be shown costs itself and those after it, not the line.
-        let _ = record.key_values().visit(&mut beside);
+        if let Err(why) = record.key_values().visit(&mut beside) {
+            beside.text += &format!(", and a value that cannot be shown: {why}");
+        }
         let line = format!("{}{}", record.args(), beside.text);
         // The lock is not held while the line is written: writing it may take as long as the disk does.
         let run = {
@@ -121,6 +123,21 @@ mod tests {
         log::warn!(Tool = "git"; "tool.run failed");
         log::warn!(Decided = "somewhere"; "the guard is off");
         log::info!("nobody asked");
+        struct Broken;
+        impl log::kv::Source for Broken {
+            fn visit<'a>(
+                &'a self,
+                _: &mut dyn log::kv::VisitSource<'a>,
+            ) -> Result<(), log::kv::Error> {
+                Err(log::kv::Error::msg("half a value"))
+            }
+        }
+        let broken = log::Record::builder()
+            .level(log::Level::Warn)
+            .args(format_args!("a name was lost"))
+            .key_values(&Broken)
+            .build();
+        log::logger().log(&broken);
         let said = said.lock().unwrap().join("\n");
         assert!(
             said.contains("the list could not be read") && said.contains("Pid: 7"),
@@ -136,6 +153,7 @@ mod tests {
         let kept = [
             "the list could not be read",
             "tool.run failed, Tool: git",
+            "a name was lost, and a value that cannot be shown: half a value",
             "the guard is off, Decided: somewhere",
         ];
         for part in kept {

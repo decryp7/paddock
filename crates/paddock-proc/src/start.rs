@@ -24,6 +24,7 @@
 )]
 
 use crate::{ProcessId, RunState, StallCause, StallReport, run_state, tree_cpu_time};
+use paddock_env::{There, there};
 use std::time::Duration;
 
 /// When a start is stuck rather than slow.
@@ -309,15 +310,22 @@ pub fn tree_cpu(root: ProcessId) -> Cpu {
 
 /// The end of a file's content as text, at most `max` bytes (only that much is read: the file is seeked, not loaded), cut at a
 /// character boundary and trimmed; `None` when the file
-/// is missing or empty. For the error output of a process that exited.
+/// is missing or empty, and the reason in words when it cannot be read. For the error output of a process that exited.
 pub fn tail_of(path: &std::path::Path, max: usize) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(max as u64)))
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.take(max as u64).read_to_end(&mut bytes).ok()?;
+    let read = || {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(max as u64)))?;
+        let mut bytes = Vec::new();
+        file.take(max as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = match there(read()) {
+        There::Yes(bytes) => bytes,
+        There::No => return None,
+        There::NotKnown(e) => return Some(format!("({} could not be read: {e})", path.display())),
+    };
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{fffd}');
     (!text.is_empty()).then(|| text.to_string())
@@ -1042,5 +1050,8 @@ mod tests {
         assert_eq!(tail_of(&f, 12).as_deref(), Some("second line"));
         std::fs::write(&f, "ééé").unwrap();
         assert!(tail_of(&f, 3).is_some_and(|t| t.ends_with('é')));
+        // A folder is there and holds no text: the reason stands in the place of the text.
+        let said = tail_of(d.path(), 100).unwrap();
+        assert!(said.contains("could not be read"), "{said}");
     }
 }

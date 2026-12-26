@@ -256,7 +256,7 @@ fn a_childs_working_and_temp_folder_is_the_scopes_folder_which_goes_at_the_end()
     let scope = Scope::new("folder", dir.path()).unwrap();
     let folder = scope.folder().to_path_buf();
     assert!(
-        folder.starts_with(dir.path()) && folder.is_dir(),
+        folder.starts_with(dir.path()) && paddock_testkit::path::is_dir(&folder),
         "{}",
         folder.display()
     );
@@ -275,7 +275,7 @@ fn a_childs_working_and_temp_folder_is_the_scopes_folder_which_goes_at_the_end()
     assert_eq!(canon(&line("cwd")), canon(&folder));
     assert_eq!(canon(&line("tmp")), canon(&folder));
     let summary = scope.finish();
-    assert!(!folder.exists(), "the folder stayed");
+    assert!(!folder.try_exists().unwrap(), "the folder stayed");
     assert!(
         matches!(summary.reports[..], [ref r] if matches!(r.how, HowEnded::Exited(Some(_)))),
         "{summary:?}"
@@ -300,7 +300,10 @@ fn a_kept_folder_stays_and_a_childs_own_working_folder_is_kept() {
         paddock_env::winpath::real(dir.path()).unwrap()
     );
     drop(scope);
-    assert!(folder.is_dir(), "a kept folder is not removed");
+    assert!(
+        paddock_testkit::path::is_dir(&folder),
+        "a kept folder is not removed"
+    );
 }
 
 #[test]
