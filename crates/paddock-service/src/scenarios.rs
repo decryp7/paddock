@@ -1299,6 +1299,40 @@ fn run_entry_failure_paths() {
 }
 
 #[test]
+fn a_registry_that_does_not_answer_is_never_read_as_nothing_registered_or_switched_on() {
+    use crate::backend::{Backend, Registration};
+    const APPROVED: &str = "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    let sys = FakeSystem::new();
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    let not_known = |b: &mut WindowsRun| matches!(b.inspect().registration, Registration::Unavailable(why) if !why.is_empty());
+    // Exit 1 is "not there"; every other refusal is not known.
+    sys.answer("reg query", Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Absent);
+    sys.answer("reg query", Output::code(5));
+    assert!(not_known(&mut b));
+    // Which agent runs is not known: another copy's is not stopped in its place, and the caller hears it.
+    sys.put_program(DYNO_EXE);
+    let e = b.evict().unwrap_err();
+    assert!(e.contains("not known"), "{e}");
+    assert!(!sys.commands().iter().any(|c| c.ends_with("stop")));
+    // The value is there, and whether the user switched it off cannot be read.
+    sys.answer(
+        "reg query",
+        Output::ok(&format!("    Dyno    REG_SZ    {}\r\n", b.definition())),
+    );
+    sys.answer(APPROVED, Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Registered);
+    sys.answer(APPROVED, Output::code(5));
+    assert!(not_known(&mut b));
+    sys.on(APPROVED, |_, _| Err(RunError::TimedOut("reg".into())));
+    assert!(not_known(&mut b));
+    // The manager passes it on: not known is not "not installed".
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Manager::new("Dyno", Box::new(b), d.path(), "net.x", "1.0.0", || true);
+    assert!(m.installed().unwrap_err().contains("Startup apps"));
+}
+
+#[test]
 fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     use crate::backend::{Backend, Job, Registration};
     let sys = FakeSystem::new();
@@ -1672,7 +1706,7 @@ fn backend_contract_details() {
     );
     assert!(bundled.replace_in_one_step().is_none());
     assert_eq!(bundled.definition(), None);
-    // launchd's disabled list that cannot be read is "not switched off".
+    // launchd's disabled list that cannot be read changes nothing here: SMAppService says itself whether the item is allowed.
     sys.answer("/bin/launchctl print-disabled", Output::code(1));
     assert_eq!(bundled.inspect().registration, Registration::Absent);
     // A plist or unit that cannot be read.
@@ -1700,6 +1734,11 @@ fn backend_contract_details() {
         Output::ok(&format!("\"{LABEL}\" => disabled\n")),
     );
     assert_eq!(file.inspect().registration, Registration::SwitchedOff);
+    // The list of switches cannot be read: the user may have switched it off.
+    sys.answer("/bin/launchctl print-disabled", Output::code(1));
+    assert!(
+        matches!(file.inspect().registration, Registration::Unavailable(w) if w.contains("switched off"))
+    );
     // Through the trait: the file-based definitions.
     let as_dyn: [&dyn Backend; 2] = [&file, &unit];
     assert!(as_dyn.iter().all(|b| b.definition().is_some()));

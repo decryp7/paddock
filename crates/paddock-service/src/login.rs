@@ -14,9 +14,10 @@
     )
 )]
 
+use crate::backend::windows::{reg_query, switched_off_by_user};
 use crate::manager::Manager;
-use crate::parse::{reg_value, startup_switched_off};
-use crate::paths::{REG, WINDOWS_MACHINE_RUN_KEY, WINDOWS_RUN_KEY, WINDOWS_STARTUP_APPROVED_KEY};
+use crate::parse::reg_value;
+use crate::paths::{REG, WINDOWS_MACHINE_RUN_KEY, WINDOWS_RUN_KEY};
 use crate::port::{AppService, AppServiceStatus, RegisterError, System};
 use crate::render::{windows_command_line, windows_program_of};
 use crate::status::LOGIN_SECTION;
@@ -99,11 +100,8 @@ impl UserRunEntry {
     }
 
     fn value_of(&mut self, key: &str) -> Result<Option<String>, String> {
-        match self.sys.run(REG, &["query", key, "/v", &self.name]) {
-            Ok(o) if o.success() => Ok(reg_value(&o.stdout, &self.name).map(|(_, data)| data)),
-            Ok(_) => Ok(None),
-            Err(e) => Err(format!("reg.exe {e}")),
-        }
+        let found = reg_query(self.sys.as_mut(), key, &self.name)?;
+        Ok(found.and_then(|text| reg_value(&text, &self.name).map(|(_, data)| data)))
     }
 
     /// Removes the machine-wide value if it starts this program. Returns what happened, for the log.
@@ -145,14 +143,7 @@ impl UserRunEntry {
             return Ok(false);
         }
         // Task Manager > Startup apps and Settings > Apps > Startup switch an entry off in StartupApproved\Run, not in Run itself.
-        let switched_off = match self.sys.run(
-            REG,
-            &["query", WINDOWS_STARTUP_APPROVED_KEY, "/v", &self.name],
-        ) {
-            Ok(o) if o.success() => startup_switched_off(&o.stdout, &self.name),
-            _ => false,
-        };
-        Ok(!switched_off)
+        switched_off_by_user(self.sys.as_mut(), &self.name).map(|off| !off)
     }
 }
 
@@ -227,9 +218,17 @@ impl FirstRunMarker {
         Self { path: path.into() }
     }
 
-    /// Whether the marker is there.
+    /// Whether the marker is there. One that cannot be read counts as there: it may stand for a user who turned start at login off, and
+    /// the first run would turn it on again.
     pub fn is_set(&self, sys: &mut dyn System) -> bool {
-        sys.read(&self.path).is_ok()
+        match sys.read(&self.path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                log::warn!(path:% = self.path.display(), error:% = e; "it is not known whether start at login was set up before, so it is left as it is");
+                true
+            }
+        }
     }
 
     /// Writes the marker (`note` says what was decided).
@@ -751,6 +750,11 @@ mod tests {
             Err(crate::port::RunError::NotStarted("no reg.exe".into()))
         });
         assert!(entry(&sys, false).is_on().is_err());
+        sys.on(RUN_Q, |_, _| Ok(crate::port::Output::code(5)));
+        assert!(
+            entry(&sys, false).is_on().is_err(),
+            "a refusal, not \"off\""
+        );
     }
 
     /// Review P2-9 of B6b: a Run value the user switched off in Task Manager (StartupApproved\\Run, first byte odd) is off.
@@ -788,6 +792,13 @@ mod tests {
             Ok(true),
             "no approval entry: on"
         );
+        // Not known: an error, not "on".
+        sys.on(
+            "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
+            |_, _| Err(crate::port::RunError::TimedOut("reg".into())),
+        );
+        let e = entry(&sys, false).is_on().unwrap_err();
+        assert!(e.contains("Startup apps") && e.contains("Try again"), "{e}");
         assert!(
             sys.commands().iter().all(|c| c.starts_with("reg query")),
             "{:?}",
@@ -820,6 +831,9 @@ mod tests {
             !other.is_set(&mut s),
             "another user has their own first run"
         );
+        // One that cannot be read may be there: the first run is not made a second time.
+        sys.fail_reads(Some(std::io::ErrorKind::PermissionDenied));
+        assert!(other.is_set(&mut s));
     }
 
     #[test]

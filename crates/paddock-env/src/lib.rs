@@ -31,6 +31,7 @@
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
 //! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
+//! - [`RepeatedFailure`]: a failure that comes back at every look is said once per cause.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -61,6 +62,7 @@ pub mod not_measured;
 pub mod private;
 mod process_vars;
 pub mod program_file;
+mod repeated;
 pub mod secret_names;
 pub mod starts;
 pub mod test_fixture;
@@ -90,6 +92,7 @@ pub use private::{
     private_fallback_dir_as,
 };
 pub use process_vars::{var, vars, vars_skipping};
+pub use repeated::RepeatedFailure;
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

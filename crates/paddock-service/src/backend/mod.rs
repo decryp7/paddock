@@ -20,7 +20,7 @@
 
 mod launchd;
 mod systemd;
-mod windows;
+pub(crate) mod windows;
 
 pub use launchd::{LaunchdBundled, LaunchdFile};
 pub use systemd::Systemd;

@@ -329,7 +329,7 @@ fn a_restart_loop_is_systemds_and_is_neither_registered_over_nor_hidden() {
     assert_eq!(m.on_start(&never()), Started::Left(Hold::Healthy));
     assert_eq!(rig.changes_since(mark), Vec::<String>::new());
     assert!(
-        m.installed(),
+        m.installed().unwrap(),
         "a failed unit is still the user's registration"
     );
 }

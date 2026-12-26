@@ -36,6 +36,30 @@ use std::time::Duration;
 /// is reported as such, not as failed (ER-19).
 pub const ELEVATED_CEILING: Duration = Duration::from_secs(15 * 60);
 
+/// What `reg query <key> /v <name>` prints, or `None` when the value is not there: exit 1. reg.exe documents 1 only as "failure", so a
+/// refusal that it reports with 1 looks the same here; every other exit code, and a reg.exe that did not answer, is an error.
+pub(crate) fn reg_query(
+    sys: &mut dyn System,
+    key: &str,
+    name: &str,
+) -> Result<Option<String>, String> {
+    match sys.run(REG, &["query", key, "/v", name]) {
+        Ok(o) if o.success() => Ok(Some(o.stdout)),
+        Ok(o) if o.code == Some(1) => Ok(None),
+        Ok(o) => Err(format!("reg query: {}", o.reason())),
+        Err(e) => Err(format!("reg.exe {e}")),
+    }
+}
+
+/// Whether the user switched the entry off in Task Manager > Startup apps or in Settings (`StartupApproved\Run`). An answer that could
+/// not be read is an error: the entry may be switched off.
+pub(crate) fn switched_off_by_user(sys: &mut dyn System, name: &str) -> Result<bool, String> {
+    let entry = reg_query(sys, WINDOWS_STARTUP_APPROVED_KEY, name).map_err(|why| {
+        format!("It could not be read whether {name} is switched off in Task Manager > Startup apps ({why}). Try again.")
+    })?;
+    Ok(entry.is_some_and(|text| startup_switched_off(&text, name)))
+}
+
 /// The per-user `Run` value: Windows starts the agent at log-in in the user's session.
 pub struct WindowsRun {
     spec: ServiceSpec,
@@ -56,18 +80,11 @@ impl WindowsRun {
 
     fn registered_program(&mut self) -> Result<Option<(String, String)>, String> {
         let name = self.spec.name().to_string();
-        match self.sys.run(REG, &["query", WINDOWS_RUN_KEY, "/v", &name]) {
-            Ok(o) if o.success() => {
-                Ok(crate::parse::reg_value(&o.stdout, &name).map(|(_, data)| {
-                    (
-                        run_value_program(&o.stdout, &name).unwrap_or_default(),
-                        data,
-                    )
-                }))
-            }
-            Ok(_) => Ok(None),
-            Err(e) => Err(format!("reg.exe {e}")),
-        }
+        let found = reg_query(self.sys.as_mut(), WINDOWS_RUN_KEY, &name)?;
+        Ok(found.and_then(|text| {
+            crate::parse::reg_value(&text, &name)
+                .map(|(_, data)| (run_value_program(&text, &name).unwrap_or_default(), data))
+        }))
     }
 }
 
@@ -85,22 +102,21 @@ impl Backend for WindowsRun {
     }
 
     fn inspect(&mut self) -> Inspection {
+        let not_known = |why| Inspection {
+            registration: Registration::Unavailable(why),
+            job: Job::Unknown,
+            ..Inspection::absent()
+        };
         let (program, data) = match self.registered_program() {
             Ok(Some(found)) => found,
             Ok(None) => return Inspection::absent(),
-            Err(why) => {
-                return Inspection {
-                    registration: Registration::Unavailable(why),
-                    job: Job::Unknown,
-                    ..Inspection::absent()
-                };
-            }
+            Err(why) => return not_known(why),
         };
         let name = self.spec.name().to_string();
-        let off = self
-            .sys
-            .run(REG, &["query", WINDOWS_STARTUP_APPROVED_KEY, "/v", &name])
-            .is_ok_and(|o| o.success() && startup_switched_off(&o.stdout, &name));
+        let off = match switched_off_by_user(self.sys.as_mut(), &name) {
+            Ok(off) => off,
+            Err(why) => return not_known(why),
+        };
         let program = (!program.is_empty()).then_some(program);
         let program_exists = program.as_ref().map(|p| self.sys.is_program(Path::new(p)));
         Inspection {
@@ -129,7 +145,11 @@ impl Backend for WindowsRun {
         // The agent the old value started (if any): it is stopped once the new value is written, so the new one replaces it.
         let old_program = match self.registered_program() {
             Ok(Some((p, _))) if !p.is_empty() => Some(PathBuf::from(p)),
-            _ => None,
+            Ok(_) => None,
+            Err(why) => {
+                log::warn!(error:% = why; "windows: which agent was registered before is not known, so an older one may go on running until the next log-in");
+                None
+            }
         };
         match self.sys.run(
             REG,
@@ -183,7 +203,10 @@ impl Backend for WindowsRun {
         // The running agent is asked to stop; the registered program may be another copy's.
         let program = match self.registered_program() {
             Ok(Some((p, _))) if !p.is_empty() => PathBuf::from(p),
-            _ => self.target.exe.clone(),
+            Ok(_) => self.target.exe.clone(),
+            Err(why) => {
+                return Err(format!("which agent to stop is not known ({why})"));
+            }
         };
         if !self.sys.is_program(&program) {
             return Ok(());

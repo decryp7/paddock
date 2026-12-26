@@ -91,11 +91,6 @@ fn disabled_mark(sys: &mut dyn System, domain: &str, label: &str) -> DisabledMar
     }
 }
 
-/// Whether launchd's override database marks the label disabled (`None`: not listed or not readable).
-fn disabled(sys: &mut dyn System, domain: &str, label: &str) -> Option<bool> {
-    disabled_mark(sys, domain, label).as_option()
-}
-
 /// The launchd job a stop names, while launchd holds it; an error when launchd could not be asked.
 fn stop_of(sys: &mut dyn System, target: String) -> Result<Option<StopMechanism>, StopError> {
     let asked = ask_job(sys, &target);
@@ -378,7 +373,22 @@ impl Backend for LaunchdFile {
             }
         };
         let domain = launchd_domain(self.spec.kind(), self.uid);
-        let off = disabled(self.sys.as_mut(), &domain, self.spec.label()) == Some(true);
+        let off = match disabled_mark(self.sys.as_mut(), &domain, self.spec.label()) {
+            DisabledMark::Disabled => true,
+            DisabledMark::Enabled | DisabledMark::NotListed => false,
+            DisabledMark::Unreadable => {
+                return Inspection {
+                    registration: Registration::Unavailable(format!(
+                        "launchctl does not say whether {} is switched off. Try again.",
+                        self.spec.name()
+                    )),
+                    job,
+                    last_exit,
+                    restarts,
+                    ..Inspection::absent()
+                };
+            }
+        };
         let program = plist_program(&text);
         let program_exists = program
             .as_ref()

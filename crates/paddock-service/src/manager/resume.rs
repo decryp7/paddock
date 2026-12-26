@@ -7,7 +7,7 @@
 //! full repair (the pinned build identity is new); and it never opens System Settings, whatever the repair meets.
 
 use super::{Manager, Ran, outcome_result, refusal};
-use crate::backend::{DisabledMark, Job};
+use crate::backend::{DisabledMark, Job, Registration};
 use crate::error::ServiceError;
 use crate::manager::Started;
 use crate::plan::Reason;
@@ -26,8 +26,15 @@ pub const LIGHT_POLL: Duration = Duration::from_millis(500);
 impl Manager {
     /// Whether the service is registered (or waiting for the user's approval): the app has set it up
     /// ([`installed`]).
-    pub fn installed(&mut self) -> bool {
-        installed(&self.backend.inspect())
+    ///
+    /// # Errors
+    /// The OS could not be asked, so it is not known; the text says why.
+    pub fn installed(&mut self) -> Result<bool, String> {
+        let seen = self.backend.inspect();
+        match seen.registration {
+            Registration::Unavailable(why) => Err(why),
+            _ => Ok(installed(&seen)),
+        }
     }
 
     /// Whether the OS starts the job now and restarts it, so the app must wait for it instead of running its own agent
