@@ -1222,9 +1222,7 @@ fn the_guardian_is_free() {
         drop(lock());
         let _ = free.send(());
     });
-    // conformance: hang-guard — a free lock answers at once; the bound only ends a run whose line is logged under the lock
-    seen.recv_timeout(Duration::from_secs(10))
-        .expect("logged under the guardian's lock");
+    paddock_testkit::wait::recv("the guardian's lock, free while a line is logged", &seen);
 }
 
 /// A guardian that ended is started again for the next child, and nothing of it is logged under the lock. The test kills the process-wide guardian, so it needs a process of
