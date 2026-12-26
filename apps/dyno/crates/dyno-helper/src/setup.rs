@@ -238,9 +238,12 @@ pub fn refresh() -> Result<Report, RefreshError> {
             Some(dyno_platform::build_id::own_build_id()),
         )
     };
-    refresh_with(&trusted, &|| HelperConfig::load(&paths.config), &builds, &mut |owner, from| {
-        install_recorded(owner, Some(from), Switch::Leave)
-    })
+    refresh_with(
+        &trusted,
+        &|| HelperConfig::load(&paths.config),
+        &builds,
+        &mut |owner, from, switch| install_recorded(owner, Some(from), switch),
+    )
 }
 
 /// Why a refresh did not happen.
@@ -286,7 +289,7 @@ pub fn refresh_with(
     trusted: &dyn Fn() -> Result<(), String>,
     load: &dyn Fn() -> Result<HelperConfig, crate::config::ConfigError>,
     builds: &dyn Fn() -> (Option<String>, Option<String>),
-    install: &mut dyn FnMut(HelperUser, &str) -> Result<Report, String>,
+    install: &mut dyn FnMut(HelperUser, &str, Switch) -> Result<Report, String>,
 ) -> Result<Report, RefreshError> {
     if let Err(why) = trusted() {
         return Err(RefreshError::Refused(why));
@@ -327,7 +330,8 @@ pub fn refresh_with(
                 .map(|c| c.owner)
                 .ok_or_else(|| RefreshError::Failed("The helper's owner is not recorded.".into()))?;
             log::warn!(from = from.as_str(), to = crate::VERSION; "refresh: replacing the installed helper");
-            install(owner, &from).map_err(RefreshError::Failed)
+            // Nobody clicked "Turn on".
+            install(owner, &from, Switch::Leave).map_err(RefreshError::Failed)
         }
     }
 }
@@ -910,7 +914,7 @@ mod refresh_flow_tests {
                 Ok(config("0.0.1"))
             },
             &|| (None, None),
-            &mut |_, _| {
+            &mut |_, _, _| {
                 installed.set(true);
                 Ok(Report::default())
             },
@@ -949,12 +953,12 @@ mod refresh_flow_tests {
     #[test]
     fn a_trusted_older_helper_is_refreshed_for_the_recorded_owner() {
         let seen = RefCell::new(None);
-        let r = refresh_with(&|| Ok(()), &|| Ok(config("0.0.1")), &|| (None, None), &mut |o, from| {
-            *seen.borrow_mut() = Some((o, from.to_string()));
+        let r = refresh_with(&|| Ok(()), &|| Ok(config("0.0.1")), &|| (None, None), &mut |o, from, switch| {
+            *seen.borrow_mut() = Some((o, from.to_string(), switch));
             Ok(Report::default())
         });
         assert!(r.is_ok());
-        assert_eq!(seen.into_inner(), Some((HelperUser::Uid(501), "0.0.1".to_string())));
+        assert_eq!(seen.into_inner(), Some((HelperUser::Uid(501), "0.0.1".to_string(), Switch::Leave)));
     }
 
     #[test]
@@ -964,19 +968,22 @@ mod refresh_flow_tests {
             &|| Ok(()),
             &|| Ok(config(crate::VERSION)),
             &|| (Some("aaaa".into()), Some("bbbb".into())),
-            &mut |o, from| {
-                *seen.borrow_mut() = Some((o, from.to_string()));
+            &mut |o, from, switch| {
+                *seen.borrow_mut() = Some((o, from.to_string(), switch));
                 Ok(Report::default())
             },
         );
         assert!(r.is_ok());
-        assert_eq!(seen.into_inner(), Some((HelperUser::Uid(501), crate::VERSION.to_string())));
+        assert_eq!(
+            seen.into_inner(),
+            Some((HelperUser::Uid(501), crate::VERSION.to_string(), Switch::Leave))
+        );
         let installed = Cell::new(0);
         let same = refresh_with(
             &|| Ok(()),
             &|| Ok(config(crate::VERSION)),
             &|| (Some("aaaa".into()), Some("aaaa".into())),
-            &mut |_, _| {
+            &mut |_, _, _| {
                 installed.set(installed.get() + 1);
                 Ok(Report::default())
             },
@@ -987,7 +994,7 @@ mod refresh_flow_tests {
     #[test]
     fn no_configuration_or_a_current_one_installs_nothing_and_a_damaged_one_is_reported() {
         let installed = Cell::new(0);
-        let mut count = |_: HelperUser, _: &str| {
+        let mut count = |_: HelperUser, _: &str, _: Switch| {
             installed.set(installed.get() + 1);
             Ok(Report::default())
         };

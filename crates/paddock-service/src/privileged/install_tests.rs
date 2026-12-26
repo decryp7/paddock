@@ -1978,6 +1978,15 @@ fn an_update_of_a_service_that_is_switched_off_keeps_it() {
         assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{os:?}");
         assert!(!machine.is_off(), "{os:?}");
     }
+    // One that is on is never switched on again: the person may switch it off at that moment.
+    for os in SYSTEMS {
+        let machine = Machine::with_the_old_version(os);
+        machine.install_with(Switch::Leave).unwrap();
+        assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{os:?}");
+        let commands = machine.sys.commands();
+        let on = |c: &String| c.contains("enable ") || c.contains("start=");
+        assert!(!commands.iter().any(on), "{commands:?}");
+    }
     // An app that was removed while it was switched off: launchd still has the switch.
     let machine = Machine::new(Os::MacOs, &FakeSystem::new(), 0);
     machine.switch_off();
