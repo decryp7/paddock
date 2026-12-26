@@ -3436,6 +3436,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "notify",
+ "paddock-env",
  "paddock-jobs",
  "paddock-workspace-hack",
 ]
