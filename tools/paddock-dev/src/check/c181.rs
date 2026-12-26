@@ -31,6 +31,7 @@
 
 use super::finding::Finding;
 use super::record::Precondition;
+use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use syn::punctuated::Punctuated;
@@ -65,23 +66,6 @@ pub struct Site {
     pub function: String,
     /// What was read: `is_held`, `try_lock().is_err()`.
     pub read: String,
-}
-
-/// Whether an attribute list marks test code: `#[test]` or a `#[cfg(..)]` that names `test` and no `not`.
-pub(super) fn is_test_attr(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        if a.path().is_ident("test") {
-            return true;
-        }
-        if !a.path().is_ident("cfg") {
-            return false;
-        }
-        let s = match &a.meta {
-            syn::Meta::List(l) => l.tokens.to_string(),
-            _ => String::new(),
-        };
-        s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "test") && !s.contains("not")
-    })
 }
 
 /// The attributes of the items that can carry `#[cfg(test)]`.
@@ -309,7 +293,7 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item(&mut self, i: &'ast syn::Item) {
-        let test = is_test_attr(item_attrs(i));
+        let test = only_tests(item_attrs(i));
         self.with_test(test, |w| syn::visit::visit_item(w, i));
     }
 
@@ -341,7 +325,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let test = is_test_attr(&f.attrs);
+        let test = only_tests(&f.attrs);
         self.functions.push(f.sig.ident.to_string());
         self.guards.push(guard_names(&f.block));
         self.with_test(test, |w| syn::visit::visit_impl_item_fn(w, f));

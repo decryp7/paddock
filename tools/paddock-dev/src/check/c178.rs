@@ -26,6 +26,7 @@
 
 use super::finding::Finding;
 use super::record::Precondition;
+use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
@@ -149,27 +150,6 @@ pub fn module_of(rel: &str) -> Option<String> {
     Some(first.strip_suffix(".rs").unwrap_or(first).to_string())
 }
 
-/// Whether an attribute list marks test code: `#[test]` or a `#[cfg(..)]` that names `test` and no `not`.
-fn is_test_attr(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        if a.path().is_ident("test") {
-            return true;
-        }
-        if !a.path().is_ident("cfg") {
-            return false;
-        }
-        let s = quote_tokens(a);
-        s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "test") && !s.contains("not")
-    })
-}
-
-fn quote_tokens(a: &syn::Attribute) -> String {
-    match &a.meta {
-        syn::Meta::List(l) => l.tokens.to_string(),
-        _ => String::new(),
-    }
-}
-
 /// The attributes of the items that can carry `#[cfg(test)]`.
 fn item_attrs(i: &syn::Item) -> &[syn::Attribute] {
     use syn::Item::*;
@@ -232,14 +212,14 @@ impl Collect {
 
 impl<'ast> Visit<'ast> for Collect {
     fn visit_item(&mut self, i: &'ast syn::Item) {
-        if is_test_attr(item_attrs(i)) {
+        if only_tests(item_attrs(i)) {
             return;
         }
         syn::visit::visit_item(self, i);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        if is_test_attr(&f.attrs) {
+        if only_tests(&f.attrs) {
             return;
         }
         syn::visit::visit_impl_item_fn(self, f);

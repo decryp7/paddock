@@ -31,6 +31,7 @@
 
 use super::finding::Finding;
 use super::record::Precondition;
+use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::text_audits::{self, Audit};
 use paddock_repo_graph::model::os::is_test_file;
@@ -136,7 +137,7 @@ impl Walk<'_> {
     }
 
     fn enter(&mut self, name: &syn::Ident, attrs: &[syn::Attribute], run: impl FnOnce(&mut Self)) {
-        let marked = super::c181::is_test_attr(attrs);
+        let marked = only_tests(attrs);
         if marked {
             self.test_depth += 1;
         }
@@ -187,7 +188,7 @@ impl Walk<'_> {
 
 impl<'ast> Visit<'ast> for Walk<'_> {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        let marked = super::c181::is_test_attr(&m.attrs);
+        let marked = only_tests(&m.attrs);
         if marked {
             self.test_depth += 1;
         }

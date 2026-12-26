@@ -55,6 +55,7 @@ mod check_lex;
 mod check_lists;
 mod check_renames;
 mod check_secrets;
+mod check_test_code;
 mod check_test_filters;
 mod check_units;
 mod check_util;
