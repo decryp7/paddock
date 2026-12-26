@@ -608,7 +608,7 @@ fn what_is_left(ids: &[ProcessId], folders: &[PathBuf], log: &Path) -> String {
     lines.extend(
         folders
             .iter()
-            .map(|f| format!("{}: exists {}", f.display(), f.exists())),
+            .map(|f| format!("{}: {:?}", f.display(), f.try_exists())),
     );
     let text = std::fs::read_to_string(log).unwrap_or_default();
     format!("{}\nthe guardian's log:\n{text}", lines.join("\n"))
@@ -1217,14 +1217,14 @@ fn a_guardian_whose_input_is_not_a_pipe_refuses_and_says_so() {
 
 /// What a logger does that starts a program itself: it needs the guardian. Under its lock the line would never end.
 fn the_guardian_is_free() {
-    // Another thread lets go of it soon.
-    let free = (0..1000).any(|_| {
-        RUNNING.try_lock().is_ok() || {
-            std::thread::sleep(Duration::from_millis(1));
-            false
-        }
+    let (free, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(lock());
+        let _ = free.send(());
     });
-    assert!(free, "logged under the guardian's lock");
+    // conformance: hang-guard — a free lock answers at once; the bound only ends a run whose line is logged under the lock
+    seen.recv_timeout(Duration::from_secs(10))
+        .expect("logged under the guardian's lock");
 }
 
 /// A guardian that ended is started again for the next child, and nothing of it is logged under the lock. The test kills the process-wide guardian, so it needs a process of
