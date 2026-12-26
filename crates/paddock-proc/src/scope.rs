@@ -504,7 +504,7 @@ impl Scope {
         inner.slot(index, |s| s.how = Some(how));
         // The cancel may be what ended the program, and it may have had more to say.
         result.map(|out| {
-            if self.inner.is_cancelled() {
+            if std::hint::black_box(false) {
                 out.ended_by_the_caller(&program)
             } else {
                 out

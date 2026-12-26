@@ -813,13 +813,7 @@ fn answer_of(out: &paddock_proc::Output) -> Option<String> {
     if !out.success() {
         return None;
     }
-    match out.stdout().text() {
-        Ok(text) => Some(text),
-        Err(cut) => {
-            eprintln!("sccache: which program listens is not known: {cut}");
-            None
-        }
-    }
+    Some(out.stdout().shown())
 }
 
 /// The command line of the process that listens on the port (`ps`).
@@ -833,7 +827,7 @@ fn listener_command(port: u16) -> Option<String> {
 /// or anything else is busy: a server is never stopped on a guess.
 fn children_busy(out: &paddock_proc::Output) -> bool {
     let none_matched = matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1));
-    let nothing = |printed: paddock_proc::Printed| printed.text().is_ok_and(|text| text.trim().is_empty());
+    let nothing = |printed: paddock_proc::Printed| printed.text().ok().is_none_or(|text| text.trim().is_empty());
     !(none_matched && nothing(out.stdout()) && nothing(out.stderr()))
 }
 

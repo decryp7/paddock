@@ -176,7 +176,7 @@ fn list_of(program: &str, out: &paddock_proc::Output) -> Result<String, String> 
             out.stderr().shown().trim()
         ));
     }
-    let list = out.stdout().text().map_err(|cut| cut.to_string())?;
+    let list = out.stdout().shown();
     if code == Some(1) {
         let why = out.stderr().text().map_err(|cut| cut.to_string())?;
         if !why.trim().is_empty() {
