@@ -53,8 +53,6 @@ impl Host {
         all
     }
 
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     fn run(&self, args: &[&str], envs: &[(&str, &str)], later: bool) -> Output {
         let mut cmd = crate::dev_bin::command();
         cmd.args(["ci", "isolation"])
@@ -330,8 +328,6 @@ fn a_disk_that_cannot_be_measured_is_said_so_and_the_floor_is_not_pretended_chec
 }
 
 #[test]
-// Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-#[allow(clippy::disallowed_methods)]
 fn the_binary_answers_print_binary_with_its_own_path() {
     let out = crate::dev_bin::command().arg("--print-binary").output().unwrap();
     assert!(out.status.success());
@@ -361,8 +357,6 @@ fn old_layout_folders_with_and_without_a_hyphen_are_retired_and_current_ones_sta
 /// Git-bash paths (`/c/...`) on any OS: `PADDOCK_CI_ASSUME_WINDOWS=1` reads `/c/x` as `C:/x`, which here is a folder named `C:` in the
 /// current folder, so the whole chain (home, `--source`, `owns`, `source-key`) runs for real.
 #[test]
-// Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-#[allow(clippy::disallowed_methods)]
 fn git_bash_paths_drive_path_and_owns_and_source_key_end_to_end() {
     let d = tempfile::tempdir().unwrap();
     let h = Host::new(d.path(), AMENDED);
@@ -394,13 +388,13 @@ fn git_bash_paths_drive_path_and_owns_and_source_key_end_to_end() {
     assert!(p.status.success(), "{}", text(&p.stderr));
     let path = text(&p.stdout);
     assert!(path.trim().ends_with(&format!("target-x-{}-s1", key_bash.trim())), "{path}");
-    assert!(Path::new(path.trim()).is_dir());
+    assert!(paddock_testkit::path::is_dir(Path::new(path.trim())));
     assert!(
         run(&["owns", "/c/ci/target-x-0123456789-s1"], false).status.code() == Some(1),
         "no such folder"
     );
     let mine = cwd.join("C:/ci").join(Path::new(path.trim()).file_name().unwrap());
-    assert!(mine.is_dir());
+    assert!(paddock_testkit::path::is_dir(&mine));
     let spelled = format!("/c/ci/{}", mine.file_name().unwrap().to_str().unwrap());
     assert!(run(&["owns", &spelled, "target"], false).status.success(), "owns {spelled}");
     std::fs::create_dir_all(cwd.join("C:/ci/target-x-0123456789-s2")).unwrap();

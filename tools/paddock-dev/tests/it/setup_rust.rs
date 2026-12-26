@@ -122,7 +122,6 @@ impl Runner {
         }
     }
 
-    #[allow(clippy::disallowed_methods)]
     fn rust(&self, input: &Input, extra: &[(&str, &str)]) -> Result {
         self.reset();
         // An empty backend leaves the flag out: the command's own default (s3, user decision 2026-11-21) is what runs.
@@ -1498,7 +1497,6 @@ fn an_https_store_is_not_used_because_the_guard_cannot_sit_in_front_of_it() {
 
 /// `ci s3-guard serve` by itself: one `PORT <n>` line, forwards, and ends on the stop request.
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();

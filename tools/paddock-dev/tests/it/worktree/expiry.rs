@@ -13,9 +13,11 @@ fn p(path: &Path) -> &str {
 /// A stand-in for the agent's session: a process that runs until the test ends it.
 struct Session(Child);
 impl Session {
-    // Starts a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     fn start() -> Session {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a child stands for a live process; it is ended by its handle in Drop"
+        )]
         Session(
             Command::new("sleep")
                 .arg("300")

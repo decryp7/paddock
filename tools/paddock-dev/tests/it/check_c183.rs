@@ -26,7 +26,6 @@ const COPIES: &str = "[[copy]]\nfiles = [\"tools/x/old/moved.rs\", \"tools/x/gon
 const PROFILES: &str = "bootstrap tools\nmention tools/x/old/moved.rs a writer\n";
 const CONTRACT: &str = "{\n  \"hostTests\": {\"x\": [\"tools/x/old/moved.rs\"]}\n}\n";
 
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
     let out = TestCommand::new("git")
         .current_dir(dir)

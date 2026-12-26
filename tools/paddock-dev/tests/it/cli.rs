@@ -1,5 +1,5 @@
 //! The command line contract: one JSON object with --json, stable exit codes, help and errors that name the next step.
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use serde_json::Value;
 use std::process::Command;
 
@@ -84,6 +84,7 @@ fn self_hash_outside_a_repository_or_without_an_input_list_names_the_next_step()
     assert_eq!(code, 1);
     assert!(err.contains("Paddock repository"), "{err}");
     // A repository that is not Paddock's: no tools/paddock-dev/inputs.txt.
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let init = Command::new("git").args(["init", "-q"]).current_dir(d.path()).status().unwrap();
     assert!(init.success());
     let (code, err) = run(d.path());
@@ -189,11 +190,11 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     };
     assert_eq!(String::from_utf8_lossy(&out.stdout), line, "one line: removed, unverified, foreign");
     assert_eq!(
-        !stale.exists(),
+        !stale.try_exists().unwrap(),
         gone,
         "the dead run's hold goes only when its namespace is this machine's"
     );
-    assert!(foreign.exists(), "a young hold of another namespace stays");
-    assert!(own.exists(), "a live run's hold stays (the test's own process)");
-    assert!(held.join("notes.txt").exists(), "an unreadable name stays");
+    assert!(foreign.try_exists().unwrap(), "a young hold of another namespace stays");
+    assert!(own.try_exists().unwrap(), "a live run's hold stays (the test's own process)");
+    assert!(held.join("notes.txt").try_exists().unwrap(), "an unreadable name stays");
 }

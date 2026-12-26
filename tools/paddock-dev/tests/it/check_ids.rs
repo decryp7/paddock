@@ -5,9 +5,8 @@ use paddock_dev::input_hash::{Exec, Real};
 use serde_json::Value;
 use std::path::Path;
 
-// Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
         .args(args)
@@ -17,8 +16,8 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[allow(clippy::disallowed_methods)]
 fn git_out(dir: &Path, args: &[&str]) -> String {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -110,8 +109,6 @@ fn repo() -> tempfile::TempDir {
     built("ids-repo", &[])
 }
 
-// Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
-#[allow(clippy::disallowed_methods)]
 fn dev(root: &Path, args: &[&str]) -> (i32, Value, String) {
     let out = crate::dev_bin::command()
         .args(["--json", "check", "new-id", "--root"])

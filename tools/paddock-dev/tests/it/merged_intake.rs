@@ -10,7 +10,6 @@ use std::path::Path;
 
 const WARNING: &str = "::error::merged-revert-intake";
 
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = TestCommand::new("git")
         .current_dir(dir)

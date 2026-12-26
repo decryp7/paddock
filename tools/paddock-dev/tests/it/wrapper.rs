@@ -14,11 +14,8 @@ fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts the program under test (git, sh, bash); nothing here ends a process by pid"
-)]
 pub(crate) fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let st = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -1423,13 +1420,10 @@ fn rustcs(dir: &Path) -> (String, String) {
     )
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts the program under test (git, sh, bash); nothing here ends a process by pid"
-)]
 #[cfg(unix)]
 fn assert_cached(mount: &Path, hash: &str) {
     let bin = mount.join("paddock-dev/bin").join(hash);
+    #[expect(clippy::disallowed_methods, reason = "the cached binary under test; the test waits for it")]
     let out = Command::new(bin.join("paddock-dev-test-host"))
         .args(["self", "hash"])
         .output()

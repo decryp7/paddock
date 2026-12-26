@@ -431,8 +431,10 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
 fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     let mut temp: Vec<PathBuf> = roots.iter().map(|r| r.join(TEST_TMP_CONTAINER)).collect();
     temp.extend(["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].map(PathBuf::from));
-    // It asks where the system's temp folder is; nothing is made there.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it asks where the system's temp folder is; nothing is made there"
+    )]
     temp.push(std::env::temp_dir());
     let base = git.parent().unwrap_or(git);
     let inside = |p: &str| {

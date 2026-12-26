@@ -3,7 +3,7 @@
 //! (rule 7: never the machine's CI home). Unix only: the Windows host jobs exercise the step on every run.
 // windows-twin: none: the Windows host jobs exercise the step on every run
 #![cfg(unix)]
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_slots::{FsLocks, SlotId, SlotLocks};
 use std::collections::HashMap;
@@ -88,7 +88,10 @@ fn isolation_acquires_uses_releases_and_sweeps_with_the_real_binary() {
     assert_eq!(env.get("PADDOCK_CI_SLOT").map(String::as_str), Some("s1"));
     assert!(env.get("PADDOCK_CI_SLOT_TOKEN").is_some_and(|t| !t.is_empty()));
     paddock_testkit::lock::await_held("the holder keeps s1 after acquire returned", || !is_free(&job.ci, 1));
-    assert!(!job.ci.join("target-old-s3").exists(), "the sweep removed the idle slot's folder");
+    assert!(
+        !job.ci.join("target-old-s3").try_exists().unwrap(),
+        "the sweep removed the idle slot's folder"
+    );
 
     let path = job.run(&["path", "target", "x-app"], true);
     assert!(path.status.success());
@@ -102,8 +105,8 @@ fn isolation_acquires_uses_releases_and_sweeps_with_the_real_binary() {
     let rel = job.run(&["release"], true);
     assert!(rel.status.success(), "{}", String::from_utf8_lossy(&rel.stderr));
     paddock_testkit::lock::await_free("the slot is released", || !is_free(&job.ci, 1));
-    assert!(!job.ci.join("target-y-s2").exists());
-    assert!(job.ci.join("target-x-app-s1").exists(), "the kept slot's folder stays");
+    assert!(!job.ci.join("target-y-s2").try_exists().unwrap());
+    assert!(job.ci.join("target-x-app-s1").try_exists().unwrap(), "the kept slot's folder stays");
     let status = job.run(&["status"], false);
     assert!(String::from_utf8_lossy(&status.stdout).contains("s1 free"));
 }

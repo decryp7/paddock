@@ -55,12 +55,13 @@ struct Scratch(PathBuf);
 impl Scratch {
     /// In the system's temp folder, on purpose: the copy must sit outside every checkout, or cargo and rustup would also read the
     /// `.cargo/config.toml` and toolchain file of whichever checkout (the main one, another worktree) is above it.
-    #[allow(clippy::disallowed_methods)] // conformance: scratch outside every checkout, see above
     fn new() -> Result<Scratch, String> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
+        #[expect(clippy::disallowed_methods, reason = "a scratch checkout stands outside every checkout")]
+        // conformance: scratch outside every checkout, see above
         let dir = std::env::temp_dir().join(format!("paddock-merge-check-hakari-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the scratch folder {}: {e}", dir.display()))?;
         Ok(Scratch(dir))

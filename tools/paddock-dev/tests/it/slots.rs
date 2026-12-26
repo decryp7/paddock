@@ -1,6 +1,6 @@
 //! `dev ci slot` end to end with the real binary: acquire, status, release, a race of many processes, a killed holder and an
 //! owner folder that disappears.
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_slots::{FsLocks, SlotId, SlotLocks};
 use paddock_testkit::TestCommand;
 use serde_json::Value;
@@ -133,7 +133,7 @@ fn acquire_status_and_release() {
     let (code, v, _) = release(&root, "s1", &token);
     assert_eq!((code, v["released"].clone()), (0, true.into()));
     paddock_testkit::lock::await_free("the slot is free", || !is_free(&root, 1));
-    assert!(job.exists(), "release does not touch the job folder");
+    assert!(job.try_exists().unwrap(), "release does not touch the job folder");
     let (code, v, _) = release(&root, "bogus", "t");
     assert_eq!((code, v["kind"].clone()), (2, "usage".into()));
 }
@@ -177,7 +177,7 @@ fn a_killed_holder_frees_its_slot_at_once() {
     paddock_testkit::lock::await_held("the slot is held", || !is_free(&root, 1));
     assert_eq!(paddock_proc::end(holder), paddock_proc::Ending::Ended);
     wait_until_free(&root, 1);
-    assert!(job.exists());
+    assert!(job.try_exists().unwrap());
 }
 
 /// ER-51: a holder started under a test (`PADDOCK_LIFELINE_PID`, which every TestCommand sets to the test process) lets go when that
@@ -213,7 +213,10 @@ fn a_holder_lets_go_when_its_lifeline_process_ends() {
     life.kill().unwrap();
     let _ = life.wait();
     wait_until_free(&root, 1);
-    assert!(job.exists(), "the job folder is still there: only the lifeline ended the hold");
+    assert!(
+        job.try_exists().unwrap(),
+        "the job folder is still there: only the lifeline ended the hold"
+    );
 }
 
 /// The names in the environment of `pid`, as the operating system shows them to any process of the same user. macOS shows them too, but not
@@ -654,7 +657,7 @@ fn a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists() {
     let (code, v, err) = dev(&acquire.each_ref().map(String::as_str));
     assert_eq!((code, v["slot"].as_str()), (0, Some("s1")), "{v} {err}");
     wait_until_free(&root, 1);
-    assert!(job.exists(), "the job folder was never removed");
+    assert!(job.try_exists().unwrap(), "the job folder was never removed");
     // Why it let go: the detached holder's pipes are closed, so the same holder runs here in the foreground and names its reason.
     let out = crate::dev_bin::command().arg("--json").args(args("hold")).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
@@ -668,7 +671,7 @@ fn a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists() {
         report["ended"], "s1 Expired",
         "the cap ended the hold, not a release, the job folder or its lifeline"
     );
-    assert!(job.exists(), "the job folder was never removed");
+    assert!(job.try_exists().unwrap(), "the job folder was never removed");
 }
 
 /// `token` comes as setup-rust hands it to the job's later steps.
@@ -735,7 +738,7 @@ fn the_end_of_job_check_reports_a_lane_whose_lock_file_was_deleted_mid_job() {
     // The holder notices at its next look and says why, in a file the check reads.
     let lost = root.join("slots/s1.lost");
     assert!(
-        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || lost.exists()),
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || lost.try_exists().unwrap()),
         "the holder never wrote its reason"
     );
     let (code, _, err) = check(&root, "s1", Some(&token), Some(&lock));

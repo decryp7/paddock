@@ -98,9 +98,8 @@ impl Fixture {
         fx
     }
 
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     fn git_cmd(&self, dir: &Path) -> Command {
+        #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
         let mut c = Command::new("git");
         c.arg("-C")
             .arg(dir)
@@ -135,8 +134,6 @@ impl Fixture {
     }
 
     /// Like [`Fixture::cmd`] without `--json` (the text a person reads).
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     pub fn cmd_text(&self, cwd: &Path, args: &[&str]) -> TestCommand {
         let mut c = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dev"));
         c.args(args)
@@ -163,9 +160,8 @@ impl Fixture {
     }
 
     /// The real `git`, for a stand-in that falls through to it.
-    // Starts a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     pub fn real_git(&self) -> Exec {
+        #[expect(clippy::disallowed_methods, reason = "asks where git is, and waits for the answer")]
         let real = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout).unwrap();
         Exec::program(real.trim())
     }
@@ -189,12 +185,12 @@ impl Fixture {
     /// means the reservation is in place; the test waits on it instead of polling the owner map, and what it checks "while the
     /// add is inside git" is ordered by the release, never by a sleep the machine may outrun (ER-12, decision 711: a three-second
     /// hold made three tests red on a slow runner, run 10889). Returns the folder to put first on the tool's `PATH` with the hold.
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     pub fn fake_held_add(&self, name: &str) -> HeldAdd {
         let fifo = self.root.join(format!("reached-{name}.fifo"));
         let release = self.root.join(format!("release-{name}"));
-        assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        #[expect(clippy::disallowed_methods, reason = "makes a pipe in the folder of the test, and waits for it")]
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
         let path_env = self.fake_git(
             name,
             Actions::new(),

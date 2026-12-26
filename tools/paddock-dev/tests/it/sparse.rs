@@ -6,9 +6,8 @@
 use std::path::Path;
 use std::process::Command;
 
-// Starts git by program name in a throw-away fixture, never a process by pid (C53).
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = Command::new("git")
         .args([
             "-c",
@@ -46,8 +45,6 @@ fn sparse_fixture() -> tempfile::TempDir {
     dir
 }
 
-// Starts the tool under test by its cargo-built path (a throw-away fixture), never a process by pid (C53).
-#[allow(clippy::disallowed_methods)]
 fn dev(dir: &Path, args: &[&str]) -> std::process::Output {
     crate::dev_bin::command()
         .args(args)

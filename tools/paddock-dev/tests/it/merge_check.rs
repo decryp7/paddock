@@ -107,8 +107,6 @@ impl Repo {
         file
     }
 
-    // Starts git and the tool under test, never a process by pid.
-    #[allow(clippy::disallowed_methods)]
     fn cmd(&self, program: &str) -> TestCommand {
         let mut c = TestCommand::new(program);
         // Whatever this starts may be the binary under test: never a compile-cache server on this machine (ER-45).
@@ -824,7 +822,6 @@ fn the_commands_of_the_next_step_remake_a_red_merge_and_the_range_goes_green() {
         .collect();
     assert_eq!(commands.len(), 5, "the five commands of the text: {error_line}");
     // Starts git like `Repo::git` but lets a conflict through: the add/add merge of step (2) stops for its resolution.
-    #[allow(clippy::disallowed_methods)]
     let run = |command: &str| {
         let args: Vec<&str> = command.split_whitespace().skip(1).collect();
         r.cmd("git")

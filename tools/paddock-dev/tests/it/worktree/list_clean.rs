@@ -32,9 +32,11 @@ fn finished(fx: &Fixture, name: &str, merged: bool) -> std::path::PathBuf {
 /// A process whose current folder is `dir`, ended when dropped.
 pub(super) struct Inside(Child);
 impl Inside {
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
     pub(super) fn at(dir: &Path) -> Inside {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a child stands for a live process; it is ended by its handle in Drop"
+        )]
         Inside(
             Command::new("sleep")
                 .arg("120")

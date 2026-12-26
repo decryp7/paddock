@@ -8,7 +8,6 @@
 use std::path::Path;
 use std::process::Output;
 
-#[allow(clippy::disallowed_methods)]
 fn run(home: &Path, tables: &Path, args: &[&str]) -> Output {
     crate::dev_bin::command()
         .args(["ci", "isolation"])

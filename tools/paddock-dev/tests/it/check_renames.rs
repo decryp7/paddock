@@ -22,7 +22,6 @@ fn allow(path: &str, extra: &str) -> String {
     format!("{{\"allow\": [{}]}}", list.join(", "))
 }
 
-#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) {
     let out = TestCommand::new("git")
         .current_dir(dir)

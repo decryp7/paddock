@@ -59,10 +59,6 @@ pub(crate) fn skip(reason: &str) {
     }
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 pub(crate) fn has_node() -> bool {
     TestCommand::new("node").arg("--version").output().is_ok_and(|o| o.status.success())
 }
@@ -179,10 +175,6 @@ fn fixture_masks_equal_the_recorded_js_masks() {
     assert!(n >= 14, "{n} cases masked");
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 /// Runs a node program (an ES module given on the command line) in the repository and returns its standard output.
 pub(crate) fn node(driver: &str, env: &[(&str, String)]) -> String {
     let mut c = TestCommand::new("node");
@@ -230,10 +222,6 @@ pub(crate) fn split_base_findings_of(
     findings.iter().partition(|f| f.base.is_some())
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 /// [`node`] for a driver that prints a `.` line per unit of work: every such line is a tick of `progress`, and everything else it
 /// prints is the answer, returned. The child's end (its exit status) ends the wait; a hang ends it through the progress guard
 /// around the call.
@@ -294,15 +282,15 @@ fn tree_live_tree_run_is_sound() {
 }
 
 #[test]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 fn tree_live_mask_equals_the_js_mask_on_every_tracked_rust_file() {
     if !has_node() {
         return skip("node is not installed");
     }
     let root = repo_root();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "git lists the files of this repository; the test waits for it"
+    )]
     let listed = Command::new("git")
         .args(["ls-files", "-z", "--", "*.rs"])
         .current_dir(&root)
@@ -486,10 +474,6 @@ fn the_report_has_the_js_shape_and_the_run_records() {
     assert!(run["probes"].as_u64().unwrap() >= 10);
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 fn dev(args: &[&str]) -> (i32, String, String) {
     let o = crate::dev_bin::command().args(args).output().unwrap();
     (
@@ -936,11 +920,8 @@ fn live_token_soup_findings_equal_the_recorded_js_answers() {
 
 const BASELINE: &str = "conformance/baselines/C53.json";
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, git or the built binary; it ends them itself"
-)]
 fn git(root: &Path, args: &[&str]) {
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let out = Command::new("git")
         .args([
             "-c",

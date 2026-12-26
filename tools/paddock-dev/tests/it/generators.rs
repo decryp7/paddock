@@ -255,9 +255,11 @@ fn merge_check_without_a_registry_runs_as_before() {
     assert_eq!(code, 0, "{out}");
 }
 
-// Starts git, never a process by pid.
-#[allow(clippy::disallowed_methods)]
 fn git_files(root: &Path) -> Vec<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "git lists the files of this repository; the test waits for it"
+    )]
     let out = Command::new("git").arg("-C").arg(root).args(["ls-files"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
 }
@@ -322,7 +324,6 @@ fn every_cargo_test_target_and_package_the_registry_names_exists() {
 /// The tools' lockfiles go stale when a shared crate they path-depend on changes its dependencies: the entry's paths must name
 /// each such crate's manifest, taken from `cargo metadata` and not typed by hand.
 #[test]
-#[allow(clippy::disallowed_methods)] // starts cargo and rustc, never a process by pid
 fn a_tool_lockfile_entry_marks_the_manifest_of_every_shared_crate_the_tool_depends_on() {
     let root = repo_root();
     let reg = Registry::parse(&fs::read_to_string(root.join("docs/generators.toml")).unwrap()).unwrap();
@@ -371,7 +372,6 @@ fn a_tool_lockfile_entry_marks_the_manifest_of_every_shared_crate_the_tool_depen
 }
 
 #[test]
-#[allow(clippy::disallowed_methods, reason = "a test starts the built binary; it ends it itself")]
 fn ci_conformance_args_prints_the_line_ci_runs_and_is_not_measured_without_one() {
     let root = repo_root();
     let out = crate::dev_bin::command()

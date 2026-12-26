@@ -58,11 +58,11 @@ struct Rig {
     live: Child,
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts a child to stand for a live process; it is ended by its handle in Drop"
-)]
 fn spawn_sleeper() -> Child {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a child stands for a live process; it is ended by its handle in Drop"
+    )]
     Command::new("sleep")
         .arg("600")
         .stdin(Stdio::null())
@@ -116,13 +116,13 @@ impl Rig {
     }
 
     /// Runs `body` with `./dev`'s lock functions defined, under `shell`, with the lock in this rig's `RUSTUP_HOME`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a test runs the shell script under test; nothing here ends a process by pid"
-    )]
     fn run(&self, shell: &Path, env: &[(&str, String)], body: &str) -> Out {
         let file = self.dir.path().join("under-test.sh");
         std::fs::write(&file, format!("set -eu\n. \"$WORK/lib.sh\"\n{body}\n")).unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a shell runs the script under test, and the test waits for it"
+        )]
         let mut cmd = Command::new(shell);
         cmd.arg(&file)
             .env("RUSTUP_HOME", self.dir.path())
@@ -209,11 +209,8 @@ impl Drop for Rig {
 }
 
 /// A pid that no process has now: a child that was started and reaped.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test starts a child that ends at once to get a pid that is free"
-)]
 fn dead_pid() -> u32 {
+    #[expect(clippy::disallowed_methods, reason = "a child that ends at once gives a pid that is free")]
     let mut c = Command::new("true").spawn().unwrap();
     let pid = c.id();
     c.wait().unwrap();

@@ -9,10 +9,6 @@
 
 use paddock_testkit::TestCommand;
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test spawns node, which runs the node test runner over the suite and ends with it"
-)]
 fn run_suite(file: &str, env: &str) {
     if !crate::check::has_node() {
         paddock_testkit::not_measured!("node is not installed", "install node, then run this test again");

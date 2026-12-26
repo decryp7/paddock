@@ -37,7 +37,6 @@ fn dev_targets_of(path: &str) -> String {
     path.split(':').next().unwrap_or("/nonexistent").to_string() + "/dev-targets"
 }
 
-#[allow(clippy::disallowed_methods)]
 fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = crate::dev_bin::command()

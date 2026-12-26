@@ -54,7 +54,6 @@ fn seen(dir: &Path, out: std::process::Output) -> Seen {
     }
 }
 
-#[allow(clippy::disallowed_methods)]
 fn rust(dir: &Path, split: Option<&str>, vars: &[(&str, &str)]) -> Seen {
     let mut cmd = crate::dev_bin::command();
     cmd.args(["ci", "build-jobs"]).args(split).current_dir(repo());

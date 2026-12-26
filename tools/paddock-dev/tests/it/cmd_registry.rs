@@ -223,8 +223,8 @@ fn has_mod_line(text: &str) -> bool {
 }
 
 /// What rustfmt visits from `entry` (its own parser, `-v`), with `--check`'s verdict: `(visited files, check passed)`.
-#[allow(clippy::disallowed_methods)] // a test starts the pinned toolchain's rustfmt in a folder it owns (ER-14: no user data)
 fn rustfmt_walk(dir: &Path, entries: &[&str]) -> (Vec<PathBuf>, bool) {
+    #[expect(clippy::disallowed_methods, reason = "the pinned toolchain's rustfmt reads a folder of the test")]
     let mut cmd = std::process::Command::new("rustfmt");
     cmd.args(["--edition", "2024", "--check", "-v"]).args(entries).current_dir(dir);
     let out = cmd.output().expect("rustfmt starts");

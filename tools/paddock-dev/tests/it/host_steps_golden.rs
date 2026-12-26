@@ -15,7 +15,6 @@ struct Run {
 }
 
 /// Starts the tool under test with a cleared environment (what the runner gives a step, no more) inside `dir`.
-#[allow(clippy::disallowed_methods)]
 fn dev(dir: &Path, args: &[&str], vars: &[(&str, String)]) -> Run {
     let env_file: PathBuf = dir.join("github-env");
     let mut cmd = crate::dev_bin::command();

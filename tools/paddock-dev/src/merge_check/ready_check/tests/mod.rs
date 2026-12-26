@@ -15,7 +15,6 @@ mod build_folders;
 mod lanes;
 mod release_apps;
 /// A git of the fixture (waits for it, reads what it printed: no kill, no pid).
-#[allow(clippy::disallowed_methods)]
 mod rows;
 mod trials_and_waits;
 

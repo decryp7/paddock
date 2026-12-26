@@ -289,7 +289,6 @@ pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
 /// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven
 /// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
 /// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
-#[allow(clippy::disallowed_methods)]
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let env = |k: &str| std::env::var(k).ok();
     if !crate::ci_server::under_test(&env) {
@@ -299,6 +298,7 @@ pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
     // The nearest folder that is there: a path of a test may name one that is not.
     let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    #[expect(clippy::disallowed_methods, reason = "the temporary folder is the place this guard compares with")]
     let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
     // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
     let of_the_test = of_the_test
