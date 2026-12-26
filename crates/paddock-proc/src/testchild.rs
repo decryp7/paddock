@@ -18,6 +18,9 @@ const UNTIL: &str = "PADDOCK_PROC_UNTIL";
 /// How many seconds a sleeper lives instead of [`LIFETIME`].
 #[cfg(windows)]
 pub const LIVES: &str = "PADDOCK_PROC_LIVES";
+/// Where a child writes its coverage: nowhere. Most tests end their child, and one that is ended while it writes at its own end leaves a cut
+/// file, which fails the measurement of all crates (runs 9011 and 12570). This file is left out of the measurement.
+const NO_PROFILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -118,6 +121,7 @@ pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
         "--test-threads=1",
     ]);
     c.env(MODE, mode.name());
+    c.env("LLVM_PROFILE_FILE", NO_PROFILE);
     c
 }
 
@@ -330,6 +334,26 @@ pub fn lived_marker(ready: &std::path::Path) -> std::path::PathBuf {
     let mut name = ready.as_os_str().to_owned();
     name.push(".lived");
     name.into()
+}
+
+/// Each kind of command here comes from [`child_of`], and a child starts the next one through it too. The child is asked itself, so that a
+/// profile path that came from this process would be seen; the control shows that the look sees one.
+#[test]
+fn a_child_does_not_write_into_the_coverage_of_the_tests() {
+    let told = |c: Command| {
+        let out = crate::run_bounded(c, crate::Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
+        let text = out.stdout().text().unwrap();
+        let of_profile = |l: &&str| l.starts_with("LLVM_PROFILE_FILE=");
+        lines(&text).into_iter().find(of_profile).map(str::to_owned)
+    };
+    let without = format!("LLVM_PROFILE_FILE={NO_PROFILE}");
+    assert_eq!(told(child(Mode::PrintEnv)).as_ref(), Some(&without));
+    let dir = tempfile::tempdir().unwrap();
+    let ready = with_ready_file(Mode::PrintEnv, &dir.path().join("ready"));
+    assert_eq!(told(ready).as_ref(), Some(&without));
+    let mut control = child(Mode::PrintEnv);
+    control.env("LLVM_PROFILE_FILE", "elsewhere");
+    assert_eq!(told(control).unwrap(), "LLVM_PROFILE_FILE=elsewhere");
 }
 
 #[test]
