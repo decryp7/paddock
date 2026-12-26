@@ -433,12 +433,7 @@ fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
 #[test]
 fn a_look_ended_by_its_hang_detector_says_so() {
     // CI run 10153: a look whose curl was ended by the look's limit read "no answer", which named neither the limit nor the cause.
-    let ended = paddock_proc::Output {
-        outcome: paddock_proc::Outcome::TimedOut,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-        truncated: false,
-    };
+    let ended = paddock_proc::Output::fake(paddock_proc::Outcome::TimedOut, "", "");
     match read_look(&ended) {
         Reach::Down(why) => assert!(why.contains("did not finish within 15s") && why.contains("ended"), "{why}"),
         other => panic!("{other:?}"),
