@@ -110,8 +110,8 @@ pub struct Ran {
     pub success: bool,
     /// How it ended, for a person: `exit 0`, `exit 3221225477 (0xC0000005)`, `signal 9`, `timed out after 60 s`.
     pub how: String,
-    /// Standard output (captured runs only).
-    pub stdout: String,
+    /// Standard output (captured runs only). After a good end it is all of it, or why it is not; after a bad one it is what there is, to show.
+    pub stdout: Result<String, String>,
     /// Standard error (captured runs), or the file's text (file runs).
     pub stderr: String,
 }
@@ -306,7 +306,7 @@ impl ToolCall {
         .map_err(|e| self.masked(&e))?;
         let _ = writeln!(log, "ran: {} ({}, {:.1} s)", self.program, ran.how, started.elapsed().as_secs_f64());
         Ok(Ran {
-            stdout: self.masked(&ran.stdout),
+            stdout: ran.stdout.as_ref().map(|t| self.masked(t)).map_err(String::clone),
             stderr: self.masked(&ran.stderr),
             ..ran
         })
@@ -367,6 +367,10 @@ impl ToolCall {
             None => run_bounded_noting(cmd, limits, &note),
         }
         .map_err(|e| self.not_started(e))?;
+        // Windows ends a program with an exit code, so its end and its text would look like its own.
+        if self.held.as_ref().is_some_and(|h| h.given_up()) {
+            return Err(format!("{} was ended, because the phase it belongs to was given up", self.program));
+        }
         let (success, how) = match out.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
             Outcome::TimedOut => (false, self.timed_out()),
@@ -375,8 +379,8 @@ impl ToolCall {
         Ok(Ran {
             success,
             how,
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
+            stdout: out.printed().map_err(|cut| cut.to_string()),
+            stderr: out.stderr().shown(),
         })
     }
 
@@ -404,7 +408,7 @@ impl ToolCall {
         Ok(Ran {
             success,
             how,
-            stdout: String::new(),
+            stdout: Ok(String::new()),
             stderr: text,
         })
     }
@@ -504,6 +508,23 @@ pub fn quote(arg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A program whose phase was given up gives no answer, whatever its exit code.
+    #[test]
+    fn a_program_of_a_phase_that_was_given_up_gives_no_answer() {
+        let held = std::sync::Arc::new(crate::ci_host::phase::Held::default());
+        let (program, args) = if cfg!(windows) {
+            ("cmd", ["/c", "exit 0"])
+        } else {
+            ("sh", ["-c", "exit 0"])
+        };
+        let call = super::ToolCall::new(program).args(args).held_by(held.clone());
+        let env = crate::process_env::vars().collect();
+        assert!(call.run(&env, &mut Vec::new()).unwrap().success);
+        held.end_all();
+        let why = call.run(&env, &mut Vec::new()).unwrap_err();
+        assert!(why.contains("given up"), "{why}");
+    }
+
     #[test]
     fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
         use super::{Ran, probe_failure};
@@ -511,7 +532,7 @@ mod tests {
             Ok(Ran {
                 success,
                 how: how.into(),
-                stdout: "ignored".into(),
+                stdout: Ok("ignored".into()),
                 stderr: stderr.into(),
             })
         };
@@ -650,11 +671,12 @@ mod tests {
             .run(&env, &mut Vec::new())
             .unwrap();
         assert!(ran.success);
-        assert!(ran.stdout.contains("SCCACHE_DIR=/s"), "{}", ran.stdout);
+        let printed = ran.stdout.as_deref().unwrap();
+        assert!(printed.contains("SCCACHE_DIR=/s"), "{}", printed);
         assert!(
-            !ran.stdout.contains("PADDOCK_DEV_TOKEN") && !ran.stdout.contains("hunter2"),
+            !printed.contains("PADDOCK_DEV_TOKEN") && !printed.contains("hunter2"),
             "{}",
-            ran.stdout
+            printed
         );
     }
 
@@ -670,7 +692,7 @@ mod tests {
             .unwrap();
         assert!(!ran.success);
         assert_eq!(ran.how, "exit 3");
-        assert_eq!(ran.stdout, "out\n");
+        assert_eq!(ran.stdout.as_deref(), Ok("out\n"));
         assert_eq!(ran.stderr, "err-***\n", "a secret in the output is masked too");
         let log = String::from_utf8(log).unwrap();
         assert!(log.contains("(sets SECRET)") && !log.contains("hunter2"), "{log}");

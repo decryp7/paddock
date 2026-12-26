@@ -69,6 +69,11 @@ impl Held {
         }
     }
 
+    /// Whether the phase was given up, so a program of it did not end by itself.
+    pub(crate) fn given_up(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
+    }
+
     /// Ends every program noted so far and every one noted later; returns once they are gone (at most [`ENDED_WITHIN`]).
     pub fn end_all(&self) -> EndedAll {
         let began = Instant::now();

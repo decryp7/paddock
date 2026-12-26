@@ -187,7 +187,7 @@ pub fn capture(
         match ran {
             Ok(r) => {
                 text.push_str(&format!("({})\n", r.how));
-                let mut body = r.stdout;
+                let mut body = r.stdout.unwrap_or_else(|cut| cut);
                 if let Some(f) = &look.writes {
                     body.push_str(
                         &std::fs::read_to_string(f).unwrap_or_else(|e| format!("(the report {} was not written: {e})\n", f.display())),

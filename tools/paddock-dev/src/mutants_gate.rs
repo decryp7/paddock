@@ -332,8 +332,8 @@ impl Tool for Real {
             .map_err(|e| format!("cargo mutants could not run: {e}"))?;
         Ok(Ran {
             code: exit_code(&out),
-            stdout: out.stdout_text(),
-            stderr: tail(&out.stderr_text()),
+            stdout: out.stdout().text()?,
+            stderr: tail(&out.stderr().shown()),
         })
     }
 
@@ -345,9 +345,9 @@ impl Tool for Real {
         let out = run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 26))
             .map_err(|e| format!("git diff could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr_text())));
+            return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr().shown())));
         }
-        Ok(out.stdout_text())
+        Ok(out.stdout().text()?)
     }
 
     fn checkout(&self, root: &Path, head: &str, tree: &Path) -> Result<(), String> {
@@ -358,13 +358,13 @@ impl Tool for Real {
         clone.args(["clone", "--quiet", "--shared", "--no-checkout"]).arg(root).arg(tree);
         let out = run_bounded(clone, step).map_err(|e| format!("git clone could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git clone failed: {}", tail(&out.stderr_text())));
+            return Err(format!("git clone failed: {}", tail(&out.stderr().shown())));
         }
         let mut checkout = crate::git_env::git();
         checkout.current_dir(tree).args(["checkout", "--quiet", "--detach", head]);
         let out = run_bounded(checkout, step).map_err(|e| format!("git checkout could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git checkout {head} failed in the clone: {}", tail(&out.stderr_text())));
+            return Err(format!("git checkout {head} failed in the clone: {}", tail(&out.stderr().shown())));
         }
         Ok(())
     }

@@ -188,11 +188,7 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             let mut cmd = crate::git_env::git();
             cmd.arg("-C").arg(&root).args(args);
             run_bounded(cmd, Limits::new(TIMEOUT))
-                .map(|o| Ran {
-                    ok: o.success(),
-                    out: o.stdout_text().to_string(),
-                    err: o.stderr_text().to_string(),
-                })
+                .map(|o| Ran::of(&o))
                 .map_err(|e| format!("git {} could not run: {e}", args.first().unwrap_or(&"")))
         },
         member_sha: sha.clone(),
@@ -237,8 +233,8 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
 Next step: resolve the conflicts yourself, `git add` the files, `git commit` (the prepared message is used; add `Reverted:` lines to the trailer block if the check asks for them), \
 then run `./dev merge check HEAD`; or `git merge --abort`.{}\n{}",
                         who.branch,
-                        crate::merge_drivers::replayed_note(&format!("{}\n{}", ran.out, ran.err)),
-                        ran.out.trim_end()
+                        crate::merge_drivers::replayed_note(&format!("{}\n{}", ran.shown(), ran.err)),
+                        ran.shown().trim_end()
                     ),
                 ));
             }

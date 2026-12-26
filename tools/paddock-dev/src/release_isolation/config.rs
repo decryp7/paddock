@@ -132,7 +132,10 @@ fn git(env: &Env, dir: &Path, args: &[&str]) -> Result<(Option<i32>, String, Str
     }
     let out = run_bounded(cmd, probe_limits()).map_err(|e| format!("git cannot be run: {e}"))?;
     match out.outcome {
-        Outcome::Exited(s) => Ok((s.code(), out.stdout_text(), tail_text(&out.stderr_text(), STDERR_TAIL))),
+        Outcome::Exited(s) => {
+            let (stdout, stderr) = crate::git::answer(&out)?;
+            Ok((s.code(), stdout, tail_text(&stderr, STDERR_TAIL)))
+        }
         _ => Err("git did not finish in time".to_string()),
     }
 }
@@ -438,11 +441,11 @@ fn npm_get(env: &Env, clone: &Path, key: &str) -> Result<Option<String>, String>
     let out = run_bounded(cmd, probe_limits()).map_err(|e| format!("cannot be run ({e})"))?;
     match out.outcome {
         Outcome::Exited(s) if s.success() => {
-            let text = out.stdout_text();
+            let text = out.stdout().text()?;
             let t = text.trim();
             Ok((!t.is_empty() && t != "undefined" && t != "null").then(|| t.to_string()))
         }
-        Outcome::Exited(s) => Err(format!("exited with {:?}: {}", s.code(), out.stderr_text().trim())),
+        Outcome::Exited(s) => Err(format!("exited with {:?}: {}", s.code(), out.stderr().shown().trim())),
         _ => Err("was ended: it stalled (no output, CPU or I/O for 5 minutes) or spun (CPU alone for 15 minutes)".to_string()),
     }
 }

@@ -180,6 +180,13 @@ impl std::fmt::Display for Cut {
 
 impl std::error::Error for Cut {}
 
+/// For callers whose error is a text.
+impl From<Cut> for String {
+    fn from(cut: Cut) -> String {
+        cut.to_string()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl Cut {
     fn fake(stream: &'static str, missing: Missing) -> Cut {
@@ -314,6 +321,15 @@ impl Output {
         Printed {
             bytes: &self.stdout,
             cut: self.stdout_cut.as_ref(),
+        }
+    }
+
+    /// Its standard output as an answer when it ended well, so all of it or why it is not; after a bad end what there is, to show.
+    pub fn printed(&self) -> Result<String, Cut> {
+        if self.success() {
+            self.stdout().text()
+        } else {
+            Ok(self.stdout().shown())
         }
     }
 
@@ -1273,6 +1289,30 @@ mod tests {
         assert!(
             first_failure("tool-b-for-the-test", "3"),
             "another program is new"
+        );
+    }
+
+    /// After a good end a part is no answer; after a bad one it is shown, and says that it is a part.
+    #[test]
+    fn a_part_of_what_a_program_printed_is_no_answer_after_a_good_end() {
+        let ran = |code| Output::fake(Outcome::fake_exit(code), "a\n", "");
+        for code in [0, 3] {
+            assert_eq!(ran(code).printed().as_deref(), Ok("a\n"));
+            let other = ran(code).cut_stderr().printed();
+            assert_eq!(
+                other.as_deref(),
+                Ok("a\n"),
+                "nobody asked for the error output"
+            );
+        }
+        assert!(ran(0).cut_stdout().printed().is_err());
+        assert!(ran(0).held().printed().is_err());
+        assert!(
+            ran(3)
+                .cut_stdout()
+                .printed()
+                .unwrap()
+                .contains("not all of it")
         );
     }
 

@@ -173,7 +173,7 @@ impl Runner for Real {
         match run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 22)) {
             Ok(o) => Ran {
                 ok: o.success(),
-                tail: tail(&format!("{}\n{}", o.stderr_text(), o.stdout_text())),
+                tail: tail(&format!("{}\n{}", o.stderr().shown(), o.stdout().shown())),
             },
             Err(e) => Ran {
                 ok: false,
@@ -278,12 +278,15 @@ pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
     let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24))
         .map_err(|e| CliError::failure(format!("git could not list the tracked files: {e}.")))?;
     if !out.success() {
-        return Err(
-            CliError::failure(format!("git ls-files failed in {}: {}", root.display(), tail(&out.stderr_text())))
-                .with_hint("Run it inside the repository, or pass --root."),
-        );
+        return Err(CliError::failure(format!(
+            "git ls-files failed in {}: {}",
+            root.display(),
+            tail(&out.stderr().shown())
+        ))
+        .with_hint("Run it inside the repository, or pass --root."));
     }
-    Ok(out.stdout_text().lines().map(str::to_string).collect())
+    let list = out.stdout().text().map_err(|cut| CliError::failure(cut.to_string()))?;
+    Ok(list.lines().map(str::to_string).collect())
 }
 
 /// `locks sync`.

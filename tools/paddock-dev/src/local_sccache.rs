@@ -1258,7 +1258,7 @@ fn version_of(bin: &Path, env: &HashMap<String, String>) -> Option<String> {
         .timeout(Duration::from_secs(30))
         .run(env, &mut std::io::sink())
         .ok()?;
-    ran.stdout.split_whitespace().nth(1).map(str::to_string)
+    ran.stdout.ok()?.split_whitespace().nth(1).map(str::to_string)
 }
 
 /// Downloads and installs the pinned release into `bin` after checking its SHA-256 (`base` is the release URL base: tests pass a
@@ -1527,7 +1527,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             Ok(crate::ci_tool::Ran {
                 success: true,
                 how: "already listening".into(),
-                stdout: String::new(),
+                stdout: Ok(String::new()),
                 stderr: String::new(),
             })
         } else {
@@ -1592,7 +1592,10 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             return off(bypass_text(&port_text, None), true);
         }
         let (start, stats) = match (start, stats) {
-            (Ok(s), Ok(t)) if s.success && t.success => (s, t),
+            (Ok(s), Ok(t)) if s.success && t.success => match t.stdout {
+                Ok(said) => (s, said),
+                Err(cut) => return off(format!("what the sccache server says is not known: {cut}. {where_log}."), true),
+            },
             (Ok(s), _) if !s.success => {
                 return off(
                     format!(
@@ -1617,12 +1620,12 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
         // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
         let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
-            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
+            if location(&stats) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
         let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
         let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
-        let ours_by_stats = backend.matches_stats(&stats.stdout)
-            || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats.stdout))
-            || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats.stdout);
+        let ours_by_stats = backend.matches_stats(&stats)
+            || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats))
+            || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats);
         if !started_here && plain_for_chain {
             (look.say)(&mismatch_notice(
                 env,
@@ -1645,13 +1648,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         }
         // An `auto` run that fell back to the disk (the store is down now) keeps a server of ours that already runs the chain: its
         // second level fails soft (`l0`), and stopping it would throw away a working cache.
-        let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats.stdout, dir));
+        let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats, dir));
         // A server that runs our own pinned binary is ours whatever its stats say (an older tool started it with other settings and no
         // stamp: the stats cannot tell that from somebody else's sccache with a local disk). Idle, it is stopped and started with these
         // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
         let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
         let port = server_port(env).parse::<u16>().ok();
-        let ours_by_program = !backend.matches_stats(&stats.stdout)
+        let ours_by_program = !backend.matches_stats(&stats)
             && !keeps_chain
             && !plain_for_chain
             && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools));
@@ -1659,7 +1662,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             if !plain_for_chain {
                 (look.say)(&mismatch_notice(env, "it is ours but runs other settings"));
             }
-        } else if !backend.matches_stats(&stats.stdout) && !keeps_chain {
+        } else if !backend.matches_stats(&stats) && !keeps_chain {
             return off(
                 format!(
                     "the sccache server on port {} does not use this cache ({}); it is not touched. Next: stop it yourself (`sccache --stop-server`) or leave the wrapper off. {where_log}",
@@ -1669,7 +1672,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                 true,
             );
         }
-        if cache_mode(&stats.stdout) != Some("ReadOnly") {
+        if cache_mode(&stats) != Some("ReadOnly") {
             break 'once;
         }
         if !started_here {
@@ -1794,10 +1797,13 @@ fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>,
     std::thread::sleep(look.idle_window);
     let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
     match (first, second) {
-        (Ok(a), Ok(b)) if a.success && b.success => match (compile_requests(&a.stdout), compile_requests(&b.stdout)) {
-            (Some(x), Some(y)) if x == y => Idle::Quiet,
-            (Some(_), Some(_)) => Idle::Busy,
-            _ => Idle::Unreadable(tail(&b.stdout, 2)),
+        (Ok(a), Ok(b)) if a.success && b.success => match (a.stdout, b.stdout) {
+            (Ok(a), Ok(b)) => match (compile_requests(&a), compile_requests(&b)) {
+                (Some(x), Some(y)) if x == y => Idle::Quiet,
+                (Some(_), Some(_)) => Idle::Busy,
+                _ => Idle::Unreadable(tail(&b, 2)),
+            },
+            (Err(cut), _) | (_, Err(cut)) => Idle::Unreadable(cut),
         },
         (Ok(a), Ok(b)) => Idle::Unreadable(tail(if a.success { &b.stderr } else { &a.stderr }, 3)),
         (Err(e), _) | (_, Err(e)) => Idle::Unreadable(e.to_string()),
@@ -2882,7 +2888,7 @@ mod tests {
         let ran = |success: bool, stderr: &str| crate::ci_tool::Ran {
             success,
             how: String::new(),
-            stdout: String::new(),
+            stdout: Ok(String::new()),
             stderr: stderr.into(),
         };
         assert!(already_running(&ran(

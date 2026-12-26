@@ -413,7 +413,7 @@ impl Reuse {
             .cwd(&self.root)
             .timeout(PROBE_LIMIT);
         let r = match call.run(&self.env, &mut std::io::sink()) {
-            Ok(o) if o.success => Ok(o.stdout.trim().to_string()),
+            Ok(o) if o.success => o.stdout.map(|text| text.trim().to_string()),
             Ok(o) => Err(format!("`{name}` exited with an error: {}", o.stderr.trim())),
             Err(e) => Err(format!("`{name}` could not run: {e}")),
         };

@@ -127,25 +127,21 @@ fn specs_are_test_files_of_their_packages_vitest_or_playwright_target() {
 #[test]
 fn git_grep_status_is_read_exactly_and_a_git_error_is_not_no_candidates() {
     // Failing first (P1-5): exit 128 with empty stdout was read as "no candidates" (the test was inverted).
-    assert_eq!(grep_files(Some(1), "", "", false, None).unwrap(), Vec::<String>::new());
-    assert_eq!(grep_files(Some(0), "a.rs\nb.rs\n", "", false, None).unwrap(), ["a.rs", "b.rs"]);
+    assert_eq!(grep_files(Some(1), "", "", None).unwrap(), Vec::<String>::new());
+    assert_eq!(grep_files(Some(0), "a.rs\nb.rs\n", "", None).unwrap(), ["a.rs", "b.rs"]);
     assert!(
-        grep_files(Some(128), "", "fatal: not a git repository", false, None)
+        grep_files(Some(128), "", "fatal: not a git repository", None)
             .unwrap_err()
             .contains("fatal")
     );
     assert!(
-        grep_files(Some(1), "x.rs\n", "", false, None).is_err(),
+        grep_files(Some(1), "x.rs\n", "", None).is_err(),
         "exit 1 with output is not a clean answer"
     );
-    assert!(grep_files(None, "", "", false, None).is_err(), "a killed git is an error");
-    assert!(
-        grep_files(Some(0), "a.rs\n", "", true, None).is_err(),
-        "output cut at the cap is an error"
-    );
+    assert!(grep_files(None, "", "", None).is_err(), "a killed git is an error");
     // With a revision git prefixes each name; a name without the prefix is an error.
-    assert_eq!(grep_files(Some(0), "HEAD:a.rs\n", "", false, Some("HEAD")).unwrap(), ["a.rs"]);
-    assert!(grep_files(Some(0), "a.rs\n", "", false, Some("HEAD")).is_err());
+    assert_eq!(grep_files(Some(0), "HEAD:a.rs\n", "", Some("HEAD")).unwrap(), ["a.rs"]);
+    assert!(grep_files(Some(0), "a.rs\n", "", Some("HEAD")).is_err());
 }
 
 #[test]

@@ -104,11 +104,7 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(&root).args(args);
         run_bounded(cmd, Limits::new(TIMEOUT))
-            .map(|o| Ran {
-                ok: o.success(),
-                out: o.stdout_text().to_string(),
-                err: o.stderr_text().to_string(),
-            })
+            .map(|o| Ran::of(&o))
             .map_err(|e| format!("git {} could not run: {e}", args.first().unwrap_or(&"")))
     };
     // Back on the branch with nothing half-made: what every refusal below does first.
@@ -143,7 +139,7 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
                     who.branch,
                     short(revert),
                     who.branch,
-                    ran.out.trim_end()
+                    ran.shown().trim_end()
                 ),
             ));
         }
@@ -184,7 +180,7 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
                     who.branch,
                     reverts.iter().map(|r| short(r)).collect::<Vec<_>>().join(", "),
                     who.branch,
-                    ran.out.trim_end()
+                    ran.shown().trim_end()
                 ),
             ));
         }

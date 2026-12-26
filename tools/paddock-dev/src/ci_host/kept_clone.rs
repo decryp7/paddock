@@ -253,7 +253,7 @@ impl Kc {
             Ok(r) => {
                 self.note(&r.stderr);
                 if r.success {
-                    return Ok(r.stdout.trim_end_matches(['\n', '\r']).to_string());
+                    return r.stdout.map(|text| text.trim_end_matches(['\n', '\r']).to_string());
                 }
                 if noisy {
                     self.note(format!("{NAME}: git {sub} failed ({})", r.how));

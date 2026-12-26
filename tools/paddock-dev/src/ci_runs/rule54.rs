@@ -1275,7 +1275,7 @@ pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> 
         let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(TIP_FETCH_MAX))
             .map_err(|e| format!("git fetch of {branch} could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git fetch origin {branch} failed: {}", out.stderr_text().trim()));
+            return Err(format!("git fetch origin {branch} failed: {}", out.stderr().shown().trim()));
         }
     }
     crate::git::Git::new(root)

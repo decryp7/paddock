@@ -277,7 +277,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
         git: |args: &[&str]| {
             g.run_git(Child::Local, args).map(|(ok, out)| Ran {
                 ok,
-                out,
+                out: Ok(out),
                 err: String::new(),
             })
         },
@@ -293,7 +293,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
             delete(g, &format!("trial/{branch}"))?;
             return Ok(Outcome::Findings(findings));
         }
-        Merged::Refused(ran) => return Err(format!("git commit-tree failed: {}", ran.out.trim())),
+        Merged::Refused(ran) => return Err(format!("git commit-tree failed: {}", ran.shown().trim())),
         Merged::Unchanged(head) => return Err(format!("git commit-tree made no new commit ({head})")),
     };
     let trial_ref = format!("trial/{branch}");

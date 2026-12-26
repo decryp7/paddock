@@ -150,17 +150,13 @@ fn nextest_version(env: &HashMap<String, String>) -> (String, Option<String>) {
     if let Some(why) = crate::ci_tool::probe_failure("cargo-nextest nextest --version", &ran) {
         return (String::new(), Some(why));
     }
-    let version = ran
-        .ok()
-        .and_then(|r| {
-            r.stdout
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    (version, None)
+    match ran.and_then(|r| r.stdout) {
+        Ok(text) => {
+            let version = text.lines().next().and_then(|l| l.split_whitespace().nth(1));
+            (version.unwrap_or_default().to_string(), None)
+        }
+        Err(why) => (String::new(), Some(why)),
+    }
 }
 
 /// Downloads, verifies, unpacks and renames the program into `dest`.

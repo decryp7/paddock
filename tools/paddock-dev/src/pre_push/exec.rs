@@ -1011,7 +1011,7 @@ impl RealExec {
                 .cancel_on(Arc::clone(&self.stop));
             let ran = call.run(&self.env, &mut std::io::sink())?;
             if ran.success {
-                Ok(ran.stdout)
+                ran.stdout
             } else {
                 Err(format!("cargo xwin env failed ({})", ran.how))
             }
@@ -1276,7 +1276,7 @@ impl Exec for RealExec {
             .timeout(Duration::from_secs(10))
             .run(&self.env, &mut std::io::sink())
             .ok()?;
-        parse_load(&ran.stdout)
+        parse_load(&ran.stdout.ok()?)
     }
 
     fn run(&self, gate: &Gate, limits: Limits) -> Result<Done, String> {

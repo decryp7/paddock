@@ -153,7 +153,8 @@ impl Machine for Real {
             .args(["-u"])
             .timeout(Duration::from_secs(30))
             .run(&self.env, &mut std::io::sink())
-            .map(|r| r.stdout.trim().to_string())
+            .and_then(|r| r.stdout)
+            .map(|text| text.trim().to_string())
             .unwrap_or_default()
     }
 
@@ -163,7 +164,8 @@ impl Machine for Real {
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .timeout(Duration::from_secs(60))
             .run(&self.env, &mut std::io::sink())
-            .map(|r| r.stdout.trim().to_string())
+            .and_then(|r| r.stdout)
+            .map(|text| text.trim().to_string())
             .unwrap_or_default()
     }
 

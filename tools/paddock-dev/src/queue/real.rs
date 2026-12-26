@@ -409,7 +409,7 @@ impl GitTrain {
             git: |args: &[&str]| {
                 self.git(args).map(|(ok, out)| Ran {
                     ok,
-                    out,
+                    out: Ok(out),
                     err: String::new(),
                 })
             },
@@ -419,7 +419,7 @@ impl GitTrain {
         };
         match tool_merge::merge(&mut maker, &self.root, &merge_spec(branch, head), &self.answers, &mut |_, _| ())? {
             Merged::Made { message, .. } => Ok(message),
-            Merged::Refused(ran) => Err(format!("git commit-tree failed: {}", ran.out.trim())),
+            Merged::Refused(ran) => Err(format!("git commit-tree failed: {}", ran.shown().trim())),
             Merged::Unchanged(c) => Err(format!("git commit-tree made no new commit ({c})")),
         }
     }
@@ -512,12 +512,12 @@ impl GitTrain {
                 "git {} ended before it answered (limit {}): {}",
                 args.first().unwrap_or(&""),
                 crate::wait::fmt_duration(self.timeout),
-                self.redact(out.stderr_text().trim())
+                self.redact(out.stderr().shown().trim())
             ));
         }
-        let mut text = out.stdout_text();
+        let (mut text, said) = crate::git::answer(&out)?;
         if !out.success() {
-            text.push_str(&out.stderr_text());
+            text.push_str(&said);
         }
         Ok((out.success(), text))
     }
@@ -804,7 +804,7 @@ impl Train for GitTrain {
                     git: |args: &[&str]| {
                         self.git(args).map(|(ok, out)| Ran {
                             ok,
-                            out,
+                            out: Ok(out),
                             err: String::new(),
                         })
                     },
@@ -844,7 +844,7 @@ impl Train for GitTrain {
                     let _ = self.git(&["merge", "--abort"])?;
                     let files: Vec<&str> = files.lines().take(20).collect();
                     let why = if files.is_empty() {
-                        ran.out.trim().to_string()
+                        ran.shown().trim().to_string()
                     } else {
                         format!("conflicts with the train or main in: {}", files.join(", "))
                     };
