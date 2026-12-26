@@ -9,7 +9,7 @@
     )
 )]
 
-use crate::port::{Output, RunError, System};
+use crate::port::{Output, RunError, System, heard};
 use paddock_env::{RepeatedFailure, There, there};
 use paddock_proc::{Limits, Outcome};
 use std::io::Read;
@@ -62,6 +62,10 @@ impl System for RealSystem {
         })?;
         let mut cmd = paddock_proc::command(&resolved);
         cmd.args(args);
+        if program == crate::paths::SYSTEMCTL {
+            // `heard` knows its words, and they are translated otherwise.
+            cmd.env("LC_MESSAGES", "C");
+        }
         let out =
             paddock_proc::run_bounded(cmd, Limits::new(self.timeout).max_output(MAX_HELPER_OUTPUT))
                 .map_err(|e| RunError::NotStarted(format!("{program}: {e}")))?;
@@ -74,11 +78,14 @@ impl System for RealSystem {
         } else {
             None
         };
-        Ok(Output {
-            code,
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
-        })
+        heard(
+            program,
+            Output {
+                code,
+                stdout: out.stdout_text(),
+                stderr: out.stderr_text(),
+            },
+        )
     }
 
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String> {
@@ -257,6 +264,11 @@ mod tests {
         assert!(matches!(
             s.run("/nonexistent/helper", &[]),
             Err(RunError::NotStarted(_))
+        ));
+        // Ended by a signal: it says nothing about its work.
+        assert!(matches!(
+            s.run("/bin/sh", &["-c", "echo done; kill -9 $$"]),
+            Err(RunError::NoReply(_))
         ));
     }
 

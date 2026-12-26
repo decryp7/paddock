@@ -479,7 +479,7 @@ pub(crate) fn ask_again(
     tries: u32,
 ) -> bool {
     let Err(why) = got else { return false };
-    if tries >= ANSWER_TRIES || matches!(why, RunError::NotStarted(_)) {
+    if tries >= ANSWER_TRIES || !why.was_started() {
         return false;
     }
     log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");

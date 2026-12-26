@@ -125,7 +125,7 @@ impl Systemd {
     /// the read-back and the caller's wait for the start say more.
     fn started(&mut self, args: &[&str]) -> Result<Option<RegisterError>, RegisterError> {
         match self.ctl(args) {
-            Err(e @ RunError::TimedOut(_)) => {
+            Err(e) if e.was_started() => {
                 log::warn!(step = args.join(" ").as_str(), error:% = e; "systemd: systemctl gave no answer; the service is looked at");
                 Ok(Some(no_answer("systemctl", &e)))
             }
@@ -150,7 +150,7 @@ impl Systemd {
                 args.join(" "),
                 explain_systemctl(&o.stderr)
             ))),
-            Err(e @ RunError::TimedOut(_)) => Err(no_answer("systemctl", &e)),
+            Err(e) if e.was_started() => Err(no_answer("systemctl", &e)),
             Err(e) => Err(RegisterError::Unavailable(format!(
                 "systemctl {e} (is systemd installed and is this a systemd session?)"
             ))),

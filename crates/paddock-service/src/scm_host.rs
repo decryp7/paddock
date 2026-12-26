@@ -329,7 +329,8 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
                         wait_left = Duration::ZERO;
                     }
                 }
-                Life::Running => {}
+                // It is where it belongs again: the next move asks it to stop first, as every first try does.
+                Life::Running => ending = EndAgain::default(),
                 Life::NotKnown(why) => {
                     if life_not_known.is_zero() {
                         say(HostEvent::LifeNotKnown(why));
@@ -868,6 +869,68 @@ mod tests {
             "the move, and the end of the service"
         );
         assert!(said.len() < 8, "{said:?}");
+    }
+
+    /// A program that is to stay again, and one that took another's place, is asked to stop before it is ended.
+    #[test]
+    fn after_an_end_that_failed_the_next_program_to_go_is_asked_first() {
+        let s = Target::Session;
+        for (targets, child_lives, want) in [
+            // Switched there, back, and there again.
+            (
+                [s(2), s(4), s(2), s(4)],
+                None,
+                [
+                    "start",
+                    "ask",
+                    "kill failed",
+                    "ask",
+                    "kill",
+                    "start",
+                    "ask",
+                    "kill",
+                ],
+            ),
+            // The first ended by itself in the meantime; the second one has to go at once.
+            (
+                [s(2), s(4), s(4), s(4)],
+                Some(3),
+                [
+                    "start",
+                    "ask",
+                    "kill failed",
+                    "start",
+                    "ask",
+                    "kill",
+                    "start",
+                    "start",
+                ],
+            ),
+        ] {
+            let mut w = World {
+                targets: targets.into(),
+                events: polls(60),
+                kill_fails: 1,
+                child_lives,
+                ..World::default()
+            };
+            if child_lives.is_some() {
+                // The second one starts at 12 s, after the pause, and the user changes before anybody has looked at it.
+                w.targets.extend(std::iter::repeat_n(s(4), 20));
+                w.targets.push_back(s(6));
+            }
+            let (log, _) = run(&mut w);
+            let what: Vec<&str> = log
+                .iter()
+                .map(|l| {
+                    ["start", "ask", "kill failed", "kill"]
+                        .into_iter()
+                        .find(|w| l.starts_with(w))
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(what[..want.len().min(what.len())], want, "{log:?}");
+        }
     }
 
     #[test]

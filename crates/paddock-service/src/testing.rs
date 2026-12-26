@@ -3,7 +3,7 @@
 //! pauses, so bounded waits are tested without sleeping.
 
 use crate::port::{
-    AppService, AppServiceStatus, Elevator, Output, RegisterError, RunError, System,
+    AppService, AppServiceStatus, Elevator, Output, RegisterError, RunError, System, heard,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,7 @@ struct Lost {
     skip: usize,
     times: u32,
     done: bool,
+    how: RunError,
 }
 
 /// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. Commands
@@ -74,13 +75,22 @@ impl FakeSystem {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The command `line` gives no answer in time, `times` times, after it was run `skip` times. `done`: it did its work all the same.
-    pub fn lose_answer(&self, line: &str, skip: usize, times: u32, done: bool) -> &Self {
+    /// The command `line` gives no answer, `times` times, after it was run `skip` times; `how` says what became of it. `done`: it did its work
+    /// all the same.
+    pub fn lose_answer(
+        &self,
+        line: &str,
+        skip: usize,
+        times: u32,
+        done: bool,
+        how: RunError,
+    ) -> &Self {
         self.lock().lost = Some(Lost {
             line: line.to_string(),
             skip,
             times,
             done,
+            how,
         });
         self
     }
@@ -325,16 +335,16 @@ impl System for FakeSystem {
         let mut inner = self.lock();
         inner.calls.push(Call::Run(line.clone()));
         let now = inner.now;
-        let mut late = false;
+        let mut late = None;
         if let Some(lost) = inner.lost.as_mut().filter(|l| l.line == line) {
             if lost.skip > 0 {
                 lost.skip -= 1;
             } else if lost.times > 0 {
                 lost.times -= 1;
-                late = true;
                 if !lost.done {
-                    return Err(RunError::TimedOut(program.into()));
+                    return Err(lost.how.clone());
                 }
+                late = Some(lost.how.clone());
             }
         }
         let rule = inner
@@ -353,10 +363,10 @@ impl System for FakeSystem {
             .map(|(_, path, text)| (path.clone(), text.clone()))
             .collect();
         inner.files.extend(rewrites);
-        if late {
-            return Err(RunError::TimedOut(program.into()));
+        match late {
+            Some(why) => Err(why),
+            None => answer.and_then(|out| heard(program, out)),
         }
-        answer
     }
 
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String> {

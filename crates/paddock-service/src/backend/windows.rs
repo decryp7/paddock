@@ -567,7 +567,7 @@ impl Backend for WindowsService {
             Ok(o) if o.success() || o.code == Some(1056) => None,
             Ok(o) => return Err(sc_failure("sc start", &o)),
             // Whether it started is not known; the look below and the caller's wait for the start say it.
-            Err(e @ RunError::TimedOut(_)) => {
+            Err(e) if e.was_started() => {
                 log::warn!(service = config.name.as_str(), error:% = e; "windows: sc start gave no answer; the service is looked at");
                 Some(no_answer("sc start", &e))
             }

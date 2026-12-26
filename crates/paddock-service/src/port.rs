@@ -63,6 +63,19 @@ pub enum RunError {
     NotStarted(String),
     /// It did not finish in time and its tree was ended.
     TimedOut(String),
+    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked. What it was asked to do may be
+    /// done.
+    NoReply(String),
+}
+
+impl RunError {
+    /// Whether the program ran, so that its work may be done although it gave no answer.
+    pub fn was_started(&self) -> bool {
+        match self {
+            RunError::NotStarted(_) => false,
+            RunError::TimedOut(_) | RunError::NoReply(_) => true,
+        }
+    }
 }
 
 impl std::fmt::Display for RunError {
@@ -70,11 +83,41 @@ impl std::fmt::Display for RunError {
         match self {
             RunError::NotStarted(why) => write!(f, "could not be started: {why}"),
             RunError::TimedOut(what) => write!(f, "{what} did not finish in time and was stopped"),
+            RunError::NoReply(why) => write!(f, "gave no answer: {why}"),
         }
     }
 }
 
 impl std::error::Error for RunError {}
+
+/// What a program said when it ended, or that it said nothing about its work. Every [`System`] hands its outputs through here, the fake of
+/// the tests too, so no caller can take a killed program for one that refused.
+///
+/// # Errors
+/// [`RunError::NoReply`]: a signal ended it (no exit code), or its connection to the service manager ended before the reply: `sc` exits 1726
+/// (`RPC_S_CALL_FAILED`), and `systemctl` exits 1 with these words, for which it has no number.
+pub fn heard(program: &str, out: Output) -> Result<Output, RunError> {
+    const LOST: [&str; 5] = [
+        "Connection timed out",
+        "Method call timed out",
+        "Connection reset by peer",
+        "Remote peer disconnected",
+        "disconnected from message bus without replying",
+    ];
+    let lost = match out.code {
+        None => return Err(RunError::NoReply(format!("a signal ended {program}"))),
+        Some(0) => false,
+        Some(code) if program == crate::paths::SC => code == crate::parse::sc_exit::CALL_FAILED,
+        Some(_) if program == crate::paths::SYSTEMCTL => {
+            LOST.iter().any(|words| out.stderr.contains(words))
+        }
+        Some(_) => false,
+    };
+    if lost {
+        return Err(RunError::NoReply(format!("{program}: {}", out.reason())));
+    }
+    Ok(out)
+}
 
 /// Helper programs, files of the OS's registrations and waiting.
 pub trait System: Send {
@@ -286,6 +329,43 @@ pub trait Elevator: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_lost_its_work_out_of_sight_has_not_refused() {
+        let said = |code, stderr: &str| Output {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        for (program, code, stderr, heard_it) in [
+            ("systemctl", Some(0), "Connection timed out", true),
+            ("systemctl", Some(1), "Access denied", true),
+            (
+                "systemctl",
+                Some(1),
+                "Failed to enable unit: Connection timed out",
+                false,
+            ),
+            (
+                "systemctl",
+                Some(1),
+                "Failed to reload daemon: Message recipient disconnected from message bus without replying",
+                false,
+            ),
+            ("sc", Some(1726), "", false),
+            ("sc", Some(1727), "", true),
+            ("sc", Some(1053), "", true),
+            ("/bin/launchctl", Some(1726), "Connection timed out", true),
+            ("systemctl", None, "", false),
+            ("sc", None, "", false),
+            ("/bin/launchctl", None, "", false),
+        ] {
+            let got = heard(program, said(code, stderr));
+            assert_eq!(got.is_ok(), heard_it, "{program} {code:?} {stderr}");
+            assert!(got.is_ok() || matches!(got, Err(RunError::NoReply(_))));
+        }
+        assert!(!RunError::NotStarted("x".into()).was_started());
+    }
 
     #[test]
     fn an_elevated_program_still_running_is_not_reported_failed() {

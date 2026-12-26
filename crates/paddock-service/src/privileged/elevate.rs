@@ -221,6 +221,10 @@ fn run_command(sys: &mut dyn System, cmd: &ElevatedCommand) -> Result<Output, El
             code: None,
             reason: format!("{what} did not finish in time (was the prompt left open?)"),
         },
+        RunError::NoReply(why) => ElevationError::Failed {
+            code: None,
+            reason: why,
+        },
     })
 }
 

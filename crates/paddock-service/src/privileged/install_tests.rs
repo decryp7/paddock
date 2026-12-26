@@ -1204,15 +1204,16 @@ fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
 }
 
 /// A machine whose service manager remembers what the install did, and the install on it. The registration goes away with `sc delete`,
-/// `launchctl bootout` or `systemctl disable`.
-fn install_on(os: Os, sys: &FakeSystem) -> Result<Report, InstallError> {
-    use std::sync::atomic::{AtomicU8, Ordering};
+/// `launchctl bootout` or `systemctl disable`. The first `slow` looks at a service that was started still show what stood there before.
+fn install_on(os: Os, sys: &FakeSystem, slow: u32) -> Result<Report, InstallError> {
+    use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
     // What the service manager holds: nothing, a service that does not run, one that runs.
     const NONE: u8 = 0;
     const MADE: u8 = 1;
     const RUNS: u8 = 2;
     let layout = layout_for(os);
     let holds = Arc::new(AtomicU8::new(NONE));
+    let slow = Arc::new(AtomicU32::new(slow));
     let turn = |line: &str, to: u8| {
         let holds = holds.clone();
         sys.on(line, move |_, _| {
@@ -1221,9 +1222,15 @@ fn install_on(os: Os, sys: &FakeSystem) -> Result<Report, InstallError> {
         });
     };
     let ask = |line: &str, answers: [Output; 3]| {
-        let holds = holds.clone();
+        let (holds, slow) = (holds.clone(), slow.clone());
         sys.on(line, move |_, _| {
-            Ok(answers[usize::from(holds.load(Ordering::Relaxed))].clone())
+            let mut now = holds.load(Ordering::Relaxed);
+            let left = slow.load(Ordering::Relaxed);
+            if now == RUNS && left > 0 {
+                slow.store(left - 1, Ordering::Relaxed);
+                now = if os == Os::Windows { MADE } else { NONE };
+            }
+            Ok(answers[usize::from(now)].clone())
         });
     };
     match os {
@@ -1342,20 +1349,23 @@ fn a_command_without_an_answer_removes_no_service_that_was_started() {
         ),
     ] {
         let good = FakeSystem::new();
-        let done = install_on(os, &good);
+        let done = install_on(os, &good, 0);
         assert!(done.is_ok(), "{os:?}: {done:?}");
         let steps = good.commands();
         let start = steps.iter().position(|c| c.starts_with(starts)).unwrap();
         assert!(steps.len() >= 4, "{os:?}: {steps:?}");
         for (n, step) in steps.iter().enumerate() {
             let skip = steps[..n].iter().filter(|c| *c == step).count();
-            for (times, works) in [(1, false), (1, true), (u32::MAX, false), (u32::MAX, true)] {
+            for (times, works, how) in [(1, false), (1, true), (u32::MAX, false), (u32::MAX, true)]
+                .into_iter()
+                .flat_map(|(times, works)| no_answers().map(|how| (times, works, how)))
+            {
                 let sys = FakeSystem::new();
-                sys.lose_answer(step, skip, times, works);
-                let done = install_on(os, &sys);
+                sys.lose_answer(step, skip, times, works, how.clone());
+                let done = install_on(os, &sys, 0);
                 let commands = sys.commands();
                 let case = format!(
-                    "{os:?}, step {n} `{step}`, lost {times} times, done {works}: {done:?} {commands:#?}"
+                    "{os:?}, step {n} `{step}`, {how:?} {times} times, done {works}: {done:?} {commands:#?}"
                 );
                 let Some(written) = commands.iter().position(|c| c.starts_with(writes)) else {
                     assert!(done.is_err(), "{case}");
@@ -1378,6 +1388,70 @@ fn a_command_without_an_answer_removes_no_service_that_was_started() {
             }
         }
     }
+}
+
+/// The ways in which a command that ran gives no answer.
+fn no_answers() -> [RunError; 2] {
+    [
+        RunError::TimedOut("the tool".into()),
+        RunError::NoReply("a signal ended the tool".into()),
+    ]
+}
+
+/// The start gave no answer, and the service comes up late or never: the install waits for it, and it stays either way.
+#[test]
+fn a_start_without_an_answer_is_waited_for() {
+    for (os, start, removes) in [
+        (Os::Windows, "sc start DynoHelper", "sc delete"),
+        (
+            Os::MacOs,
+            "/bin/launchctl bootstrap system /Library/LaunchDaemons/net.decryptology.dyno.helper.plist",
+            "/bin/launchctl bootout",
+        ),
+        (
+            Os::Linux,
+            "systemctl enable --now dyno-helper.service",
+            "systemctl disable",
+        ),
+    ] {
+        for how in no_answers() {
+            for (slow, comes) in [(6, true), (u32::MAX, false)] {
+                let sys = FakeSystem::new();
+                sys.lose_answer(start, 0, 1, true, how.clone());
+                let done = install_on(os, &sys, slow);
+                let commands = sys.commands();
+                let case = format!("{os:?} {how:?} {slow}: {done:?} {commands:#?}");
+                // Linux switches a packaged unit off before it switches it on.
+                let started = commands.iter().position(|c| c == start).expect(&case);
+                let after = &commands[started..];
+                assert_eq!(done.is_ok(), comes, "{case}");
+                assert!(!after.iter().any(|c| c.starts_with(removes)), "{case}");
+                if let Err(e) = done {
+                    assert!(e.to_string().contains("registration stays"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// "It exists" is fine only after a try that may have made it. At the first try the service is somebody else's.
+#[test]
+fn a_service_that_existed_before_is_not_taken_for_the_new_one() {
+    let layout = layout_for(Os::Windows);
+    let sys = FakeSystem::new();
+    sys.answer("sc create", Output::code(1073));
+    let mut backend =
+        crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
+    let got = backend.register();
+    assert!(matches!(got, Err(RegisterError::Refused(_))), "{got:?}");
+    let later = ["sc description", "sc failure", "sc start", "sc delete"];
+    let commands = sys.commands();
+    assert!(
+        !commands
+            .iter()
+            .any(|c| later.iter().any(|l| c.starts_with(l))),
+        "{commands:?}"
+    );
 }
 
 #[test]

@@ -18,7 +18,7 @@ use super::{
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
 use crate::paths::{LAUNCHCTL, launchd_domain, launchd_target};
-use crate::port::{AppService, AppServiceStatus, RegisterError, RunError, System};
+use crate::port::{AppService, AppServiceStatus, RegisterError, System};
 use crate::render::{LaunchdProgram, launchd_plist};
 use crate::spec::ServiceSpec;
 use crate::stop::{StopError, StopMechanism, not_known};
@@ -443,7 +443,7 @@ impl Backend for LaunchdFile {
                 )));
             }
             // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
-            Err(e @ RunError::TimedOut(_)) => {
+            Err(e) if e.was_started() => {
                 log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
                 Some(no_answer("launchctl bootstrap", &e))
             }

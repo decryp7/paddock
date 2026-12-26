@@ -473,6 +473,8 @@ pub mod sc_exit {
     pub const MARKED_FOR_DELETE: i32 = 1072;
     /// Exists already.
     pub const EXISTS: i32 = 1073;
+    /// The call to the service manager broke off (`RPC_S_CALL_FAILED`): what it asked for may be done. (1727 says that it was not.)
+    pub const CALL_FAILED: i32 = 1726;
 }
 
 #[cfg(test)]
