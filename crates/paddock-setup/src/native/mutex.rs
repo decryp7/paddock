@@ -161,12 +161,18 @@ pub fn handoff_pending(_ns: &Namespace, identifier: &str) -> Result<bool, u32> {
     }
 }
 
-/// Opens an existing hand-over event for setting it (`None` when there is none: an install started by hand).
-pub fn open_handoff(_ns: &Namespace, identifier: &str) -> Option<Owned> {
+/// Opens an existing hand-over event for setting it (`None` when there is none: an install started by hand). `Err`: the Windows error.
+pub fn open_handoff(_ns: &Namespace, identifier: &str) -> Result<Option<Owned>, u32> {
     let name = to_wide(&handoff_name(identifier));
     // SAFETY: NUL-terminated name.
     let h = unsafe { OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, 0, name.as_ptr()) };
-    (!h.is_null()).then(|| Owned(h))
+    if !h.is_null() {
+        return Ok(Some(Owned(h)));
+    }
+    match handle::last_error() {
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        e => Err(e),
+    }
 }
 
 /// Creates or opens the app-facing signal, then resets it (not signalled = an install is running). A name taken by anyone
@@ -209,10 +215,13 @@ fn reset(event: &Owned) -> Result<(), CreateError> {
     Ok(())
 }
 
-/// Sets an event (the install is over, or the hand-over happened).
-pub fn set(event: &Owned) {
+/// Sets an event (the install is over, or the hand-over happened). `Err`: the Windows error; whoever waits then waits to its bound.
+pub fn set(event: &Owned) -> Result<(), u32> {
     // SAFETY: a valid event handle opened with modify access.
-    unsafe { SetEvent(event.0) };
+    if unsafe { SetEvent(event.0) } == 0 {
+        return Err(handle::last_error());
+    }
+    Ok(())
 }
 
 /// Waits for a handle; `None` waits without a bound (only the installer-side processes do that, never the app).

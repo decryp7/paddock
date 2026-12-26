@@ -218,7 +218,52 @@ Check 'D folder removed' (-not (Test-Path $d)) 'folder left'
 $r = Run $installer "/S /D=$d" @{ PADDOCK_STUB_EXIT_STOP_ALL = '5' }
 Check 'D2 tool failure exit 43' ($r.Code -eq 43) "code $($r.Code)"
 
+Check 'D2 says what is not known and what to do' ($r.Lines -match 'ABORT level 43: .*not known whether it is still running .*Restart Windows') ($r.Lines -join '|')
+Check 'D2 names no log that is not there' (-not ($r.Lines -match '^ABORT.*setup\.log')) ($r.Lines -join '|')
+# D3: the guard cannot say whether an older copy is there
+$r = Run $installer "/S /D=$d" @{ PADDOCK_STUB_EXIT_GUARD = '5' }
+Check 'D3 guard failure exit 43' ($r.Code -eq 43) "code $($r.Code)"
+Check 'D3 says what is not known and what to do' ($r.Lines -match 'ABORT level 43: .*not known whether an older copy .*Restart Windows') ($r.Lines -join '|')
+Check 'D3 names no log that is not there' (-not ($r.Lines -match '^ABORT.*setup\.log')) ($r.Lines -join '|')
+
 Remove-Item $key -ErrorAction SilentlyContinue
+# K: nobody can say what runs (stop-all exits 5). An install and an update stop; a real uninstall goes on and leaves nothing behind.
+$k = Join-Path $base 'k'
+$r = Run $installer "/S /D=$k" @{}
+Check 'K clean install' ($r.Code -eq 0) "code $($r.Code)"
+$r = Run $installer "/S /UPDATE /D=$k" @{ PADDOCK_STUB_EXIT_STOP_ALL = '5' }
+Check 'K1 an update stops with 43' ($r.Code -eq 43) "code $($r.Code)"
+Check 'K1 the installed files are untouched' ((Test-Path "$k\harness.txt") -and (Test-Path "$k\uninstall.exe")) (Get-ChildItem $k -Name -ErrorAction SilentlyContinue)
+$r = Run "$k\uninstall.exe" "/S _?=$k" @{ PADDOCK_STUB_EXIT_SAME_FOLDER = '0'; PADDOCK_STUB_EXIT_STOP_ALL = '5' }
+Check 'K2 a reinstall in place stops with 43' ($r.Code -eq 43) "code $($r.Code)"
+Check 'K2 the helper is not uninstalled' (-not ($r.Lines -match '^HELPER_UNINSTALL')) ($r.Lines -join '|')
+[Environment]::SetEnvironmentVariable('PADDOCK_STUB_EXIT_STOP_ALL', '5')
+try { $u = UninstallWait $k } finally { [Environment]::SetEnvironmentVariable('PADDOCK_STUB_EXIT_STOP_ALL', $null) }
+Check 'K3 a real uninstall reaches its last step' ($null -eq $u.Why) $u.Why
+Check 'K3 says that it is not known what runs' ($u.Lines -match '^NOTE it is not known what runs \(code 5\): Restart Manager fallback') ($u.Lines -join '|')
+Check 'K3 removes the service and the helper' (($u.Lines -match '^SERVER uninstall') -and ($u.Lines -match '^HELPER_UNINSTALL')) ($u.Lines -join '|')
+Check 'K3 cleans every account' ($u.Lines -match '^clean-run --dir .* --scope all') ($u.Lines -join '|')
+Check 'K3 the folder and the uninstall key are gone' ((-not (Test-Path $k)) -and -not (Test-Path $key) -and -not (Test-Path $key32)) "folder: $(Test-Path $k)"
+Remove-Item $key, $key32 -ErrorAction SilentlyContinue
+
+# L: only the updates folder is unsafe (check-dir exits 6): an install stops, an uninstall still removes the service.
+$l = Join-Path $base 'l'
+$r = Run $installer "/S /D=$l" @{ PADDOCK_STUB_EXIT_CHECK_DIR = '6' }
+Check 'L1 an install stops with 41' ($r.Code -eq 41) "code $($r.Code)"
+$r = Run $installer "/S /D=$l" @{}
+[Environment]::SetEnvironmentVariable('PADDOCK_STUB_EXIT_CHECK_DIR', '6')
+try { $u = UninstallWait $l } finally { [Environment]::SetEnvironmentVariable('PADDOCK_STUB_EXIT_CHECK_DIR', $null) }
+Check 'L2 an uninstall removes the service' ($u.Lines -match '^SERVER uninstall') ($u.Lines -join '|')
+Check 'L2 the folder is gone' (-not (Test-Path $l)) "$($u.Why) $($u.Line)"
+Remove-Item $key, $key32 -ErrorAction SilentlyContinue
+
+# N: same-folder has no answer (exit 5): an in-place run is a reinstall by the include's own folder compare.
+$n = Join-Path $base 'n'
+$r = Run $installer "/S /D=$n" @{}
+$r = Run "$n\uninstall.exe" "/S _?=$n" @{ PADDOCK_STUB_EXIT_SAME_FOLDER = '5' }
+Check 'N treated as an update by the folder compare' ($r.Lines -match '^NOTE reinstall: treated as an update') ($r.Lines -join '|')
+Check 'N the helper is not uninstalled' (-not ($r.Lines -match '^HELPER_UNINSTALL')) ($r.Lines -join '|')
+Remove-Item $key, $key32 -ErrorAction SilentlyContinue
 # M: Windows Security removed paddock-setup.exe (ADR 0053, the Dyno 1.1.0 false detection): the installer must end with level 44 and never
 # report a success. The stub removes itself (a rename, allowed while it runs) or the installed copy after the named command.
 $m = Join-Path $base 'm'

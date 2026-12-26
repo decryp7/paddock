@@ -78,11 +78,14 @@ pub enum Refusal {
     /// `updates\` or this run's folder in it could not be made safe.
     #[error("the updates folder could not be made safe")]
     UpdatesFolder,
+    /// The installer lock or the hand-over could not be looked at.
+    #[error("not known whether another install is running")]
+    LockUnknown,
 }
 
 impl Refusal {
     /// Every refusal.
-    pub const ALL: [Refusal; 13] = [
+    pub const ALL: [Refusal; 14] = [
         Refusal::NoKey,
         Refusal::Busy,
         Refusal::InstallDir,
@@ -96,6 +99,7 @@ impl Refusal {
         Refusal::Squatted,
         Refusal::InstallerEnded,
         Refusal::UpdatesFolder,
+        Refusal::LockUnknown,
     ];
 
     /// The exit code (20 and up).
@@ -114,6 +118,7 @@ impl Refusal {
             Refusal::Squatted => 30,
             Refusal::InstallerEnded => 31,
             Refusal::UpdatesFolder => 32,
+            Refusal::LockUnknown => 33,
         }
     }
 
@@ -150,6 +155,9 @@ impl Refusal {
             }
             Refusal::UpdatesFolder => {
                 "The updates folder in the install folder could not be made safe. Restart the PC and try again. If that does not help, an administrator can delete that folder."
+            }
+            Refusal::LockUnknown => {
+                "It is not known whether another install of this app is running. Restart the PC and try again."
             }
             Refusal::InstallerEnded => {
                 "The installer stopped before it finished. The reason is in setup.log in the install folder's updates folder."

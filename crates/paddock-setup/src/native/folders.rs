@@ -25,9 +25,9 @@ pub fn create_new(path: &str, sddl: &str) -> Result<(), String> {
 }
 
 /// Makes or checks `$INSTDIR\updates`; a wrong owner, a reparse point or a non-folder is renamed aside (a link is renamed,
-/// never followed) and a new one made. Returns the action taken.
+/// never followed) and a new one made. A folder that cannot be looked at is left alone (`Err`). Returns the action taken.
 pub fn ensure_updates(path: &str) -> Result<UpdatesAction, String> {
-    let action = plan_updates_dir(&inspect_updates(path));
+    let action = plan_updates_dir(inspect_updates(path)?.as_ref());
     match action {
         UpdatesAction::Use => {}
         UpdatesAction::Create => create_new(path, UPDATES_SDDL)?,

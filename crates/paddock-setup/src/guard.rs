@@ -32,16 +32,16 @@ pub trait InstallFacts {
     fn machine_key_exists(&self) -> Result<bool, String>;
     /// SID of the account running the installer.
     fn installer_account(&self) -> Option<String>;
-    /// SID of the desktop user (owner of the shell process of the installer's session).
-    fn desktop_user(&self) -> Option<String>;
+    /// SID of the desktop user (owner of the shell process of the installer's session), `None` when no shell runs there.
+    fn desktop_user(&self) -> Result<Option<String>, String>;
     /// The names of the subkeys of `HKU`.
     fn hku_subkeys(&self) -> Result<Vec<String>, String>;
     /// The uninstall key under `HKU\<sid>`, `None` when there is none.
     fn uninstall_key(&self, sid: &str) -> Result<Option<UninstallEntry>, String>;
-    /// The account's Local AppData folder, from its hive (see [`expand_local_app_data`]).
-    fn local_app_data(&self, sid: &str) -> Option<String>;
+    /// The account's Local AppData folder, from its hive (see [`expand_local_app_data`]); `None` when it names none.
+    fn local_app_data(&self, sid: &str) -> Result<Option<String>, String>;
     /// Whether the file exists.
-    fn file_exists(&self, path: &str) -> bool;
+    fn file_exists(&self, path: &str) -> Result<bool, String>;
     /// The account's display name, for the message only (never logged).
     fn account_name(&self, sid: &str) -> Option<String>;
 }
@@ -112,6 +112,14 @@ fn yes(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
+/// `yes`, `no`, or why it is not known.
+fn answer(known: &Result<bool, String>) -> String {
+    match known {
+        Ok(b) => yes(*b).to_string(),
+        Err(why) => format!("not known ({why})"),
+    }
+}
+
 /// One account of an [`InstallFacts`] as an [`AccountProbe`].
 struct SidProbe<'a> {
     facts: &'a dyn InstallFacts,
@@ -122,10 +130,10 @@ impl AccountProbe for SidProbe<'_> {
     fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
         self.facts.uninstall_key(self.sid)
     }
-    fn local_app_data(&self) -> Option<String> {
+    fn local_app_data(&self) -> Result<Option<String>, String> {
         self.facts.local_app_data(self.sid)
     }
-    fn file_exists(&self, path: &str) -> bool {
+    fn file_exists(&self, path: &str) -> Result<bool, String> {
         self.facts.file_exists(path)
     }
 }
@@ -155,12 +163,18 @@ pub fn decide(
         return Decision::NotFresh;
     }
     let installer = facts.installer_account();
-    let desktop = facts.desktop_user();
+    let desktop = match facts.desktop_user() {
+        Ok(desktop) => desktop,
+        Err(why) => return not_known(log, &why),
+    };
     if installer.is_none() {
         return not_known(log, "the account of the installer could not be read");
     }
     if desktop.is_none() {
-        log.line("guard", "no desktop user found (nobody is signed in there, or the shell is not running); the installer's account is looked at");
+        log.line(
+            "guard",
+            "no desktop user (no shell runs in this session); the installer's account is looked at",
+        );
     }
     // The other accounts never block: without the list only the two that do are looked at.
     let mut sids = match facts.hku_subkeys() {
@@ -211,7 +225,7 @@ pub fn decide(
                 &format!(
                     "hit role={role} key={} file={}{}",
                     yes(*key),
-                    yes(*file),
+                    answer(file),
                     if blocks {
                         " (blocks)"
                     } else {
@@ -244,7 +258,16 @@ pub fn decide(
     let restart_target = match (&desktop_hit, asked) {
         (Some(PerUserCopy::Present { dir: Some(dir), .. }), true) => {
             let program = format!(r"{dir}\{main}");
-            facts.file_exists(&program).then_some(program)
+            match facts.file_exists(&program) {
+                Ok(there) => there.then_some(program),
+                Err(why) => {
+                    log.line(
+                        "guard",
+                        &format!("not known whether the older copy can be started again: {why}"),
+                    );
+                    None
+                }
+            }
         }
         _ => None,
     };
@@ -288,10 +311,10 @@ pub fn outcome(decision: &Decision) -> (Exit, Vec<String>) {
 pub trait AccountProbe {
     /// The uninstall key in this account's `HKCU`, `None` when there is none.
     fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String>;
-    /// This account's Local AppData.
-    fn local_app_data(&self) -> Option<String>;
+    /// This account's Local AppData, `None` when it names none.
+    fn local_app_data(&self) -> Result<Option<String>, String>;
     /// Whether the file exists.
-    fn file_exists(&self, path: &str) -> bool;
+    fn file_exists(&self, path: &str) -> Result<bool, String>;
 }
 
 /// A leftover per-user copy in one account.
@@ -299,12 +322,12 @@ pub trait AccountProbe {
 pub enum PerUserCopy {
     /// Neither the key nor the file.
     None,
-    /// The key and/or the program file is there.
+    /// The key and/or the program file is there, or it is not known whether the file is.
     Present {
         /// The uninstall key exists.
         key: bool,
-        /// `<Local AppData>\<product>\<main>` exists.
-        file: bool,
+        /// `<Local AppData>\<product>\<main>` exists; `Err` says why that is not known.
+        file: Result<bool, String>,
         /// The folder of the old copy, when known (from the file's place or the uninstall string).
         dir: Option<String>,
     },
@@ -319,23 +342,26 @@ pub fn per_user_copy(
     let entry = probe.uninstall_key()?;
     // Everything below is read from a user's hive, which that user controls: only a plain local drive-letter path is ever
     // probed (a share or device path would make the elevated installer talk to a server of the user's choosing).
-    let file_dir = probe
-        .local_app_data()
-        .filter(|l| LocalPath::parse(l).is_ok())
-        .map(|l| format!(r"{}\{product}", l.trim_end_matches('\\')))
-        .filter(|d| LocalPath::parse(&format!(r"{d}\{main}")).is_ok());
-    let file = file_dir
-        .as_ref()
-        .is_some_and(|d| probe.file_exists(&format!(r"{d}\{main}")));
+    let file_dir = probe.local_app_data().map(|local| {
+        local
+            .filter(|l| LocalPath::parse(l).is_ok())
+            .map(|l| format!(r"{}\{product}", l.trim_end_matches('\\')))
+            .filter(|d| LocalPath::parse(&format!(r"{d}\{main}")).is_ok())
+    });
+    let file = match &file_dir {
+        Ok(Some(d)) => probe.file_exists(&format!(r"{d}\{main}")),
+        Ok(None) => Ok(false),
+        Err(why) => Err(why.clone()),
+    };
     let key = entry.is_some();
-    if !key && !file {
+    if !key && file == Ok(false) {
         return Ok(PerUserCopy::None);
     }
     let dir = entry
         .and_then(|e| e.uninstall_string)
         .and_then(|s| install_dir_of(&s))
         .filter(|d| LocalPath::parse(d).is_ok())
-        .or(file.then_some(file_dir).flatten());
+        .or_else(|| file_dir.ok().flatten().filter(|_| file == Ok(true)));
     Ok(PerUserCopy::Present { key, file, dir })
 }
 
@@ -357,7 +383,7 @@ mod tests {
         keys: BTreeMap<String, UninstallEntry>,
         lad: BTreeMap<String, String>,
         files: BTreeSet<String>,
-        /// What cannot be read: `machine`, `hives` or an account's SID.
+        /// What cannot be read: `machine`, `desktop`, `hives`, `folders`, `files` or an account's SID.
         unreadable: BTreeSet<&'static str>,
     }
     impl Fake {
@@ -376,8 +402,9 @@ mod tests {
         fn installer_account(&self) -> Option<String> {
             self.installer.clone()
         }
-        fn desktop_user(&self) -> Option<String> {
-            self.desktop.clone()
+        fn desktop_user(&self) -> Result<Option<String>, String> {
+            self.readable("desktop")?;
+            Ok(self.desktop.clone())
         }
         fn hku_subkeys(&self) -> Result<Vec<String>, String> {
             self.readable("hives")?;
@@ -387,11 +414,13 @@ mod tests {
             self.readable(sid)?;
             Ok(self.keys.get(sid).cloned())
         }
-        fn local_app_data(&self, sid: &str) -> Option<String> {
-            self.lad.get(sid).cloned()
+        fn local_app_data(&self, sid: &str) -> Result<Option<String>, String> {
+            self.readable("folders")?;
+            Ok(self.lad.get(sid).cloned())
         }
-        fn file_exists(&self, path: &str) -> bool {
-            self.files.contains(path)
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
+            self.readable("files")?;
+            Ok(self.files.contains(path))
         }
         fn account_name(&self, sid: &str) -> Option<String> {
             Some(format!("name-of-{}", sid.rsplit('-').next().unwrap()))
@@ -507,7 +536,7 @@ mod tests {
 
     #[test]
     fn a_registry_that_cannot_be_read_never_lets_the_install_go_on() {
-        for what in ["machine", INSTALLER, DESKTOP] {
+        for what in ["machine", "desktop", INSTALLER, DESKTOP] {
             let mut f = base();
             f.unreadable.insert(what);
             let (d, log) = run(&f, false, false);
@@ -522,7 +551,7 @@ mod tests {
 
     #[test]
     fn what_never_blocks_does_not_block_when_it_cannot_be_read_and_the_log_says_so() {
-        for what in ["hives", OTHER] {
+        for what in ["hives", "folders", "files", OTHER] {
             let mut f = base();
             f.unreadable.insert(what);
             let (d, log) = run(&f, false, false);
@@ -533,6 +562,26 @@ mod tests {
                 .insert(DESKTOP.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
             assert!(matches!(run(&f, false, false).0, Decision::Blocked { .. }));
         }
+    }
+
+    #[test]
+    fn an_older_copy_that_may_be_gone_is_not_named_for_a_restart() {
+        let mut f = base();
+        let dir = r"C:\Users\desk\AppData\Local\Dyno";
+        f.keys.insert(DESKTOP.into(), entry(dir));
+        f.files.insert(format!(r"{dir}\dyno.exe"));
+        f.unreadable.insert("files");
+        let (d, log) = run(&f, true, true);
+        let Decision::Blocked { message, restart } = d else {
+            panic!("{d:?}")
+        };
+        assert_eq!(restart, None);
+        assert!(message.ends_with("Then start Dyno again."), "{message}");
+        assert!(
+            log.iter()
+                .any(|l| l.contains("started again") && l.contains("error 5")),
+            "{log:?}"
+        );
     }
 
     #[test]
@@ -784,12 +833,12 @@ mod tests {
         fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
             Ok(self.key.clone())
         }
-        fn local_app_data(&self) -> Option<String> {
-            self.lad.clone()
+        fn local_app_data(&self) -> Result<Option<String>, String> {
+            Ok(self.lad.clone())
         }
-        fn file_exists(&self, path: &str) -> bool {
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
             self.probed.borrow_mut().push(path.to_string());
-            true
+            Ok(true)
         }
     }
 
@@ -826,7 +875,7 @@ mod tests {
         };
         assert!(matches!(
             per_user_copy(&ok, "Dyno", "dyno.exe"),
-            Ok(PerUserCopy::Present { file: true, .. })
+            Ok(PerUserCopy::Present { file: Ok(true), .. })
         ));
         assert_eq!(
             *ok.probed.borrow(),
@@ -847,7 +896,7 @@ mod tests {
             per_user_copy(&p, "Dyno", "dyno.exe"),
             Ok(PerUserCopy::Present {
                 key: true,
-                file: false,
+                file: Ok(false),
                 dir: None
             })
         );
@@ -863,11 +912,11 @@ mod tests {
         fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
             Ok(self.key.clone())
         }
-        fn local_app_data(&self) -> Option<String> {
-            self.lad.clone()
+        fn local_app_data(&self) -> Result<Option<String>, String> {
+            Ok(self.lad.clone())
         }
-        fn file_exists(&self, path: &str) -> bool {
-            self.files.iter().any(|f| f == path)
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
+            Ok(self.files.iter().any(|f| f == path))
         }
     }
 
@@ -891,7 +940,7 @@ mod tests {
             per_user_copy(&both, "Dyno", "dyno.exe"),
             Ok(PerUserCopy::Present {
                 key: true,
-                file: true,
+                file: Ok(true),
                 dir: Some(r"C:\L\Dyno".into())
             })
         );
@@ -904,7 +953,7 @@ mod tests {
             per_user_copy(&file_only, "Dyno", "dyno.exe"),
             Ok(PerUserCopy::Present {
                 key: false,
-                file: true,
+                file: Ok(true),
                 dir: Some(r"C:\L\Dyno".into())
             })
         );
@@ -917,7 +966,7 @@ mod tests {
             per_user_copy(&key_only, "Dyno", "dyno.exe"),
             Ok(PerUserCopy::Present {
                 key: true,
-                file: false,
+                file: Ok(false),
                 dir: Some(r"C:\Other\Dyno".into())
             })
         );

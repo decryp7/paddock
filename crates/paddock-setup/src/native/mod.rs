@@ -495,41 +495,8 @@ impl stop::StopPort for StopAdapter {
 #[cfg(has_proc_installed)]
 impl stop::StopPort for StopAdapter {
     fn stop_all(&mut self, dir: &str, images: &[String]) -> Result<stop::StopReport, String> {
-        use paddock_proc::installed::{Bounds, Outcome, stop_all_here};
+        use paddock_proc::installed::{Bounds, stop_all_here};
         let report = stop_all_here(std::path::Path::new(dir), images, &Bounds::default());
-        let errors: Vec<String> = [
-            &report.table_error,
-            &report.restart_manager_error,
-            &report.privilege_error,
-        ]
-        .into_iter()
-        .flatten()
-        .map(ToString::to_string)
-        .collect();
-        // Nobody could say what runs: that is a failure with its reasons, never "nothing runs" and never "still running".
-        if !report.looked() {
-            return Err(errors.join("; "));
-        }
-        let mut out = stop::StopReport {
-            still_running: report.still_running.clone(),
-            notes: errors,
-            ..stop::StopReport::default()
-        };
-        for a in &report.actions {
-            out.processes.push(crate::log::ProcessRecord {
-                image: a.image.clone(),
-                pid: a.id.map(|i| i.pid()),
-                started_ms: a.id.map(|i| i.started().as_micros() / 1000),
-                session: a.session,
-                // S1 stops by handle only (8e3ee63a9): there is no method to report.
-                method: "by-handle".into(),
-                outcome: match &a.outcome {
-                    Outcome::Ended => "ended".into(),
-                    Outcome::Skipped(why) => format!("skipped: {why}"),
-                    Outcome::Failed(why) => format!("failed: {why}"),
-                },
-            });
-        }
-        Ok(out)
+        stop::StopReport::of(&report)
     }
 }

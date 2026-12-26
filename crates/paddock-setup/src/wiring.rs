@@ -26,7 +26,9 @@ pub fn reparse_above(file: &str, is_reparse: &dyn Fn(&str) -> bool) -> Result<()
     }
 }
 
-/// The platform's look at one folder: a reparse point (a junction or symbolic link).
+/// The platform's look at one folder: a reparse point (a junction or symbolic link). A folder that cannot be looked at is not called one:
+/// this check only saves a Windows prompt. The elevated program looks again before it opens the download (`open_source` in
+/// `native/apply.rs`, through `any_prefix_is_reparse`) and refuses when it cannot look.
 #[cfg(windows)]
 fn is_reparse_point(folder: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -67,7 +69,7 @@ impl SetupContract for SetupFacts {
         reparse_above(path, &is_reparse_point)
     }
 
-    /// Only `apply-update`'s own codes: usage (4), failed (5) and its refusals (20 to 31). Other codes belong to other commands
+    /// Only `apply-update`'s own codes: usage (4), failed (5) and its refusals ([`Refusal::ALL`](crate::apply::Refusal::ALL)). Other codes belong to other commands
     /// of the same program or to the installer's error levels (2 to 5 overlap), so an `apply-update` that returns one of them
     /// has an unknown outcome and the next start settles it.
     fn sentence(&self, code: i32) -> Option<String> {
@@ -188,7 +190,7 @@ mod tests {
             "The setup program failed; the reason is in setup.log."
         );
         // 2, 3, 11 and 12 belong to guard, check-dir, stop-all and check-version, and 2 to 5 are also the installer's error levels.
-        for code in [1, 2, 3, 6, 11, 12, 33, -1] {
+        for code in [1, 2, 3, 6, 11, 12, 34, -1] {
             assert_eq!(SetupFacts.sentence(code), None, "exit {code}");
         }
     }

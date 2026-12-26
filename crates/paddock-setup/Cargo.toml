@@ -38,6 +38,8 @@ path = "src/main.rs"
 paddock-service = { workspace = true }
 # `signature::verify_file`: the same check the app runs (rule 55).
 paddock-updater = { workspace = true }
+# What the program stopper reports (`stop.rs`); the stopping itself is Windows only.
+paddock-proc = { workspace = true }
 semver = "1"
 base64 = "0.22"
 thiserror = "2"
@@ -47,7 +49,6 @@ paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 [target.'cfg(windows)'.dependencies]
 # The family's one reader of an open file's names and size by its handle (`handle_info`).
 paddock-env = { workspace = true }
-paddock-proc = { workspace = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

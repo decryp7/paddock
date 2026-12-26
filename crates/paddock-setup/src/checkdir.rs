@@ -135,14 +135,12 @@ pub const STAGED_FILE_SDDL: &str = "O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)";
 /// What the glue found at `$INSTDIR\updates`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdatesInspect {
-    /// Something is there.
-    pub exists: bool,
     /// It is a directory.
     pub is_dir: bool,
     /// It is a reparse point.
     pub reparse: bool,
     /// The owner's SID.
-    pub owner_sid: Option<String>,
+    pub owner_sid: String,
 }
 
 /// Every folder from the drive root down to `full_path` itself (`C:\`, `C:\Program Files`, `C:\Program Files\Dyno`): the
@@ -181,13 +179,12 @@ pub enum UpdatesAction {
     RenameAsideAndCreate,
 }
 
-/// Decides (section 2.5: same owner rule, no reparse point, else renamed aside and made again).
-pub fn plan_updates_dir(found: &UpdatesInspect) -> UpdatesAction {
-    if !found.exists {
+/// Decides (section 2.5: same owner rule, no reparse point, else renamed aside and made again). `None`: nothing is there.
+pub fn plan_updates_dir(found: Option<&UpdatesInspect>) -> UpdatesAction {
+    let Some(found) = found else {
         return UpdatesAction::Create;
-    }
-    let owner_ok = found.owner_sid.as_deref().is_some_and(is_trusted_sid);
-    if found.is_dir && !found.reparse && owner_ok {
+    };
+    if found.is_dir && !found.reparse && is_trusted_sid(&found.owner_sid) {
         UpdatesAction::Use
     } else {
         UpdatesAction::RenameAsideAndCreate
@@ -411,45 +408,31 @@ mod tests {
         assert_eq!(components(""), Vec::<String>::new());
     }
 
-    fn up(exists: bool, is_dir: bool, reparse: bool, owner: Option<&str>) -> UpdatesInspect {
-        UpdatesInspect {
-            exists,
+    fn plan(is_dir: bool, reparse: bool, owner: &str) -> UpdatesAction {
+        plan_updates_dir(Some(&UpdatesInspect {
             is_dir,
             reparse,
-            owner_sid: owner.map(String::from),
-        }
+            owner_sid: owner.into(),
+        }))
     }
 
     #[test]
     fn updates_dir_plan() {
-        assert_eq!(
-            plan_updates_dir(&up(false, false, false, None)),
-            UpdatesAction::Create
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, true, false, Some(ADMINS))),
-            UpdatesAction::Use
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, true, false, Some(SYSTEM))),
-            UpdatesAction::Use
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, true, false, Some(USER))),
-            UpdatesAction::RenameAsideAndCreate
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, true, false, None)),
-            UpdatesAction::RenameAsideAndCreate
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, true, true, Some(ADMINS))),
-            UpdatesAction::RenameAsideAndCreate
-        );
-        assert_eq!(
-            plan_updates_dir(&up(true, false, false, Some(ADMINS))),
-            UpdatesAction::RenameAsideAndCreate
-        );
+        use UpdatesAction::{RenameAsideAndCreate, Use};
+        assert_eq!(plan_updates_dir(None), UpdatesAction::Create);
+        for (is_dir, reparse, owner, action) in [
+            (true, false, ADMINS, Use),
+            (true, false, SYSTEM, Use),
+            (true, false, USER, RenameAsideAndCreate),
+            (true, true, ADMINS, RenameAsideAndCreate),
+            (false, false, ADMINS, RenameAsideAndCreate),
+        ] {
+            assert_eq!(
+                plan(is_dir, reparse, owner),
+                action,
+                "{is_dir} {reparse} {owner}"
+            );
+        }
     }
 
     #[test]

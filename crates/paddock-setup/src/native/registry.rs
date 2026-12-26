@@ -133,8 +133,9 @@ impl Key {
         Ok(names)
     }
 
-    /// A string value (`REG_SZ` or `REG_EXPAND_SZ`, not expanded).
-    pub fn string(&self, name: &str) -> Option<String> {
+    /// A string value (`REG_SZ` or `REG_EXPAND_SZ`, not expanded); `None` when there is none of that kind (or an absurdly long one).
+    pub fn string(&self, name: &str) -> Result<Option<String>, String> {
+        let failed = |e: u32| format!("a registry value could not be read (error {e})");
         let wide = to_wide(name);
         let mut kind = 0u32;
         let mut size = 0u32;
@@ -149,8 +150,13 @@ impl Key {
                 &mut size,
             )
         };
-        if rc != ERROR_SUCCESS || !(kind == REG_SZ || kind == REG_EXPAND_SZ) || size > 64 * 1024 {
-            return None;
+        match rc {
+            ERROR_SUCCESS => {}
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            e => return Err(failed(e)),
+        }
+        if !(kind == REG_SZ || kind == REG_EXPAND_SZ) || size > 64 * 1024 {
+            return Ok(None);
         }
         let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
         let mut size2 = (buf.len() * 2) as u32;
@@ -165,7 +171,10 @@ impl Key {
                 &mut size2,
             )
         };
-        (rc == ERROR_SUCCESS).then(|| from_wide(&buf))
+        if rc != ERROR_SUCCESS {
+            return Err(failed(rc));
+        }
+        Ok(Some(from_wide(&buf)))
     }
 
     /// Every string value as (name, data), at most 1024.
