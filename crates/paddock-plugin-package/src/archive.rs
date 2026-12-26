@@ -589,7 +589,9 @@ fn build_with(b: Build, out: &Path, max_binary: u64) -> Result<String, PackageEr
         };
         files.insert(
             SIGNATURE.into(),
-            toml::to_string(&sig).unwrap_or_default().into_bytes(),
+            toml::to_string(&sig)
+                .map_err(|why| PackageError::Io(format!("the signature cannot be written: {why}")))?
+                .into_bytes(),
         );
     }
     // Every file is already held in memory, so the archive is built in memory and written through the shared atomic replace.
