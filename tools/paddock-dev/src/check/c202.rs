@@ -26,9 +26,8 @@
 //! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
 //! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
 //!
-//! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is an error. A crate that is
-//! not held is one finding with the number of its places, and an error wherever a change lands; so a new crate can't forget the line. Only
-//! on a branch is it a warning, while the crates are repaired (rule 118: the check lands with zero findings).
+//! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
+//! not held is one finding with the number of its places, so a new crate can't forget the line.
 //!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
@@ -37,7 +36,6 @@ use super::inline_waiver::{CommentView, Kind};
 use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
-use paddock_approvals::Stage;
 use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -594,7 +592,7 @@ fn crate_of(rel: &str) -> &str {
 enum Held<'a> {
     Yes,
     /// This root doesn't say it.
-    NotYet(&'a str),
+    No(&'a str),
     /// No root was read.
     NotKnown,
 }
@@ -604,19 +602,15 @@ fn held<'a>(files: &[&'a File]) -> Held<'a> {
     if roots.peek().is_none() {
         return Held::NotKnown;
     }
-    roots.find(|f| !f.scanned.denies).map_or(Held::Yes, |f| Held::NotYet(&f.rel))
+    roots.find(|f| !f.scanned.denies).map_or(Held::Yes, |f| Held::No(&f.rel))
 }
 
-/// The one finding of a crate that is not held yet. A warning while the crates are repaired on the branch that brings the check; an error
-/// wherever a change lands ([`Stage::Landing`]: main, and the full run of `./dev land`, which runs on the branch's own ref).
-fn not_held_yet(root: &str, name: &str, places: usize, stage: Stage) -> Finding {
+/// The one finding of a crate that is not held.
+fn not_held(root: &str, name: &str, places: usize) -> Finding {
     let message = format!(
-        "{name} is not held yet: this root lets `let _ =` throw an error away without a word, and {places} place(s) of the crate drop one in another form"
+        "{name} is not held: this root lets `let _ =` throw an error away without a word, and {places} place(s) of the crate drop one in another form"
     );
-    match stage {
-        Stage::Landing => finding(root, 1, message, FIX_ROOT),
-        Stage::BranchPush | Stage::MemberGate => Finding::warn("C202", RULE, root, 1, message, FIX_ROOT),
-    }
+    finding(root, 1, message, FIX_ROOT)
 }
 
 /// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.
@@ -719,9 +713,9 @@ impl Check for C202 {
             });
             match held(&files) {
                 Held::Yes => findings.extend(found),
-                Held::NotYet(at) => {
+                Held::No(at) => {
                     let places = found.filter(|f| f.inline_waiver.is_none()).count();
-                    findings.push(not_held_yet(at, name, places, ctx.stage()));
+                    findings.push(not_held(at, name, places));
                 }
                 Held::NotKnown => {
                     let message = "whether this crate is held is not known: none of its roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`) could be read";

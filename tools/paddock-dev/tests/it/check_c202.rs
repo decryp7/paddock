@@ -4,7 +4,7 @@
 use super::check::{LIVE_STALL, repo_root};
 use paddock_approvals::Stage;
 use paddock_dev::check::c202::{CONVERSIONS, Form, HELPERS, scan};
-use paddock_dev::check::finding::{Finding, Severity};
+use paddock_dev::check::finding::Severity;
 use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, RunResult, registry, run_checks_at, run_checks_in_at};
@@ -118,19 +118,16 @@ fn a_reason_beside_the_place_excuses_that_place_and_no_other() {
     assert!(left.len() == 1 && left[0].1 == 3 && left[0].2.contains("excuses no"), "{left:?}");
 }
 
-/// The findings that fail the run and those that only warn.
-fn weighed(files: &[(&str, &str)], stage: Stage) -> (Vec<String>, Vec<String>) {
-    let (red, warned): (Vec<_>, Vec<_>) = report(files, stage)
-        .findings
-        .into_iter()
-        .partition(|f| f.severity == Severity::Error);
-    let names = |of: Vec<Finding>| of.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect();
-    (names(red), names(warned))
+/// The findings, each of which fails the run.
+fn red(files: &[(&str, &str)], stage: Stage) -> Vec<String> {
+    let found = report(files, stage).findings;
+    assert!(found.iter().all(|f| f.severity == Severity::Error), "{stage:?}: {found:?}");
+    found.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect()
 }
 
 const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::MemberGate, Stage::Landing];
 
-/// One finding with the number of its places: red where a change lands, a warning on a branch.
+/// One finding with the number of its places, on a branch as at a landing.
 #[test]
 fn a_crate_that_does_not_deny_the_lint_cannot_land() {
     let bad = "fn f() {\n    look().ok();\n    let Ok(a) = look() else { return };\n    // conformance: dropped-error — nobody waits any more\n    tell().ok();\n}\n";
@@ -144,16 +141,14 @@ fn a_crate_that_does_not_deny_the_lint_cannot_land() {
         ],
     ] {
         for stage in STAGES {
-            let (red, warned) = weighed(&files, stage);
-            let (one, none) = if stage == Stage::Landing { (red, warned) } else { (warned, red) };
-            assert!(none.is_empty(), "{stage:?}: {none:?}");
+            let one = red(&files, stage);
             assert!(
-                one.len() == 1 && one[0].contains("a is not held yet") && one[0].contains(" place(s)"),
+                one.len() == 1 && one[0].contains("a is not held") && one[0].contains(" place(s)"),
                 "{stage:?}: {one:?}"
             );
         }
     }
-    let (red, _) = weighed(&[("crates/a/src/lib.rs", bad)], Stage::Landing);
+    let red = red(&[("crates/a/src/lib.rs", bad)], Stage::Landing);
     assert!(red[0].contains("2 place(s)"), "the excused one is not counted: {red:?}");
 }
 
@@ -184,17 +179,14 @@ fn a_crate_is_held_when_every_root_of_it_denies_the_lint() {
 #[test]
 fn a_dropped_error_in_a_crate_that_denies_the_lint_is_red_everywhere() {
     for stage in STAGES {
-        let (red, warned) = weighed(
+        let red = red(
             &[
                 ("crates/a/src/lib.rs", HEAD),
                 ("crates/a/src/x.rs", "fn f() {\n    look().ok();\n}\n"),
             ],
             stage,
         );
-        assert!(
-            warned.is_empty() && red.len() == 1 && red[0].starts_with("crates/a/src/x.rs:2 "),
-            "{stage:?}: {red:?} {warned:?}"
-        );
+        assert!(red.len() == 1 && red[0].starts_with("crates/a/src/x.rs:2 "), "{stage:?}: {red:?}");
     }
 }
 
@@ -202,8 +194,8 @@ fn a_dropped_error_in_a_crate_that_denies_the_lint_is_red_everywhere() {
 #[test]
 fn a_crate_whose_root_cannot_be_read_is_red_everywhere() {
     for stage in STAGES {
-        let (red, warned) = weighed(&[("crates/a/src/lib.rs", "fn f( {\n"), ("crates/a/src/x.rs", "fn f() {}\n")], stage);
-        assert!(warned.is_empty() && red.len() == 2, "{stage:?}: {red:?} {warned:?}");
+        let red = red(&[("crates/a/src/lib.rs", "fn f( {\n"), ("crates/a/src/x.rs", "fn f() {}\n")], stage);
+        assert!(red.len() == 2, "{stage:?}: {red:?}");
         assert!(
             red.iter().any(|m| m.contains("not looked at")) && red.iter().any(|m| m.contains("is not known")),
             "{red:?}"
@@ -426,10 +418,9 @@ fn every_named_helper_is_there() {
     }
 }
 
-/// No crate of this working tree that denies the lint drops an error. Those that do not deny it yet are warnings here and red where a change
-/// lands (the conformance job of its full run).
+/// Every crate of this working tree denies the lint and drops no error without its reason.
 #[test]
-fn live_c202_the_held_crates_have_no_finding() {
+fn live_c202_no_crate_has_a_finding() {
     let root = repo_root();
     let r = paddock_testkit::guarded("C202 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -444,5 +435,6 @@ fn live_c202_the_held_crates_have_no_finding() {
     for f in &r.findings {
         println!("C202 {}:{}: {}", f.file, f.line, f.message);
     }
-    assert_eq!(r.errors(), 0, "{:?}", r.findings);
+    let left = r.findings.iter().filter(|f| f.inline_waiver.is_none()).count();
+    assert_eq!((r.errors(), left), (0, 0), "{:?}", r.findings);
 }
