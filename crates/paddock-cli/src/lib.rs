@@ -15,6 +15,7 @@
 //! - [`parse_time`], [`format_size`], [`parse_size`]: values on the command line, read once into typed values.
 //!
 //! Pure: nothing here reads the environment, the clock or the terminal; writers and times are passed in.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod error;
 mod exit;
@@ -37,6 +38,6 @@ pub use outcome::{
     Severity, Subject, ToolVersion, UnixSeconds, Unmeasured, Verdict, measure,
 };
 pub use progress::{LINE_EVERY, Progress, StopFlag};
-pub use report::{Report, finish};
+pub use report::{Report, finish, note, print};
 pub use table::{MAX_CELL_CHARS, Table, TableFormat, cell_text, write_table};
 pub use values::{format_size, parse_size, parse_time};

@@ -56,7 +56,7 @@ pub fn error_json(e: &CliError) -> Value {
 
 /// Writes the outcome of a command and returns the exit code: the result to `out` (text or one JSON object), a failure
 /// to `err` as text, or to `out` as the JSON error object (so a script reads one stream) and its text to `err` as well.
-/// A closed pipe does not change the exit code.
+/// A closed pipe does not change the exit code; a result that could not be written for another reason (a full disk) is a failure.
 pub fn finish(
     format: Format,
     result: Result<Report, CliError>,
@@ -65,21 +65,46 @@ pub fn finish(
 ) -> Exit {
     match result {
         Ok(r) => {
-            let _ = match format {
-                Format::Json => writeln!(out, "{}", r.json()),
-                Format::Text if r.text.is_empty() => Ok(()),
-                Format::Text => writeln!(out, "{}", r.text.trim_end_matches('\n')),
+            let written = match format {
+                Format::Json => print(out, err, &format!("{}\n", r.json())),
+                Format::Text if r.text.is_empty() => Exit::Ok,
+                Format::Text => print(out, err, &format!("{}\n", r.text.trim_end_matches('\n'))),
             };
-            r.exit
+            if written == Exit::Ok { r.exit } else { written }
         }
         Err(e) => {
             if format == Format::Json {
-                let _ = writeln!(out, "{}", error_json(&e));
+                // Its own exit code stands: the command failed before this.
+                print(out, err, &format!("{}\n", error_json(&e)));
             }
-            let _ = writeln!(err, "error: {}", e.text());
+            note(err, &format!("error: {}", e.text()));
             e.exit
         }
     }
+}
+
+/// Writes `text` to `out`. Whoever closed the pipe wants no more, so that is [`Exit::Ok`]; any other error is said on `err` and is
+/// [`Exit::Failure`], because the text is lost.
+pub fn print(out: &mut dyn Write, err: &mut dyn Write, text: &str) -> Exit {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(why) if why.kind() != std::io::ErrorKind::BrokenPipe => {
+            note(
+                err,
+                &format!("error: the output could not be written: {why}"),
+            );
+            Exit::Failure
+        }
+        _ => Exit::Ok,
+    }
+}
+
+/// Writes the line `text` for the person to `err`.
+pub fn note(err: &mut dyn Write, text: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the errors are the last place to tell somebody; when they are closed, nobody listens any more"
+    )]
+    let _ = writeln!(err, "{text}");
 }
 
 #[cfg(test)]
@@ -157,6 +182,32 @@ mod tests {
         assert_eq!(v["kind"], "not-running");
         assert_eq!(v["hint"], "Start the app, then try again.");
         assert!(e.starts_with("error: "));
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_is_a_failure() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut said = Vec::new();
+        let report = Report::new(Value::Null, "2 findings").with_exit(Exit::Findings);
+        let exit = finish(Format::Text, Ok(report), &mut Full, &mut said);
+        assert_eq!(exit, Exit::Failure);
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("could not be written"), "{said}");
+        let exit = finish(
+            Format::Json,
+            Err(CliError::usage("x")),
+            &mut Full,
+            &mut Vec::new(),
+        );
+        assert_eq!(exit, Exit::Usage);
     }
 
     #[test]
