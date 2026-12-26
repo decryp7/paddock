@@ -40,7 +40,7 @@ for i in range(n):
     env = dict(os.environ, LLVM_PROFILE_FILE=f"{folder}/s-{i}-%p-%30m.profraw")
     if arm == "early": env["STAY"] = "1"
     p = subprocess.Popen([prog], stdout=subprocess.PIPE, env=env)
-    p.stdout.readline()
+    if arm != "start": p.stdout.readline()
     if arm != "none":
         end = time.perf_counter() + random.uniform(0, 0.004)
         while time.perf_counter() < end: pass
@@ -48,13 +48,13 @@ for i in range(n):
     p.wait()
 P
 rustc -C instrument-coverage -C opt-level=0 -C llvm-args=--runtime-counter-relocation "$T/s/main.rs" -o "$T/s/main-c" || exit 1
-for arm in none early exit; do
+for arm in none start early exit; do
   sed 's|/s-{i}|/%cs-{i}|' "$T/kill.py" > "$T/kill-c.py"
   python3 "$T/kill-c.py" "$T/s/main-c" "$T/c-$arm" $arm 300
   find "$T/c-$arm" -name '*.profraw' | while read -r f; do judge "$f"; done | sort | uniq -c > "$T/$arm.sum"
   say "stand-in, continuous mode, $arm: 300 starts, $(find "$T/c-$arm" -name '*.profraw' | wc -l) files: $(tr '\n' ';' < "$T/$arm.sum")"
 done
-for arm in none early exit; do
+for arm in none start early exit; do
   python3 "$T/kill.py" "$T/s/main" "$T/$arm" $arm 300
   find "$T/$arm" -name '*.profraw' | while read -r f; do judge "$f"; done | sort | uniq -c > "$T/$arm.sum"
   say "stand-in, $arm: 300 starts, $(find "$T/$arm" -name '*.profraw' | wc -l) files: $(tr '\n' ';' < "$T/$arm.sum")"
@@ -96,22 +96,25 @@ export PADDOCK_PROBE_NO_PROFILE=1
 seq 60 | xargs -P 30 -I{} bash -c 'chain chain-without-profiles {}'; sum chain-without-profiles
 unset PADDOCK_PROBE_NO_PROFILE
 
-say "=== 3. the nightly's own run"
-who() { local s; s=$(sed -n 's/.*-\([0-9]*\)_[0-9]*\.profraw.*/\1/p' <<< "$1"); basename "$(find "$T/sig" -name "*@${s}_*" | sed -n 1p)" | sed 's/@.*//'; }
-for r in 1 2 3 4; do
-  [ $r -le 3 ] || export PADDOCK_PROBE_NO_PROFILE=1
+say "=== 3. continuous mode with the real tests"
+export RUSTFLAGS="-C llvm-args=--runtime-counter-relocation" LLVM_PROFILE_FILE_NAME="crates-%c%p-%30m.profraw"
+cov --no-tests=pass -E 'none()' > "$T/build.log" 2>&1 || tail -20 "$T/build.log"
+b=$(find "$target" -type f -perm -u+x -name 'paddock_proc-*' ! -name '*.d' -newer "$T/sig" -size +100k | sed -n 1p); export b
+say "program $b"
+sed 's|d/%p-|d/%c%p-|' <(declare -f chain) > "$T/c.sh"
+# shellcheck source=/dev/null
+source "$T/c.sh"; export -f chain
+seq 60 | xargs -P 30 -I{} bash -c 'chain chain-continuous {}'; sum chain-continuous
+for r in 1 2; do
   find "$target" -maxdepth 1 -name '*.profraw' -delete
   cov --no-fail-fast > "$T/suite.log" 2>&1; e=$?
   find "$target" -maxdepth 1 -name '*.profraw' > "$T/l"
-  "$tool" merge -sparse --failure-mode=all -f "$T/l" -o "$T/o" > "$T/o.log" 2>&1; m=$?
-  say "suite $r (test children without a profile: ${PADDOCK_PROBE_NO_PROFILE:-0}): exit $e, $(grep Summary "$T/suite.log" | tail -1 | tr -s ' ')"
-  say "suite $r: files $(wc -l < "$T/l"), damaged $(grep -c 'invalid instrumentation' "$T/o.log"), empty $(find "$target" -maxdepth 1 -name '*.profraw' -size 0 | wc -l); merge all: exit $m"
-  grep 'invalid instrumentation' "$T/o.log" | while read -r l; do echo "damaged: $(who "$l")"; done | sort | uniq -c | sed 's/^/COV /'
-  find "$target" -maxdepth 1 -name '*.profraw' -size 0 | while read -r l; do echo "empty: $(who "$l")"; done | sort | uniq -c | sed 's/^/COV /'
-  grep -E '^ *(FAIL|TIMEOUT|SIGNAL) ' "$T/suite.log" | sort -u | sed -n '1,6p' | sed 's/^/COV /'
-  for mode in any all; do
-    rm -f lcov.info
-    cargo llvm-cov report --failure-mode $mode --lcov --output-path lcov.info > "$T/rep.log" 2>&1; say "suite $r: report --failure-mode $mode: exit $?; $(../dev coverage-gate lcov.info 90 2>&1 | grep -E '^lines|error' | sed -n 1p)"
-  done
+  "$tool" merge -sparse --failure-mode=all -f "$T/l" -o "$T/o" > "$T/o.log" 2>&1
+  say "continuous suite $r: exit $e, $(grep Summary "$T/suite.log" | tail -1 | tr -s ' '); files $(wc -l < "$T/l"), damaged $(grep -c 'invalid instrumentation' "$T/o.log"), empty $(find "$target" -maxdepth 1 -name '*.profraw' -size 0 | wc -l)"
+  sed -n 's/.*(\(.*\)).*/\1/p' "$T/o.log" | sort | uniq -c | sed -n '1,4p' | sed 's/^/COV /'
+  grep -E '^ *(FAIL|TIMEOUT|SIGNAL)' "$T/suite.log" | sed 's/.*) //' | sort -u | sed -n '1,14p' | sed 's/^/COV fail /'
+  rm -f lcov.info
+  cargo llvm-cov report --failure-mode any --lcov --output-path lcov.info > "$T/rep.log" 2>&1; say "report --failure-mode any: exit $?; $(../dev coverage-gate lcov.info 90 2>&1 | grep -E '^lines|error' | sed -n 1p)"
 done
+grep -m3 -A12 'panicked at' "$T/suite.log" | cut -c1-220 | sed 's/^/COV /'
 exit 0
