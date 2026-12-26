@@ -533,7 +533,7 @@ mod tests {
         }
         assert!(touch_folder_under(root.path(), &root.path().join("used").join("logs").join("a.log"), now).unwrap());
         assert!(
-            !touch_folder_under(root.path(), std::path::Path::new("/somewhere/else"), now).unwrap(),
+            !touch_folder_under(root.path(), &paddock_testkit::path::abs(["somewhere", "else"]), now).unwrap(),
             "outside: ignored"
         );
         crate::app_dirs::sweep_old_at(
