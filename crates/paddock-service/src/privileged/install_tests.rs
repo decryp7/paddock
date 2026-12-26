@@ -3335,7 +3335,7 @@ fn an_update_that_is_refused_early_looks_at_the_rights_of_the_service() {
         if let Some(answer) = answer {
             machine.sys.on("sc sdshow", move |_, _| answer.clone());
         }
-        let done = machine.work(|i| i.install(Path::new("/nowhere/helper"), Switch::Leave));
+        let done = machine.work(|i| i.install(Path::new(r"C:\Nowhere\helper.exe"), Switch::Leave));
         let why = done.unwrap_err();
         assert_eq!(machine.registered(), stays, "{case}: {why}");
         assert!(why.to_string().contains(says), "{case}: {why}");
