@@ -567,7 +567,8 @@ impl RuntimeStore {
         std::fs::rename(staging, &dir).map_err(|e| RuntimeError::io("move into place", &dir, e))?;
         self.activate_now(&pinned.version)?;
         ctx.set(1);
-        self.read_release(&pinned.version)
+        self.look_release(&pinned.version)
+            .map_err(|why| RuntimeError::io("read", &dir, why))?
             .ok_or(RuntimeError::NoExecutable)
     }
 

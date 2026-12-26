@@ -649,6 +649,31 @@ fn a_release_that_cannot_be_read_is_not_used_and_never_deleted() {
     assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
 }
 
+/// The executable of the new release cannot be looked at: that does not say that there is none, so the archive stays for the next try.
+#[cfg(unix)]
+#[test]
+fn an_install_whose_release_cannot_be_read_keeps_the_archive() {
+    struct Shut;
+    impl RuntimeKind for Shut {
+        fn locate(&self, root: &Path) -> Option<PathBuf> {
+            Tool.locate(root)
+        }
+        fn self_test(&self, exe: &Path, _: &str) -> Result<String, String> {
+            std::fs::remove_file(exe).unwrap();
+            // It leads to its own name, wherever the folder is moved.
+            std::os::unix::fs::symlink("tool", exe).unwrap();
+            Ok(String::new())
+        }
+    }
+    let w = World::new();
+    let e = w
+        .install(&w.store(), &w.publish("1.0.0", "a"), &Shut)
+        .unwrap_err();
+    assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+    let kept = std::fs::read_dir(w.root.join("downloads")).unwrap().count();
+    assert_eq!(kept, 1);
+}
+
 /// Takes the marker of `version` away for a moment: what is given back puts it back.
 #[cfg(unix)]
 fn marker_that_cannot_be_read(w: &World, version: &str) -> impl FnOnce() + use<> {
