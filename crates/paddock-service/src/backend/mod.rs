@@ -468,15 +468,23 @@ pub trait Backend: Send {
 }
 
 /// Judges what the OS holds after a registration was written (ADR 0054 section 1.1): the post-write inspection is returned
-/// when it shows the registration as written, [`RegisterError::NotAsWritten`] otherwise. `user_switch_is_not_ours` is true
+/// when it shows the registration as written, [`RegisterError::NotAsWritten`] when it shows something else. One that shows nothing
+/// ([`Registration::Unavailable`]) is returned too: whoever needs to know asks again. `user_switch_is_not_ours` is true
 /// for mechanisms where the user's own switch (Task Manager > Startup, Login Items) legitimately reads back "switched off".
 pub(crate) fn as_written(
     after: Inspection,
     user_switch_is_not_ours: bool,
 ) -> Result<Inspection, RegisterError> {
     match &after.registration {
+        // The write went through and the OS doesn't say what it holds now. That is no proof of a fault: the caller asks again.
+        Registration::Unavailable(why) => {
+            log::warn!(
+                "The registration was written, and what the system holds now is not known: {why}"
+            );
+            return Ok(after);
+        }
         Registration::NeedsApproval => return Err(RegisterError::NeedsApproval),
-        Registration::Absent | Registration::Unavailable(_) => {
+        Registration::Absent => {
             return Err(RegisterError::NotAsWritten(after));
         }
         Registration::SwitchedOff if !user_switch_is_not_ours => {

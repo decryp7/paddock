@@ -21,7 +21,7 @@ use crate::parse::{
     startup_switched_off,
 };
 use crate::paths::{REG, SC, WINDOWS_RUN_KEY, WINDOWS_STARTUP_APPROVED_KEY};
-use crate::port::{Elevator, RegisterError, System};
+use crate::port::{Elevator, RegisterError, RunError, System};
 use crate::render::{
     ScmConfig, event_source_commands, event_source_remove_command, sc_commands, scm_config,
     windows_command_line,
@@ -341,14 +341,35 @@ impl WindowsService {
     }
 }
 
+/// Why nothing can be done with a service whose setup Windows does not tell, and the way out.
+fn no_setup(why: &str) -> String {
+    format!(
+        "Windows did not say how the background service is set up ({why}). Try again in a moment. If that goes on, remove the background service and install it again."
+    )
+}
+
+/// How often the command line of a new registration is read before it counts as unreadable, and the pause between two reads.
+const READ_BACK_TRIES: u32 = 5;
+const READ_BACK_PAUSE: Duration = Duration::from_secs(1);
+
 impl WindowsService {
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
     /// command line that was written, the checked program with its arguments. A registration that does not, or that cannot be
-    /// read, is deleted and never started: the service runs as the system, so a program nobody checked must not run once.
+    /// read in [`READ_BACK_TRIES`] looks, is deleted and never started: Windows would start it with the computer, and the service runs as the system, so a program nobody checked must not run once.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
-        let held = match self.sys.run(SC, &["qc", &config.name]) {
-            Ok(o) if o.success() => crate::parse::sc_image_path(&o.stdout),
-            _ => None,
+        let mut tries = 1;
+        let (held, unread) = loop {
+            let why = match self.sys.run(SC, &["qc", &config.name]) {
+                Ok(o) if o.success() => break (crate::parse::sc_image_path(&o.stdout), None),
+                Ok(o) => o.reason(),
+                Err(e) => format!("sc.exe {e}"),
+            };
+            if tries == READ_BACK_TRIES {
+                break (None, Some(why));
+            }
+            log::warn!(service = config.name.as_str(), error = why.as_str(); "windows: the registration could not be read back; it is read again");
+            tries += 1;
+            self.sys.pause(READ_BACK_PAUSE);
         };
         if held
             .as_deref()
@@ -357,7 +378,12 @@ impl WindowsService {
             log::info!(service = config.name.as_str(); "windows: the registration read back as written, before the start");
             return Ok(());
         }
-        let held = held.unwrap_or_else(|| "nothing readable".to_string());
+        let held = held.unwrap_or_else(|| {
+            unread.map_or_else(
+                || "nothing readable".to_string(),
+                |why| format!("nothing readable ({why})"),
+            )
+        });
         let removed = match self.sys.run(SC, &["delete", &config.name]) {
             Ok(o)
                 if o.success()
@@ -452,8 +478,8 @@ impl Backend for WindowsService {
             // It went away since `sc query`.
             Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => return Inspection::absent(),
             // Whose program it starts, and whether it is switched off, is not known: nothing may be decided from that.
-            Ok(o) => return not_known(format!("sc qc: {}", o.reason())),
-            Err(e) => return not_known(format!("sc.exe {e}")),
+            Ok(o) => return not_known(no_setup(&format!("sc qc: {}", o.reason()))),
+            Err(e) => return not_known(no_setup(&format!("sc.exe {e}"))),
         };
         let program_exists = if self.look_at_program {
             program
@@ -514,6 +540,10 @@ impl Backend for WindowsService {
             // 1056: already running.
             Ok(o) if o.success() || o.code == Some(1056) => {}
             Ok(o) => return Err(sc_failure("sc start", &o)),
+            // Whether it started is not known; the look below and the caller's wait for the start say it.
+            Err(e @ RunError::TimedOut(_)) => {
+                log::warn!(service = config.name.as_str(), error:% = e; "windows: sc start gave no answer; the service is looked at");
+            }
             Err(e) => return Err(RegisterError::Other(format!("sc.exe {e}"))),
         }
         let after = self.inspect();

@@ -39,6 +39,10 @@ Conventional Commits; one semver tag for the whole repo.
   moved it to a second user. A program it can't ask about for 10 seconds is stopped and started again. An older copy leaves the registration of
   a newer one when it can't look at that copy's program, and offers Repair; before, it replaced it. New: `scm_host::target_of`, `SessionUser`,
   `Life` and `Target::NotKnown`; `HostedChild::life` replaces `exited`. An `sc qc` that fails is "not known".
+  `HostedChild::kill` says whether it worked; a program that can't be ended gets no second one beside it.
+- `paddock-service`: an install takes a registration away again only when an answer shows that it is bad. Before, one question that got no
+  answer after a good install deleted the Windows service. It is asked again until the wait for the start ends, and then the message says that
+  the registration stays. A start command without an answer in time is judged by what the system holds.
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
 - `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a

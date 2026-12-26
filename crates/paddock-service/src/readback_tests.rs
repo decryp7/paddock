@@ -1028,3 +1028,48 @@ fn a_bundled_agent_names_the_program_it_was_registered_with_and_whether_it_is_th
         (Some(false), Some(false))
     );
 }
+
+/// A command that starts the service and gives no answer in time is not a failure: a repair would remove the service and begin again.
+#[test]
+fn a_start_without_an_answer_is_judged_by_what_the_system_holds() {
+    let late =
+        |_: &[String], _: std::time::Duration| Err(crate::port::RunError::TimedOut("it".into()));
+    // launchd: the job runs, or launchd does not know it.
+    let sys = FakeSystem::new();
+    let mut daemon = LaunchdFile::new(
+        spec(Kind::UserAgent),
+        501,
+        "/home/a/x.plist".into(),
+        Target::exe(SVC_EXE),
+        Box::new(sys.clone()),
+    );
+    sys.answer("/bin/launchctl print gui", launchd_print("running", 1, ""));
+    sys.on("/bin/launchctl bootstrap", late);
+    assert_eq!(daemon.register().unwrap().job, Job::Running);
+    sys.answer("/bin/launchctl print gui", Output::code(113));
+    assert!(matches!(daemon.register(), Err(RegisterError::Other(_))));
+    // systemd: enabled and running, or not enabled.
+    let sys = FakeSystem::new();
+    let mut unit = Systemd::new(
+        spec(Kind::UserAgent),
+        "/home/a/.config/systemd/user/x.service".into(),
+        Target::exe(SVC_EXE),
+        Box::new(sys.clone()),
+    );
+    sys.on("systemctl --user enable", late);
+    sys.answer("systemctl --user is-active", Output::ok("active\n"));
+    sys.answer("systemctl --user is-enabled", Output::ok("enabled\n"));
+    assert_eq!(unit.register().unwrap().job, Job::Running);
+    sys.answer(
+        "systemctl --user is-enabled",
+        Output {
+            code: Some(1),
+            stdout: "disabled\n".into(),
+            stderr: String::new(),
+        },
+    );
+    assert!(matches!(
+        unit.register(),
+        Err(RegisterError::NotAsWritten(_))
+    ));
+}

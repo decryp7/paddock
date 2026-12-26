@@ -1441,8 +1441,11 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     assert!(b.register().is_ok(), "already running");
     sys.answer("sc start", Output::code(1053));
     assert!(b.register().is_err());
-    sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
+    sys.on("sc start", |_, _| Err(RunError::NotStarted("sc".into())));
     assert!(b.register().is_err());
+    // No answer in time says nothing: what the service manager holds decides.
+    sys.on("sc start", |_, _| Err(RunError::TimedOut("sc".into())));
+    assert!(b.register().is_ok());
     // Inspect.
     sys.answer("sc query", Output::code(1060));
     assert_eq!(b.inspect(), crate::backend::Inspection::absent());
@@ -1821,6 +1824,15 @@ fn backend_contract_details() {
     // Whose program is registered is not known: no copy may take it over, and it is not "no program named".
     let i = ws.inspect();
     assert!(matches!(&i.registration, Registration::Unavailable(why) if why.contains("sc qc")));
+    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // The question itself could not be asked. The words name the way out: Repair and Install show them.
+    sys.on("sc qc", |_, _| Err(RunError::TimedOut("sc".into())));
+    let i = ws.inspect();
+    let refused = crate::plan::request(&i).unwrap_err();
+    assert!(
+        matches!(&refused, crate::plan::Refusal::Unavailable(why) if why.contains("remove the background service and install it again")),
+        "{refused:?}"
+    );
     assert_eq!((i.job, i.program), (Job::Unknown, None));
     // It went away between the two questions.
     sys.answer("sc qc", Output::code(1060));

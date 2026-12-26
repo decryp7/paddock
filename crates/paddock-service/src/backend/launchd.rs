@@ -18,7 +18,7 @@ use super::{
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
 use crate::paths::{LAUNCHCTL, launchd_domain, launchd_target};
-use crate::port::{AppService, AppServiceStatus, RegisterError, System};
+use crate::port::{AppService, AppServiceStatus, RegisterError, RunError, System};
 use crate::render::{LaunchdProgram, launchd_plist};
 use crate::spec::ServiceSpec;
 use crate::stop::{StopError, StopMechanism, not_known};
@@ -433,19 +433,28 @@ impl Backend for LaunchdFile {
         }
         let domain = launchd_domain(self.spec.kind(), self.uid);
         let plist = self.plist.to_string_lossy().into_owned();
-        match self.sys.run(LAUNCHCTL, &["bootstrap", &domain, &plist]) {
-            Ok(o) if o.success() => {
-                let after = self.inspect();
-                log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
-                as_written(after, true)
+        let late = match self.sys.run(LAUNCHCTL, &["bootstrap", &domain, &plist]) {
+            Ok(o) if o.success() => None,
+            Ok(o) if denied(&o.stderr) => return Err(RegisterError::NeedsElevation),
+            Ok(o) => {
+                return Err(RegisterError::Other(format!(
+                    "launchctl bootstrap: {}",
+                    o.reason()
+                )));
             }
-            Ok(o) if denied(&o.stderr) => Err(RegisterError::NeedsElevation),
-            Ok(o) => Err(RegisterError::Other(format!(
-                "launchctl bootstrap: {}",
-                o.reason()
-            ))),
-            Err(e) => Err(RegisterError::Other(format!("launchctl bootstrap {e}"))),
+            // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
+            Err(e @ RunError::TimedOut(_)) => {
+                log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
+                Some(e)
+            }
+            Err(e) => return Err(RegisterError::Other(format!("launchctl bootstrap {e}"))),
+        };
+        let after = self.inspect();
+        if let Some(e) = late.filter(|_| after.job == Job::Absent) {
+            return Err(RegisterError::Other(format!("launchctl bootstrap {e}")));
         }
+        log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
+        as_written(after, true)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

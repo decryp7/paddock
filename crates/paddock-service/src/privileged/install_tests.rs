@@ -592,6 +592,71 @@ fn a_clean_up_that_fails_after_a_refused_registration_is_logged_and_the_install_
 }
 
 #[test]
+fn a_registration_goes_only_when_something_shows_that_it_is_bad() {
+    let layout = layout_for(Os::MacOs);
+    let unavailable = || Registration::Unavailable("no answer".into());
+    type Case = (&'static str, bool, Box<dyn Fn(&mut State)>);
+    let cases: Vec<Case> = vec![
+        (
+            "the registration is never known",
+            false,
+            Box::new(move |s| s.registration_override = Some(unavailable())),
+        ),
+        (
+            "the job is never known",
+            false,
+            Box::new(|s| s.job_override = Some(Job::Unknown)),
+        ),
+        (
+            "the step that writes may still finish",
+            false,
+            Box::new(|s| s.register_error = Some(RegisterError::StillRunning("it works".into()))),
+        ),
+        (
+            "the write failed",
+            true,
+            Box::new(|s| s.register_error = Some(RegisterError::Other("busy".into()))),
+        ),
+        (
+            "nothing is registered",
+            true,
+            Box::new(|s| s.registration_override = Some(Registration::Absent)),
+        ),
+        (
+            "switched off",
+            true,
+            Box::new(|s| s.registration_override = Some(Registration::SwitchedOff)),
+        ),
+        (
+            "refused",
+            true,
+            Box::new(|s| s.job_override = Some(Job::Refused)),
+        ),
+        ("it never starts", true, Box::new(|_| {})),
+        (
+            "another program, whose job is not known",
+            true,
+            Box::new(|s| {
+                s.points_here = Some(false);
+                s.job_override = Some(Job::Unknown);
+            }),
+        ),
+    ];
+    for (what, removed, set) in cases {
+        let backend = Scripted::with(|s| set(s));
+        let err =
+            run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap_err();
+        let log = backend.log();
+        let after = log.iter().rposition(|l| l == "register").unwrap();
+        let went = log[after..]
+            .iter()
+            .any(|l| l == "unregister" || l == "evict");
+        assert_eq!(went, removed, "{what}: {log:?}");
+        assert!(removed || !err.to_string().is_empty());
+    }
+}
+
+#[test]
 fn what_the_os_says_after_registering_decides_the_outcome() {
     let layout = layout_for(Os::MacOs);
     let outcome = |f: fn(&mut State)| {
@@ -997,17 +1062,23 @@ fn errors_read_as_sentences_and_a_layout_without_a_copy_refuses_copy_steps() {
     let mut installer =
         Installer::new(&layout, &mut f, &mut b, &mut s).with_waits(Waits::default());
     assert!(matches!(
-        installer.run_step(Step::CopyProgram, None),
+        installer
+            .run_step(Step::CopyProgram, None)
+            .map_err(|s| s.error),
         Err(InstallError::Refused(_))
     ));
     assert!(matches!(
-        installer.run_step(Step::RemoveProgram, None),
+        installer
+            .run_step(Step::RemoveProgram, None)
+            .map_err(|s| s.error),
         Err(InstallError::Refused(_))
     ));
     let layout = layout_for(Os::MacOs);
     let mut installer = Installer::new(&layout, &mut f, &mut b, &mut s);
     assert!(matches!(
-        installer.run_step(Step::CopyProgram, None),
+        installer
+            .run_step(Step::CopyProgram, None)
+            .map_err(|s| s.error),
         Err(InstallError::Refused(_))
     ));
 }
@@ -1100,6 +1171,81 @@ fn windows_creates_the_service_with_one_privilege_and_a_start_dacl() {
     assert!(at("sc privs") < at("sc sdset DynoHelper D:("));
     assert!(at("sc sdset") < at("sc failure") && at("sc qprivs") < at("sc start DynoHelper"));
     assert!(commands.iter().any(|c| c.contains("(A;;LCRPLORC;;;IU)")));
+}
+
+/// Security review, P2: one question that failed after a good install was taken for a bad registration, and `sc delete` took the only
+/// service there was.
+#[test]
+fn a_question_that_fails_after_the_start_deletes_no_service() {
+    type Answer = Result<Output, RunError>;
+    let good = || -> Answer {
+        Ok(Output::ok(&format!(
+            "START_TYPE : 2 AUTO_START\n BINARY_PATH_NAME : \"{WIN_PROGRAM}\" --service\n"
+        )))
+    };
+    let running = || -> Answer { Ok(Output::ok("STATE : 4  RUNNING")) };
+    let late = || -> Answer { Err(RunError::TimedOut("sc".into())) };
+    // After which step, what fails (`qc` or `query`), how many times, and whether the install ends well.
+    for (from, what, times, works) in [
+        ("sc create", "qc", 1, true),
+        ("sc start", "qc", 1, true),
+        ("sc start", "query", 1, true),
+        ("sc start", "qc", 5, true),
+        ("sc start", "qc", u32::MAX, false),
+        ("sc start", "query", u32::MAX, false),
+    ] {
+        let layout = layout_for(Os::Windows);
+        let sys = FakeSystem::new();
+        sys.answer(
+            "sc qprivs DynoHelper",
+            Output::ok("PRIVILEGES : SeChangeNotifyPrivilege\n"),
+        );
+        let left = Arc::new(Mutex::new(None::<u32>));
+        for (asked, fine) in [("qc", &good as &dyn Fn() -> Answer), ("query", &running)] {
+            let left = left.clone();
+            let fine = fine();
+            sys.on(&format!("sc {asked}"), move |_, _| {
+                match left.lock().unwrap().as_mut() {
+                    Some(n) if asked == what && *n > 0 => {
+                        *n -= 1;
+                        late()
+                    }
+                    _ => fine.clone(),
+                }
+            });
+        }
+        let started = left.clone();
+        sys.on(from, move |_, _| {
+            *started.lock().unwrap() = Some(times);
+            Ok(Output::ok(""))
+        });
+        let mut backend =
+            crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
+        let os = FakeSystem::new();
+        os.answer(
+            "icacls C:\\Program Files\\Dyno Helper",
+            Output::ok(ICACLS_GOOD),
+        );
+        let (mut f, mut o, mut trust) = (windows_disk(), os.clone(), win_trust());
+        let done = Installer::new(&layout, &mut f, backend.as_mut(), &mut o)
+            .with_trust(&mut trust)
+            .install(Path::new(WIN_SOURCE));
+        let commands = sys.commands();
+        let made = commands
+            .iter()
+            .position(|c| c.starts_with("sc create"))
+            .unwrap();
+        assert!(
+            !commands[made..]
+                .iter()
+                .any(|c| c.starts_with("sc delete") || c.starts_with("sc stop")),
+            "{from} {what} {times}: {commands:?}"
+        );
+        assert_eq!(done.is_ok(), works, "{from} {what} {times}: {done:?}");
+        if let Err(e) = done {
+            assert!(e.to_string().contains("The registration stays"), "{e}");
+        }
+    }
 }
 
 #[test]
@@ -1627,7 +1773,8 @@ fn a_copy_without_a_checked_source_is_refused() {
     let mut installer = Installer::new(&layout, &mut f, &mut b, &mut s);
     let err = installer
         .run_step(Step::CopyProgram, Some(Path::new(SOURCE)))
-        .unwrap_err();
+        .unwrap_err()
+        .error;
     assert!(
         matches!(&err, InstallError::Refused(w) if w.contains("was not checked")),
         "{err:?}"

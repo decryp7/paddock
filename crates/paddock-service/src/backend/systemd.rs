@@ -109,7 +109,24 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
+        let answer = self.ctl(args);
+        Self::judged(args, answer)
+    }
+
+    /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the read-back and the caller's wait
+    /// for the start say it.
+    fn started(&mut self, args: &[&str]) -> Result<(), RegisterError> {
         match self.ctl(args) {
+            Err(e @ RunError::TimedOut(_)) => {
+                log::warn!(step = args.join(" ").as_str(), error:% = e; "systemd: systemctl gave no answer; the service is looked at");
+                Ok(())
+            }
+            answer => Self::judged(args, answer),
+        }
+    }
+
+    fn judged(args: &[&str], answer: Result<Output, RunError>) -> Result<(), RegisterError> {
+        match answer {
             Ok(o) if o.success() => Ok(()),
             Ok(o) if systemd_unreachable(&o.stderr) => {
                 Err(RegisterError::Unavailable(explain_systemctl(&o.stderr)))
@@ -265,7 +282,7 @@ impl Backend for Systemd {
     fn register(&mut self) -> Result<Inspection, RegisterError> {
         if self.packaged {
             let unit = self.spec.unit_file_name();
-            self.checked(&["enable", "--now", &unit])?;
+            self.started(&["enable", "--now", &unit])?;
             return self.read_back();
         }
         let text = self.definition();
@@ -290,11 +307,11 @@ impl Backend for Systemd {
         }
         let unit = self.spec.unit_file_name();
         self.checked(&["daemon-reload"])?;
-        self.checked(&["enable", "--now", &unit])?;
+        self.started(&["enable", "--now", &unit])?;
         // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
         // new version runs (registering over a running service is the one step that replaces it).
         if replaces {
-            self.checked(&["restart", &unit])?;
+            self.started(&["restart", &unit])?;
         }
         self.read_back()
     }

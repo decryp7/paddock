@@ -5,7 +5,7 @@
 //! every sequence of them to a bounded depth and checks the invariants that apply to a systemd unit. The OS is a struct
 //! with a virtual clock, so there is no randomness, no sleeping and no real systemd (ER-14).
 
-use paddock_service::backend::{Backend, Systemd, Target};
+use paddock_service::backend::{Backend, Registration, Systemd, Target};
 use paddock_service::fake_systemd::{Active, FakeSystemd};
 use paddock_service::port::{Output, RunError};
 use paddock_service::record::RecordFile;
@@ -281,7 +281,7 @@ fn a_replaced_unit_that_could_not_be_read_is_restarted() {
         Target::exe(rig.exe.clone()),
         Box::new(rig.sys.clone()),
     );
-    // The read-back after it fails too, which is an error of its own.
+    // The read-back after it fails too. That is no proof of a bad registration, so it is handed on as not known.
     let restarts = || {
         rig.sys
             .commands()
@@ -292,7 +292,11 @@ fn a_replaced_unit_that_could_not_be_read_is_restarted() {
     backend.register().unwrap();
     assert_eq!(restarts(), 0, "nothing was there, so nothing is restarted");
     rig.sys.fail_reads(Some(std::io::ErrorKind::InvalidData));
-    assert!(backend.register().is_err());
+    let after = backend.register().unwrap();
+    assert!(
+        matches!(after.registration, Registration::Unavailable(_)),
+        "{after:?}"
+    );
     assert_eq!(restarts(), 1);
 }
 
