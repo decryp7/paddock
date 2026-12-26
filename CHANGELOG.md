@@ -15,6 +15,10 @@ Conventional Commits; one semver tag for the whole repo.
   couldn't be read to its end says `truncated`, and a read that a signal broke off is tried again.
 - `paddock-run`: a build folder that can't be checked against the home folder stops the run (exit 78). A tool that may be the front itself is
   passed over and named: before, it was started. A last log, lock or folder that can't be cleaned up is said.
+- `paddock-cli`: a result that could not be written (a full disk) ends with exit code 1 and says so; before, the code was 0. A closed pipe stays no
+  failure. New: `print` and `note`, the one way to write for `paddock-bench` and `cargo paddock-plugin`.
+- `paddock-env::warned` logs a failure that changes nothing for the caller. `paddock-channels`: the secret of a removed channel that can't be deleted
+  is named; nothing deletes it later. `paddock-packs`: a folder that can't be read to its end is a problem and no shorter list.
 - `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
