@@ -445,11 +445,15 @@ pub fn hold(a: &HoldArgs) -> Result<Report, CliError> {
     )
     .map_err(failure)?;
     if let Some((id, paddock_slots::HoldEnd::LockLost)) = end {
-        // The holder's pipes are cleared, so its error reaches nobody: the reason is also written next to the lock for `check`.
+        // The holder's pipes are cleared, so its error reaches nobody: the reason is also written next to the lock for `check`. When that
+        // fails, `check` still finds that the holder is gone; the error below names both.
         let reason = format!("the lock file was deleted or replaced while it was held (at {})", a.root.display());
-        let _ = std::fs::write(locks.lock_file(id).with_extension("lost"), &reason);
+        let note = match std::fs::write(locks.lock_file(id).with_extension("lost"), &reason) {
+            Ok(()) => String::new(),
+            Err(why) => format!(" The reason could not be written beside the lock: {why}."),
+        };
         return Err(CliError::failure(format!(
-            "The lock file of slot {id} in {} was deleted or replaced while this job held it, so the slot no longer keeps other jobs out.",
+            "The lock file of slot {id} in {} was deleted or replaced while this job held it, so the slot no longer keeps other jobs out.{note}",
             a.root.display()
         ))
         .with_hint("Something deleted files under the slot folder (an old job's sccache cleanup of the shared mount?); remove old-style jobs from the runner and re-run the job."));
