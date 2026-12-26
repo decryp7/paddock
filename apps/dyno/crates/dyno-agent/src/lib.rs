@@ -521,8 +521,11 @@ pub mod probe {
     pub static BEFORE_LOCK: AtomicU64 = AtomicU64::new(0);
     /// 1 once the slow step has begun.
     pub static BEGUN: AtomicU64 = AtomicU64::new(0);
+    /// The slowest commit of a tick.
     pub static COMMIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// The slowest write of the settings file.
     pub static SAVE_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// Sleeps for the step's time, once.
     pub fn slow(step: &AtomicU64) {
         let ms = step.swap(0, SeqCst);
         if ms > 0 {
@@ -530,6 +533,7 @@ pub mod probe {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
     }
+    /// Runs `f` and keeps the longest time.
     pub fn timed<T>(max: &AtomicU64, f: impl FnOnce() -> T) -> T {
         let at = std::time::Instant::now();
         let r = f();
