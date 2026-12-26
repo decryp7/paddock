@@ -250,8 +250,19 @@ fn a_fresh_install_runs_every_phase_and_is_used() {
     assert_eq!(store.status(&v1), Status::Current(i.clone()));
     assert_eq!(store.active(), Some(i));
     assert_eq!(store.installed_versions(), ["1.0.0"]);
-    assert!(store.root().join(MARKER).exists() || store.root().join("1.0.0").join(MARKER).exists());
-    assert!(!w.root.join(".staging-1.0.0").exists(), "no staging left");
+    assert!(
+        store.root().join(MARKER).try_exists().unwrap()
+            || store
+                .root()
+                .join("1.0.0")
+                .join(MARKER)
+                .try_exists()
+                .unwrap()
+    );
+    assert!(
+        !w.root.join(".staging-1.0.0").try_exists().unwrap(),
+        "no staging left"
+    );
     assert_eq!(
         std::fs::read_dir(w.root.join("downloads")).unwrap().count(),
         0,
@@ -427,7 +438,7 @@ fn bad_downloads_and_archives_install_nothing() {
         .unwrap_err();
     assert!(matches!(e, RuntimeError::Archive(_)), "{e}");
     assert!(store.active().is_none());
-    assert!(!w.root.join(".staging-4.0.0").exists());
+    assert!(!w.root.join(".staging-4.0.0").try_exists().unwrap());
     // A tar archive is unpacked too (FFmpeg's Linux builds).
     let tar = w.publish_tar("5.0.0", "t");
     assert_eq!(w.install(&store, &tar, &Tool).unwrap().self_test, "t 5.0.0");
@@ -507,7 +518,7 @@ fn remove_refuses_the_release_in_use() {
     std::fs::create_dir_all(w.root.join("7.0.0")).unwrap();
     store.remove("7.0.0").unwrap();
     assert!(
-        !w.root.join("7.0.0").exists(),
+        !w.root.join("7.0.0").try_exists().unwrap(),
         "a folder that is neither in use nor kept is removed too"
     );
     assert!(matches!(
