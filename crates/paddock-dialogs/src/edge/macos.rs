@@ -20,15 +20,13 @@ thread_local! {
     static OBSERVERS: RefCell<HashMap<String, Token>> = RefCell::new(HashMap::new());
 }
 
-/// Observes the live resize of `window` (on the main thread). Failure to find the native window is logged by the caller's
-/// absence of any user-resize signal; the window then sizes itself by the state machine alone.
+/// Observes the live resize of `window` (on the main thread). Without the native window the log says so, and the window
+/// then sizes itself by the state machine alone.
 pub fn install<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) {
     let w = window.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(ns) = paddock_env::known(
-            "The system will not say when the user resizes this dialog",
-            w.ns_window(),
-        ) else {
+    let unseen = "The system will not say when the user resizes this dialog";
+    let queued = app.run_on_main_thread(move || {
+        let Some(ns) = paddock_env::known(unseen, w.ns_window()) else {
             return;
         };
         let label = w.label().to_string();
@@ -49,6 +47,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) {
         };
         OBSERVERS.with(|o| o.borrow_mut().insert(label, token));
     });
+    paddock_env::warned(unseen, queued);
 }
 
 /// Stops observing the window `label` (it was destroyed); main thread.

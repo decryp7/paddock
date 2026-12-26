@@ -452,7 +452,7 @@ fn build_window<R: Runtime>(
 /// at once, which keeps the order and lets the tests look at the result.
 #[cfg(not(any(test, feature = "mock-runtime")))]
 fn on_main_thread<R: Runtime>(app: &AppHandle<R>, f: impl FnOnce() + Send + 'static) {
-    let _ = app.run_on_main_thread(f);
+    warned("A step of a dialog was not done", app.run_on_main_thread(f));
 }
 
 #[cfg(any(test, feature = "mock-runtime"))]
@@ -518,7 +518,7 @@ fn attach_child<R: Runtime>(
 ) {
     use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
     let (parent, child) = (parent.clone(), child.clone());
-    let _ = app.run_on_main_thread(move || {
+    let queued = app.run_on_main_thread(move || {
         let apart = "A dialog does not move with its window";
         let (Some(p), Some(c)) = (
             known(apart, parent.ns_window()),
@@ -533,6 +533,7 @@ fn attach_child<R: Runtime>(
             p.addChildWindow_ordered(c, NSWindowOrderingMode::Above);
         }
     });
+    warned("A dialog does not move with its window", queued);
 }
 
 /// Elsewhere (and on the mock runtime, which has no native windows) the parent was attached when the window was built.
