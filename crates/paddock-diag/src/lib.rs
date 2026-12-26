@@ -35,6 +35,8 @@
 //!
 //! The core is pure Rust with no Tauri dependency, so services and command-line tools can write the same report.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod error;
 pub mod export;
 pub mod limits;

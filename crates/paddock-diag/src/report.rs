@@ -14,7 +14,7 @@ use crate::personal::RedactionCounts;
 use crate::redact::Redactor;
 use crate::section::{Content, Context, Section};
 use jiff::{Timestamp, tz::TimeZone};
-use paddock_env::AppDirs;
+use paddock_env::{AppDirs, There, there};
 use paddock_jobs::stamp::{Precision, rfc3339};
 use paddock_jobs::{CancelToken, Counter};
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,7 @@ impl Collected {
         let mut total = 0usize;
         for section in sections {
             let id = section.id().to_string();
+            // conformance: dropped-error — the panic hook logged the cause, and the note says that the section is missing
             let Ok(output) = catch_unwind(AssertUnwindSafe(|| section.collect(&cx))) else {
                 out.notes
                     .push(note(format!("The {id} section failed and was left out.")));
@@ -498,19 +499,25 @@ pub fn validate_destination(path: &Path) -> Result<PathBuf> {
     let parent = path
         .parent()
         .ok_or_else(|| bad("Choose a folder to save in."))?;
-    let parent = paddock_env::winpath::real(parent)
-        .map_err(io("find the folder", parent))
-        .map_err(|_| bad("The folder does not exist. Choose another one."))?;
-    if !parent.is_dir() {
-        return Err(bad("The folder does not exist. Choose another one."));
+    let no_folder = || bad("The folder does not exist. Choose another one.");
+    let parent = match there(paddock_env::winpath::real(parent)) {
+        There::Yes(real) => real,
+        There::No => return Err(no_folder()),
+        There::NotKnown(why) => return Err(io("find the folder", parent)(why)),
+    };
+    match there(parent.metadata()) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Err(no_folder()),
+        There::NotKnown(why) => return Err(io("look at the folder", &parent)(why)),
     }
     let dest = parent.join(name);
-    if dest.is_dir() {
-        return Err(bad(
+    match there(dest.metadata()) {
+        There::Yes(m) if m.is_dir() => Err(bad(
             "That name is a folder. Choose a file name ending in .zip.",
-        ));
+        )),
+        There::Yes(_) | There::No => Ok(dest),
+        There::NotKnown(why) => Err(io("look at the file", &dest)(why)),
     }
-    Ok(dest)
 }
 
 /// The file name suggested in the save dialog: `<app id>-diagnostics-<UTC time>.zip`.

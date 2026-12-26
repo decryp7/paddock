@@ -37,6 +37,11 @@ impl<R: Runtime> SavePicker for NativePicker<R> {
             dialog = dialog.set_parent(&w);
         }
         // Blocking is right here: this runs on the save thread, never on the IPC or main thread.
-        dialog.blocking_save_file().and_then(|p| p.into_path().ok())
+        dialog.blocking_save_file().and_then(|p| {
+            paddock_env::known(
+                "The place chosen for the report is no file on this computer, so nothing is saved",
+                p.into_path(),
+            )
+        })
     }
 }

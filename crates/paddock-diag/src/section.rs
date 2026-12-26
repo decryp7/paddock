@@ -100,7 +100,8 @@ pub mod builtin {
     use super::{Content, Context, Section, SectionFile, SectionOutput};
     use crate::manifest::FileKind;
     use crate::window::{LOG_WINDOW, log_window_report};
-    use paddock_log::CrashMarker;
+    use paddock_env::{There, known, there, warned};
+    use paddock_log::{CrashMarker, MarkerError};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -121,7 +122,7 @@ pub mod builtin {
                 "os": std::env::consts::OS,
                 "family": std::env::consts::FAMILY,
                 "arch": std::env::consts::ARCH,
-                "cpuCores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+                "cpuCores": known("How many processors there are is not known", std::thread::available_parallelism()).map(|n| n.get()),
                 "debugBuild": cfg!(debug_assertions),
                 "portable": cx.dirs.source() == paddock_env::Source::Portable,
             });
@@ -286,23 +287,34 @@ pub mod builtin {
         }
 
         fn collect(&self, cx: &Context<'_>) -> SectionOutput {
-            let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(cx.dirs.data())
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            let n = p
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            n.starts_with("crash-") && n.ends_with(".json")
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            paths.sort();
             let mut out = SectionOutput::default();
+            let mut unread = |why: std::io::Error| {
+                out.notes.push(format!(
+                    "The data folder cannot be read ({}), so a crash may be missing in this report.",
+                    why.kind()
+                ));
+            };
+            let mut paths = Vec::new();
+            match there(std::fs::read_dir(cx.dirs.data())) {
+                There::Yes(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(e) => paths.push(e.path()),
+                            Err(why) => unread(why),
+                        }
+                    }
+                }
+                There::No => {}
+                There::NotKnown(why) => unread(why),
+            }
+            paths.retain(|p| {
+                let n = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                n.starts_with("crash-") && n.ends_with(".json")
+            });
+            paths.sort();
             let mut taken = Vec::new();
             for path in paths {
                 let process = path
@@ -319,8 +331,13 @@ pub mod builtin {
                 {
                     continue;
                 }
+                let of = if process == "app" {
+                    String::new()
+                } else {
+                    format!(" of {process}")
+                };
                 match CrashMarker::read(&path) {
-                    Some(marker) => {
+                    Ok(Some(marker)) => {
                         let when = marker.time.clone();
                         out.files.push(SectionFile {
                             name: if process == "app" { "crash.json".into() } else { format!("crash-{process}.json") },
@@ -329,14 +346,19 @@ pub mod builtin {
                             content: Content::Json(serde_json::to_value(marker).unwrap_or_default()),
                         });
                     }
-                    None => out.notes.push(format!(
-                        "The crash marker{} is damaged; a crash happened but its details are lost.",
-                        if process == "app" {
-                            String::new()
-                        } else {
-                            format!(" of {process}")
-                        }
+                    // Gone since the listing.
+                    Ok(None) => continue,
+                    Err(MarkerError::Damaged(_)) => out.notes.push(format!(
+                        "The crash marker{of} is damaged; a crash happened but its details are lost."
                     )),
+                    // Not in this report, so it is not cleared either: a later report may read it.
+                    Err(MarkerError::NotRead(why)) => {
+                        out.notes.push(format!(
+                            "The crash marker{of} cannot be read ({}); a crash happened and is not in this report.",
+                            why.kind()
+                        ));
+                        continue;
+                    }
                 }
                 taken.push(path);
             }
@@ -355,8 +377,10 @@ pub mod builtin {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
             for path in taken {
-                // A marker that cannot be removed is reported again next time; nothing else depends on it.
-                let _ = CrashMarker::clear(&path);
+                warned(
+                    "A crash that was reported will be reported again",
+                    CrashMarker::clear(&path),
+                );
             }
         }
     }

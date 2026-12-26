@@ -410,10 +410,10 @@ mod tests {
         fn facts(&self, _data_dir: &Path) -> MachineFacts {
             MachineFacts {
                 cpu_model: "Test CPU".into(),
-                cpu_logical_cores: 4,
+                cpu_logical_cores: Some(4),
                 cpu_physical_cores: None,
-                memory_total_mib: 1024,
-                memory_free_mib: 512,
+                memory_total_mib: Some(1024),
+                memory_free_mib: Some(512),
                 data_disk: None,
                 os: "TestOS".into(),
                 load_average: None,

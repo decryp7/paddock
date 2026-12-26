@@ -57,9 +57,15 @@ fn os_host_name() -> Option<String> {
         let mut buf = [0u8; 256];
         // SAFETY: `buf` is writable for its whole length, which is passed; the call writes at most that many bytes.
         let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-        if rc != 0 {
-            return None;
-        }
+        let named = if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        };
+        paddock_env::known(
+            "This computer's name is not known, so a report does not mask it: look for it in the preview before you send one",
+            named,
+        )?;
         let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
         let name = String::from_utf8_lossy(&buf[..end]).into_owned();
         (!name.is_empty()).then_some(name)
@@ -292,6 +298,7 @@ impl Redactor {
     /// (an app hook may have allowed them on purpose). A line that is not JSON is redacted as text.
     pub fn log_line(&self, line: &str) -> (String, RedactionCounts) {
         let mut counts = RedactionCounts::default();
+        // conformance: dropped-error — a line that is no JSON is a line of plain text, which is redacted as text below
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) {
             let out = self.log_object(map, &mut counts);
             return (Value::Object(out).to_string(), counts);

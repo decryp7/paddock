@@ -7,7 +7,7 @@
 
 use crate::{AppInfo, Collected, Redactor, Saved, Section, suggested_name};
 use jiff::Timestamp;
-use paddock_env::AppDirs;
+use paddock_env::{AppDirs, There, there};
 use paddock_jobs::CancelToken;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,11 +82,7 @@ pub fn resolve(
     let path = match &args.destination {
         Destination::Path(p) if p.is_absolute() => p.clone(),
         Destination::Path(p) => cwd.join(p),
-        Destination::Default => default_dirs
-            .iter()
-            .find(|d| d.is_dir())
-            .ok_or_else(|| format!("found no Documents, Downloads or home folder; give the file to write: {FLAG} <path.zip>"))?
-            .join(suggested_name(app, now)),
+        Destination::Default => default_dir(default_dirs)?.join(suggested_name(app, now)),
     };
     if !path
         .extension()
@@ -94,13 +90,37 @@ pub fn resolve(
     {
         return Err(format!("{} must end in .zip", path.display()));
     }
-    if path.exists() && !args.force {
-        return Err(format!(
+    if args.force {
+        return Ok(path);
+    }
+    match there(path.metadata()) {
+        There::No => Ok(path),
+        There::Yes(_) => Err(format!(
             "{} exists; add {FORCE} to replace it",
             path.display()
-        ));
+        )),
+        There::NotKnown(why) => Err(format!(
+            "it is not known whether {} exists ({why}); give another file, or add {FORCE} to write it anyway",
+            path.display()
+        )),
     }
-    Ok(path)
+}
+
+/// The first of `dirs` that is a folder.
+fn default_dir(dirs: &[PathBuf]) -> Result<&PathBuf, String> {
+    let mut unread = String::new();
+    for dir in dirs {
+        match there(dir.metadata()) {
+            There::Yes(m) if m.is_dir() => return Ok(dir),
+            There::Yes(_) | There::No => {}
+            There::NotKnown(why) => {
+                unread += &format!(" ({} cannot be read: {why})", dir.display())
+            }
+        }
+    }
+    Err(format!(
+        "found no Documents, Downloads or home folder{unread}; give the file to write: {FLAG} <path.zip>"
+    ))
 }
 
 /// Collects the report from `sections` and writes it to `dest` (already resolved). Whatever a section cannot collect is a note in the
@@ -162,6 +182,28 @@ mod tests {
             Destination::Default
         );
         assert!(parse(&["--export-diagnostics="]).unwrap().is_err());
+    }
+
+    /// Looks that fail for everybody: a link that leads to itself.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_looked_at_is_not_called_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let looping = dir.path().join("loop.zip");
+        std::os::unix::fs::symlink(&looping, &looping).unwrap();
+        let go = |destination, force| {
+            let args = ExportArgs { destination, force };
+            let dirs = std::slice::from_ref(&looping);
+            resolve(&args, &app(), dir.path(), dirs, now())
+        };
+        let why = go(Destination::Path("loop.zip".into()), false).unwrap_err();
+        assert!(
+            why.contains("not known whether") && why.contains(FORCE),
+            "{why}"
+        );
+        assert!(go(Destination::Path("loop.zip".into()), true).is_ok());
+        let why = go(Destination::Default, false).unwrap_err();
+        assert!(why.contains("loop.zip cannot be read"), "{why}");
     }
 
     #[test]
@@ -253,7 +295,7 @@ mod tests {
             now(),
         )
         .unwrap();
-        assert!(saved.files >= 3 && dest.exists());
+        assert!(saved.files >= 3 && dest.try_exists().unwrap());
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
         let mut log = String::new();
         std::io::Read::read_to_string(
