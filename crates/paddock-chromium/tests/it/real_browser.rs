@@ -373,7 +373,7 @@ fn a_real_browser_reads_a_page_and_closes_cleanly() {
     let pinned = paddock_chromium::runtime::catalogue().unwrap().version;
     match kind.self_test(&exe.path, &pinned) {
         Ok(line) => assert!(line.contains(&pinned), "{line}"),
-        Err(why) => assert!(why.contains("another version"), "{why}"),
+        Err(why) => assert!(why.to_string().contains("another version"), "{why}"),
     }
     let base = tempfile::tempdir().unwrap();
     let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");

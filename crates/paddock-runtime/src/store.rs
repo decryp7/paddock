@@ -30,11 +30,35 @@ const LOCK: &str = ".lock";
 /// What differs between runtimes: where the program is inside the unpacked archive and how to check that it runs.
 pub trait RuntimeKind: Send + Sync {
     /// The executable inside the unpacked tree `root`, as a path relative to it; `None` when the archive has none.
-    fn locate(&self, root: &Path) -> Option<PathBuf>;
+    ///
+    /// # Errors
+    /// A part of the tree can't be read, so whether it is there is not known. The archive is then kept.
+    fn locate(&self, root: &Path) -> std::io::Result<Option<PathBuf>>;
 
-    /// Runs the executable once (bounded) and says whether it works: `Ok` with what it reported (a version line), or
-    /// `Err` with the reason. `version` is the pinned version, which a good self-test compares with the output.
-    fn self_test(&self, executable: &Path, version: &str) -> std::result::Result<String, String>;
+    /// Runs the executable once (bounded) and says whether it works: `Ok` with what it reported (a version line).
+    /// `version` is the pinned version, which a good self-test compares with the output.
+    fn self_test(
+        &self,
+        executable: &Path,
+        version: &str,
+    ) -> std::result::Result<String, SelfTestError>;
+}
+
+/// Why a self-test did not pass, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfTestError {
+    /// It ran and gave a wrong answer: the release is set aside.
+    Failed(String),
+    /// Whether the release works is not known (it did not start, or gave no answer in time): nothing is changed.
+    NotKnown(String),
+}
+
+impl std::fmt::Display for SelfTestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SelfTestError::Failed(why) | SelfTestError::NotKnown(why) => f.write_str(why),
+        }
+    }
 }
 
 /// A release that was set aside: it failed its self-test, or the app found it broken.
@@ -498,7 +522,7 @@ impl RuntimeStore {
                     self.activate(ctx, &pinned.version)?;
                     Ok(self.read_release(&pinned.version).unwrap_or(existing))
                 }
-                Err(why) => Err(self.set_aside(&existing.dir, &pinned.version, why)?),
+                Err(why) => Err(self.not_passed(&existing.dir, &pinned.version, why)?),
             };
         }
         let downloads = self.root.join(DOWNLOADS);
@@ -539,7 +563,10 @@ impl RuntimeStore {
         sha256: &str,
     ) -> Result<Installed> {
         paddock_archive::extract(archive, staging, &self.archive, ctx).map_err(archive_error)?;
-        let rel = kind.locate(staging).ok_or(RuntimeError::NoExecutable)?;
+        let rel = kind
+            .locate(staging)
+            .map_err(|why| RuntimeError::io("read", staging, why))?
+            .ok_or(RuntimeError::NoExecutable)?;
         let rel_text = slashed(&rel).ok_or(RuntimeError::NoExecutable)?;
         let exe = staging.join(&rel);
         match there(exe.metadata()) {
@@ -549,7 +576,7 @@ impl RuntimeStore {
         }
         let text = match self.self_test_phase(ctx, kind, &exe, &pinned.version) {
             Ok(t) => t,
-            Err(reason) => return Err(self.set_aside(staging, &pinned.version, reason)?),
+            Err(why) => return Err(self.not_passed(staging, &pinned.version, why)?),
         };
         ctx.cancel_token().check()?;
         let marker = Marker {
@@ -585,7 +612,7 @@ impl RuntimeStore {
         kind: &dyn RuntimeKind,
         exe: &Path,
         version: &str,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<String, SelfTestError> {
         ctx.phase(Phase::items(phases::SELF_TEST, phases::SELF_TEST_LABEL, 1));
         let r = kind.self_test(exe, version);
         ctx.set(1);
@@ -631,6 +658,17 @@ impl RuntimeStore {
             }
         }
         Ok(())
+    }
+
+    /// What a self-test of `folder` that did not pass leads to: one that failed is set aside, one that is not known changes nothing.
+    fn not_passed(&self, folder: &Path, version: &str, why: SelfTestError) -> Result<RuntimeError> {
+        match why {
+            SelfTestError::Failed(reason) => self.set_aside(folder, version, reason),
+            SelfTestError::NotKnown(reason) => Ok(RuntimeError::NotTested {
+                version: version.to_string(),
+                reason,
+            }),
+        }
     }
 
     /// Moves `folder` (a staging folder or a release) to the quarantine and records it; returns the error to report.
@@ -705,7 +743,7 @@ impl RuntimeStore {
     }
 
     /// Goes back to the release before the one in use, after it passed its self-test again; the one in use becomes the
-    /// rollback target. A previous release that fails is set aside.
+    /// rollback target. A previous release that fails is set aside; one whose self-test gave no answer stays.
     pub fn rollback(&self, kind: &dyn RuntimeKind) -> Result<Installed> {
         let _hold = self.hold()?;
         let s = self.load();
@@ -721,8 +759,8 @@ impl RuntimeStore {
             .ok_or_else(|| {
                 RuntimeError::NotInstalled(format!("a previous {} version", self.name))
             })?;
-        if let Err(reason) = kind.self_test(&prev.executable, &prev.version) {
-            return Err(self.set_aside(&prev.dir, &prev.version, reason)?);
+        if let Err(why) = kind.self_test(&prev.executable, &prev.version) {
+            return Err(self.not_passed(&prev.dir, &prev.version, why)?);
         }
         let mut s = s;
         s.previous = s.active.take();
