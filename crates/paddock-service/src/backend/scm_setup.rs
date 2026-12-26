@@ -2,6 +2,7 @@
 //! ([`set_up_again`]) is now the same as a new one ([`difference`]). Pure text, read where the Service Control Manager keeps it, in the
 //! registry: one question, and its names and numbers don't depend on the display language as those of `sc qc` do.
 
+use crate::hardening::SDDL_DURING_UPDATE;
 use crate::render::{ScmConfig, sc_commands};
 use crate::spec::WindowsStart;
 use std::collections::BTreeMap;
@@ -9,13 +10,51 @@ use std::collections::BTreeMap;
 /// `SERVICE_WIN32_OWN_PROCESS`, `SERVICE_AUTO_START` and `SERVICE_ERROR_NORMAL`: what `sc create` gives a service.
 const NEW: [(&str, u64); 3] = [("Type", 0x10), ("Start", 2), ("ErrorControl", 1)];
 
+/// The values that this copy judges, as `sc` writes them. Windows doesn't mind capitals in their names, and services have both
+/// `DelayedAutostart` and `DelayedAutoStart`.
+const KNOWN: [&str; 15] = [
+    "Type",
+    "Start",
+    "ErrorControl",
+    "ImagePath",
+    "ObjectName",
+    "DisplayName",
+    "Description",
+    "DelayedAutostart",
+    "RequiredPrivileges",
+    "FailureActions",
+    "FailureActionsOnNonCrashFailures",
+    // These a new service doesn't have.
+    "ServiceSidType",
+    "DependOnService",
+    "FailureCommand",
+    "RebootMessage",
+];
+
+/// Whether these rights are ours: the planned ones, or those that an update that was cut off left behind.
+pub(super) fn rights_are_ours(rights: &str, planned: &str) -> bool {
+    [planned, SDDL_DURING_UPDATE]
+        .iter()
+        .any(|ours| same_rights(rights, ours))
+}
+
+/// Whether the rights of an update are still there: it isn't done, and nothing is wrong with the service.
+pub(super) fn rights_of_an_update(rights: &str) -> bool {
+    same_rights(rights, SDDL_DURING_UPDATE)
+}
+
+fn same_rights(rights: &str, ours: &str) -> bool {
+    aces(ours).is_some() && aces(rights) == aces(ours)
+}
+
 /// The key that holds the service.
 pub(super) fn key(name: &str) -> String {
     format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}")
 }
 
 /// The `sc` calls that give a service that is there the state of a new one. `sc config` changes only what it is given, so every property that
-/// `sc create` sets by itself is given here. What these calls can't set back, [`difference`] finds.
+/// `sc create` sets by itself is given here. What these calls can't set back, [`difference`] finds. Two things neither of them sees, and only an
+/// administrator could have changed: the owner of the service, and the rights on its key in the registry.
 pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
     let own = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let mut calls = vec![
@@ -50,7 +89,7 @@ pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
     calls
 }
 
-/// What is different from a new service, in words for the log; `None`: nothing. `registry` is what `reg query` prints for [`key`], `rights` what
+/// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list. `registry` is what `reg query` prints for [`key`], `rights` what
 /// `sc sdshow` prints. A value that a new service doesn't have is a difference too, whatever it means.
 pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
     let (values, keys) = entries(registry);
@@ -77,29 +116,13 @@ pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<
         "ObjectName" => text(name).eq_ignore_ascii_case("LocalSystem"),
         "DisplayName" => text(name) == c.display_name,
         "Description" => text(name) == c.description,
-        "DependOnService" | "DependOnGroup" | "FailureCommand" | "RebootMessage" => {
-            text(name).is_empty()
-        }
+        "DependOnService" | "FailureCommand" | "RebootMessage" => text(name).is_empty(),
         "RequiredPrivileges" => list(name) == privileges,
         "FailureActions" => failure_actions(text(name)).as_ref() == Some(&planned_actions(c)),
         // A new service doesn't have it.
         _ => false,
     };
-    // Those that a new service has, and those that are there.
-    let has = [
-        "Type",
-        "Start",
-        "ErrorControl",
-        "ImagePath",
-        "ObjectName",
-        "DisplayName",
-        "Description",
-        "DelayedAutostart",
-        "RequiredPrivileges",
-        "FailureActions",
-        "FailureActionsOnNonCrashFailures",
-    ];
-    if let Some(name) = has
+    if let Some(name) = KNOWN
         .into_iter()
         .chain(values.keys().copied())
         .find(|n| !same(n))
@@ -113,7 +136,7 @@ pub(super) fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<
         return Some(format!("it has the key {name}"));
     }
     match &c.sddl {
-        Some(sddl) if aces(sddl).is_some() && aces(sddl) == aces(rights) => None,
+        Some(sddl) if same_rights(rights, sddl) => None,
         Some(_) => Some(format!("its rights are `{}`", rights.trim())),
         // What Windows gives a new service isn't written down here, so nobody can say whether they were changed.
         None => Some("its rights can't be set back".into()),
@@ -127,7 +150,11 @@ fn entries(registry: &str) -> (BTreeMap<&str, &str>, Vec<&str>) {
     for line in registry.lines().map(str::trim_end) {
         if let Some(value) = line.strip_prefix("    ") {
             if let Some((name, rest)) = value.split_once("    REG_") {
-                values.insert(name, rest.split_once("    ").map_or("", |(_, data)| data));
+                let known = KNOWN.into_iter().find(|k| k.eq_ignore_ascii_case(name));
+                values.insert(
+                    known.unwrap_or(name),
+                    rest.split_once("    ").map_or("", |(_, data)| data),
+                );
             }
         } else if line.starts_with("HKEY_") {
             keys.push(line);
@@ -232,7 +259,7 @@ mod tests {
     }
 
     /// As `reg query` prints the key of a service that was made with `sc create` and the calls after it.
-    const REGISTRY: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n    Type    REG_DWORD    0x10\r\n    Start    REG_DWORD    0x2\r\n    ErrorControl    REG_DWORD    0x1\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Pitwall\\pitwall-server.exe\" --service\r\n    DisplayName    REG_SZ    Pitwall server\r\n    ObjectName    REG_SZ    LocalSystem\r\n    DelayedAutostart    REG_DWORD    0x1\r\n    Description    REG_SZ    Serves models.\r\n    RequiredPrivileges    REG_MULTI_SZ    SeChangeNotifyPrivilege\\0SeImpersonatePrivilege\r\n    FailureActions    REG_BINARY    805101000000000000000000030000001400000001000000102700000100000060EA000001000000E0930400\r\n    FailureActionsOnNonCrashFailures    REG_DWORD    0x1\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\\Security\r\n";
+    const REGISTRY: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n    DelayedAutostart    REG_DWORD    0x1\r\n    Description    REG_SZ    Serves models.\r\n    DisplayName    REG_SZ    Pitwall server\r\n    ErrorControl    REG_DWORD    0x1\r\n    FailureActions    REG_BINARY    805101000000000000000000030000001400000001000000102700000100000060EA000001000000E0930400\r\n    FailureActionsOnNonCrashFailures    REG_DWORD    0x1\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Pitwall\\pitwall-server.exe\" --service\r\n    ObjectName    REG_SZ    LocalSystem\r\n    RequiredPrivileges    REG_MULTI_SZ    SeChangeNotifyPrivilege\\0SeImpersonatePrivilege\r\n    Start    REG_DWORD    0x2\r\n    Type    REG_DWORD    0x10\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\\Security\r\n";
     const RIGHTS: &str = "\r\nD:(A;;LCRP;;;IU)(A;;SWLCCC;;;SY)S:(AU;FA;CC;;;WD)\r\n";
 
     #[test]
@@ -244,6 +271,10 @@ mod tests {
             "    DependOnService    REG_MULTI_SZ    \r\n    FailureCommand    REG_SZ    \r\n    Start  ",
         );
         assert_eq!(difference(&more, RIGHTS, &config()), None);
+        // Real services have it in both spellings.
+        let other = REGISTRY.replace("DelayedAutostart", "DelayedAutoStart");
+        assert_ne!(other, REGISTRY);
+        assert_eq!(difference(&other, RIGHTS, &config()), None);
     }
 
     /// Each line of the good text is missing once, and damaged once: every one of them counts.
@@ -264,6 +295,24 @@ mod tests {
         }
         for odd in ["", "ERROR: Access is denied.", "HKEY_LOCAL_MACHINE\\X"] {
             assert!(difference(odd, RIGHTS, &config()).is_some(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_rights_of_an_update_that_was_cut_off_are_ours() {
+        use crate::hardening::SDDL_USERS_MAY_START;
+        // As Windows prints them.
+        let audit = "S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)";
+        for ours in [SDDL_USERS_MAY_START, SDDL_DURING_UPDATE] {
+            let printed = format!("\r\n{}{audit}\r\n", ours.replace("LCLORC", "LOLCRC"));
+            assert!(rights_are_ours(&printed, SDDL_USERS_MAY_START), "{printed}");
+        }
+        let during = aces(SDDL_DURING_UPDATE).unwrap();
+        let planned = aces(SDDL_USERS_MAY_START).unwrap();
+        assert_eq!(during.len(), planned.len());
+        assert!(during.iter().any(|a| a[5] == "IU" && !a[2].contains("RP")));
+        for other in ["", "D:(A;;GA;;;WD)", "D:"] {
+            assert!(!rights_are_ours(other, SDDL_USERS_MAY_START), "{other}");
         }
     }
 

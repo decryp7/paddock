@@ -188,8 +188,8 @@ pub enum RegisterError {
     /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
     /// nothing is removed because of it.
     NoAnswer(String),
-    /// A new service that would start with the computer could not be checked before its first start, so it was taken back at once, on purpose:
-    /// it was never started, and nobody knows what it would run or may do. The text says why and that an install again is the way out.
+    /// A service could not be checked before its start, so it was not started, and nobody knows whether it is right. A new one was taken back at
+    /// once, on purpose; one that was there before an update stays. The text says why and that an install again is the way out.
     UncheckedBeforeStart(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).

@@ -1442,8 +1442,14 @@ impl Machine {
     }
 
     fn held(&self) -> Held {
+        let mut service = self.scm.service("DynoHelper");
+        if let Some(held) = &mut service {
+            // Windows reads "not there" as 0: `sc sidtype none` writes the 0 that a new service doesn't have.
+            let none = "REG_DWORD    0x0".to_string();
+            held.values.entry("ServiceSidType".into()).or_insert(none);
+        }
         (
-            self.scm.service("DynoHelper"),
+            service,
             self.plist(),
             is(&self.on),
             is(&self.runs),
@@ -1581,8 +1587,8 @@ fn an_update_over_a_changed_service_ends_like_a_new_install() {
     let fresh = Machine::new(Os::Windows, &FakeSystem::new(), 0);
     fresh.ships(NEW);
     fresh.install().unwrap();
-    let mut like_new = fresh.held();
-    let in_place: [(&str, Change); 16] = [
+    let like_new = fresh.held();
+    let in_place: [(&str, Change); 15] = [
         ("nothing", |_| {}),
         ("other arguments", |s| {
             let other = format!("REG_EXPAND_SZ    \"{WIN_PROGRAM}\" --other");
@@ -1620,11 +1626,12 @@ fn an_update_over_a_changed_service_ends_like_a_new_install() {
             s.values.remove("FailureActions");
             s.values.remove("FailureActionsOnNonCrashFailures");
         }),
+    ];
+    let made_again: [(&str, Change); 5] = [
+        // A handle that was opened with these rights outlives them.
         ("everybody may change it", |s| {
             s.rights = "D:(A;;GA;;;WD)".into()
         }),
-    ];
-    let made_again: [(&str, Change); 4] = [
         // Windows would start `C:\\Program` first.
         ("a path without its quotes", |s| {
             set(
@@ -1647,18 +1654,147 @@ fn an_update_over_a_changed_service_ends_like_a_new_install() {
         let machine = Machine::with_the_old_version(Os::Windows);
         machine.scm.change("DynoHelper", change);
         machine.install().unwrap_or_else(|e| panic!("{what}: {e}"));
-        let mut held = machine.held();
-        // "Not set" and "0" are the same here: `sc sidtype none` writes the 0 that a new one doesn't have.
-        for one in [&mut held, &mut like_new] {
-            let values = &mut one.0.as_mut().unwrap().values;
-            values
-                .entry("ServiceSidType".into())
-                .or_insert("REG_DWORD    0x0".into());
-        }
-        assert_eq!(held, like_new, "{what}");
+        assert_eq!(machine.held(), like_new, "{what}");
         assert_eq!(machine.ran("sc delete"), again, "{what}");
         assert_eq!(machine.ran("sc create"), again, "{what}");
     }
+}
+
+/// A step of the update fails for a reason that has nothing to do with the service (Windows is short of something, shuts down, or refuses):
+/// that alone never deletes it.
+#[test]
+fn a_step_that_fails_deletes_no_service() {
+    let good = Machine::with_the_old_version(Os::Windows);
+    good.install().unwrap();
+    let steps = good.sys.commands();
+    assert!(steps.iter().any(|s| s.starts_with("reg query HKLM")));
+    for step in &steps {
+        for code in [1, 5, 1055, 1115, 1722, 1727] {
+            let machine = Machine::with_the_old_version(Os::Windows);
+            machine.sys.answer(step, Output::code(code));
+            let done = machine.install();
+            let case = format!("`{step}` ends with {code}: {done:?}");
+            assert!(!machine.ran("sc delete"), "{case}");
+            assert!(machine.at_boot().is_some(), "{case}");
+            if done.is_ok() {
+                assert_eq!(machine.held(), good.held(), "{case}");
+            }
+        }
+    }
+    // Nobody could be kept from starting the old program: it isn't stopped.
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.sys.answer("sc sdset", Output::code(5));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("it was not stopped"), "{why}");
+    assert!(!machine.ran("sc stop"));
+    // Windows is asked how the service is set up now, and says no: nobody knows whether it is right, so it isn't started.
+    let asked = "reg query HKLM";
+    let unreadable = Machine::with_the_old_version(Os::Windows);
+    unreadable.sys.answer(asked, Output::code(1));
+    // The access list is read twice: before the stop, and here.
+    let rights = Machine::with_the_old_version(Os::Windows);
+    let (scm, asked) = (rights.scm.clone(), std::sync::atomic::AtomicU32::new(0));
+    rights.sys.on("sc sdshow", move |_, _| {
+        let first = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+        let held = scm.service("DynoHelper").unwrap().rights;
+        Ok(if first {
+            Output::ok(&held)
+        } else {
+            Output::code(5)
+        })
+    });
+    for machine in [unreadable, rights] {
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("It stays"), "{why}");
+        assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
+    }
+}
+
+/// The service has to be made again, and Windows doesn't delete it: no second one is made over it.
+#[test]
+fn a_service_that_cannot_be_deleted_is_not_made_again() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.keys.push("TriggerInfo".into());
+    });
+    machine.sys.answer("sc delete", Output::code(5));
+    machine.install().unwrap_err();
+    assert!(machine.ran("sc delete") && !machine.ran("sc create"));
+}
+
+/// The programs that were started, one after the other, on a machine where somebody else (`admin`: with the rights for it) starts the stopped
+/// service right before each command that `when` names (its number and its words).
+fn somebody_starts_it(
+    admin: bool,
+    when: impl Fn(usize, &str) -> bool + Send + Sync + 'static,
+) -> (Machine, Result<Report, InstallError>, Vec<Vec<u8>>) {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let start = {
+        let (scm, files, started) = (machine.scm.clone(), machine.files.clone(), started.clone());
+        let program = machine.layout.program.clone();
+        move |admin: bool| {
+            let Some(held) = scm.service("DynoHelper") else {
+                return Output::code(1060);
+            };
+            let users = held.rights.split('(').find(|ace| ace.ends_with(";IU)"));
+            if held.runs {
+                return Output::code(1056);
+            }
+            if !admin && !users.is_some_and(|ace| ace.contains("RP")) {
+                return Output::code(5);
+            }
+            scm.change("DynoHelper", |s| s.runs = true);
+            started
+                .lock()
+                .unwrap()
+                .push(files.content_of(&program).unwrap());
+            Output::code(0)
+        }
+    };
+    let ours = start.clone();
+    machine.sys.on("sc start", move |_, _| Ok(ours(true)));
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    machine.sys.before_each(move |line| {
+        let n = step.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if when(n, line) {
+            start(admin);
+        }
+    });
+    let done = machine.install();
+    let started = started.lock().unwrap().clone();
+    (machine, done, started)
+}
+
+/// Any user may start the helper, and Dyno's agent does when it finds it stopped. During an update nobody but an administrator can, so the old
+/// program never starts in between; and whoever starts it, an update that says "done" has left the new one running.
+#[test]
+fn nobody_gets_the_old_program_started_during_an_update() {
+    let new = |started: &[Vec<u8>]| started.iter().all(|p| p == NEW) && !started.is_empty();
+    let (machine, done, started) = somebody_starts_it(false, |_, _| true);
+    done.unwrap();
+    assert!(new(&started), "{started:?}");
+    let steps = machine.sys.commands().len();
+    for step in 0..steps {
+        let (machine, done, started) = somebody_starts_it(false, move |n, _| n == step);
+        done.unwrap_or_else(|e| panic!("step {step}: {e}"));
+        assert!(new(&started), "step {step}: {started:?}");
+        assert!(machine.scm.service("DynoHelper").unwrap().runs);
+        let (machine, done, started) = somebody_starts_it(true, move |n, _| n == step);
+        assert!(machine.at_boot().is_some());
+        if done.is_ok() {
+            assert_eq!(started.last().map(Vec::as_slice), Some(NEW), "step {step}");
+        }
+    }
+    // An administrator who doesn't stop doing it: the update says so, and the service stays.
+    let begun = std::sync::atomic::AtomicBool::new(false);
+    let (machine, done, _) = somebody_starts_it(true, move |_, line| {
+        let copies = line.starts_with("icacls");
+        begun.fetch_or(copies, std::sync::atomic::Ordering::Relaxed) || copies
+    });
+    let why = done.unwrap_err().to_string();
+    assert!(why.contains("was started again meanwhile"), "{why}");
+    assert_eq!(machine.at_boot().as_deref(), Some(NEW));
 }
 
 /// A service of another program (a 0.x helper) doesn't stay: it is deleted first, as ever.

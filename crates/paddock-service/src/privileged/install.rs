@@ -443,11 +443,15 @@ impl<'a> Installer<'a> {
     /// What is there before anything is changed. It is asked until the OS says it, for as long as an update may take to begin.
     fn look_first(&mut self) -> Result<Before, InstallError> {
         let mut wait = self.wait();
+        let others = |look: &Inspection, why: &str| {
+            log::warn!(program:? = look.program, why = why; "install: what is registered doesn't stay; it is removed first");
+            Ok(Before::Others)
+        };
         loop {
             let look = self.backend.inspect();
             let why = match (&look.registration, look.points_here) {
                 (Registration::Absent, _) if !look.present() => return Ok(Before::Nothing),
-                (Registration::Absent, _) => return Ok(Before::Others),
+                (Registration::Absent, _) => return others(&look, "a job without a registration"),
                 (Registration::Unavailable(why), _) => why.clone(),
                 (
                     Registration::Registered
@@ -456,9 +460,11 @@ impl<'a> Installer<'a> {
                     here,
                 ) => match here {
                     Some(true) => return Ok(Before::Own),
-                    Some(false) => return Ok(Before::Others),
+                    Some(false) => return others(&look, "it starts another program"),
                     // The plist or the unit was read, and it names no program: damaged. A file that can't be read is `Unavailable`.
-                    None if self.layout.os != Os::Windows => return Ok(Before::Others),
+                    None if self.layout.os != Os::Windows => {
+                        return others(&look, "it names no program");
+                    }
                     None => "the system does not say which program the service starts".into(),
                 },
             };
@@ -727,7 +733,7 @@ impl<'a> Installer<'a> {
     fn stop_existing(&mut self) -> Result<String, InstallError> {
         let mut notes: Vec<String> = Vec::new();
         // Otherwise an update that is cut off, or that gets no answer, would leave the user without a service.
-        let stays = self.before == Before::Own;
+        let mut stays = self.before == Before::Own;
         // Read before the stop: afterwards the OS may not name the process any more. The process that runs these steps is not waited for.
         let running = if self.running_here {
             None
@@ -745,6 +751,19 @@ impl<'a> Installer<'a> {
                 notes.push(format!("stop: {e}"));
             }
         } else {
+            if stays {
+                stays = self.backend.hold().map_err(|why| {
+                    failed(
+                        Step::StopExisting,
+                        format!(
+                            "the service could not be kept from being started during the update ({why}); it was not stopped, and nothing was replaced; try again; if it says the same then, remove the service and install it again"
+                        ),
+                    )
+                })?;
+                if !stays {
+                    self.before = Before::Others;
+                }
+            }
             if let Err(e) = self.backend.evict() {
                 notes.push(format!("stop: {e}"));
             }
@@ -943,8 +962,39 @@ impl<'a> Installer<'a> {
         Ok("owner, mode and hash checked".into())
     }
 
+    /// The program was replaced and checked. Whatever starts from here on is the new one, so an old one that somebody started in between has
+    /// to stop now: seen stopped once, "running" at the end means the new program.
+    fn old_one_is_stopped(&mut self) -> Result<(), InstallError> {
+        if self.backend.job_gone() {
+            return Ok(());
+        }
+        log::warn!(
+            "install: the service is not known to be stopped after its program was replaced; it is stopped once more"
+        );
+        let said = match self.backend.evict() {
+            Ok(()) => String::new(),
+            Err(e) => format!(" ({e})"),
+        };
+        let mut wait = self.wait();
+        while !self.backend.job_gone() {
+            let passed = self.passed(&wait);
+            if passed >= self.waits.gone {
+                return Err(failed(
+                    Step::Register,
+                    format!(
+                        "the program was replaced, but the old one was started again meanwhile, and the system did not say for {} s that it has stopped{said}; restart the computer and install again",
+                        passed.as_secs()
+                    ),
+                ));
+            }
+            self.pause(&mut wait);
+        }
+        Ok(())
+    }
+
     fn register(&mut self) -> Result<String, Stop> {
         let done = if self.before == Before::Own {
+            self.old_one_is_stopped()?;
             self.backend.update()
         } else {
             self.backend.register()
@@ -957,7 +1007,7 @@ impl<'a> Installer<'a> {
             }
             // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
             Err(RegisterError::NoAnswer(why)) => {
-                log::warn!(error = why.as_str(); "install: a step of the registration gave no answer; the service is looked at");
+                log::warn!(error = why.as_str(); "install: a step of the registration failed or gave no answer; the service is looked at");
                 self.unanswered = Some(why);
                 Ok("not known yet".into())
             }
@@ -1023,7 +1073,9 @@ impl<'a> Installer<'a> {
                     bad: None,
                     error: failed(
                         Step::Confirm,
-                        format!("{why}; before that, a step gave no answer: {step}. {STAYS}"),
+                        format!(
+                            "{why}; before that, a step failed or gave no answer: {step}. {STAYS}"
+                        ),
                     ),
                 },
                 None => Stop {

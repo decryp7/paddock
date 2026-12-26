@@ -211,6 +211,7 @@ impl FakeScm {
             ),
             "sidtype" => s.number("ServiceSidType", u32::from(rest[0] != "none")),
             "sdset" => s.rights = rest[0].clone(),
+            "start" if s.runs => return Output::code(1056),
             "start" => s.runs = true,
             "stop" if !s.runs => return Output::code(sc_exit::NOT_ACTIVE),
             "stop" => s.runs = false,

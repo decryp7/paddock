@@ -421,6 +421,14 @@ pub trait Backend: Send {
     /// # Errors
     /// [`RegisterError`]; a write whose read-back disagrees is [`RegisterError::NotAsWritten`], never `Ok`.
     fn register(&mut self) -> Result<Inspection, RegisterError>;
+    /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
+    /// nobody starts the old program while it is replaced. `false`: this registration must not stay (the log says why); nothing was changed.
+    ///
+    /// # Errors
+    /// The OS didn't say, or didn't do it. The service runs on.
+    fn hold(&mut self) -> Result<bool, String> {
+        Ok(true)
+    }
     /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
     /// stays, so a cut at any moment leaves one that the OS starts. The default is `register`, for mechanisms whose `register` writes over it.
     ///

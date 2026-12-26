@@ -91,7 +91,10 @@ struct Inner {
     run_states: BTreeMap<u32, paddock_proc::RunState>,
     lost: Option<Lost>,
     cut: Option<Cut>,
+    others: Option<Others>,
 }
+
+type Others = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Answers that never arrive ([`FakeSystem::lose_answer`]).
 struct Lost {
@@ -182,6 +185,12 @@ impl FakeSystem {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Somebody else, who does `act` right before each command runs; it is given the command.
+    pub fn before_each(&self, act: impl Fn(&str) + Send + Sync + 'static) -> &Self {
+        self.lock().others = Some(Arc::new(act));
+        self
     }
 
     /// Cuts the work off at a step (`None`: no longer).
@@ -417,8 +426,14 @@ impl System for FakeSystem {
     }
 
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
-        let cut = self.lock().cut.clone();
+        let (cut, others) = {
+            let inner = self.lock();
+            (inner.cut.clone(), inner.others.clone())
+        };
         Cut::step(cut);
+        if let Some(act) = others {
+            act(&format!("{program} {}", args.join(" ")));
+        }
         let mut words = vec![program.to_string()];
         words.extend(args.iter().map(|a| a.to_string()));
         let line = words.join(" ");
