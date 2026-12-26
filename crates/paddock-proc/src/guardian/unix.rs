@@ -10,6 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -496,25 +497,26 @@ pub(crate) fn guardians_started() -> u32 {
 /// Logs once that the guard is off for a reason that may change in this process (a test binary sets its hook late, a test
 /// thread acts as a user); the next start looks again.
 fn off_now(why: &str) -> bool {
-    static SAID: OnceLock<()> = OnceLock::new();
-    SAID.get_or_init(|| {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    // No `OnceLock`: a logger that starts a child itself would wait for its own warning.
+    if !SAID.swap(true, Ordering::SeqCst) {
         log::warn!(
             "The orphan guard is off: {why}; if this process is killed, its supervised children's trees are left running"
         );
-    });
+    }
     false
 }
 
 /// Logs once that a root process has no guard. That was decided and is no fault of this start: the key says so to a logger that shows
 /// warnings to a person.
 fn off_as_decided() -> bool {
-    static SAID: OnceLock<()> = OnceLock::new();
-    SAID.get_or_init(|| {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::SeqCst) {
         log::warn!(
             Decided = "ADR 0076, amendment 2026-11-09";
             "The orphan guard is off: this process runs as root, and root binaries do not use the guardian; if this process is killed, its supervised children's trees are left running"
         );
-    });
+    }
     false
 }
 

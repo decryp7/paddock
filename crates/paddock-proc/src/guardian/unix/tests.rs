@@ -1143,6 +1143,29 @@ fn a_folder_whose_marker_cannot_be_written_is_not_guarded() {
     assert!(said.contains("cannot be marked"), "{said}");
 }
 
+/// That the guard is off is said once, and also when the logger starts a child itself, which wants the guard too.
+#[test]
+fn a_logger_may_ask_for_the_guard_while_it_is_said_that_it_is_off() {
+    fn both() {
+        assert!(!off_now("a test says so") && !off_as_decided());
+    }
+    let (say, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::testchild::log_lines();
+        crate::testchild::ON_LINE.set(Some(both));
+        both();
+        say.send(crate::testchild::log_lines())
+    });
+    let said = done
+        .recv_timeout(paddock_testkit::wait::HANG_GUARD)
+        .expect("a warning about the guard never ends");
+    let said: Vec<_> = said
+        .iter()
+        .filter(|l| l.contains("The orphan guard is off"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
 /// A guardian that is refused starts (this binary on [`ENTRY`], acting as the user) and ends with code 2 and a log line.
 fn refused_guardian(owner_env: Option<String>, stdin: Stdio) -> (Option<i32>, String) {
     let d = tempfile::tempdir().unwrap();
