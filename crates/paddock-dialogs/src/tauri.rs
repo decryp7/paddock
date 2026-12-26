@@ -125,6 +125,23 @@ fn native(op: &str, label: &str) {
     let _ = (op, label);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The operations that the system refuses on this thread: on the mock runtime none ever fails.
+    static REFUSED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the system answered to `op`; a test can have it refuse.
+fn answered(op: &str, answer: ::tauri::Result<()>) -> ::tauri::Result<()> {
+    #[cfg(test)]
+    if REFUSED.with(|r| r.borrow().contains(&op)) {
+        return Err(::tauri::Error::WindowNotFound);
+    }
+    #[cfg(not(test))]
+    let _ = op;
+    answer
+}
+
 /// The names of an input's top-level fields, for the log (never their values: they may be user content).
 fn input_keys(input: Option<&Value>) -> String {
     match input {
@@ -504,7 +521,7 @@ fn apply_parent_state<R: Runtime>(app: &AppHandle<R>, parent: &str) {
     };
     native(if disabled { "disable" } else { "enable" }, parent);
     // Recorded only when the window took it; an Err leaves it unrecorded so the next apply retries.
-    match p.set_enabled(!disabled) {
+    match answered("set_enabled", p.set_enabled(!disabled)) {
         Ok(()) => dialogs.applied(parent, disabled),
         Err(why) if disabled => {
             log::warn!("The window \"{parent}\" still takes clicks behind its dialog: {why}");
@@ -836,7 +853,7 @@ fn close<R: Runtime>(
             },
         ),
     };
-    closed_once_told(told, || window.destroy())
+    closed_once_told(answered("result", told), || window.destroy())
 }
 
 /// Closes a dialog whose opener has its answer. Otherwise the dialog stays open, so that the answer is not lost: the page says why, and the

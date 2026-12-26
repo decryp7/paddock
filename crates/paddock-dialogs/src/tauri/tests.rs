@@ -1409,3 +1409,44 @@ fn a_dialog_whose_answer_did_not_arrive_stays_open() {
     });
     assert!(told.is_ok() && closed);
 }
+
+/// Runs `f` while the system refuses `op`.
+fn refused<T>(op: &'static str, f: impl FnOnce() -> T) -> T {
+    REFUSED.with(|r| r.borrow_mut().push(op));
+    let done = f();
+    REFUSED.with(|r| r.borrow_mut().clear());
+    done
+}
+
+#[test]
+fn a_window_that_refuses_to_be_disabled_or_enabled_is_said_and_asked_again() {
+    let (app, timer) = manual_app();
+    let h = app.handle().clone();
+    let said = |what: &str| {
+        let all = LOGGED.lock().unwrap_or_else(|p| p.into_inner());
+        all.iter()
+            .any(|l| l.0 == log::Level::Warn && l.1.contains(what))
+    };
+    let a = open_on(&h, "main", request("unsaved-changes"), "linux").unwrap();
+    refused("set_enabled", || timer.deadline_passes());
+    assert!(said("\"main\" still takes clicks behind its dialog"));
+    assert_eq!(state(&app).parent_change("main"), Some(true), "not done");
+    apply_parent_state(&h, "main");
+    assert_eq!(state(&app).parent_change("main"), None, "done now");
+    refused("set_enabled", || on_destroyed_on(&h, &a.label, "linux"));
+    assert!(said("\"main\" stays disabled after its dialog"));
+    assert_eq!(state(&app).parent_change("main"), Some(false), "not done");
+}
+
+#[test]
+fn the_command_that_closes_a_dialog_keeps_it_when_the_answer_did_not_arrive() {
+    let app = app();
+    let h = app.handle().clone();
+    let a = open(&h, "main", request("about")).unwrap();
+    let dialog = os_window(&app, &a.label);
+    let mark = json!({ "ok": true });
+    let lost = refused("result", || close(&h, &dialog, Some(mark.clone())));
+    assert_eq!(lost.unwrap_err().code, DialogErrorCode::Failed);
+    assert!(h.get_webview_window(&a.label).is_some(), "still open");
+    close(&h, &dialog, Some(mark)).unwrap();
+}

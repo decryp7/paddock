@@ -95,6 +95,7 @@ mod tests {
     /// start; and one that cannot be removed is reported, not raised.
     #[test]
     fn a_marker_that_cannot_be_read_or_removed_costs_only_its_report() {
+        crate::test_log::capture();
         let dir = tempfile::tempdir().unwrap();
         let path = marker_path(dir.path(), "agent");
         std::fs::create_dir_all(path.join("inside")).unwrap();
@@ -104,6 +105,11 @@ mod tests {
             PreviousRun::Crashed,
             "an unreadable marker is an unknown end"
         );
+        let said = |what: &str| {
+            let all = crate::test_log::LOGGED.lock().unwrap();
+            all.iter().any(|(_, _, m)| m.contains(what))
+        };
+        assert!(said("The run marker of the previous run could not be read"));
         m.end();
         assert!(
             paddock_testkit::path::is_dir(&path),

@@ -1565,3 +1565,12 @@ fn only_a_refused_size_is_a_popover_that_was_not_fitted() {
     assert!(fitted(refused(), || panic!("moved without its size")).is_err());
     assert!(fitted(Ok(()), refused).is_ok(), "it has the size");
 }
+
+#[test]
+fn a_popover_that_cannot_be_moved_is_fitted_all_the_same() {
+    let app = popover_app();
+    let h = app.handle();
+    assert_eq!(toggle_popover(h, Some("cpu"), icon()), Ok(true));
+    super::popover::STUCK.set(true);
+    assert_eq!(fit_popover(h, "tray-cpu", 300.0), Ok(300.0));
+}

@@ -382,10 +382,22 @@ pub fn fit_popover<R: Runtime>(
     let new_h = logical * scale;
     if (new_h - old_h).abs() >= 1.0 {
         let top = refit_top(f64::from(pos.y), old_h, new_h, below, monitor);
-        let place = || w.set_position(PhysicalPosition::new(pos.x, top.round() as i32));
+        let place = || {
+            #[cfg(test)]
+            if STUCK.get() {
+                return Err(::tauri::Error::WindowNotFound);
+            }
+            w.set_position(PhysicalPosition::new(pos.x, top.round() as i32))
+        };
         fitted(w.set_size(LogicalSize::new(width, logical)), place)?;
     }
     Ok(logical)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a popover can't be moved on this thread: on the mock runtime each one can.
+    pub(super) static STUCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A popover that took its size and not its place still has the size: that is the answer, and the place is only logged.
