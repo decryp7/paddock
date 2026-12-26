@@ -860,6 +860,19 @@ fn nothing_is_removed_while_the_state_is_lost() {
     assert_eq!(store.sweep(None).unwrap(), 1);
 }
 
+/// The backup is one change old: it names 1.0.0 as the release in use.
+#[test]
+fn an_older_state_is_not_taken_for_the_one_that_is_lost() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["1.0.0", "2.0.0", "3.0.0"]);
+    assert_eq!(store.previous().unwrap().version, "2.0.0");
+}
+
 #[test]
 fn a_clean_up_that_cannot_look_is_an_error_and_not_a_clean_store() {
     let w = World::new();

@@ -737,6 +737,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_note_of_the_holder_before_goes_as_soon_as_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path());
+        let id = SlotId::new(1).unwrap();
+        // A folder in its place: nobody can take it away as a file.
+        let note = dir.path().join("slots/s1.unread");
+        std::fs::create_dir_all(&note).unwrap();
+        let mut looks = 0;
+        let ended = hold_while(
+            &locks,
+            1,
+            dir.path(),
+            Duration::ZERO,
+            None,
+            Duration::ZERO,
+            None,
+            &mut || {
+                looks += 1;
+                if looks == 1 {
+                    std::fs::remove_dir(&note).unwrap();
+                    std::fs::write(&note, "an earlier job").unwrap();
+                }
+                looks == 1
+            },
+            &mut Vec::new(),
+        );
+        assert_eq!(ended.unwrap(), Some((id, HoldEnd::LifelineGone)));
+        assert_eq!(locks.read_note(id, Note::Unread).unwrap(), None);
+    }
+
     struct Script {
         release_after: Option<u32>,
         owner_gone_after: Option<u32>,
