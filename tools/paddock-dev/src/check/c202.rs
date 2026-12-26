@@ -6,8 +6,8 @@
 //! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
 //! So Clippy holds `let _ =` (this check holds that every crate root denies it) and `Path::exists`, and this check holds the rest.
 //!
-//! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and every module whose `cfg` names
-//! `test` or `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
+//! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
+//! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
 //! arguments), `let Ok(..) = .. else`, `if let Ok(..)` or `while let Ok(..)`. It passes when
 //!
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
@@ -35,6 +35,7 @@ use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
+use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
 /// No numbered rule of docs/rules.md holds this: it is a principle of the playbook.
@@ -225,7 +226,7 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !super::c181::is_test_attr(&m.attrs) {
+        if !only_tests(&m.attrs) {
             syn::visit::visit_item_mod(self, m);
         } else if m.content.is_none() {
             self.test_modules.push(m.ident.to_string());
@@ -233,19 +234,19 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        if !super::c181::is_test_attr(&i.attrs) {
+        if !only_tests(&i.attrs) {
             syn::visit::visit_item_impl(self, i);
         }
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !only_tests(&f.attrs) {
             syn::visit::visit_item_fn(self, f);
         }
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !only_tests(&f.attrs) {
             syn::visit::visit_impl_item_fn(self, f);
         }
     }
@@ -287,6 +288,53 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
+/// Whether an attribute list marks code that only tests see: `#[test]`, or a `cfg` that can't hold without them. `any(windows, test)` can.
+fn only_tests(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("test") || a.path().is_ident("cfg") && a.parse_args::<syn::Meta>().is_ok_and(|cfg| !can_be(true, &cfg)))
+}
+
+/// Whether a condition of a `cfg` can be `value` where nothing is built for a test. Of every other name both is taken to be possible.
+fn can_be(value: bool, cfg: &syn::Meta) -> bool {
+    let all_of_them = |list: &syn::MetaList, value: bool, every: bool| {
+        // What does not parse stops the compiler; here it hides nothing.
+        let Ok(parts) = list.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated) else {
+            return true;
+        };
+        if every {
+            parts.iter().all(|p| can_be(value, p))
+        } else {
+            parts.iter().any(|p| can_be(value, p))
+        }
+    };
+    match cfg {
+        syn::Meta::Path(name) if name.is_ident("test") => !value,
+        syn::Meta::NameValue(v) if v.path.is_ident("feature") && v.value.to_token_stream().to_string() == "\"test-support\"" => !value,
+        syn::Meta::List(l) if l.path.is_ident("all") => all_of_them(l, value, value),
+        syn::Meta::List(l) if l.path.is_ident("any") => all_of_them(l, value, !value),
+        syn::Meta::List(l) if l.path.is_ident("not") => all_of_them(l, !value, true),
+        _ => true,
+    }
+}
+
+/// Whether an attribute at the head of a root denies [`LINT`] in every build: `deny(..)`, alone or behind `not(test)`.
+fn denies(attr: &syn::Meta) -> bool {
+    let syn::Meta::List(l) = attr else { return false };
+    let Ok(parts) = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if l.path.is_ident("deny") {
+        return parts.iter().any(|p| p.path().segments.last().is_some_and(|s| s.ident == LINT));
+    }
+    let mut parts = parts.iter();
+    l.path.is_ident("cfg_attr")
+        && parts
+            .next()
+            .is_some_and(|cfg| cfg.to_token_stream().to_string().replace(' ', "") == "not(test)")
+        && parts.any(denies)
+}
+
 /// One file that was read, with what [`scan_file`] found in it.
 struct File {
     rel: String,
@@ -305,17 +353,12 @@ struct Scanned {
 fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
     let file = syn::parse_file(text)?;
     let mut w = Walk::default();
-    if !super::c181::is_test_attr(&file.attrs) {
+    if !only_tests(&file.attrs) {
         w.visit_file(&file);
     }
     w.sites.sort();
     // An empty file has nothing for the lint to look at.
-    let denies = file.items.is_empty()
-        || file.attrs.iter().any(|a| {
-            let words = a.meta.to_token_stream().to_string();
-            let has = |word: &str| words.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word);
-            has("deny") && has(LINT)
-        });
+    let denies = file.items.is_empty() || file.attrs.iter().any(|a| denies(&a.meta));
     Ok(Scanned {
         sites: w.sites,
         test_modules: w.test_modules,
@@ -368,7 +411,11 @@ fn read(rel: &str) -> bool {
 /// Whether the file is the root of a crate: a library or a program.
 fn root(rel: &str) -> bool {
     let Some((_, below)) = rel.split_once("/src/") else { return false };
-    below == "lib.rs" || below == "main.rs" || below.strip_prefix("bin/").is_some_and(|b| !b.contains('/'))
+    let own = |b: &str| match b.split_once('/') {
+        None => true,
+        Some((_, file)) => file == "main.rs",
+    };
+    below == "lib.rs" || below == "main.rs" || below.strip_prefix("bin/").is_some_and(own)
 }
 
 /// The crate a file of `crates/` belongs to.
@@ -467,7 +514,11 @@ impl Check for C202 {
             let message = format!("the file was not looked at: {why}");
             finding(f, line, message, "Repair the file.")
         };
-        for f in ctx.files().iter().filter(|f| read(f)) {
+        // Some files only (`--files`): the rest of their crates is read too, for the roots and for the modules that only tests see.
+        let asked = ctx.files();
+        let asked: BTreeSet<&str> = asked.iter().map(String::as_str).filter(|f| read(f)).collect();
+        let reached: BTreeSet<&str> = asked.iter().map(|f| crate_of(f)).collect();
+        for f in ctx.tree_files().iter().filter(|f| read(f) && reached.contains(crate_of(f))) {
             let Some(text) = ctx.read(f) else {
                 findings.push(not_read(f, 1, "it can't be read".into()));
                 continue;
@@ -490,11 +541,14 @@ impl Check for C202 {
         let mut crates: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
         let mut probes = 0;
         for file in files.iter().filter(|f| !helper(&f.rel)) {
-            probes += 1;
+            probes += usize::from(asked.contains(&*file.rel));
             crates.entry(crate_of(&file.rel)).or_default().push(file);
         }
         for (name, files) in crates {
-            let found = files.iter().flat_map(|f| judge(&f.rel, &f.text, &f.scanned.sites));
+            let found = files
+                .iter()
+                .filter(|f| asked.contains(&*f.rel))
+                .flat_map(|f| judge(&f.rel, &f.text, &f.scanned.sites));
             match held(&files) {
                 Held::Yes => findings.extend(found),
                 Held::NotYet(at) => {
@@ -502,7 +556,7 @@ impl Check for C202 {
                     findings.push(not_held_yet(at, name, places, ctx.stage()));
                 }
                 Held::NotKnown => {
-                    let message = "whether this crate is held is not known: none of its roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`) could be read";
+                    let message = "whether this crate is held is not known: none of its roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`) could be read";
                     findings.push(finding(&files[0].rel, 1, message, "Repair or add the root of the crate."));
                     findings.extend(found);
                 }

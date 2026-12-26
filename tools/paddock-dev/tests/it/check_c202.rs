@@ -160,7 +160,12 @@ fn a_crate_that_does_not_deny_the_lint_cannot_land() {
 #[test]
 fn a_crate_is_held_when_every_root_of_it_denies_the_lint() {
     let (good, bad) = (format!("{HEAD}fn f() {{}}\n"), "fn f() {}\n");
-    let roots = ["crates/a/src/lib.rs", "crates/a/src/main.rs", "crates/a/src/bin/tool.rs"];
+    let roots = [
+        "crates/a/src/lib.rs",
+        "crates/a/src/main.rs",
+        "crates/a/src/bin/tool.rs",
+        "crates/a/src/bin/two/main.rs",
+    ];
     for lacking in roots {
         let files: Vec<(&str, &str)> = roots.map(|r| (r, if r == lacking { bad } else { &good })).into();
         let got = found(&files);
@@ -256,6 +261,74 @@ fn a_file_that_does_not_parse_is_a_finding() {
         got.len() == 1 && got[0].0 == "crates/a/src/x.rs" && got[0].2.contains("not looked at"),
         "{got:?}"
     );
+}
+
+/// Code that some shipped build has is read, whatever else its `cfg` names; code that needs `test` is not.
+#[test]
+fn what_a_shipped_build_can_hold_is_read() {
+    for (cfg, read) in [
+        ("any(target_os = \"linux\", test)", true),
+        ("any(target_os = \"linux\", all(test, unix))", true),
+        ("not(test)", true),
+        ("any(windows, not(test))", true),
+        ("feature = \"latest\"", true),
+        ("not(all(test, windows))", true),
+        ("test", false),
+        ("all(test, unix)", false),
+        ("all(unix, any(test, feature = \"test-support\"))", false),
+        ("not(any(not(test), windows))", false),
+    ] {
+        for item in [
+            "fn f() {\n    look().ok();\n}\n",
+            "mod m {\n    fn f() { look().ok(); }\n}\n",
+            "impl T {\n    fn f() { look().ok(); }\n}\n",
+        ] {
+            let got = scan(&format!("#[cfg({cfg})]\n{item}")).unwrap();
+            assert_eq!(got.len(), usize::from(read), "{cfg}: {item}");
+        }
+    }
+}
+
+/// Words are no lint level, and one that holds on one system only is none for the others.
+#[test]
+fn only_a_deny_that_holds_everywhere_makes_a_crate_held() {
+    let lint = "clippy::let_underscore_must_use";
+    for (head, held) in [
+        (format!("#![deny({lint})]"), true),
+        (format!("#![deny(clippy::all, {lint}, reason = \"it hides\")]"), true),
+        (format!("#![cfg_attr(not(test), deny({lint}))]"), true),
+        (format!("//! We deny({lint}) here."), false),
+        (format!("#![doc = \"deny {lint}\"]"), false),
+        (format!("#![cfg_attr(windows, deny({lint}))]"), false),
+        (format!("#![cfg_attr(all(not(test), windows), deny({lint}))]"), false),
+        (format!("#![warn({lint})]"), false),
+        ("#![deny(clippy::let_unit_value)]".into(), false),
+    ] {
+        let got = found(&[("crates/a/src/lib.rs", &format!("{head}\nfn f() {{}}\n"))]);
+        assert_eq!(got.is_empty(), held, "{head}: {got:?}");
+    }
+}
+
+/// Asked for one file, the check still knows its crate: the root that denies the lint, and the module that only tests see.
+#[test]
+fn a_run_over_some_files_reads_the_roots_of_their_crates() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = "fn f() {\n    look().ok();\n}\n";
+    for (rel, text) in [
+        ("lib.rs", format!("{HEAD}#[cfg(test)]\nmod fake;\nmod real;\nmod other;\n")),
+        ("fake.rs", bad.into()),
+        ("real.rs", bad.into()),
+        ("other.rs", bad.into()),
+    ] {
+        let to = d.path().join("crates/a/src").join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let mut some = options(d.path(), "fixture");
+    some.files = Some(["real", "fake"].map(|f| format!("crates/a/src/{f}.rs")).into());
+    let run = run_checks_at(&some, &registry(), Stage::Landing).unwrap();
+    let got: Vec<(&str, usize)> = run.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, [("crates/a/src/real.rs", 2)], "{:?}", run.findings);
 }
 
 /// Each helper stands in the tree: a name that is gone would leave its successor unread.
