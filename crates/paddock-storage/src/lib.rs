@@ -42,9 +42,7 @@ mod storage;
 pub mod tree;
 pub mod walk;
 
-pub use category::{
-    Category, How, Item, MAX_ID_LEN, MAX_ITEMS, Source, entries, from_this_run, valid_id,
-};
+pub use category::{Category, How, Item, MAX_ID_LEN, MAX_ITEMS, Source, from_this_run, valid_id};
 pub use error::StorageError;
 pub use model::{
     CategoryClearResult, ClearChoice, ClearRequest, ItemView, Kind, SizeNode, Skipped,

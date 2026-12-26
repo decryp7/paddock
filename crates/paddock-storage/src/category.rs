@@ -214,12 +214,7 @@ impl Source for Vec<Category> {
     }
 }
 
-/// The entries of `dir` (at most [`MAX_ITEMS`]), sorted; nothing when it is missing.
-pub fn entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    entries_up_to(dir, MAX_ITEMS).map(|(entries, _)| entries)
-}
-
-/// [`entries`] with its limit; the answer says too whether there are more.
+/// The entries of `dir` (at most `limit`), sorted, and whether there are more; nothing when it is missing.
 fn entries_up_to(dir: &Path, limit: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
     let listed = match there(std::fs::read_dir(dir)) {
         There::Yes(listed) => listed,
@@ -336,7 +331,12 @@ mod tests {
         assert_eq!(names, ["a.log", "b.log", "today.log"]);
         assert_eq!(c.items[2].protect.as_deref(), Some("being written"));
         assert_eq!(c.note.as_deref(), Some("Today's log is kept."));
-        assert!(entries(&d.path().join("missing")).unwrap().is_empty());
+        assert!(
+            entries_up_to(&d.path().join("missing"), 1)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let none = Category::new("logs", "Logs", Kind::Data).entries(|_| None);
         assert!(none.items.is_empty(), "no folder, no entries");
     }
@@ -433,12 +433,28 @@ mod tests {
     }
 
     #[test]
+    fn the_limit_of_files_holds_where_an_app_asks() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..=MAX_ITEMS {
+            std::fs::File::create(d.path().join(i.to_string())).unwrap();
+        }
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let why = from_this_run(d.path(), Some(later), "opened").unwrap();
+        assert!(why.contains("not known"), "{why}");
+        let c = Category::new("logs", "Logs", Kind::Data)
+            .folder(d.path())
+            .entries(|_| None);
+        assert!(c.more, "what was left out is said");
+        assert_eq!(c.items.len(), MAX_ITEMS);
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("f");
         write(&file, 1);
         // A file in the place of the folder: reading it as a folder fails on every system, for an administrator too.
-        assert!(entries(&file).is_err());
+        assert!(entries_up_to(&file, 1).is_err());
         let c = Category::new("logs", "Logs", Kind::Data)
             .folder(&file)
             .entries(|_| None);
