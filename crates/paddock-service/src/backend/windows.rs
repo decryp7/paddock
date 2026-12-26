@@ -14,7 +14,7 @@
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
     Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, as_written,
-    ask_again, no_answer, with_failure,
+    ask_again, identified, no_answer, with_failure,
 };
 use crate::parse::{
     SC_DEMAND_START, SC_DISABLED, SC_RUNNING, SC_SERVICE_SPECIFIC, SC_STOPPED, has_last_exit,
@@ -633,14 +633,16 @@ impl Backend for WindowsService {
         matches!(self.state(), Ok(None | Some(SC_STOPPED)))
     }
 
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let name = self.spec.name().to_string();
         match self.sys.run(SC, &["queryex", &name]) {
-            Ok(o) if o.success() => {
-                let pid = crate::parse::sc_pid(&o.stdout)?;
-                self.sys.process(pid)
-            }
-            _ => None,
+            Ok(o) if o.success() => crate::parse::sc_pid(&o.stdout)
+                .ok_or("sc queryex does not say which process the service has")?
+                .map(|pid| identified(self.sys.as_mut(), pid))
+                .transpose(),
+            Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => Ok(None),
+            Ok(o) => Err(format!("sc queryex: {}", o.reason())),
+            Err(e) => Err(format!("sc.exe {e}")),
         }
     }
 

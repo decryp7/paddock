@@ -317,23 +317,30 @@ pub fn sc_state(sc_query: &str) -> Option<u32> {
         .ok()
 }
 
-/// The process id in `sc queryex` output (`PID : 1234`); `None` when the service has no process (`0`). In another display
+/// The process id in `sc queryex` output (`PID : 1234`); `Some(None)` when the service has no process (`0`), `None` when the text does not say. In another display
 /// language it is the seventh entry (`TYPE`, `STATE`, the two exit codes, `CHECKPOINT`, `WAIT_HINT`, `PID`).
-pub fn sc_pid(sc_queryex: &str) -> Option<u32> {
+pub fn sc_pid(sc_queryex: &str) -> Option<Option<u32>> {
     sc_value(sc_queryex, "PID", 6)?
         .split_whitespace()
         .next()?
         .parse()
+        // conformance: dropped-error — `None` says that the text names no number
         .ok()
-        .filter(|p| *p != 0)
+        .map(process_or_none)
 }
 
-/// The pid in `systemctl show -p MainPID` output (`MainPID=1234`); `None` when the unit has no process (`0`).
-pub fn parse_main_pid(show: &str) -> Option<u32> {
+/// The system's `0` for "no process".
+fn process_or_none(pid: u32) -> Option<u32> {
+    (pid != 0).then_some(pid)
+}
+
+/// The pid in `systemctl show -p MainPID` output (`MainPID=1234`): `Some(None)` when the unit has no process (`0`), `None` when the text does not say.
+pub fn parse_main_pid(show: &str) -> Option<Option<u32>> {
     show.lines()
         .find_map(|l| l.trim().strip_prefix("MainPID="))
+        // conformance: dropped-error — `None` says that the text names no number
         .and_then(|v| v.trim().parse().ok())
-        .filter(|p| *p != 0)
+        .map(process_or_none)
 }
 
 /// The privileges in `sc qprivs` output (`Se…Privilege` words, sorted, once each; the names do not depend on the language).
@@ -481,8 +488,8 @@ pub mod sc_exit {
 mod tests {
     #[test]
     fn main_pid_is_read_and_zero_means_none() {
-        assert_eq!(parse_main_pid("MainPID=4242\n"), Some(4242));
-        assert_eq!(parse_main_pid("MainPID=0\n"), None);
+        assert_eq!(parse_main_pid("MainPID=4242\n"), Some(Some(4242)));
+        assert_eq!(parse_main_pid("MainPID=0\n"), Some(None));
         assert_eq!(parse_main_pid("MainPID=x\nOther=1\n"), None);
         assert_eq!(parse_main_pid(""), None);
     }
@@ -490,8 +497,8 @@ mod tests {
     #[test]
     fn the_service_process_id_is_read_from_queryex() {
         let text = "SERVICE_NAME: DynoHelper\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : 4  RUNNING\n        PID                : 9884\n        FLAGS              :\n";
-        assert_eq!(super::sc_pid(text), Some(9884));
-        assert_eq!(super::sc_pid(&text.replace("9884", "0")), None);
+        assert_eq!(super::sc_pid(text), Some(Some(9884)));
+        assert_eq!(super::sc_pid(&text.replace("9884", "0")), Some(None));
         assert_eq!(super::sc_pid("nothing here"), None);
     }
 
@@ -512,7 +519,7 @@ mod tests {
         assert_eq!(sc_state(SC_QUERY_FR), Some(SC_STOPPED));
         assert_eq!(sc_exit_codes(SC_QUERY_DE), Some((0, 0)));
         assert_eq!(sc_exit_codes(SC_QUERY_FR), Some((SC_SERVICE_SPECIFIC, 3)));
-        assert_eq!(sc_pid(SC_QUERYEX_DE), Some(4321));
+        assert_eq!(sc_pid(SC_QUERYEX_DE), Some(Some(4321)));
         assert_eq!(
             sc_config(SC_QC_DE),
             (

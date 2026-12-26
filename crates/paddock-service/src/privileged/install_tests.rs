@@ -90,6 +90,8 @@ struct State {
     /// The running job's process, and how many asks it stays alive for.
     process: Option<paddock_proc::ProcessId>,
     alive_polls: u32,
+    /// How many asks for the job's process the OS does not answer.
+    process_not_told: u32,
     /// The process table cannot be read: every look at the process is `Unknown`.
     process_unreadable: bool,
 }
@@ -197,8 +199,14 @@ impl Backend for Scripted {
     fn pause(&mut self, _how_long: Duration) {
         self.0.lock().unwrap().log.push("pause".into());
     }
-    fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
-        self.0.lock().unwrap().process
+    fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
+        let mut s = self.0.lock().unwrap();
+        s.log.push("process".into());
+        if s.process_not_told > 0 {
+            s.process_not_told -= 1;
+            return Err("sc queryex: busy".into());
+        }
+        Ok(s.process)
     }
     fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
         use paddock_proc::Presence;
@@ -1141,7 +1149,7 @@ fn windows_creates_the_service_with_one_privilege_and_a_start_dacl() {
         "sc qprivs DynoHelper",
         Output::ok("SERVICE_NAME: DynoHelper\n PRIVILEGES : SeChangeNotifyPrivilege\n"),
     );
-    sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
+    sys.answer("sc query", Output::ok("STATE : 4  RUNNING\nPID : 0\n"));
     sys.answer(
         "sc qc",
         Output::ok(&format!(
@@ -1275,6 +1283,7 @@ fn install_on(os: Os, sys: &FakeSystem, slow: u32) -> Result<Report, InstallErro
                 &unit,
                 &format!("[Service]\nExecStart={} serve\n", layout.program.display()),
             );
+            sys.answer("systemctl show -p MainPID", Output::ok("MainPID=0\n"));
             turn("systemctl enable", RUNS);
             turn("systemctl disable", NONE);
             ask(
@@ -1689,6 +1698,43 @@ fn an_unreadable_process_table_is_not_a_stopped_process_and_removes_nothing() {
         files.facts_of(Path::new(MAC_PROGRAM)).is_some(),
         "the program stays"
     );
+}
+
+#[test]
+fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
+    let files = mac_disk();
+    files.put_file(MAC_PROGRAM, b"x", 0, 0o755);
+    let backend = Scripted::with(|s| {
+        s.registered = true;
+        s.running = true;
+        s.process_not_told = u32::MAX;
+    });
+    let layout = layout_for(Os::MacOs);
+    let err = run_uninstall(&layout, &files, &backend).unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Failed { phase: Step::StopExisting, why }
+            if why.contains("sc queryex: busy") && why.contains("nothing was changed")),
+        "{err:?}"
+    );
+    assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_some());
+    let log = backend.log();
+    assert!(
+        !log.iter().any(|l| l == "evict" || l == "unregister"),
+        "{log:?}"
+    );
+
+    // An answer that comes late is waited for, and so is the process that it names.
+    let backend = Scripted::with(|s| {
+        s.registered = true;
+        s.running = true;
+        s.process = Some(helper_process());
+        s.process_not_told = 2;
+        s.alive_polls = 1;
+    });
+    run_uninstall(&layout, &files, &backend).unwrap();
+    let log = backend.log();
+    let asked = |what: &str| log.iter().filter(|l| l.starts_with(what)).count();
+    assert_eq!((asked("process"), asked("alive 4242")), (3, 2), "{log:?}");
 }
 
 #[test]

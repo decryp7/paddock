@@ -267,9 +267,13 @@ impl Manager {
     /// Whether the running job started at or after the attempt's register call (`None`: no register time, or the OS cannot say).
     pub(crate) fn job_after_register(&mut self, registered_at: Option<u64>) -> Option<bool> {
         let at = registered_at?;
-        self.backend
-            .job_process()
-            .map(|p| p.started().as_micros() >= at)
+        match self.backend.job_process() {
+            Ok(process) => process.map(|p| p.started().as_micros() >= at),
+            Err(why) => {
+                log::debug!(why = why.as_str(); "whether the job is the one just registered is not known");
+                None
+            }
+        }
     }
 
     /// Whether the running job can be the one this attempt's register call started: not when it began before that call.
@@ -285,7 +289,8 @@ impl Manager {
     /// counts only when the last look named the same one (pid and start time, rule 53). A backend that cannot name the process
     /// leaves the look alone, as the repair's own wait does.
     pub(crate) fn running_twice(&mut self) -> bool {
-        let Some(process) = self.backend.job_process() else {
+        // conformance: dropped-error — not known leaves the look alone too, as above
+        let Ok(Some(process)) = self.backend.job_process() else {
             return true;
         };
         let same = self.seen_job == Some(process);
