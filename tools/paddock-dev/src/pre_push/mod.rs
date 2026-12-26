@@ -63,6 +63,7 @@ use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
 use crate::run_step::ROW_CAP;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
+use crate::worktree::git::Folder;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
@@ -185,6 +186,12 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
     if let Err(why) = crate::safe_remove::only_a_tests_own(main) {
         return vec![format!("{p} stays: {why}")];
     }
+    // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
+    if let Folder::NotKnown(why) = Folder::of(tree) {
+        return vec![format!(
+            "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to; a later push looks again"
+        )];
+    }
     let _ = git_text(main, &["worktree", "unlock", &p]);
     let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
@@ -288,7 +295,7 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
                 There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
             },
             There::NotKnown(e) => Some(format!(
-                "whether its folder {} is gone is not known ({e}); a later push looks again",
+                "whether its folder {} is gone is not known ({e}). Next step: give this user the right to look at it; a later push looks again",
                 wt.display()
             )),
         };

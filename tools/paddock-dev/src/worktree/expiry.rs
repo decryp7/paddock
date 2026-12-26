@@ -13,7 +13,7 @@
 //! `worktree clean` releases a lock only when [`Life::releasable`] AND the work is safe (HEAD on a remote, clean, no stash,
 //! no process inside): the same checks every unlocked removal already makes ([`super::inventory::keep_reason`]).
 
-use super::git::{Repo, WorktreeInfo, git_at, key, worktrees};
+use super::git::{Folder, Repo, WorktreeInfo, git_at, key, worktrees};
 use super::note::{Note, now_secs};
 use paddock_ci_config::settings::PADDOCK_SESSION_PID;
 use paddock_cli::CliError;
@@ -87,7 +87,7 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
     let reason = w.locked.as_deref()?;
     let note = Note::parse(reason);
     let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
-    let head_age = if lock_age.is_none() && !w.prunable {
+    let head_age = if lock_age.is_none() && w.folder == Folder::There {
         git_at(std::path::Path::new(&w.path))
             .text(&["log", "-1", "--format=%ct", "HEAD"])
             .ok()

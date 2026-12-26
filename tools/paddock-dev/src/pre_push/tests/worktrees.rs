@@ -220,11 +220,54 @@ fn the_sweep_keeps_gits_entry_of_a_folder_that_cannot_be_looked_at() {
     crate::safe_remove::delete_folder(&ours).unwrap();
     std::os::unix::fs::symlink(&ours, &ours).unwrap();
     let said = sweep_stale(&main, &trees, BUILDS, &|_, _| false).1.join(" ");
-    assert!(git(&["worktree", "list", "--porcelain"]).contains("pp-"), "{said}");
+    let listed = git(&["worktree", "list", "--porcelain"]);
+    assert!(
+        listed.contains("pp-") && listed.contains("\nlocked"),
+        "nothing of it was touched: {listed}{said}"
+    );
     assert!(said.contains("git's entry") && said.contains("is gone is not known"), "{said}");
+    assert!(said.contains("stays, with its build folder"), "{said}");
     std::fs::remove_file(&ours).unwrap();
     sweep_stale(&main, &trees, BUILDS, &|_, _| false);
     assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-"));
+}
+
+/// The same with lost rights, on the worktree and on the folder around it: `git worktree remove` ends well there, forgets the worktree and
+/// leaves its folder, so git is not asked. With the rights back both go.
+#[cfg(unix)]
+#[test]
+fn the_sweep_asks_git_nothing_about_a_folder_it_may_not_look_into() {
+    use crate::git::git_text;
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may look into it", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+    let trees = d.path().join("trees");
+    let crashed = Detached::new(&main, &trees, &sha, BUILDS).unwrap();
+    let ours = crashed.path.clone();
+    std::mem::forget(crashed);
+    for (shut, mode) in [(&ours, 0o000), (&trees, 0o600)] {
+        let rights = paddock_testkit::shut_folder(shut, mode);
+        let said = super::super::remove_tree(&main, &ours, BUILDS).join(" ");
+        drop(rights);
+        let listed = git(&["worktree", "list", "--porcelain"]);
+        assert!(
+            listed.contains("pp-") && listed.contains("\nlocked"),
+            "{}: {listed}{said}",
+            shut.display()
+        );
+        assert!(said.contains("cannot be looked at"), "{said}");
+    }
+    sweep_stale(&main, &trees, BUILDS, &|_, _| false);
+    assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-") && !ours.try_exists().unwrap());
 }
 
 /// A symlink, a relative path and `~` cannot hide a folder inside the home folder.

@@ -283,7 +283,12 @@ impl Cache {
         }
         let roots = build()?;
         self.store(name, &roots, markers, tree)?;
-        self.evict(name)?;
+        // The result is stored: a cache over its cap fails nobody.
+        if let Err(why) = self.evict(name) {
+            eprintln!(
+                "::warning::deps: nothing was evicted, so the cache may grow over its cap: {why}. Next: give this user the right to read it"
+            );
+        }
         Ok(Fetched::Built)
     }
 
@@ -342,7 +347,7 @@ impl Cache {
     }
 
     /// Removes the least recently used entries until the cache is within its cap; never `keep` and never an entry whose lock
-    /// another run holds. Staging folders older than a day (a killed run's) go too.
+    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be removed is said and passed by.
     pub fn evict(&self, keep: &str) -> Result<(), String> {
         let mut entries: Vec<(SystemTime, u64, String)> = Vec::new();
         let read = std::fs::read_dir(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))?;
@@ -388,7 +393,10 @@ impl Cache {
             let Ok(Some(_held)) = HeldLock::try_lock(lock, Mode::Exclusive) else {
                 continue; // someone is using it: not now
             };
-            remove_entry(&self.root, &self.entry_dir(&name))?;
+            if let Err(why) = remove_entry(&self.root, &self.entry_dir(&name)) {
+                eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
+                continue;
+            }
             let _ = remove_entry(&self.root, &self.lock_path(&name));
             eprintln!(
                 "deps: evicted {name} ({} MiB) to stay within the {} GiB cap",

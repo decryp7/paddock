@@ -681,16 +681,12 @@ pub fn start_before_step(env: &HashMap<String, String>) {
 /// (`git worktree list --porcelain` run in `cwd`, so wherever they live on disk), never a sibling folder that is another repository.
 /// One server serves every worktree and reads its base folders only when it starts, so [`prepare`] compares this list with the one
 /// the server started with and restarts it when a worktree came or went. Sorted: the same set is the same stamp. A folder that is
-/// gone (prunable) is left out; not a repository, or git failing, gives no bases.
+/// gone is left out, one that cannot be looked at is not; not a repository, or git failing, gives no bases.
 pub(crate) fn worktree_roots(cwd: &Path) -> Vec<String> {
-    let Ok(text) = crate::worktree::git::git_at(cwd).text(&["worktree", "list", "--porcelain"]) else {
+    let Ok(list) = crate::worktree::git::worktrees_of(&crate::worktree::git::git_at(cwd)) else {
         return Vec::new();
     };
-    let mut roots: Vec<String> = crate::worktree::git::parse_worktrees(&text)
-        .into_iter()
-        .filter(|w| !w.prunable)
-        .map(|w| w.path)
-        .collect();
+    let mut roots: Vec<String> = list.into_iter().filter(|w| w.folder.may_be_a_checkout()).map(|w| w.path).collect();
     roots.sort();
     roots
 }

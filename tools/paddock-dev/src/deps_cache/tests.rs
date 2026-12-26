@@ -311,6 +311,27 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     assert!(!d.path().join("cache/node-modules-old.lock").exists());
 }
 
+/// One entry that stays is the oldest from then on: the next ones go all the same, and the fetch that stored its result ends well.
+#[cfg(unix)]
+#[test]
+fn eviction_passes_by_an_entry_that_cannot_be_removed() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may remove it", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, paddock_testkit::HANG_GUARD);
+    big_entry(&c, d.path(), "node-modules-old", 100);
+    big_entry(&c, d.path(), "node-modules-mid", 100);
+    let at = |n: &str| d.path().join("cache").join(n);
+    age(&at("node-modules-old"), 3000);
+    age(&at("node-modules-mid"), 2000);
+    let _shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
+    big_entry(&c, d.path(), "node-modules-new", 100);
+    let there = |n: &str| at(n).try_exists().unwrap();
+    assert!(there("node-modules-old") && there("node-modules-new"));
+    assert!(!there("node-modules-mid"), "the next one goes instead");
+}
+
 #[test]
 fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     let d = tempfile::tempdir().unwrap();

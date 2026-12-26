@@ -125,7 +125,7 @@ pub fn gather(run: RunGit<'_>, list: &[WorktreeInfo], skip: &str) -> (Vec<Other>
     let (mut others, mut unread) = (Vec::new(), Vec::new());
     // per-item: `git status` reads one worktree's index, so it runs inside that folder: two calls per locked worktree, checked by
     // the budget test `gathering_costs_two_git_calls_per_locked_worktree`.
-    for w in list.iter().skip(1).filter(|w| !w.prunable && w.path != skip) {
+    for w in list.iter().skip(1).filter(|w| w.folder.may_be_a_checkout() && w.path != skip) {
         let Some(reason) = &w.locked else { continue };
         let dir = Path::new(&w.path);
         let read = || -> Result<BTreeSet<String>, String> {
@@ -219,7 +219,7 @@ mod tests {
             branch: Some(branch.into()),
             detached: false,
             locked: locked.map(str::to_string),
-            prunable: false,
+            folder: crate::worktree::git::Folder::There,
         }
     }
 

@@ -2,7 +2,7 @@
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
-use super::git::Repo;
+use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
 use crate::kept_folders::lanes;
 use paddock_proc::{Claim, InstanceLock};
@@ -118,6 +118,12 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
         Ok(lanes::Hold::Taken(l)) => Some(l),
         Ok(lanes::Hold::NotALane) => None,
     };
+    // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
+    if let Folder::NotKnown(why) = Folder::of(Path::new(path)) {
+        return Err(Kept(format!(
+            "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
+        )));
+    }
     let git = repo.git();
     if locked.is_some()
         && let Err(e) = git.text(&["worktree", "unlock", path])

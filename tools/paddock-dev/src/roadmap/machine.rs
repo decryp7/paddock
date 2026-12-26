@@ -93,7 +93,11 @@ impl Machine {
 impl Sight for Machine {
     fn worktrees(&self) -> Seen<Vec<String>> {
         let all = worktrees(&self.repo).map_err(|e| e.to_string())?;
-        Ok(all.into_iter().filter(|w| !w.prunable).filter_map(|w| w.branch).collect())
+        Ok(all
+            .into_iter()
+            .filter(|w| w.folder.may_be_a_checkout())
+            .filter_map(|w| w.branch)
+            .collect())
     }
 
     fn landing(&self) -> Seen<Option<String>> {
