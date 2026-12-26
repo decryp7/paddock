@@ -69,8 +69,8 @@ impl Siblings {
         Siblings::new(
             me,
             Os::current(),
-            std::env::var("PATH").ok(),
-            Box::new(|k| std::env::var(k).ok()),
+            paddock_env::var("PATH"),
+            Box::new(paddock_env::var),
             Arc::new(crate::probe::DiskProbe),
             Arc::new(crate::native::ProcessSpawner),
         )
@@ -120,6 +120,7 @@ impl Siblings {
         crate::app::FAMILY
             .iter()
             .filter(|a| a.id != self.me.id)
+            // conformance: dropped-error — the only error is an app outside the family, and this list is the family.
             .filter_map(|a| self.presence(a.id).ok())
             .collect()
     }

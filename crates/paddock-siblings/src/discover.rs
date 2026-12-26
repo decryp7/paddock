@@ -91,7 +91,12 @@ fn find_cli(
         .map(|d| Path::new(d).join(&file));
     on_path
         .chain(install_candidates(app, cli, os, env))
-        .find(|p| probe.is_file(p))
+        .find(|p| {
+            probe.is_file(p).unwrap_or_else(|why| {
+                log::warn!("{} is passed over: {why}", p.display());
+                false
+            })
+        })
 }
 
 /// Looks for `app` on this machine. `path` is the `PATH` list.

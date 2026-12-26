@@ -128,8 +128,10 @@ impl Handoff {
             if f.to_string_lossy().chars().any(char::is_control) {
                 return Err(bad(f, "its name has control characters"));
             }
-            if !probe.is_file(f) {
-                return Err(bad(f, "there is no such file"));
+            match probe.is_file(f) {
+                Ok(true) => {}
+                Ok(false) => return Err(bad(f, "there is no such file")),
+                Err(why) => return Err(bad(f, &format!("nobody can look at it: {why}"))),
             }
         }
         Ok(Handoff::Import { files })
@@ -207,8 +209,10 @@ impl Handoff {
         if parts.next().is_some() {
             return None;
         }
+        // conformance: dropped-error — a link that names no item is none of ours, and the caller handles it as any other link.
         let item = Item::new(kind, id).ok()?;
         let h = Handoff::Show { item };
+        // conformance: dropped-error — as above.
         h.check_accepted(app).ok()?;
         Some(h)
     }
@@ -226,6 +230,13 @@ impl Handoff {
             })
             .cloned()
             .collect();
-        Handoff::import(mine, probe).ok()
+        match Handoff::import(mine, probe) {
+            Ok(import) => Some(import),
+            Err(SiblingError::NoFiles) => None,
+            Err(why) => {
+                log::warn!("What came on the command line is not imported: {why}");
+                None
+            }
+        }
     }
 }

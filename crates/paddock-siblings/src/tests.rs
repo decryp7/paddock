@@ -325,8 +325,30 @@ fn the_disk_probe_sees_files_not_folders() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a.log");
     std::fs::write(&file, "x").unwrap();
-    assert!(DiskProbe.is_file(&file));
-    assert!(!DiskProbe.is_file(dir.path()) && !DiskProbe.is_file(&dir.path().join("none")));
+    assert!(DiskProbe.is_file(&file).unwrap());
+    assert!(
+        !DiskProbe.is_file(dir.path()).unwrap()
+            && !DiskProbe.is_file(&dir.path().join("none")).unwrap()
+    );
+}
+
+struct Blind;
+
+impl crate::probe::FileProbe for Blind {
+    fn is_file(&self, _: &Path) -> std::io::Result<bool> {
+        Err(std::io::Error::other("the disk does not answer"))
+    }
+}
+
+#[test]
+fn a_file_that_nobody_can_look_at_is_not_called_missing() {
+    let e = Handoff::import(vec!["/data/a.log".into()], &Blind).unwrap_err();
+    assert!(
+        matches!(&e, SiblingError::BadFile { why, .. } if why.contains("the disk does not answer")),
+        "{e}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    assert!(DiskProbe.is_file(&dir.path().join("a\0b")).is_err());
 }
 
 // ---- opening -------------------------------------------------------------------------------------------------------

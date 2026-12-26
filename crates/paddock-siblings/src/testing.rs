@@ -18,11 +18,12 @@ impl FakeFiles {
 }
 
 impl FileProbe for FakeFiles {
-    fn is_file(&self, path: &Path) -> bool {
-        self.0
+    fn is_file(&self, path: &Path) -> std::io::Result<bool> {
+        Ok(self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(path)
+            .contains(path))
     }
 }
 
