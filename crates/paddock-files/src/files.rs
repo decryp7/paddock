@@ -580,6 +580,11 @@ mod tests {
             .grant("main", &file, Access::Read, GrantSource::Dialog)
             .unwrap();
         f.opened("files", &g, None);
-        assert!(dirs.config().join(crate::recent::FILE).exists());
+        assert!(
+            dirs.config()
+                .join(crate::recent::FILE)
+                .try_exists()
+                .unwrap()
+        );
     }
 }
