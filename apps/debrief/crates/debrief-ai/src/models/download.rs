@@ -233,21 +233,34 @@ impl Downloader<'_> {
         // A download that starts from nothing is hashed as it is written, so there is no second pass over the file
         // (a resumed one has to re-read what was already on disk, as before).
         let mut hasher = (have == 0).then(StreamHash::default);
-        let mut failures = 0u32;
+        // Both count in a row: bytes start them again.
+        let (mut failures, mut throttles) = (0u32, 0u32);
         while have < remote.size {
             if hasher.as_ref().is_some_and(|h| h.len != have) {
                 hasher = None;
             }
+            let before = have;
             let result = self.fetch_into(remote, part, have, progress, hasher.as_mut());
             have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
             if have > remote.size {
                 let _ = std::fs::remove_file(part);
                 return Err(AiError::Integrity("the host sent more data than the file size".into()));
             }
+            if have > before {
+                (failures, throttles) = (0, 0);
+            }
+            let mut asked = None;
             match result {
                 Ok(()) if have >= remote.size => {}
                 // The stream ended early without an error: treat it like a dropped connection.
                 Ok(()) => failures += 1,
+                Err(e) if e.throttle().is_some() => {
+                    throttles += 1;
+                    if throttles > segmented::MAX_THROTTLES {
+                        return Err(e);
+                    }
+                    asked = e.throttle();
+                }
                 Err(e) if e.is_transient() => {
                     failures += 1;
                     if failures >= self.opts.attempts {
@@ -262,7 +275,13 @@ impl Downloader<'_> {
                         "the connection kept dropping before the download finished; run it again to resume".into(),
                     ));
                 }
-                std::thread::sleep(self.opts.backoff * 2u32.saturating_pow(failures.saturating_sub(1)));
+                let wait = match asked {
+                    Some(after) => segmented::throttle_wait(after, self.opts.backoff),
+                    None => self.opts.backoff * 2u32.saturating_pow(failures.saturating_sub(1)),
+                };
+                if !segmented::nap(wait, || progress.is_cancelled()) {
+                    return Err(AiError::Cancelled);
+                }
             }
         }
         let got = match hasher.filter(|h| h.len == remote.size) {
