@@ -37,7 +37,12 @@ pub(crate) fn ask_job(sys: &mut dyn System, target: &str) -> Result<JobReport, S
         if let Some(program) = crate::parse::print_program(&out.stdout) {
             log::debug!(job:% = target, program:% = program; "launchd: the job's program as launchctl prints it");
         }
-        Ok(parse_job(&out.stdout))
+        let report = parse_job(&out.stdout);
+        if !report.found {
+            // Every job that launchd holds has a state, a waiting one too (`not running`, `spawn scheduled`).
+            return Err("launchctl print: it names no state of the job".into());
+        }
+        Ok(report)
     } else if out.code == Some(NOT_FOUND) || out.stderr.contains("Could not find service") {
         Ok(JobReport::default())
     } else {

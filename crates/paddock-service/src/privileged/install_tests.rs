@@ -90,6 +90,9 @@ struct State {
     /// The running job's process, and how many asks it stays alive for.
     process: Option<paddock_proc::ProcessId>,
     alive_polls: u32,
+    /// The time of the machine, and how long each question to the service manager takes on it.
+    clock: paddock_health::FakeClock,
+    question_takes: Duration,
     /// How many asks for the job's process the OS does not answer.
     process_not_told: u32,
     /// The process table cannot be read: every look at the process is `Unknown`.
@@ -157,6 +160,7 @@ impl Backend for Scripted {
     fn inspect(&mut self) -> Inspection {
         let mut s = self.0.lock().unwrap();
         s.log.push("inspect".into());
+        s.clock.advance(s.question_takes);
         look(&mut s)
     }
     fn register(&mut self) -> Result<Inspection, RegisterError> {
@@ -190,18 +194,22 @@ impl Backend for Scripted {
     fn job_gone(&mut self) -> bool {
         let mut s = self.0.lock().unwrap();
         s.log.push("job_gone".into());
+        s.clock.advance(s.question_takes);
         if s.job_held_polls > 0 {
             s.job_held_polls -= 1;
             return false;
         }
         true
     }
-    fn pause(&mut self, _how_long: Duration) {
-        self.0.lock().unwrap().log.push("pause".into());
+    fn pause(&mut self, how_long: Duration) {
+        let mut s = self.0.lock().unwrap();
+        s.clock.advance(how_long);
+        s.log.push("pause".into());
     }
     fn job_process(&mut self) -> Result<Option<paddock_proc::ProcessId>, String> {
         let mut s = self.0.lock().unwrap();
         s.log.push("process".into());
+        s.clock.advance(s.question_takes);
         if s.process_not_told > 0 {
             s.process_not_told -= 1;
             return Err("sc queryex: busy".into());
@@ -212,6 +220,7 @@ impl Backend for Scripted {
         use paddock_proc::Presence;
         let mut s = self.0.lock().unwrap();
         s.log.push(format!("alive {}", process.pid()));
+        s.clock.advance(s.question_takes);
         if s.process_unreadable {
             return Presence::Unknown;
         }
@@ -1111,6 +1120,7 @@ fn macos_registers_a_daemon_plist_that_runs_the_protected_copy() {
             // conformance: expiry-under-test — the fake backend pauses without sleeping: the install counts its polls of the fake launchd and fails
             start: Duration::from_secs(2),
             poll: Duration::from_secs(1),
+            ..Waits::default()
         })
         .install(Path::new(SOURCE))
         .unwrap_err();
@@ -1722,7 +1732,7 @@ fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
     let err = run_uninstall(&layout, &files, &backend).unwrap_err();
     assert!(
         matches!(&err, InstallError::Failed { phase: Step::StopExisting, why }
-            if why.contains("sc queryex: busy") && why.contains("nothing was changed")),
+            if why.contains("sc queryex: busy") && why.contains("was not stopped or removed")),
         "{err:?}"
     );
     assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_some());
@@ -1744,6 +1754,96 @@ fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
     let log = backend.log();
     let asked = |what: &str| log.iter().filter(|l| l.starts_with(what)).count();
     assert_eq!((asked("process"), asked("alive 4242")), (3, 2), "{log:?}");
+}
+
+/// Who starts an update gives it a time (Dyno's installer 2 minutes): one that begins late could be ended between "delete" and "create".
+#[test]
+fn a_service_manager_that_takes_its_time_does_not_get_an_update_begun_late() {
+    let slow = |not_told: u32, held: u32| {
+        Scripted::with(|s| {
+            s.registered = true;
+            s.running = true;
+            s.process = Some(helper_process());
+            s.process_not_told = not_told;
+            s.job_held_polls = held;
+            s.question_takes = Duration::from_secs(20);
+        })
+    };
+    let layout = layout_for(Os::MacOs);
+    let run = |backend: &Scripted, update: bool| {
+        let clock = backend.0.lock().unwrap().clock.clone();
+        // The computer has run for a while.
+        let start = Duration::from_secs(100);
+        clock.advance(start);
+        let files = mac_disk();
+        files.put_file(MAC_PROGRAM, b"x", 0, 0o755);
+        let (mut f, mut b, mut s) = (files, backend.clone(), FakeSystem::new());
+        let installer =
+            Installer::new(&layout, &mut f, &mut b, &mut s).with_clock(Arc::new(clock.clone()));
+        let done = if update {
+            installer.install(Path::new(SOURCE))
+        } else {
+            installer.uninstall()
+        };
+        (done, clock.monotonic() - start)
+    };
+    // No answer, or one that names the process late: an update stops here, after one question, and says how long it took.
+    for (not_told, said) in [(u32::MAX, "20 s"), (0, "40 s")] {
+        let backend = slow(not_told, 0);
+        let (done, took) = run(&backend, true);
+        let why = done.unwrap_err().to_string();
+        assert!(
+            why.contains(said) && why.contains("was not stopped or removed"),
+            "{why}"
+        );
+        assert_eq!(took, Duration::from_secs(40));
+        let log = backend.log();
+        assert!(
+            !log.iter().any(|l| l == "evict" || l == "unregister"),
+            "{log:?}"
+        );
+    }
+    // Nobody ends an uninstall, and it leaves nothing half done: it goes on with a late answer. The wait for the job ends by the clock too.
+    let (done, took) = run(&slow(0, u32::MAX), false);
+    assert!(
+        done.unwrap().phases[0]
+            .detail
+            .contains("still holds the job")
+    );
+    assert_eq!(took, Duration::from_secs(80));
+}
+
+#[test]
+fn the_waits_for_the_old_process_and_for_the_start_end_by_the_clock_too() {
+    let run = |state: fn(&mut State), install: bool| {
+        let backend = Scripted::with(state);
+        let clock = backend.0.lock().unwrap().clock.clone();
+        let (mut f, mut b, mut s) = (mac_disk(), backend, FakeSystem::new());
+        let layout = layout_for(Os::MacOs);
+        let installer =
+            Installer::new(&layout, &mut f, &mut b, &mut s).with_clock(Arc::new(clock.clone()));
+        let done = if install {
+            installer.install(Path::new(SOURCE))
+        } else {
+            installer.uninstall()
+        };
+        (done.unwrap_err().to_string(), clock.monotonic())
+    };
+    let (why, took) = run(
+        |s| {
+            s.registered = true;
+            s.process = Some(helper_process());
+            s.alive_polls = u32::MAX;
+            s.question_takes = Duration::from_secs(20);
+        },
+        false,
+    );
+    assert!(why.contains("still running 20 s"), "{why}");
+    assert_eq!(took, Duration::from_secs(60));
+    // The first look, and two of 20 s with a pause each.
+    let (why, took) = run(|s| s.question_takes = Duration::from_secs(20), true);
+    assert!(why.contains("did not start in time"), "{why}");
+    assert_eq!(took, Duration::from_secs(62));
 }
 
 /// "Runs nothing" and "nobody can tell" at the three service managers: only the second refuses, and it changes nothing.
@@ -1768,6 +1868,25 @@ fn an_uninstall_tells_a_service_that_does_not_run_from_one_that_nobody_can_ask()
             "not running",
             Ok(Output::ok("\tstate = not running\n")),
             go,
+        ),
+        (
+            Os::MacOs,
+            "waits for its start",
+            Ok(Output::ok("\tstate = spawn scheduled\n")),
+            go,
+        ),
+        (Os::MacOs, "empty answer", Ok(Output::ok("")), no),
+        (
+            Os::MacOs,
+            "runs, and no process is named",
+            Ok(Output::ok("\tstate = running\n")),
+            no,
+        ),
+        (
+            Os::MacOs,
+            "runs, and its number is no number",
+            Ok(Output::ok("\tstate = running\n\tpid = x\n")),
+            no,
         ),
         (Os::MacOs, "not registered", Ok(Output::code(113)), go),
         (
@@ -1857,7 +1976,11 @@ fn an_uninstall_tells_a_service_that_does_not_run_from_one_that_nobody_can_ask()
         assert_eq!(removed, goes_on, "{case}");
         if let Err(e) = done {
             assert!(files.facts_of(Path::new(program)).is_some(), "{case}");
-            for said in [command, "nothing was changed", "restart the computer"] {
+            for said in [
+                command,
+                "was not stopped or removed",
+                "restart the computer",
+            ] {
                 assert!(e.to_string().contains(said), "{said}: {case}");
             }
         }
