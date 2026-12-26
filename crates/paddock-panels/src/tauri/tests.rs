@@ -1071,6 +1071,29 @@ impl log::Log for Capture {
     fn flush(&self) {}
 }
 
+fn capture() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::set_logger(&Capture).expect("this test binary has no other logger");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+}
+
+/// How many warnings hold `text`.
+fn warned(text: &str) -> usize {
+    let all = WARNED.lock().unwrap();
+    all.iter().filter(|w| w.contains(text)).count()
+}
+
+/// The id of a new drag of `main` whose steps only the test makes: no tracker runs beside it.
+fn untracked(app: &::tauri::App<MockRuntime>) -> u64 {
+    let ghost: crate::ghost::request::Ghost = ghost_request().parse().unwrap();
+    ghost::ensure_window(app.handle(), ghost.size).unwrap();
+    let panels = state(app);
+    let mut drag = panels.ghost();
+    drag.begin("main", ghost.content, ghost.size, screens()).0
+}
+
 /// A pointer that the system does not find.
 struct Lost;
 
@@ -1094,27 +1117,20 @@ fn ends<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
 
 #[test]
 fn a_step_whose_pointer_cannot_be_read_ends_and_the_drag_goes_on() {
-    log::set_logger(&Capture).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
-    let said = || {
-        let all = WARNED.lock().unwrap();
-        all.iter().filter(|w| w.contains("no pointer here")).count()
-    };
+    capture();
+    let said = || warned("no pointer here");
     let app = app_with(Some(Panels::builder().pointer(Lost).build()));
     let h = app.handle().clone();
-    assert!(ghost::start(&h, "main", ghost_request().parse().unwrap(), screens()).unwrap());
-    let id = {
-        let state = state(&app);
-        let mut drag = state.ghost();
-        drag.set_visible("main", true, Ok((500.0, 500.0)));
-        drag.session_id().unwrap()
-    };
+    let id = untracked(&app);
+    state(&app)
+        .ghost()
+        .set_visible("main", true, Ok((500.0, 500.0)));
     for _ in 0..2 {
         let h = h.clone();
         assert!(ends(move || ghost::step(&h, id, 0, Duration::ZERO)));
         assert_eq!(said(), 1, "once a drag");
     }
-    assert!(ghost::start(&h, "main", ghost_request().parse().unwrap(), screens()).unwrap());
+    untracked(&app);
     ends(move || ghost::show_for(&h, "main", true));
     assert_eq!(said(), 2, "the next drag");
     assert!(live(&app));
@@ -1122,32 +1138,22 @@ fn a_step_whose_pointer_cannot_be_read_ends_and_the_drag_goes_on() {
 
 #[test]
 fn a_ghost_that_cannot_be_moved_is_said_once_a_drag_by_both_that_move_it() {
-    log::set_logger(&Capture).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
+    capture();
     let stays = "The preview of a dragged panel stays where it is";
     ghost::FAILS.set(stays);
     let app = app();
     let h = app.handle().clone();
-    let start = || {
-        let ghost = ghost_request().parse().unwrap();
-        assert!(ghost::start(&h, "main", ghost, screens()).unwrap());
-        state(&app).ghost().session_id().unwrap()
-    };
-    let said = || {
-        let all = WARNED.lock().unwrap();
-        all.iter().filter(|w| w.starts_with(stays)).count()
-    };
-    start();
+    untracked(&app);
     ghost::show_for(&h, "main", true);
     ghost::show_for(&h, "main", true);
-    assert_eq!(said(), 1);
-    let id = start();
+    assert_eq!(warned(stays), 1);
+    let id = untracked(&app);
     let away = state(&app)
         .ghost()
         .set_visible("main", true, Ok((500.0, 500.0)));
     assert!(matches!(away, (crate::ghost::Visibility::Show(_), None)));
     assert!(ghost::step(&h, id, 0, Duration::ZERO));
-    assert_eq!(said(), 2, "the next drag, by its tracker");
+    assert_eq!(warned(stays), 2, "the next drag, by its tracker");
 }
 
 #[test]

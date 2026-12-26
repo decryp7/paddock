@@ -103,7 +103,7 @@ pub(super) fn release_page<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The ghost window, created hidden on first use.
-fn ensure_window<R: Runtime>(
+pub(super) fn ensure_window<R: Runtime>(
     app: &AppHandle<R>,
     size: crate::ghost::geometry::GhostSize,
 ) -> Result<Window<R>, PanelError> {
