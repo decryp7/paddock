@@ -1788,7 +1788,7 @@ fn a_service_manager_that_takes_its_time_does_not_get_an_update_begun_late() {
         (done, clock.monotonic() - start)
     };
     // No answer, or one that names the process late: an update stops here, after one question, and says how long it took.
-    for (not_told, said) in [(u32::MAX, "20 s"), (0, "40 s")] {
+    for (not_told, said) in [(u32::MAX, " 20 s"), (0, " 40 s")] {
         let backend = slow(not_told, 0);
         let (done, took) = run(&backend, true);
         let why = done.unwrap_err().to_string();
