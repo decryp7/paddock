@@ -501,7 +501,8 @@ mod tests {
         let ran = |code| Output::fake(Outcome::fake_exit(code), r#"{"findings":[]}"#, "");
         assert_eq!(super::count_of(&ran(0)), Count::Findings(0));
         for cut in [ran(0).cut_stdout(), ran(0).cut_stderr(), ran(1).held(), ran(2).cut_stderr()] {
-            assert!(matches!(super::count_of(&cut), Count::NotMeasured(_)), "{cut:?}");
+            let got = super::count_of(&cut);
+            assert!(matches!(&got, Count::NotMeasured(why) if why.contains(" output")), "{got:?}");
         }
     }
 
