@@ -333,6 +333,15 @@ impl<'ast> Visit<'ast> for Walk {
         self.functions.pop();
     }
 
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        let test = tests_hold(&f.attrs);
+        self.functions.push(f.sig.ident.to_string());
+        self.guards.push(f.default.as_ref().map(guard_names).unwrap_or_default());
+        self.with_test(test, |w| syn::visit::visit_trait_item_fn(w, f));
+        self.guards.pop();
+        self.functions.pop();
+    }
+
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         let checked = m
             .path

@@ -136,11 +136,19 @@ impl Walk<'_> {
         }
     }
 
+    /// Runs `run` over what stands under `attrs`.
+    fn below(&mut self, attrs: &[syn::Attribute], run: impl FnOnce(&mut Self)) {
+        let marked = usize::from(tests_hold(attrs));
+        self.test_depth += marked;
+        run(self);
+        self.test_depth -= marked;
+    }
+
     fn enter(&mut self, name: &syn::Ident, attrs: &[syn::Attribute], run: impl FnOnce(&mut Self)) {
-        let marked = tests_hold(attrs);
-        if marked {
-            self.test_depth += 1;
-        }
+        self.below(attrs, |w| w.function(name, run));
+    }
+
+    fn function(&mut self, name: &syn::Ident, run: impl FnOnce(&mut Self)) {
         self.functions.push(name.to_string());
         self.frames.push(Frame {
             name: name.to_string(),
@@ -150,9 +158,6 @@ impl Walk<'_> {
         run(self);
         if let Some(f) = self.frames.pop() {
             self.finish(f);
-        }
-        if marked {
-            self.test_depth -= 1;
         }
     }
 
@@ -188,14 +193,15 @@ impl Walk<'_> {
 
 impl<'ast> Visit<'ast> for Walk<'_> {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        let marked = tests_hold(&m.attrs);
-        if marked {
-            self.test_depth += 1;
-        }
-        syn::visit::visit_item_mod(self, m);
-        if marked {
-            self.test_depth -= 1;
-        }
+        self.below(&m.attrs, |w| syn::visit::visit_item_mod(w, m));
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        self.below(&i.attrs, |w| syn::visit::visit_item_impl(w, i));
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.enter(&f.sig.ident, &f.attrs, |w| syn::visit::visit_trait_item_fn(w, f));
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {

@@ -225,6 +225,12 @@ impl<'ast> Visit<'ast> for Collect {
         syn::visit::visit_impl_item_fn(self, f);
     }
 
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if !only_tests(&f.attrs) {
+            syn::visit::visit_trait_item_fn(self, f);
+        }
+    }
+
     fn visit_path(&mut self, p: &'ast syn::Path) {
         let mut segs = p.segments.iter();
         if let (Some(first), Some(second)) = (segs.next(), segs.next())

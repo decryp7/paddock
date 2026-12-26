@@ -438,6 +438,10 @@ impl<'ast> Visit<'ast> for RustWalk {
         self.function(&f.attrs, |s| syn::visit::visit_impl_item_fn(s, f));
     }
 
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.function(&f.attrs, |s| syn::visit::visit_trait_item_fn(s, f));
+    }
+
     fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
         let saved = self.stmt_line;
         self.stmt_line = s.span().start().line;

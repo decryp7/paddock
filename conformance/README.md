@@ -91,7 +91,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C195 | the npm audit exceptions (scripts/npm-audit-allow.json) only shrink | root | gate | all | born in Rust |
 | C199 | a scanner reads production Rust through the shared test-item helper, never by cutting the text at a #[cfg(test)] landmark | root | gate | all | born in Rust |
 | C201 | no real clock decides a Rust test's verdict: no literal limit, real sleep, elapsed compare or discarded wait | root | gate | all | born in Rust |
-| C202 | the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)` or `Err(_)`, and every crate root denies it for `let _ =` | root | gate | all | born in Rust |
+| C202 | the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)`, `Err(_)`, `_` beside `Ok(..)` or `matches!(.., Ok(..))`, and every crate root denies it for `let _ =` | root | gate | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

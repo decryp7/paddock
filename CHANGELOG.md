@@ -4,11 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### Shared crates: five more forms that hide an error are refused (roadmap 1780)
+### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
 
-- Conformance C202 refuses `Err(_)`, and `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`,
+- Conformance C202 refuses `Err(_)`, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))` where no `Err` is named, and `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`,
   `is_ok_and` and `map_or` on a `Result`: outside tests, unless a reason stands beside it. It ends with 5 for a finding and 7 when it could not look.
-- C178, C181, C187, C189, C191 and C202 ask one function whether code is only for tests. Code under `cfg(any(windows, test))` is shipped, and is read.
+- C178, C187, C191 and C202 ask one function whether only tests see some code, and C181 and C189 one whether tests hold it. Code under
+  `cfg(any(windows, test))` is both, so all six read it.
 - `cargo paddock-plugin`: a `manifest.toml` that can't be looked at is no longer called missing. `paddock-plugin-package`: a program whose entry in the
   package is damaged is no longer called missing. `paddock-pitwall`: a discovery file that can't be read is no longer called damaged.
 - `paddock-live`: `RegisterError::Thread` holds what the system said, and is no longer `Copy`. `paddock-window`: a step of closing the app whose thread
@@ -17,6 +18,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-run`: `Pressure` says `failed` for a file that can't be read; before, "not offered". The lines of a log stay readable after a panic.
 - `paddock-assistant`: when the size of the conversations isn't known, none is removed for it. `paddock-ipc`: when the number of processors isn't
   known, a start gets the longest time; before, the shortest.
+- `paddock-ipc`: a child no longer ends because a signal broke off its wait for the host. `paddock-proc`: `Supervised::is_running` says no only when the
+  process is known to have ended. `paddock-env`: a damaged file that was just set aside is not removed as the oldest copy after the clock was set back.
+- `paddock-service`: on Linux the login item says why the app's program can't be found.
 
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 

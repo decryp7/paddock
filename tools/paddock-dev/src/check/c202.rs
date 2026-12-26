@@ -6,19 +6,22 @@
 //! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
 //! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root denies it. The ban in `crates/clippy.toml` holds
 //! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
-//! This check holds `.ok()`, the `let Ok(..)` forms and `Err(_)`.
+//! This check holds `.ok()`, the `let Ok(..)` forms, `Err(_)`, and an `Ok(..)` whose other answers nobody names.
 //!
 //! **Four more forms need the types:** `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` stand on an `Option` too, where nothing is lost.
 //! `./dev check dropped-errors` asks Clippy for those on a `Result` and judges them with the functions of this file ([`types`]); CI runs it on
-//! every system. The text shows this check only that a reason stands beside such a method, never that one is missing.
+//! every system. The text shows this check only that a reason stands beside such a method, never that one is missing, and not that a reason
+//! above a method of an `Option` excuses nothing: such a comment is reported by neither look.
 //!
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
-//! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
-//! arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, or `Err(_)` in a pattern (also `Err(..)` and `Err(_name)`). It passes when
+//! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok`
+//! handed on as a function, and `.ok()` in a macro's arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, `Err(_)` in a
+//! pattern (also `Err(..)` and `Err(_name)`), and, where no `Err(..)` is named, `_ => ..` in a `match` with an `Ok(..)` and
+//! `matches!(.., Ok(..))`. It passes when
 //!
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
-//! 2. the result is only borrowed (`x.as_ref().ok()`): its owner still has the error; or
+//! 2. the result is only borrowed from a name, a field or an element (`x.as_ref().ok()`): its owner still has the error; or
 //! 3. the reason stands beside it: `// conformance: dropped-error — <why the failure does not matter here>` on the line of the site or the line
 //!    above. The report lists every such place. A comment that excuses nothing is a finding of its own.
 //!
@@ -29,7 +32,10 @@
 //! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
-//! `let _r = r`; the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
+//! `let _r = r`; the `let` and `match` forms in a macro's arguments; of an error that a `match` names in part (`Err(Gone) => .., _ => ..`), the
+//! rest. A file that does not parse or can't be read is a finding: it was not looked at. The four forms by type are seen only where some system
+//! builds the code with every feature: not under `cfg(not(feature = ..))` (3 items on 26 December 2026), not under
+//! `cfg(not(debug_assertions))` (none), and not in a file that no `mod` names (none).
 //! Left out as well, because of 100 finds 95 or more would be right as they are (roadmap 1780). So many stood in the shared crates on
 //! 26 December 2026, counted by type on macOS outside the test kits: `is_ok()` 65, `is_err()` 64, `unwrap_or_else(..)` 395 (most are poisoned
 //! locks), `map_err(|_| ..)` 125 (most give a typed error), `drop(..)` 166 (most are locks). `flatten()` over results was not counted.
@@ -133,6 +139,10 @@ pub enum Form {
     LetElse,
     /// `if let Ok(..)`, `while let Ok(..)` or the same in a chain of conditions.
     IfLet,
+    /// `_ => ..` behind an `Ok(..) => ..`, in a `match` that names no `Err`.
+    Rest,
+    /// `matches!(.., Ok(..))` that names no `Err`.
+    MatchesOk,
     /// `Err(_)` in a pattern, also `Err(..)` and `Err(_name)`.
     ErrUnread,
     /// `.unwrap_or(..)`.
@@ -162,6 +172,8 @@ impl Form {
             Form::Ok => ".ok()",
             Form::LetElse => "let Ok(..) = .. else",
             Form::IfLet => "if let Ok(..)",
+            Form::Rest => "_ => ..` behind `Ok(..) => ..",
+            Form::MatchesOk => "matches!(.., Ok(..))",
             Form::ErrUnread => "Err(_)",
             Form::UnwrapOr => ".unwrap_or(..)",
             Form::UnwrapOrDefault => ".unwrap_or_default()",
@@ -259,29 +271,51 @@ fn maker_before(ts: &[TokenTree], dot: usize) -> (Maker, bool) {
     }
 }
 
-/// The patterns `Ok(..)` in a pattern, and those `Err(..)` that leave the error unread: the line of each.
-fn results(p: &syn::Pat) -> (Vec<usize>, Vec<usize>) {
-    #[derive(Default)]
-    struct Find {
-        ok: Vec<usize>,
-        unread: Vec<usize>,
-    }
-    impl<'ast> Visit<'ast> for Find {
-        fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {
-            if let Some(name) = p.path.segments.last() {
-                let line = name.ident.span().start().line;
-                if name.ident == "Ok" {
-                    self.ok.push(line);
-                } else if name.ident == "Err" && p.elems.iter().all(nobody_reads) {
+/// The results that a pattern takes apart.
+#[derive(Default)]
+struct Results {
+    /// Whether it holds an `Ok(..)`, and whether an `Err(..)`.
+    ok: bool,
+    err: bool,
+    /// The lines of those `Err(..)` that leave the error unread.
+    unread: Vec<usize>,
+}
+
+impl<'ast> Visit<'ast> for Results {
+    fn visit_pat_tuple_struct(&mut self, p: &'ast syn::PatTupleStruct) {
+        // `Ok(..)` or `Result::Ok(..)`; `Answer::Ok(..)` is a variant of another type.
+        let mut path = p.path.segments.iter().rev();
+        if let Some(name) = path.next()
+            && path.next().is_none_or(|of| of.ident == "Result")
+        {
+            let line = name.ident.span().start().line;
+            if name.ident == "Ok" {
+                self.ok = true;
+            } else if name.ident == "Err" {
+                self.err = true;
+                if p.elems.iter().all(nobody_reads) {
                     self.unread.push(line);
                 }
             }
-            syn::visit::visit_pat_tuple_struct(self, p);
         }
+        syn::visit::visit_pat_tuple_struct(self, p);
     }
-    let mut f = Find::default();
-    f.visit_pat(p);
-    (f.ok, f.unread)
+}
+
+fn results(p: &syn::Pat) -> Results {
+    let mut found = Results::default();
+    found.visit_pat(p);
+    found
+}
+
+/// What the results of a pattern come from; those of a tuple one by one, where the pattern is a tuple too.
+fn taken<'a>(pat: &'a syn::Pat, value: &'a syn::Expr, out: &mut Vec<(Results, &'a syn::Expr)>) {
+    match (pat, value) {
+        (syn::Pat::Tuple(p), syn::Expr::Tuple(v)) if p.elems.len() == v.elems.len() => {
+            p.elems.iter().zip(&v.elems).for_each(|(p, v)| taken(p, v, out));
+        }
+        _ => out.push((results(pat), value)),
+    }
 }
 
 /// `_`, `..`, or a name that says that nobody reads it.
@@ -402,30 +436,42 @@ impl Walk {
     }
 
     /// A pattern beside what it is matched with; two results in a tuple are two questions. `ok`: the form of a pattern that takes the value of
-    /// an `Ok` and leaves the error behind, with its line; in a `match` that is no form of its own, because the errors have an arm.
+    /// an `Ok` and leaves the error behind, with its line; in a `match` the arms decide that together ([`Walk::rest`]).
     fn pattern(&mut self, ok: Option<(usize, Form)>, pat: &syn::Pat, value: &syn::Expr) {
-        if let (syn::Pat::Tuple(p), syn::Expr::Tuple(v)) = (pat, value)
-            && p.elems.len() == v.elems.len()
-        {
-            for (p, v) in p.elems.iter().zip(&v.elems) {
-                self.pattern(ok, p, v);
+        let mut parts = Vec::new();
+        taken(pat, value, &mut parts);
+        for (found, value) in parts {
+            for line in found.unread {
+                self.site(line, Form::ErrUnread, maker(value));
             }
-            return;
-        }
-        let (takes_ok, unread) = results(pat);
-        for line in unread {
-            self.site(line, Form::ErrUnread, maker(value));
-        }
-        if let Some((line, form)) = ok.filter(|_| !takes_ok.is_empty()) {
-            self.site(line, form, maker(value));
+            if let Some((line, form)) = ok.filter(|_| found.ok) {
+                self.site(line, form, maker(value));
+            }
         }
     }
 
-    /// The arguments of `matches!`; what does not parse as such is read like those of any other macro.
-    fn matches(&mut self, ts: TokenStream) {
+    /// A `match` that has an arm for an `Ok` and none for an `Err`: its errors end in the arm that takes the rest without a name.
+    fn rest(&mut self, arms: &[&syn::Arm], value: &syn::Expr) {
+        let mut parts = Vec::new();
+        arms.iter().for_each(|a| taken(&a.pat, value, &mut parts));
+        let Some(rest) = arms.iter().find(|a| nobody_reads(&a.pat)) else {
+            return;
+        };
+        if parts.iter().any(|(found, _)| found.err) {
+            return;
+        }
+        let line = syn::spanned::Spanned::span(&rest.pat).start().line;
+        let lost = parts.iter().filter(|(found, _)| found.ok);
+        self.sites
+            .extend(lost.filter_map(|(_, value)| place(line, Form::Rest, maker(value))).next());
+    }
+
+    /// The arguments of the `matches!` in this line; what does not parse as such is read like those of any other macro.
+    fn matches(&mut self, line: usize, ts: TokenStream) {
         match syn::parse2::<Matches>(ts.clone()) {
             Ok(m) => {
-                self.pattern(None, &m.pattern, &m.value);
+                let form = (!results(&m.pattern).err).then_some((line, Form::MatchesOk));
+                self.pattern(form, &m.pattern, &m.value);
                 self.visit_expr(&m.value);
                 m.guard.iter().for_each(|g| self.visit_expr(g));
             }
@@ -439,7 +485,9 @@ impl Walk {
         let macro_named = |i: usize, name: &str| matches!((ts.get(i), ts.get(i + 1)), (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(p))) if id == name && p.as_char() == '!');
         for (i, t) in ts.iter().enumerate() {
             match t {
-                TokenTree::Group(g) if i >= 2 && macro_named(i - 2, "matches") => self.matches(g.stream()),
+                TokenTree::Group(g) if i >= 2 && macro_named(i - 2, "matches") => {
+                    self.matches(ts[i - 2].span().start().line, g.stream());
+                }
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Ident(id) if id == "Err" => {
                     if let Some(TokenTree::Group(g)) = ts.get(i + 1)
@@ -575,16 +623,18 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
-        for arm in m.arms.iter().filter(|a| !only_tests(&a.attrs)) {
+        let arms: Vec<&syn::Arm> = m.arms.iter().filter(|a| !only_tests(&a.attrs)).collect();
+        for arm in &arms {
             self.pattern(None, &arm.pat, &m.expr);
         }
+        self.rest(&arms, &m.expr);
         syn::visit::visit_expr_match(self, m);
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         attributes(m.tokens.clone(), &|a| lifts(a) == Some(Reason::Missing), &mut self.lifted);
         if m.path.is_ident("matches") {
-            self.matches(m.tokens.clone());
+            self.matches(syn::spanned::Spanned::span(&m.path).start().line, m.tokens.clone());
         } else {
             self.tokens(m.tokens.clone());
         }
@@ -905,7 +955,7 @@ impl Check for C202 {
     }
 
     fn title(&self) -> &'static str {
-        "the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)` or `Err(_)`, and every crate root denies it for `let _ =`"
+        "the shared crates do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)`, `Err(_)`, `_` beside `Ok(..)` or `matches!(.., Ok(..))`, and every crate root denies it for `let _ =`"
     }
 
     fn scope(&self) -> CheckScope {
@@ -918,14 +968,14 @@ impl Check for C202 {
 
     fn control(&self) -> Control {
         let red = "crates/paddock-a/src/red.rs";
-        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11, 15].into_iter().map(|line| (red, line)).collect();
+        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11, 15, 22, 24].into_iter().map(|line| (red, line)).collect();
         expect.push(("crates/paddock-b/src/lib.rs", 1));
         expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         Control {
             files: vec![
                 (
                     red,
-                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\nfn d() {\n    match look() {\n        Err(_) => {}\n        Ok(()) => {}\n    }\n}\n",
+                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\nfn d() {\n    match look() {\n        Err(_) => {}\n        Ok(()) => {}\n    }\n}\nfn e() {\n    match look() {\n        Ok(1) => {}\n        _ => {}\n    }\n    matches!(look(), Ok(1));\n}\n",
                 ),
                 (
                     "crates/paddock-a/src/lib.rs",

@@ -44,44 +44,35 @@ fn a_condition_says_who_has_the_code() {
     }
 }
 
-/// Whether a check finds its planted place when it stands under `#[cfg(<cfg>)]`.
-type Sees = fn(&str) -> bool;
+/// Whether a check finds something in a file.
+type Finds = fn(&str) -> bool;
 
-/// Each check that asks, with a place it reads.
-const CHECKS: [(&str, Sees); 6] = [
-    ("C178", |cfg| {
-        !c178::edges(&format!("#[cfg({cfg})]\nmod m {{ use crate::b::U; }}\n")).is_empty()
+/// Each check that asks, with a function that holds what it looks for.
+const CHECKS: [(&str, &str, Finds); 6] = [
+    ("C178", "fn f() { crate::b::u(); }", |t| !c178::edges(t).is_empty()),
+    ("C181", "fn f() { assert!(is_held(&p)); }", |t| !c181::scan(t, false).is_empty()),
+    (
+        "C187",
+        "fn f() { let _ = OpenOptions::new().create_new(true).open(\"a.lock\"); }",
+        |t| !c187::scan(t, false).is_empty(),
+    ),
+    ("C189", "fn f() { include_str!(\"../../../../../crates/z.rs\"); }", |t| {
+        !c189::scan(t, "apps/a/crates/c/src/lib.rs", "apps/a/crates/c", false).0.is_empty()
     }),
-    ("C181", |cfg| {
-        !c181::scan(&format!("#[cfg({cfg})]\nmod m {{ fn f() {{ assert!(is_held(&p)); }} }}\n"), false).is_empty()
+    ("C191", "fn f() { let _ = std::process::Command::new(\"df\").status(); }", |t| {
+        !c191::scan_rust(t).unwrap().is_empty()
     }),
-    ("C187", |cfg| {
-        let lock = "fn f() { let _ = OpenOptions::new().create_new(true).open(\"a.lock\"); }";
-        !c187::scan(&format!("#[cfg({cfg})]\nmod m {{ {lock} }}\n"), false).is_empty()
-    }),
-    ("C189", |cfg| {
-        let read = format!("#[cfg({cfg})]\nmod m {{ fn f() {{ include_str!(\"../../../../../crates/z.rs\"); }} }}\n");
-        !c189::scan(&read, "apps/a/crates/c/src/lib.rs", "apps/a/crates/c", false)
-            .0
-            .is_empty()
-    }),
-    ("C191", |cfg| {
-        let probe = "fn f() { let _ = std::process::Command::new(\"df\").status(); }";
-        !c191::scan_rust(&format!("#[cfg({cfg})]\nmod m {{ {probe} }}\n"))
-            .unwrap()
-            .is_empty()
-    }),
-    ("C202", |cfg| {
-        !c202::scan(&format!("#[cfg({cfg})]\nmod m {{ fn f() {{ look().ok(); }} }}\n"))
-            .unwrap()
-            .is_empty()
-    }),
+    ("C202", "fn f() { look().ok(); }", |t| !c202::scan(t).unwrap().is_empty()),
 ];
+
+/// Each place in a file where the attribute (`#`) can stand above a function or what it stands in.
+const SHAPES: [&str; 5] = ["# mod m { F }", "# F", "impl T { # F }", "# impl T { F }", "trait T { # F }"];
 
 /// Windows ships what stands under `any(windows, test)`, and a test build holds it: both kinds of check read it.
 #[test]
 fn a_check_of_production_reads_what_ships_and_a_check_of_tests_what_tests_hold() {
-    for (id, finds) in CHECKS {
+    let mut wrong = Vec::new();
+    for (id, function, finds) in CHECKS {
         let in_tests = ["C181", "C189"].contains(&id);
         for (cfg, found) in [
             ("any(windows, test)", true),
@@ -89,7 +80,13 @@ fn a_check_of_production_reads_what_ships_and_a_check_of_tests_what_tests_hold()
             ("test", in_tests),
             ("all(test, unix)", in_tests),
         ] {
-            assert_eq!(finds(cfg), found, "{id}: {cfg}");
+            for shape in SHAPES {
+                let text = shape.replace('#', &format!("#[cfg({cfg})]\n")).replace('F', function);
+                if finds(&text) != found {
+                    wrong.push(format!("{id} {cfg}: {shape}"));
+                }
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
