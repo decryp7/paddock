@@ -131,8 +131,9 @@ impl Default for Waits {
             gone: Duration::from_secs(20),
             start: Duration::from_secs(30),
             poll: Duration::from_secs(1),
-            // Leaves 90 s for the stop, the two waits of 20 s and the new registration.
-            begin: Duration::from_secs(30),
+            // An update whose commands take 10 s each still starts the new service before about 105 s. Nothing holds for a command that
+            // hangs later.
+            begin: Duration::from_secs(15),
         }
     }
 }

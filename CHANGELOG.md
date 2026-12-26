@@ -25,8 +25,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-service`: a state file that can't be read or is damaged proves no service: a start keeps waiting, and a first run doesn't say that its
   service came up. An uninstall whose service can't say which process it runs leaves the service as it is and says so; before, it
   removed the program without waiting for that process. The waits of an installation end by the clock too, and an update whose first questions
-  took 30 s (`Waits::begin`) doesn't begin; before, it could be ended between "delete" and "create". A launchd job without a state, or one that
-  runs without a process number, isn't called stopped.
+  took 15 s (`Waits::begin`) doesn't begin; before, it could more easily be ended between "delete" and "create". Nothing holds for a
+  command that hangs later. A launchd job without a state, or one that runs without a process number, isn't called stopped.
 - Tests: `FakeSystem` answers a command nobody gave it an answer for as a machine without services does, and fails the test for a question it
   doesn't know; before, every such answer was an empty success.
 - `paddock-pitwall`: only a refused connection is called "not running". Any other failure is said, and so are a discovery file that can't be used
