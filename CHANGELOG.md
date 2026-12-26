@@ -22,6 +22,7 @@ Conventional Commits; one semver tag for the whole repo.
 - Developer tool: git's lists and its "no", the audits, the gates' counts, the test cache, the trial readers and the health look count only when all
   of it came; otherwise they say "not known" or "not measured", what was missing and the limit. A landing reads a step's text whole, no longer its
   last 64 KiB. A list of processes with an error beside it keeps the folder. A program of a CI phase that was given up gives no answer.
+- `./dev health` prunes nothing when the limits set on the machine could not be read, from git or from `health.toml`; before, it took the defaults.
 
 ### Developer tool: "could not look" is not "not there" (roadmap 1791)
 

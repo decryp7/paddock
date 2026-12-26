@@ -26,7 +26,7 @@ mod tests;
 
 use check::{Ground, Outcome, lines};
 use clap::{Args, Subcommand};
-use config::Config;
+use config::Limits;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there};
 use read::RealMachine;
@@ -63,8 +63,8 @@ pub enum HealthCommand {
 pub struct Setup {
     /// The process environment.
     pub env: HashMap<String, String>,
-    /// The thresholds.
-    pub config: Config,
+    /// The thresholds, or why they are not known.
+    pub limits: Limits,
     /// Settings that were ignored, with the cause.
     pub notes: Vec<String>,
     /// The dev-targets folder, when it can be derived.
@@ -78,18 +78,17 @@ pub struct Setup {
 /// Reads the settings of this machine for a run from `cwd`.
 pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> Setup {
     let get = |k: &str| env.get(k).cloned();
-    let git = config::git_lookup(cwd);
-    let mut file_note = None;
-    let file = config::file_path(&get).and_then(|p| match std::fs::read_to_string(&p) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            file_note = Some(format!("{} cannot be read ({e}); its settings are ignored", p.display()));
-            None
-        }
-    });
-    let mut resolved = config::resolve(&git, file.as_deref());
-    resolved.notes.extend(file_note);
+    let file = match config::file_path(&get).map(|p| (std::fs::read_to_string(&p), p)) {
+        None => Ok(None),
+        Some((Ok(text), _)) => Ok(Some(text)),
+        Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Some((Err(e), p)) => Err(format!("{} cannot be read: {e}", p.display())),
+    };
+    let resolved = config::git_lookup(cwd).and_then(|git| Ok(config::resolve(&git, file?.as_deref())));
+    let (limits, notes) = match resolved {
+        Ok(r) => (Ok(r.config), r.notes),
+        Err(why) => (Err(why), Vec::new()),
+    };
     // A CI job names only its own kept folder: walking the dev-targets folder is a developer machine's business (as `self_clean`).
     let dev_targets = (!crate::disk::self_clean::in_ci(&get))
         .then(|| crate::places::dev_targets(cwd, &get).ok())
@@ -110,8 +109,8 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
         .unwrap_or_else(|| cwd.to_path_buf());
     Setup {
         env,
-        config: resolved.config,
-        notes: resolved.notes,
+        limits,
+        notes,
         dev_targets,
         disk_path,
         disk_note,
@@ -160,7 +159,7 @@ pub fn ground<'a>(s: &'a Setup) -> folders::RealGround<'a> {
 pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: Option<judge::Level>) -> Outcome {
     let machine = RealMachine { env: &s.env, wait_for_cpu };
     let mut g = ground(s);
-    let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune, name_from);
+    let mut o = check::check_machine(&machine, &s.disk_path, &s.limits, &mut g, prune, name_from);
     o.notes.splice(0..0, s.notes.iter().cloned());
     if let Some(note) = &s.disk_note {
         // Only when the disk was really read: a reading that failed says why in its own words, and no parent was measured.

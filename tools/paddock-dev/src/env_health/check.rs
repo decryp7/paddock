@@ -15,12 +15,12 @@
 //! `OUT_DIR` that cargo still believes fresh would be left without its files.
 //!
 //! Every removal asks the ground, which judges the folder again and holds its cargo locks (`folders::in_use`); a disk that cannot be
-//! read stops the prune with a note (ER-33).
+//! read stops the prune with a note (ER-33). Nor is anything pruned when the machine's limits are not known.
 //!
 //! A warning level only names the biggest kept folders and deletes nothing.
 
-use super::config::Config;
-use super::judge::{Finding, Item, Level, gib, judge};
+use super::config::{Config, Limits};
+use super::judge::{Finding, Item, Level, gib, judge_by};
 use super::read::{Machine, Reading};
 use std::path::{Path, PathBuf};
 
@@ -107,8 +107,8 @@ pub const NAMED: usize = 5;
 /// warning level.
 /// `name_from` is the lowest disk level at which the biggest kept folders are measured and named (`None`: never): measuring walks them,
 /// so a caller that must be quick asks for nothing.
-pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, name_from: Option<Level>) -> Outcome {
-    let findings = judge(reading, c);
+pub fn run(reading: &Reading, limits: &Limits, ground: &mut dyn Ground, prune: bool, name_from: Option<Level>) -> Outcome {
+    let findings = judge_by(reading, limits);
     let disk_level = findings.iter().find(|f| f.item == Item::Disk).map_or(Level::Ok, |f| f.level);
     let mut out = Outcome {
         findings,
@@ -130,8 +130,12 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, 
             )),
         }
     }
-    if disk_level == Level::Emergency && prune {
-        emergency_prune(c, ground, &mut out);
+    match limits {
+        Ok(c) if disk_level == Level::Emergency && prune => emergency_prune(c, ground, &mut out),
+        Ok(_) => {}
+        Err(why) => out.notes.push(format!(
+            "the limits set on this machine are not known, so nothing is judged by them and nothing is pruned: {why}. Next: `git config --get-regexp '^paddock.health'` shows what git says"
+        )),
     }
     out
 }
@@ -211,13 +215,13 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
 pub fn check_machine(
     machine: &dyn Machine,
     disk_path: &Path,
-    c: &Config,
+    limits: &Limits,
     ground: &mut dyn Ground,
     prune: bool,
     name_from: Option<Level>,
 ) -> Outcome {
     let reading = machine.read(disk_path);
-    run(&reading, c, ground, prune, name_from)
+    run(&reading, limits, ground, prune, name_from)
 }
 
 /// One short line for what was read and is fine, so a reader of a job's log can tell `ok` from `not looked at` (`health check` prints it;

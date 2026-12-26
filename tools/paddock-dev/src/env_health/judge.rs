@@ -1,6 +1,6 @@
 //! The levels: a pure function from a [`Reading`] and the [`Config`] to findings. Nothing here reads the machine or removes a file.
 
-use super::config::Config;
+use super::config::{Config, Limits};
 use super::read::Reading;
 
 /// What a finding says about one resource, worst last.
@@ -86,6 +86,18 @@ fn f(item: Item, level: Level, text: String) -> Finding {
 /// The machine limit of the load: the setting, else the one `./dev load` stops at for this core count.
 pub fn load_limit(c: &Config, cores: usize) -> f64 {
     c.load_warn.unwrap_or_else(|| super::config::machine_load_limit(cores))
+}
+
+/// [`judge`] with limits that may not be known: then every resource that has a limit is not measured, whatever was read.
+pub fn judge_by(r: &Reading, limits: &Limits) -> Vec<Finding> {
+    let Ok(c) = limits else {
+        let mut all = judge(r, &Config::default());
+        for x in all.iter_mut().filter(|x| !matches!(x.item, Item::Cpu | Item::Sccache)) {
+            (x.level, x.text) = (Level::NotMeasured, "(its limit on this machine is not known)".to_string());
+        }
+        return all;
+    };
+    judge(r, c)
 }
 
 /// Judges one reading. Every resource gets a finding, `Ok` ones too, so the status shows what was looked at.
