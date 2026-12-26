@@ -299,6 +299,10 @@ fn what_a_shipped_build_can_hold_is_read() {
             "{ look().ok(); }",
             "look().ok();",
             "say!(look().ok());",
+            "x = look().ok();",
+            "a.b = look().ok();",
+            "x += look().ok().unwrap_or(0);",
+            "x[0].b = look().ok();",
         ] {
             let got = scan(&format!("fn f() {{\n    #[cfg({cfg})]\n    {part}\n}}\n")).unwrap();
             assert_eq!(got.len(), usize::from(read), "{cfg}: {part}");

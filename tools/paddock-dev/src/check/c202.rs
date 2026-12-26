@@ -199,6 +199,18 @@ fn expr_attrs(e: &syn::Expr) -> &[syn::Attribute] {
         Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try TryBlock Tuple Unary Unsafe While Yield)
 }
 
+/// The part of a statement that syn gives the statement's attributes to.
+fn leftmost(mut e: &syn::Expr) -> &syn::Expr {
+    loop {
+        e = match e {
+            syn::Expr::Assign(x) => &x.left,
+            syn::Expr::Binary(x) => &x.left,
+            syn::Expr::Cast(x) => &x.expr,
+            _ => return e,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Walk {
     sites: Vec<Site>,
@@ -293,6 +305,17 @@ impl<'ast> Visit<'ast> for Walk {
     fn visit_trait_item(&mut self, i: &'ast syn::TraitItem) {
         if !only_tests(attrs_of!(i, syn::TraitItem: Const Fn Type Macro)) {
             syn::visit::visit_trait_item(self, i);
+        }
+    }
+
+    fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
+        // syn hangs the attributes of a statement on its leftmost part: in `#[cfg(test)] x = look().ok();` on `x`.
+        let of_the_statement = match s {
+            syn::Stmt::Expr(e, _) => expr_attrs(leftmost(e)),
+            _ => &[],
+        };
+        if !only_tests(of_the_statement) {
+            syn::visit::visit_stmt(self, s);
         }
     }
 
