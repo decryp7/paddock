@@ -55,17 +55,23 @@ impl RealSystem {
     }
 }
 
+/// The call of `program`, found at `at`. `heard` knows systemctl by its words, so it is told not to translate them: `LC_ALL` wins over every
+/// other setting but `LANGUAGE`. `C.UTF-8` keeps a name with other letters readable; a system without it takes `C`.
+fn helper(program: &str, at: &Path, args: &[&str]) -> std::process::Command {
+    let mut cmd = paddock_proc::command(at);
+    cmd.args(args);
+    if program == crate::paths::SYSTEMCTL {
+        cmd.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+    }
+    cmd
+}
+
 impl System for RealSystem {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
         let resolved = crate::privileged::system_tool(program).map_err(|e| {
             RunError::NotStarted(format!("{program}: the system folder is unknown: {e}"))
         })?;
-        let mut cmd = paddock_proc::command(&resolved);
-        cmd.args(args);
-        if program == crate::paths::SYSTEMCTL {
-            // `heard` knows its words, and they are translated otherwise.
-            cmd.env("LC_MESSAGES", "C");
-        }
+        let cmd = helper(program, resolved.as_ref(), args);
         let out =
             paddock_proc::run_bounded(cmd, Limits::new(self.timeout).max_output(MAX_HELPER_OUTPUT))
                 .map_err(|e| RunError::NotStarted(format!("{program}: {e}")))?;
@@ -270,6 +276,22 @@ mod tests {
             s.run("/bin/sh", &["-c", "echo done; kill -9 $$"]),
             Err(RunError::NoReply(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn systemctl_answers_untranslated_whatever_language_the_caller_uses() {
+        let mut env = paddock_testkit::env_lock();
+        env.set("LC_ALL", "de_DE.UTF-8");
+        env.set("LANGUAGE", "de");
+        let says = |program| {
+            let args = ["-c", "echo \"$LC_ALL:$LANGUAGE\""];
+            let cmd = helper(program, Path::new("/bin/sh"), &args);
+            let out = paddock_proc::run_bounded(cmd, Limits::new(Duration::from_secs(20))).unwrap();
+            out.stdout_text().trim().to_string()
+        };
+        assert_eq!(says(crate::paths::SYSTEMCTL), "C.UTF-8:");
+        assert_eq!(says(crate::paths::LAUNCHCTL), "de_DE.UTF-8:de");
     }
 
     #[cfg(unix)]
