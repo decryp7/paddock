@@ -336,7 +336,11 @@ impl ChannelsControl {
         let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         self.secrets
             .set(&name, &secret)
-            .map_err(|e| Self::store_error("The secret could not be saved", e))
+            .map_err(|e| match e.value_saved() {
+                // Its text says that the secret is saved, what is left and what to do.
+                true => ChannelsError::new(ErrorCode::StoreUnavailable, e.to_string(), true),
+                false => Self::store_error("The secret could not be saved", e),
+            })
     }
 
     /// Removes the secret of channel `id` (no error when there is none).

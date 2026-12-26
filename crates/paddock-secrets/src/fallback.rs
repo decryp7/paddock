@@ -128,6 +128,7 @@ mod tests {
 
         let e = f.set(&n(), &s("new-value")).unwrap_err();
         assert!(matches!(e, SecretsError::OldCopyLeft(_)), "{e:?}");
+        assert!(e.value_saved());
         let text = e.to_string();
         assert!(text.contains("the new value is saved"), "{text}");
         for hidden in ["old-value", "new-value", "admin key", "server"] {

@@ -900,8 +900,8 @@ let header = secrets.get(&name)?.map(|s| format!("Bearer {}", s.expose()));
   the same user can read it, like `~/.netrc`; other users cannot.
 - Fallback: `WithFileFallback::new(primary, FileSecrets::new(dir))` uses the files only when the primary is *unavailable*
   (no Secret Service, locked keychain) or has no value.
-  When an older copy in the file can't be deleted after a value was saved, `set` answers `SecretsError::OldCopyLeft`: the new value is saved, and
-  saving once more tries again.
+  When an older copy in the file can't be deleted after a value was saved, `set` answers `SecretsError::OldCopyLeft`: the new value is saved
+  (`value_saved()` is true for this error only), and saving once more tries again.
 - Old entries: `rename_entry(vault, (old_service, old_account), (new_service, new_account))` reads old, writes new, deletes
   old (idempotent, never loses the secret); Pitcrew's `Pitcrew notification channel` / `<key>` becomes `Pitcrew` /
   `channel:<key>`, its `Pitcrew Gitea API` / `<url>` becomes `Pitcrew` / `<url>:read token`, and so on.

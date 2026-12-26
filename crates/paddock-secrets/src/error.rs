@@ -28,6 +28,12 @@ impl SecretsError {
     pub fn unavailable(detail: impl fmt::Display) -> SecretsError {
         SecretsError::Unavailable(format!("the credential store is not available: {detail}"))
     }
+
+    /// Whether a `set` that answered this error has saved the new value all the same (an older copy is left): a caller doesn't say "not
+    /// saved" then, and goes on with the new value.
+    pub fn value_saved(&self) -> bool {
+        matches!(self, SecretsError::OldCopyLeft(_))
+    }
 }
 
 impl fmt::Display for SecretsError {
