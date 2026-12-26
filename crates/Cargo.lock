@@ -493,6 +493,7 @@ name = "cargo-paddock-plugin"
 version = "0.1.0"
 dependencies = [
  "paddock-cli",
+ "paddock-env",
  "paddock-plugin-api",
  "paddock-plugin-package",
  "paddock-plugin-test",

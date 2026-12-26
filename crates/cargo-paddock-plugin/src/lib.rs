@@ -14,7 +14,7 @@
 //! Layout: [`args`] parses the command line into a [`args::Command`] and [`template`] makes the project files (both pure);
 //! [`new`], [`build`], [`pack`], [`keys`], [`verify`] and [`check`] are the commands; [`cargo`] is the one place a process
 //! (`cargo`) is started and `main.rs` is the thin edge that supplies the real working folder and `cargo`.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
 pub mod args;
@@ -121,18 +121,17 @@ pub fn run_cli(
     };
     let (flags, rest) = CommonFlags::extract(args);
     if flags.help {
-        let _ = out.write_all(help().as_bytes());
-        return Exit::Ok;
+        return paddock_cli::print(out, err, &help());
     }
     if flags.version {
-        let _ = writeln!(out, "{}", version_line(NAME, env!("CARGO_PKG_VERSION")));
-        return Exit::Ok;
+        let version = version_line(NAME, env!("CARGO_PKG_VERSION"));
+        return paddock_cli::print(out, err, &format!("{version}\n"));
     }
     let result = {
         let sink = RefCell::new(&mut *err);
         let note = |m: &str| {
             if !flags.quiet {
-                let _ = writeln!(sink.borrow_mut(), "{m}");
+                paddock_cli::note(&mut **sink.borrow_mut(), m);
             }
         };
         let ctx = Context {
