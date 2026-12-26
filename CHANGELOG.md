@@ -11,12 +11,24 @@ Conventional Commits; one semver tag for the whole repo.
 - C178, C181, C187, C189, C191 and C202 ask one function whether code is only for tests. Code under `cfg(any(windows, test))` is shipped, and is read.
 - `cargo paddock-plugin`: a `manifest.toml` that can't be looked at is no longer called missing. `paddock-plugin-package`: a program whose entry in the
   package is damaged is no longer called missing. `paddock-pitwall`: a discovery file that can't be read is no longer called damaged.
-- `paddock-live`: `RegisterError::Thread` holds what the system said, and is no longer `Copy`. `paddock-window`: a step of closing the app whose thread
+- `paddock-live`: `RegisterError::Thread` holds what the system said. `paddock-window`: a step of closing the app whose thread
   can't start logs why.
 - `paddock-service`: after a crash in the service manager, "Open Login Items" works again; before, it said "busy" until the app was started again.
 - `paddock-run`: `Pressure` says `failed` for a file that can't be read; before, "not offered". The lines of a log stay readable after a panic.
 - `paddock-assistant`: when the size of the conversations isn't known, none is removed for it. `paddock-ipc`: when the number of processors isn't
   known, a start gets the longest time; before, the shortest.
+- `paddock-service`: a state file that can't be read or is damaged proves no service: a start keeps waiting, and a first run doesn't say that its
+  service came up. An uninstall whose service can't say which process it runs changes nothing and says so; before, it removed the program
+  without waiting for that process.
+- `paddock-pitwall`: only a refused connection is called "not running". Any other failure is said, and so are a discovery file that can't be used
+  and the last failed look of a pairing that ran out of time.
+- `paddock-run`: a front in a folder whose name can't stand in a list of folders starts nothing and says why; before, two such fronts started each
+  other without end. `paddock-startup`: a question that a busy app closes late counts as closed, so the window can ask again.
+- `paddock-plugin-package`: a disk that fails while a package is read is `io`; before, "not a plugin package". `paddock-net`: a signal no longer cuts a
+  connection of the stall guard.
+- **Breaking:** `paddock-live`: `RegisterError::Thread` is `Thread(String)`, and `RegisterError` is not `Copy`. `paddock-plugin-package`:
+  `Package::extract` answers `NotAPackage` for a damaged entry, not `MissingFile`. `paddock-service`: `RecordFile::peek`, `Manager::recorded` and
+  `Backend::job_process` answer a `Result`. `paddock-pitwall`: new `FoundKind::Unclear`; its reason is in `problem`.
 
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
