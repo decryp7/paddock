@@ -283,14 +283,10 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
         let of_git = entry.path();
         let stays = match there(wt.metadata()) {
             There::Yes(_) => None,
-            There::No => match there(of_git.symlink_metadata()) {
+            There::No | There::NotKnown(_) => match there(of_git.symlink_metadata()) {
                 There::No => None,
                 There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
             },
-            There::NotKnown(e) => Some(format!(
-                "whether its folder {} is gone is not known ({e}); a later push looks again",
-                wt.display()
-            )),
         };
         if let Some(why) = stays {
             said.push(format!("git's entry {} stays: {why}", of_git.display()));

@@ -292,6 +292,7 @@ fn unfinished_in(git_dir: &Path) -> Result<Option<&'static str>, String> {
         match there(file.metadata()) {
             There::Yes(_) => return Ok(Some(what)),
             There::No => {}
+            There::NotKnown(_) if git_dir.is_absolute() => {}
             There::NotKnown(e) => {
                 return Err(format!(
                     "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}",

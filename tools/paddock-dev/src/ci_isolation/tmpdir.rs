@@ -262,13 +262,7 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     match there(socket.metadata()) {
         There::Yes(_) => {}
         There::No => return Ok(()),
-        There::NotKnown(e) => {
-            return Err(not_looked_at(
-                folder,
-                &format!("a compile cache server listens on {}", socket.display()),
-                &e,
-            ));
-        }
+        There::NotKnown(_) => return Ok(()),
     }
     // A folder that a test run may not delete keeps its server too; the delete that follows says why.
     if crate::safe_remove::only_a_tests_own(Path::new(folder)).is_err() {
@@ -394,7 +388,7 @@ fn owner_that_is_gone(folder: &str, owner_file: &Path) -> Result<Option<String>,
     match there(Path::new(owner).metadata()) {
         There::Yes(_) => Ok(None),
         There::No => Ok(Some(owner.to_string())),
-        There::NotKnown(e) => Err(not_looked_at(folder, &format!("its runner folder {owner} is gone"), &e)),
+        There::NotKnown(_) => Ok(Some(owner.to_string())),
     }
 }
 

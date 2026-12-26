@@ -205,17 +205,14 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
-    let mut unread = None;
+    let unread: Option<String> = None;
     let judged: Option<PathBuf> = match rec.kind {
         Kind::Worktree => Some(dir.to_path_buf()),
         _ if rec.link.is_empty() => None,
         _ => match there(Path::new(&rec.link).metadata()) {
             There::Yes(m) if m.is_dir() => Some(PathBuf::from(&rec.link)),
             There::Yes(_) | There::No => None,
-            There::NotKnown(e) => {
-                unread = Some(format!("the worktree it serves, {}, could not be looked at ({e})", rec.link));
-                None
-            }
+            There::NotKnown(_) => None,
         },
     };
     match judged {

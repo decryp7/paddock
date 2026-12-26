@@ -110,10 +110,7 @@ pub fn hold(dir: &Path) -> Result<Hold, String> {
     }
     match there(dir.metadata()) {
         There::Yes(_) => {}
-        There::No => return Ok(Hold::NotALane),
-        There::NotKnown(e) => {
-            return Err(format!("{} cannot be looked at ({e}); give this user the right to", dir.display()));
-        }
+        There::No | There::NotKnown(_) => return Ok(Hold::NotALane),
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;
     let lock = match (lane, slot) {

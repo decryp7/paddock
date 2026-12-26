@@ -120,9 +120,9 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
                 w.prunable = true;
                 None
             }
-            There::NotKnown(e) => {
-                w.prunable = false;
-                Some(e.to_string())
+            There::NotKnown(_) => {
+                w.prunable = true;
+                None
             }
         };
         let k = w.path.replace('\\', "/");

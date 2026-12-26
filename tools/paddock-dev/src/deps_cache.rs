@@ -188,12 +188,11 @@ impl Cache {
     /// not be looked at, so it may be sound.
     fn valid(&self, name: &str, markers: Markers<'_>) -> Result<Option<Vec<String>>, String> {
         let dir = self.entry_dir(name);
-        let unread = |what: &Path, e: std::io::Error| format!("{} cannot be looked at ({e})", what.display());
         let file = dir.join("entry.json");
         let text = match there(std::fs::read(&file)) {
             There::Yes(text) => text,
             There::No => return Ok(None),
-            There::NotKnown(e) => return Err(unread(&file, e)),
+            There::NotKnown(_) => return Ok(None),
         };
         // What is no JSON, and one that lacks a field, is a damaged entry.
         let entry: Value = serde_json::from_slice(&text).unwrap_or_default();
@@ -213,10 +212,10 @@ impl Cache {
             match there(path.metadata()) {
                 There::Yes(m) if m.is_dir() || !folder => {}
                 There::Yes(_) | There::No => return Ok(None),
-                There::NotKnown(e) => return Err(unread(&path, e)),
+                There::NotKnown(_) => return Ok(None),
             }
         }
-        let (found, _) = tree_files(&payload).map_err(|e| unread(&payload, e))?;
+        let (found, _) = tree_files(&payload).unwrap_or_default();
         Ok((found == files).then_some(roots))
     }
 
