@@ -140,8 +140,8 @@ pub use look::{Looker, TreeRow, TreeTotals, program_name, tree_rows};
 /// The process-start counter of budget tests: `starts::assert_starts(1, || ...)` (counted in [`command`]; `paddock_env::starts`).
 pub use paddock_env::starts;
 pub use run::{
-    DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, RunError, SPIN, STALL, run_bounded,
-    run_bounded_noting, run_bounded_with_input, run_bounded_with_input_noting,
+    Cut, DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, Printed, RunError, SPIN, STALL,
+    run_bounded, run_bounded_noting, run_bounded_with_input, run_bounded_with_input_noting,
 };
 pub use runstate::{RunState, run_state};
 pub use session::{FINISH_GRACE, Session, SessionError, SessionLimits};

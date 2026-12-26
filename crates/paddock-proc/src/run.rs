@@ -113,12 +113,180 @@ pub struct Output {
     pub stderr: Vec<u8>,
     /// Some output is missing: it was beyond the cap, or it could not be read (the log says why).
     pub truncated: bool,
+    /// Why a part of the standard output is missing.
+    stdout_cut: Option<Cut>,
+    /// Why a part of the error output is missing.
+    stderr_cut: Option<Cut>,
+}
+
+/// A program's text that is not known to be whole. Whoever decides on such a text would decide on something that is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    program: String,
+    stream: &'static str,
+    missing: Missing,
+}
+
+/// What became of the rest of a stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Missing {
+    /// More was printed than this many bytes, and the rest was dropped.
+    Over(usize),
+    /// It could not be read; why.
+    Unread(String),
+    /// The run ended the program before it had closed the stream.
+    Stopped,
+    /// The program ended by itself, and another one still held the stream when the time was up. Nobody knows whether more was to come.
+    Held,
+}
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Cut {
+            program, stream, ..
+        } = self;
+        match &self.missing {
+            Missing::Over(max) => write!(
+                f,
+                "{program} printed more than {max} bytes to its {stream}, and only the first {max} were kept. Ask it for less, or raise the limit"
+            ),
+            Missing::Unread(why) => write!(
+                f,
+                "the {stream} of {program} could not be read to its end: {why}. Try again"
+            ),
+            Missing::Stopped => write!(
+                f,
+                "{program} was ended before it was done, so its {stream} is not whole. Try again; if it is ended again, find out what it waits for"
+            ),
+            Missing::Held => write!(
+                f,
+                "{program} has ended, but a program that it left behind still held its {stream} when the time was up, so more could have come. Try again; if it says the same, end the program that was left behind"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Cut {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Cut {
+    fn fake(stream: &'static str) -> Cut {
+        Cut {
+            program: "the program".into(),
+            stream,
+            missing: Missing::Unread("a test says so".into()),
+        }
+    }
+}
+
+/// What a program printed to one of its streams. Whoever decides on it takes [`text`](Self::text) or [`bytes`](Self::bytes), which refuse
+/// a part; whoever only shows it to a person takes [`shown`](Self::shown).
+#[derive(Debug, Clone, Copy)]
+pub struct Printed<'a> {
+    bytes: &'a [u8],
+    cut: Option<&'a Cut>,
+}
+
+impl<'a> Printed<'a> {
+    /// All of it.
+    ///
+    /// # Errors
+    ///
+    /// A [`Cut`] when it isn't known to be whole.
+    pub fn bytes(self) -> Result<&'a [u8], Cut> {
+        self.cut.map_or(Ok(self.bytes), |cut| Err(cut.clone()))
+    }
+
+    /// All of it as lossy UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// A [`Cut`] when it isn't known to be whole.
+    pub fn text(self) -> Result<String, Cut> {
+        self.bytes()
+            .map(|all| String::from_utf8_lossy(all).into_owned())
+    }
+
+    /// The start of it, up to and with the first `end`: a program that marks the end of its answer has given it whole, whatever is missing
+    /// behind it. `None` when it is whole and has no such mark.
+    ///
+    /// # Errors
+    ///
+    /// A [`Cut`] when the mark isn't there and could have come.
+    pub fn up_to(self, end: &str) -> Result<Option<String>, Cut> {
+        let text = String::from_utf8_lossy(self.bytes);
+        match (text.find(end), self.cut) {
+            (Some(at), _) => Ok(Some(text[..at + end.len()].to_string())),
+            (None, None) => Ok(None),
+            (None, Some(cut)) => Err(cut.clone()),
+        }
+    }
+
+    /// What there is of it, for a person: when it isn't known to be whole, the last line says so. Never decide on it.
+    pub fn shown(self) -> String {
+        let text = String::from_utf8_lossy(self.bytes);
+        let Some(cut) = self.cut else {
+            return text.into_owned();
+        };
+        let what = match cut.missing {
+            Missing::Held => "perhaps not all of it",
+            Missing::Over(_) | Missing::Unread(_) | Missing::Stopped => "not all of it",
+        };
+        format!("{}\n({what}: {cut})", text.trim_end())
+            .trim_start()
+            .to_string()
+    }
 }
 
 impl Output {
     /// It exited with status 0.
     pub fn success(&self) -> bool {
         matches!(self.outcome, Outcome::Exited(s) if s.success())
+    }
+
+    /// A run that never was, for tests of what is made of one: both streams are whole.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fake(outcome: Outcome, stdout: &str, stderr: &str) -> Output {
+        Output {
+            outcome,
+            truncated: false,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            stdout_cut: None,
+            stderr_cut: None,
+        }
+    }
+
+    /// The same run with a part of its standard output missing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cut_stdout(mut self) -> Output {
+        self.stdout_cut = Some(Cut::fake("standard output"));
+        self.truncated = true;
+        self
+    }
+
+    /// The same run with a part of its error output missing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cut_stderr(mut self) -> Output {
+        self.stderr_cut = Some(Cut::fake("error output"));
+        self.truncated = true;
+        self
+    }
+
+    /// What it printed to its standard output.
+    pub fn stdout(&self) -> Printed<'_> {
+        Printed {
+            bytes: &self.stdout,
+            cut: self.stdout_cut.as_ref(),
+        }
+    }
+
+    /// What it printed to its error output.
+    pub fn stderr(&self) -> Printed<'_> {
+        Printed {
+            bytes: &self.stderr,
+            cut: self.stderr_cut.as_ref(),
+        }
     }
 
     /// Standard output as lossy UTF-8.
@@ -181,7 +349,10 @@ pub(crate) fn program_name(cmd: &Command) -> String {
 #[derive(Default)]
 struct Captured {
     bytes: Vec<u8>,
-    truncated: bool,
+    /// The rest that was dropped or could not be read.
+    missing: Option<Missing>,
+    /// When the stream was at its end.
+    ended: Option<Instant>,
     /// Every byte read from the pipe, the dropped ones included (the stall check's output count).
     seen: u64,
 }
@@ -221,11 +392,15 @@ fn drain(
         let mut told = false;
         loop {
             let n = match read_some(&mut r, &mut chunk) {
-                Ok(0) => break,
+                Ok(0) => {
+                    shared.lock().unwrap_or_else(|p| p.into_inner()).ended = Some(Instant::now());
+                    break;
+                }
                 Ok(n) => n,
                 Err(e) => {
                     log::warn!("The output of a program could not be read to its end: {e}");
-                    shared.lock().unwrap_or_else(|p| p.into_inner()).truncated = true;
+                    shared.lock().unwrap_or_else(|p| p.into_inner()).missing =
+                        Some(Missing::Unread(e.to_string()));
                     break;
                 }
             };
@@ -234,7 +409,7 @@ fn drain(
             let room = max.saturating_sub(c.bytes.len());
             c.bytes.extend_from_slice(&chunk[..n.min(room)]);
             if n > room {
-                c.truncated = true;
+                c.missing = Some(Missing::Over(max));
                 if stop_on_cap && !told {
                     told = true;
                     paddock_env::nobody_waits(tx.send(Event::Cap));
@@ -414,6 +589,8 @@ fn run_bounded_inner(
     let mut status: Option<(std::io::Result<ExitStatus>, Child)> = None;
     let mut stopped: Option<Outcome> = None;
     let mut killed_at: Option<Instant> = None;
+    // Taken before the tree is ended: a stream that closes from then on may have closed because of that.
+    let mut stopping_at: Option<Instant> = None;
     // The program had ended before the limit was read, only the waiter had not yet read its status: that status is certain to come, so
     // it is waited for up to the hang guard, not the pipes' grace (a starved waiter thread is not a lost status).
     let mut ended_unread = false;
@@ -439,6 +616,7 @@ fn run_bounded_inner(
             Ok(Event::Cap) => {
                 if killed_at.is_none() {
                     stopped = Some(Outcome::OutputCap);
+                    stopping_at = Some(Instant::now());
                     if let Some(r) = root {
                         kill_tree(r);
                     }
@@ -466,6 +644,7 @@ fn run_bounded_inner(
                 if let Some((what, quiet)) = how {
                     log::warn!(Tool = name.as_str(), QuietS = quiet.as_secs(); "{what}");
                     stopped = Some(Outcome::TimedOut);
+                    stopping_at = Some(Instant::now());
                     if let Some(r) = root {
                         kill_tree(r);
                     }
@@ -485,6 +664,7 @@ fn run_bounded_inner(
                             stopped = Some(Outcome::TimedOut);
                         }
                     }
+                    stopping_at = Some(Instant::now());
                     if let Some(r) = root {
                         kill_tree(r);
                     }
@@ -512,11 +692,30 @@ fn run_bounded_inner(
         out.map(|c| take(&c)).unwrap_or_default(),
         err.map(|c| take(&c)).unwrap_or_default(),
     );
+    // Nobody knows whether more was to come from a stream that was not at its end when the run ended the tree.
+    let cut = |c: &Captured, stream: &'static str| {
+        let in_time = c
+            .ended
+            .is_some_and(|end| stopping_at.is_none_or(|stopping| end <= stopping));
+        let missing = c.missing.clone().or(match outcome {
+            _ if in_time => None,
+            Outcome::Exited(_) => Some(Missing::Held),
+            Outcome::TimedOut | Outcome::OutputCap => Some(Missing::Stopped),
+        });
+        missing.map(|missing| Cut {
+            program: name.clone(),
+            stream,
+            missing,
+        })
+    };
+    let (stdout_cut, stderr_cut) = (cut(&o, "standard output"), cut(&e, "error output"));
     let output = Output {
         outcome,
-        truncated: o.truncated || e.truncated,
+        truncated: o.missing.is_some() || e.missing.is_some(),
         stdout: o.bytes,
         stderr: e.bytes,
+        stdout_cut,
+        stderr_cut,
     };
     log_tool_run(&name, cmd.get_args().count(), started.elapsed(), &output);
     Ok(output)
@@ -687,7 +886,7 @@ mod tests {
         let over = rx.recv_timeout(paddock_testkit::HANG_GUARD);
         assert!(matches!(over, Ok(Event::Drained)));
         let kept = kept.lock().unwrap();
-        (kept.bytes.clone(), kept.truncated)
+        (kept.bytes.clone(), kept.missing.is_some())
     }
 
     #[test]
@@ -930,12 +1129,7 @@ mod tests {
         let (how, tail) = describe_run(&o);
         assert_eq!(how, "3");
         assert!(tail.chars().count() <= 200);
-        let long = Output {
-            outcome: Outcome::TimedOut,
-            stdout: vec![],
-            stderr: "e".repeat(1000).into_bytes(),
-            truncated: false,
-        };
+        let long = Output::fake(Outcome::TimedOut, "", &"e".repeat(1000));
         let (how, tail) = describe_run(&long);
         assert_eq!((how.as_str(), tail.chars().count()), ("timeout", 200));
     }
@@ -977,12 +1171,7 @@ mod tests {
             scrub_paths("exit 3\nsecond /x/y line"),
             "exit 3\nsecond <path>"
         );
-        let o = Output {
-            outcome: Outcome::TimedOut,
-            stdout: vec![],
-            stderr: b"failed on /Users/sam/My Secret.doc".to_vec(),
-            truncated: false,
-        };
+        let o = Output::fake(Outcome::TimedOut, "", "failed on /Users/sam/My Secret.doc");
         let (_, tail) = describe_run(&o);
         assert!(
             !tail.contains("sam") && !tail.contains("Secret") && tail.contains("<path>"),
@@ -1250,6 +1439,157 @@ mod tests {
             !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
             "the helper ran to the end of its lifetime: the limit never ended it"
         );
+    }
+
+    /// A table of runs: whether each stream comes as a text, and the reason when it doesn't. The exit status is told in every one.
+    #[cfg(unix)]
+    #[test]
+    fn each_stream_says_for_itself_whether_it_is_whole() {
+        let sh = |script: &str, limits: Limits| {
+            let mut cmd = crate::command("/bin/sh");
+            cmd.args(["-c", script]);
+            run_bounded(cmd, limits).unwrap()
+        };
+        let long = limits().max_output(4);
+        // clock: expires — a helper that holds a stream for 30 s, longer than the limit
+        let short = Limits::new(Duration::from_secs(2));
+        let (over, held) = (Some("more than 4 bytes"), Some("left behind"));
+        // The script, its limits, how it ended, then for each stream what is there and why it isn't known to be whole.
+        type Stream = (&'static str, Option<&'static str>);
+        let table: [(&str, Limits, bool, Stream, Stream); 9] = [
+            (
+                "printf out; printf err >&2",
+                limits(),
+                true,
+                ("out", None),
+                ("err", None),
+            ),
+            ("", limits(), true, ("", None), ("", None)),
+            (
+                "printf outer; printf err >&2",
+                long,
+                true,
+                ("oute", over),
+                ("err", None),
+            ),
+            (
+                "printf out; printf error >&2",
+                long,
+                true,
+                ("out", None),
+                ("erro", over),
+            ),
+            (
+                "printf outer; printf error >&2; exit 3",
+                long,
+                false,
+                ("oute", over),
+                ("erro", over),
+            ),
+            // Exactly the limit is not over it.
+            ("printf 1234", long, true, ("1234", None), ("", None)),
+            // A helper is left behind: with both streams, with the standard output alone, and with none of them.
+            (
+                "printf out; sleep 30 & exit 0",
+                short,
+                true,
+                ("out", held),
+                ("", held),
+            ),
+            (
+                "printf out; sleep 30 2>/dev/null & exit 0",
+                short,
+                true,
+                ("out", held),
+                ("", None),
+            ),
+            (
+                "printf out; sleep 30 >/dev/null 2>&1 & exit 0",
+                short,
+                true,
+                ("out", None),
+                ("", None),
+            ),
+        ];
+        for (script, limits, success, stdout, stderr) in table {
+            let o = sh(script, limits);
+            assert_eq!(o.success(), success, "{script}: {o:?}");
+            for (printed, (text, cut)) in [(o.stdout(), stdout), (o.stderr(), stderr)] {
+                assert!(printed.shown().starts_with(text), "{script}: {o:?}");
+                match cut {
+                    None => {
+                        assert_eq!(printed.text().unwrap(), text, "{script}");
+                        assert_eq!(printed.bytes().unwrap(), text.as_bytes(), "{script}");
+                        assert_eq!(printed.shown(), text, "{script}");
+                    }
+                    Some(why) => {
+                        let e = printed.text().unwrap_err();
+                        assert_eq!(printed.bytes().unwrap_err(), e, "{script}");
+                        assert!(e.to_string().contains(why), "{script}: {e}");
+                        assert!(e.to_string().contains("sh "), "{script}: {e}");
+                        let shown = printed.shown();
+                        assert!(shown.contains("not all of it"), "{script}: {shown}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_that_marks_its_end_is_whole_whatever_is_missing_behind_it() {
+        let run = |text| Output::fake(Outcome::TimedOut, text, "");
+        let cut = |text| run(text).cut_stdout();
+        let up_to = |o: Output| o.stdout().up_to("END");
+        assert_eq!(up_to(run("a END b END")), Ok(Some("a END".into())));
+        assert_eq!(up_to(cut("a END b EN")), Ok(Some("a END".into())));
+        assert_eq!(up_to(run("a EN")), Ok(None));
+        assert!(up_to(cut("a EN")).is_err());
+        assert!(up_to(cut("")).is_err());
+    }
+
+    /// The end of a program by its time limit is told as that, on every system.
+    #[test]
+    fn the_text_of_a_program_that_was_ended_is_not_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::with_ready_file(Mode::Tree, &ready),
+            // clock: expires — a program that never ends; it has printed its line before the timer starts
+            Limits::new(Duration::from_millis(300)),
+            &|id| ready_gate(&ready, id, false),
+        )
+        .unwrap();
+        assert_eq!(o.outcome, Outcome::TimedOut);
+        let why = o.stdout().text().unwrap_err().to_string();
+        assert!(why.contains("ended before it was done"), "{why}");
+        assert!(o.stdout().shown().contains("pid "), "{o:?}");
+    }
+
+    #[test]
+    fn a_text_that_is_not_known_to_be_whole_says_what_is_missing_and_what_to_do() {
+        let says = |missing| {
+            Cut {
+                program: "git".into(),
+                stream: "standard output",
+                missing,
+            }
+            .to_string()
+        };
+        for (missing, reason) in [
+            (Missing::Over(4096), "more than 4096 bytes"),
+            (
+                Missing::Unread("the disk is gone".into()),
+                "the disk is gone",
+            ),
+            (Missing::Stopped, "ended before it was done"),
+            (Missing::Held, "a program that it left behind"),
+        ] {
+            let why = says(missing);
+            for part in ["git", "standard output", reason] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+            assert!(why.contains("ry again") || why.contains("Ask it"), "{why}");
+        }
     }
 
     #[test]

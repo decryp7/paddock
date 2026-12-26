@@ -39,7 +39,10 @@ pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
         std::io::Result::Ok(cmd)
     };
     let good = |out: Output| match out.success() {
-        true => Ok(out.stdout_text().trim().to_string()),
+        true => match out.stdout().text() {
+            Ok(text) => Ok(text.trim().to_string()),
+            Err(cut) => Err(cut.to_string()),
+        },
         false => Err(match out.outcome {
             Outcome::Exited(status) => format!("it ended with {status}"),
             _ => "it hung and was ended".into(),
@@ -129,6 +132,11 @@ mod tests {
             ("echo '\"deny\"'", "must allow `git status`"),
             ("exit 0", "must refuse `git push --force`"),
             ("exit 3", "asked about `git status`, it ended with"),
+            // It refuses, and what it says about that is cut: a hook that reads it would see a broken answer.
+            (
+                "case $call in *--force*) echo '\"deny\"'; head -c 5000000 /dev/zero ;; esac",
+                "asked about `git push --force`, run printed more than",
+            ),
             ("kill -9 $$", "asked about `git status`, it ended with"),
         ] {
             let why = ask(hook).unwrap_err();

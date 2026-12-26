@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
+
+- `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,
+  which stream, why and what to do. `shown()` is for messages and says that a part is missing. `up_to(mark)` is for a program that marks the end of
+  its answer. New reason: the program ended, and one that it left behind still held the output when the time was up. Before, that text counted
+  as whole. How a run ended is told as before.
+- `paddock-run`, `paddock-service`, `paddock-repo-graph`, `paddock-chromium`, `devkit-roadmap` and `paddock-download` decide on whole answers only.
+  A checkout whose `git status` came in part is not called clean, a browser that answered in part is "not known", and a proxy setting over 256 KiB
+  is named in the log and not cut in silence. The `PATH` of the login shell still counts once its end mark came.
+- Dyno, Debrief and Pitwall ask the same way for what their tools print.
+
 ### Shared crates: nothing is ended or removed for an answer that is not known (roadmap 1799 and 1793)
 
 - `paddock-proc`: on Linux a program whose first thread has ended still runs while it has other threads. Before, it counted as gone, so what it held

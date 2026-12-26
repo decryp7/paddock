@@ -117,6 +117,39 @@ fn a_folder_without_a_repository_or_that_is_missing_is_named() {
     assert!(open(&root.path().join("none")).contains("does not exist"));
 }
 
+/// A git that talks too much. What is asked of it isn't known then; a commit, of which only the end counts, is made as ever.
+#[cfg(unix)]
+#[test]
+fn an_answer_of_git_that_came_only_in_part_is_none() {
+    let place = Place::new();
+    let home = place.root.path().to_path_buf();
+    let open = |talks_at: &'static str| {
+        let home = home.clone();
+        Store::open(&place.here(), move || {
+            let git = crate::common::quiet_git(&home);
+            let mut sh = paddock_proc::command("/bin/sh");
+            for (name, value) in git.get_envs() {
+                match value {
+                    Some(value) => sh.env(name, value),
+                    None => sh.env_remove(name),
+                };
+            }
+            let script = format!(
+                "git \"$@\"; code=$?; case \" $* \" in *' {talks_at} '*) head -c 5000000 /dev/zero;; esac; exit $code"
+            );
+            sh.args(["-c", &script, "git"]);
+            sh
+        })
+    };
+    let why = open("rev-parse").unwrap_err().to_string();
+    assert!(why.contains("printed more than"), "{why}");
+    let before = place.commits();
+    open("commit").unwrap().init().unwrap();
+    assert_eq!(place.commits(), before + 1);
+    let store = open("push").unwrap();
+    assert_eq!(store.push(), devkit_roadmap::Push::Done);
+}
+
 /// Two writers at once: nothing is lost, no number is given twice and every change is a commit of its own.
 #[test]
 fn two_writers_at_once_lose_nothing() {

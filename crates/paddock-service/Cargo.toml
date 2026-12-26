@@ -67,6 +67,7 @@ windows-service = "0.8"
 [dev-dependencies]
 # The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
 paddock-service = { path = ".", features = ["test-support"] }
+paddock-proc = { workspace = true, features = ["test-support"] }
 paddock-health = { workspace = true, features = ["test-support"] }
 paddock-commands = { workspace = true, features = ["test-support"] }
 tempfile = "3"

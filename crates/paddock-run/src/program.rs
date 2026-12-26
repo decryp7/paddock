@@ -373,7 +373,21 @@ fn git(tree: &Path, args: &[&str]) -> Option<String> {
             return None;
         }
     };
-    out.success().then(|| out.stdout_text().trim().to_string())
+    git_said(tree, &out)
+}
+
+/// The words of `out`, git's answer in the checkout `tree`.
+fn git_said(tree: &Path, out: &paddock_proc::Output) -> Option<String> {
+    if !out.success() {
+        return None;
+    }
+    match out.stdout().text() {
+        Ok(text) => Some(text.trim().to_string()),
+        Err(cut) => {
+            log::warn!("What git says in {} is not known: {cut}", tree.display());
+            None
+        }
+    }
 }
 
 /// Whether the files of the checkout `tree` are as they were committed.
@@ -859,6 +873,24 @@ mod tests {
         std::fs::create_dir(&plain).unwrap();
         assert!(may_be_the_same(&round, &plain));
         assert!(!may_be_the_same(t.path(), &plain));
+    }
+
+    /// A checkout whose changes came only in part is not a clean one, and a commit that came only in part is none.
+    #[test]
+    fn what_git_said_only_in_part_is_not_known() {
+        use paddock_proc::{Outcome::Exited, Output};
+        let tree = Path::new("the tree");
+        let run = |stdout, stderr| Output::fake(Exited(Default::default()), stdout, stderr);
+        let table = [
+            (run("", ""), Some("")),
+            (run(" abc\n", ""), Some("abc")),
+            (run("", "a warning").cut_stderr(), Some("")),
+            (run("", "").cut_stdout(), None),
+            (run("ab", "").cut_stdout(), None),
+        ];
+        for (out, want) in table {
+            assert_eq!(git_said(tree, &out).as_deref(), want, "{out:?}");
+        }
     }
 
     #[test]

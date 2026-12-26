@@ -92,7 +92,7 @@ impl RuntimeKind for ChromeForTesting {
         check_version(
             out.outcome == Outcome::TimedOut,
             out.success(),
-            &out.stdout_text(),
+            &printed(&out)?,
             version,
         )
     }
@@ -136,9 +136,18 @@ fn windows_self_test(
     check_dump(
         out.outcome == Outcome::TimedOut,
         out.success(),
-        &out.stdout_text(),
+        &printed(&out)?,
         version,
     )
+}
+
+/// What the program printed: all of it when it ended well, for that decides; else what there is, for the message.
+fn printed(out: &paddock_proc::Output) -> std::result::Result<String, SelfTestError> {
+    if out.success() {
+        let whole = out.stdout().text();
+        return whole.map_err(|cut| SelfTestError::NotKnown(cut.to_string()));
+    }
+    Ok(out.stdout().shown())
 }
 
 /// The verdict on a headless page dump.
@@ -532,6 +541,42 @@ mod tests {
             k.self_test(&d.path().join("missing"), "9.9"),
             Err(SelfTestError::NotKnown(_))
         ));
+    }
+
+    /// `9.9` could go on, and so could the page: neither is a program that works, nor one that is broken.
+    #[test]
+    fn an_answer_that_came_only_in_part_is_not_known() {
+        let out = |success: bool, text: &str| {
+            let how = if success {
+                Outcome::Exited(Default::default())
+            } else {
+                Outcome::OutputCap
+            };
+            paddock_proc::Output::fake(how, text, "")
+        };
+        assert_eq!(printed(&out(true, "all")), Ok("all".into()));
+        let why = printed(&out(true, "9.9").cut_stdout()).unwrap_err();
+        assert!(
+            matches!(&why, SelfTestError::NotKnown(w) if w.contains("to its end")),
+            "{why}"
+        );
+        // One that failed is broken whatever it said: the words are for the person.
+        let shown = printed(&out(false, "boom").cut_stdout()).unwrap();
+        assert!(shown.starts_with("boom") && shown.contains("not all of it"));
+
+        let d = tempfile::tempdir().unwrap();
+        let long = format!("Chromium 9.9 {}", "x".repeat(5000));
+        let exe = paddock_testkit::StandIn::new(d.path(), "chrome")
+            .answers(paddock_testkit::Actions::new().stdout(&long))
+            .install()
+            .unwrap()
+            .program()
+            .to_path_buf();
+        let why = ChromeForTesting::new(OsKind::Linux).self_test(&exe, "9.9");
+        assert!(
+            matches!(&why, Err(SelfTestError::NotKnown(w)) if w.contains("more than 4096 bytes")),
+            "{why:?}"
+        );
     }
 
     /// A link that leads to itself can be looked at by nobody.

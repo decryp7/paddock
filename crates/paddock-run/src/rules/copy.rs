@@ -211,10 +211,10 @@ pub fn next(dir: &Path) -> Result<Next, String> {
         }
         let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| e.to_string())?;
         if !out.success() {
-            let said = out.stderr_text();
+            let said = out.stderr().shown();
             return Err(format!("git {}: {}", args.join(" "), said.trim()));
         }
-        Ok(out.stdout_text())
+        out.stdout().text().map_err(|cut| cut.to_string())
     };
     let commit = git(&["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])
         .map_err(|e| {
@@ -292,6 +292,24 @@ mod tests {
         let why = next(&tree).err().unwrap();
         assert!(why.contains("of-tomorrow") && why.contains(SOURCE), "{why}");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+    }
+
+    /// The answer is longer than what is kept of one. A part of the rules is never judged, whatever the parser would say about it.
+    #[test]
+    fn rules_that_came_only_in_part_are_no_rules() {
+        let t = paddock_testkit::tempdir();
+        let home = paddock_env::winpath::real(t.path()).unwrap();
+        let (server, here) = (home.join("server"), home.join("here"));
+        std::fs::create_dir_all(&server).unwrap();
+        git(&server, &["init", "-q", "-b", "trunk"]);
+        let long = "# x\n".repeat(paddock_proc::DEFAULT_MAX_OUTPUT / 4);
+        commit(&server, &format!("{}{long}{}", file("a"), file("b")));
+        git(&home, &["clone", "-q", "server", "here"]);
+        let why = next(&here).err().unwrap();
+        assert!(
+            why.contains("git printed more than") && why.contains("standard output"),
+            "{why}"
+        );
     }
 
     #[test]

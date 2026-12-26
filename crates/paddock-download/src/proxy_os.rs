@@ -13,6 +13,9 @@ use std::time::Duration;
 /// Longest a settings tool may run.
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The most bytes that a settings tool may print. More is no answer: what is dropped could name the proxy.
+const MAX_ANSWER: u64 = 256 * 1024;
+
 /// A settings tool by its name, with what it says once it is asked.
 type Tool = (&'static str, fn() -> Result<ProxyRules, String>);
 
@@ -94,10 +97,9 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
     let mut out = child.stdout.take().ok_or("its output is not connected")?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        out.by_ref()
-            .take(256 * 1024)
-            .read_to_end(&mut buf)
-            .map(|_| buf)
+        // One byte more than is allowed tells an answer that is too long; the rest is read too, or the tool would end on a closed pipe.
+        out.by_ref().take(MAX_ANSWER + 1).read_to_end(&mut buf)?;
+        std::io::copy(&mut out, &mut std::io::sink()).map(|_| buf)
     });
     let until = Instant::now() + TOOL_TIMEOUT;
     let ended = loop {
@@ -120,7 +122,12 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
     let bytes = reader
         .join()
         .map_err(|_| "the thread that reads it panicked")?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e: std::io::Error| e.to_string())?;
+    if bytes.len() as u64 > MAX_ANSWER {
+        return Err(format!(
+            "it printed more than {MAX_ANSWER} bytes, so its answer is not whole"
+        ));
+    }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -280,6 +287,11 @@ mod tests {
         assert!(run("/usr/bin/false", &[]).unwrap_err().contains("exit"));
         assert!(run("/nonexistent/tool", &[]).is_err());
         assert_eq!(run("/bin/echo", &["a"]).unwrap(), "a\n");
+        // What is over the limit isn't dropped in silence: the proxy could stand there.
+        let zeros = |n: u64| run("/usr/bin/head", &["-c", &n.to_string(), "/dev/zero"]);
+        assert_eq!(zeros(MAX_ANSWER).unwrap().len() as u64, MAX_ANSWER);
+        let why = zeros(MAX_ANSWER + 1).unwrap_err();
+        assert!(why.contains("more than 262144 bytes"), "{why}");
     }
 
     const SCUTIL: &str = "<dictionary> {

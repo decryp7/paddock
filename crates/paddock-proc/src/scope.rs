@@ -1010,7 +1010,7 @@ mod unix_tests {
             crate::Limits::new(HANG_GUARD),
         )
         .unwrap();
-        let text = out.stdout_text();
+        let text = out.stdout().text().unwrap();
         assert!(
             text.contains("guardians 1 guarded false false reports 2"),
             "{text}"
@@ -1038,7 +1038,7 @@ mod unix_tests {
             crate::Limits::new(HANG_GUARD),
         )
         .unwrap();
-        let text = out.stdout_text();
+        let text = out.stdout().text().unwrap();
         assert!(
             text.contains("guardians 3 guarded false false reports 2"),
             "{text}"
