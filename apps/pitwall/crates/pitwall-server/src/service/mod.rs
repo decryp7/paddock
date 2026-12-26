@@ -515,7 +515,7 @@ mod tests {
         sys.answer("sc query", paddock_service::Output::ok("STATE : 4  RUNNING\r\n"));
         sys.answer(
             "sc qc",
-            paddock_service::Output::ok(&format!("BINARY_PATH_NAME : \"{EXE}\" --service\r\n")),
+            paddock_service::Output::ok(&format!("START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{EXE}\" --service\r\n")),
         );
         assert_eq!(scm_verb(Verb::Status, &mut b).unwrap(), "installed; the server runs");
         sys.answer("sc query", paddock_service::Output::code(1060));

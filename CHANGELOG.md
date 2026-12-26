@@ -15,6 +15,7 @@ Conventional Commits; one semver tag for the whole repo.
 - A service that the person switched off stays off after an update, also when Windows makes it anew. `Installer::install` takes a `Switch`: with
   `Leave` the switch stays as it is and nothing is installed where nothing is registered; `TurnOn` switches it on. `Report::stays_off` says that
   it is off. A switch that can't be read stops the update before anything is touched; `sc qc` without a start type counts as that everywhere.
+  Whether the service runs is read apart from it, so such a service still shows as running (`Inspection::job`, `ServiceStatus`).
 - `Installer::with_preparation` takes the place of `Installer::preflight`: what the caller writes for the service is written after everything that
   can refuse the install. `start_kind` says how a service starts and needs no administrator rights.
 - A service is removed only with a proof that was read: others can change its program, or put one where it is missing; another program is

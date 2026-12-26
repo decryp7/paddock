@@ -1889,7 +1889,17 @@ fn backend_contract_details() {
     // Whose program is registered is not known: no copy may take it over, and it is not "no program named".
     let i = ws.inspect();
     assert!(matches!(&i.registration, Registration::Unavailable(why) if why.contains("sc qc")));
-    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // What `sc query` said still holds: the switch isn't known, and it runs.
+    assert_eq!((i.job, i.program), (Job::Running, None));
+    sys.answer(
+        "sc qc",
+        Output::ok("BINARY_PATH_NAME : \"C:\\p.exe\" --service\r\n"),
+    );
+    let i = ws.inspect();
+    assert!(
+        matches!(&i.registration, Registration::Unavailable(why) if why.contains("no start type"))
+    );
+    assert_eq!((i.job, crate::backend::Start::of(&i)), (Job::Running, None));
     // The question itself could not be asked. The words name the way out: Repair and Install show them.
     sys.on("sc qc", |_, _| Err(RunError::TimedOut("sc".into())));
     let i = ws.inspect();
@@ -1898,7 +1908,7 @@ fn backend_contract_details() {
         matches!(&refused, crate::plan::Refusal::Unavailable(why) if why.contains("remove the background service and install it again")),
         "{refused:?}"
     );
-    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    assert_eq!((i.job, i.program), (Job::Running, None));
     // It went away between the two questions.
     sys.answer("sc qc", Output::code(1060));
     assert_eq!(ws.inspect().registration, Registration::Absent);

@@ -607,16 +607,24 @@ impl Backend for WindowsService {
     }
 
     fn inspect(&mut self) -> Inspection {
-        let not_known = |why| Inspection {
+        let without_setup = |why, job, last_exit| Inspection {
             registration: Registration::Unavailable(why),
-            job: Job::Unknown,
+            job,
+            last_exit,
             ..Inspection::absent()
         };
         let (state, last_exit) = match self.status() {
             Ok(None) => return Inspection::absent(),
             Ok(Some(s)) => s,
-            Err(why) => return not_known(why),
+            Err(why) => return without_setup(why, Job::Unknown, None),
         };
+        let job = match state {
+            SC_RUNNING => Job::Running,
+            0 => Job::Unknown,
+            _ => with_failure(Job::NotRunning, last_exit),
+        };
+        // Two questions: whether it runs is answered now, whatever becomes of how it is set up.
+        let not_known = |why| without_setup(why, job, last_exit);
         let name = self.spec.name().to_string();
         let (program, start) = match self.sys.run(SC, &["qc", &name]) {
             Ok(o) if o.success() => sc_config(&o.stdout),
@@ -645,11 +653,7 @@ impl Backend for WindowsService {
             } else {
                 Registration::Registered
             },
-            job: match state {
-                SC_RUNNING => Job::Running,
-                0 => Job::Unknown,
-                _ => with_failure(Job::NotRunning, last_exit),
-            },
+            job,
             unit: program.as_ref().map(|p| UnitFile {
                 path: PathBuf::from(p),
                 origin: UnitOrigin::ServiceManager,
