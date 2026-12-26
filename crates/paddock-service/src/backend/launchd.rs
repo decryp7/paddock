@@ -110,7 +110,7 @@ fn process_of(
     let report =
         ask_job(sys, target).map_err(|why| format!("`launchctl print {target}`: {why}"))?;
     let pid = report.pid;
-    pid.map(|pid| identified(sys, pid)).transpose()
+    pid.map(|pid| identified(sys.process(pid), pid)).transpose()
 }
 
 /// Whether launchd holds the job (a job that could not be asked about is not found).

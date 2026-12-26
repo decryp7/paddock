@@ -381,7 +381,7 @@ impl Backend for Systemd {
         match self.ctl(&["show", "-p", "MainPID", &unit]) {
             Ok(o) if o.success() => crate::parse::parse_main_pid(&o.stdout)
                 .ok_or("systemctl show does not say which process the service has")?
-                .map(|pid| identified(self.sys.as_mut(), pid))
+                .map(|pid| identified(self.sys.process(pid), pid))
                 .transpose(),
             Ok(o) => Err(format!(
                 "`systemctl show {unit}`: {}",

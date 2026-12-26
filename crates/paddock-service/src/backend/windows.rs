@@ -639,7 +639,7 @@ impl Backend for WindowsService {
         match self.sys.run(SC, &["queryex", &name]) {
             Ok(o) if o.success() => crate::parse::sc_pid(&o.stdout)
                 .ok_or("sc queryex does not say which process the service has")?
-                .map(|pid| identified(self.sys.as_mut(), pid))
+                .map(|pid| identified(self.sys.process(pid), pid))
                 .transpose(),
             Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => Ok(None),
             Ok(o) => Err(format!("`sc queryex {name}`: {}", o.reason())),

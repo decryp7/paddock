@@ -490,12 +490,13 @@ pub(crate) fn ask_again(
     true
 }
 
-/// The process that the OS names as the job's, by identity.
+/// The process that the OS names as the job's, by identity. The backend asks for it itself and hands the answer on: Pitwall's audit of the
+/// elevated registration reads in its text what it asks the system.
 fn identified(
-    sys: &mut dyn crate::port::System,
+    process: Option<paddock_proc::ProcessId>,
     pid: u32,
 ) -> Result<paddock_proc::ProcessId, String> {
-    sys.process(pid).ok_or_else(|| {
+    process.ok_or_else(|| {
         format!("the service's process {pid} could not be looked at, or has just ended")
     })
 }
