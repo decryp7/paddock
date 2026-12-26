@@ -21,9 +21,8 @@ pub fn shell_settings_path(dirs: &AppDirs) -> PathBuf {
 
 /// [`shell_settings_path`] for the running app, `None` when its folders are unknown.
 pub(crate) fn shell_settings_path_for(identity: &AppIdentity) -> Option<PathBuf> {
-    AppId::new(&identity.id, &identity.name)
-        .and_then(|id| AppDirs::for_app(&id))
-        .ok()
+    let dirs = AppId::new(&identity.id, &identity.name).and_then(|id| AppDirs::for_app(&id));
+    paddock_env::known("The settings of the shell have no folder", dirs)
         .map(|dirs| shell_settings_path(&dirs))
 }
 
@@ -38,6 +37,7 @@ pub fn install_with_commit(identity: &AppIdentity, commit: &str) -> Option<LogHa
     let dirs = AppId::new(&identity.id, &identity.name)
         .and_then(|id| AppDirs::for_app(&id))
         .map_err(|e| eprintln!("{}: the log could not start ({e})", identity.name))
+        // conformance: dropped-error — said just above.
         .ok()?;
     install_in_with(identity, &dirs, true, commit)
 }
@@ -66,12 +66,14 @@ fn install_in_with(
         });
     let handle = installed
         .map_err(|why| eprintln!("{}: the log could not start ({why})", identity.name))
+        // conformance: dropped-error — said just above.
         .ok();
     if handle.is_some() {
         // The first line of every run: which build, on what, installed how (ER-27). Why it started (login, by hand, a relaunch) and
         // the phases up to ready are the app's and the start-up contract's lines that follow.
         log::info!(
             Version = identity.version.as_str(), Commit = commit, Os = std::env::consts::OS, Arch = std::env::consts::ARCH, Pid = std::process::id(),
+            // conformance: dropped-error — a time that is not known is left out of the line.
             Portable = dirs.source() == paddock_env::Source::Portable, BootSecs = sysinfo::System::uptime().ok(),
             Flags = launch_flags(std::env::args().skip(1)).as_str();
             "Starting {}", identity.name

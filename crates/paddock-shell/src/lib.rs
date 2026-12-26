@@ -34,6 +34,8 @@
 //! - [`manifest`]: the Rust check of the app's `paddock-manifest.json` against the plugin and the app's table.
 //! - [`VersionReply`]: what `shell_version` answers; the UI package refuses to start quietly on a different version.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod builder;
 mod commands;
 pub mod logging;
@@ -43,6 +45,7 @@ pub mod permissions;
 mod prefs;
 pub mod setup;
 #[cfg(feature = "mock-runtime")]
+#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
 pub mod testing;
 
 pub use builder::{AppIdentity, Builder, FirstRun, ServicePart};
