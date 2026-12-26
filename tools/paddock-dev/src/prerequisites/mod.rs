@@ -106,8 +106,8 @@ impl Real {
 
 /// The text a failed command leaves: the tail of its stderr, else of its stdout.
 fn tail_of(out: &paddock_proc::Output) -> String {
-    let text = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
-    let text = String::from_utf8_lossy(text);
+    let said = out.stderr().shown();
+    let text = if said.is_empty() { out.stdout().shown() } else { said };
     let text = text.trim();
     let from = text.len().saturating_sub(600);
     let from = (from..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(0);
@@ -178,11 +178,7 @@ impl Host for Real {
         // A check never installs anything (ER-45): rustup must not fetch a toolchain to answer `cargo about --version`.
         cmd.args(args).current_dir(&self.root).env("RUSTUP_AUTO_INSTALL", "0");
         let out = run_checked(cmd, PROBE_LIMIT, &format!("`{}`", argv.join(" ")))?;
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ))
+        Ok(format!("{}{}", out.stdout().text()?, out.stderr().text()?))
     }
 }
 

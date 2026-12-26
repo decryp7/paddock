@@ -538,3 +538,18 @@ fn a_push_hold_with_a_bad_address_is_not_sent_and_says_so() {
         "{e}"
     );
 }
+
+/// The answer's code decides, so a part of it is no answer; when curl failed, its own words say why.
+#[test]
+fn a_look_whose_answer_came_only_in_part_is_down() {
+    use paddock_proc::{Outcome, Output};
+    let ran = |code, http| Output::fake(Outcome::fake_exit(code), http, "curl: (7) refused");
+    assert!(!matches!(read_look(&ran(0, "200")), Reach::Down(_)));
+    for cut in [ran(0, "200").cut_stdout(), ran(0, "200").held()] {
+        assert!(
+            matches!(read_look(&cut), Reach::Down(why) if why.contains("standard output")),
+            "{cut:?}"
+        );
+    }
+    assert!(matches!(read_look(&ran(7, "000").cut_stdout()), Reach::Down(why) if why.contains("refused")));
+}

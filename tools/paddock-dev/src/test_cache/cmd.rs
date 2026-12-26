@@ -593,7 +593,8 @@ fn os_build() -> String {
     run_bounded(cmd, Limits::new(Duration::from_secs(10)))
         .ok()
         .filter(|o| o.success())
-        .map(|o| o.stdout_text().trim().to_string())
+        .and_then(|o| o.stdout().text().ok())
+        .map(|text| text.trim().to_string())
         .unwrap_or_default()
 }
 
@@ -648,8 +649,19 @@ fn nextest(
             "::error::ci test-cache: nextest did not run: {e}. Next step: install cargo-nextest (`cargo install cargo-nextest --locked`)."
         ))
     })?;
-    let text = format!("{}\n{}", out.stdout_text(), out.stderr_text());
-    Ok((text, out.success()))
+    Ok((nextest_said(&out)?, out.success()))
+}
+
+/// Both streams of nextest. Passes are kept from them, so a part is an error whatever the end was: a test that failed may be missing.
+fn nextest_said(out: &paddock_proc::Output) -> Result<String, CliError> {
+    match (out.stdout().text(), out.stderr().text()) {
+        (Ok(stdout), Ok(stderr)) => Ok(format!("{stdout}\n{stderr}")),
+        (Err(cut), _) | (_, Err(cut)) => Err(fail(format!(
+            "::error::ci test-cache: nextest {}, and no pass is kept: {cut}.\n{}",
+            if out.success() { "ended well" } else { "failed" },
+            out.stderr().shown()
+        ))),
+    }
 }
 
 /// `ci test-cache probe --shared`: the scenarios of [`super::probe`] against the shared store, one line each; exit 5 when a scratch key was
@@ -1133,4 +1145,22 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         }
     }
     Ok(Report::new(serde_json::json!({"verdict": "clean", "run": id}), text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No pass is kept from a part of what nextest said: the test that failed may be the one that is missing.
+    #[test]
+    fn no_pass_is_kept_from_a_part_of_what_nextest_said() {
+        use paddock_proc::{Outcome, Output};
+        for code in [0, 100] {
+            let ran = || Output::fake(Outcome::fake_exit(code), "a", "b");
+            assert_eq!(nextest_said(&ran()).ok().as_deref(), Some("a\nb"));
+            for cut in [ran().cut_stdout(), ran().cut_stderr(), ran().held()] {
+                assert!(nextest_said(&cut).is_err(), "{cut:?}");
+            }
+        }
+    }
 }

@@ -190,9 +190,15 @@ pub fn git_lookup(cwd: &std::path::Path) -> impl Fn(&str) -> Option<String> {
     )
     .ok()
     .filter(|o| o.success())
-    .map(|o| {
-        o.stdout_text()
-            .lines()
+    .and_then(|o| match o.stdout().text() {
+        Ok(text) => Some(text),
+        Err(cut) => {
+            eprintln!("::warning::health: the limits set in git config are not used, their defaults are: {cut}");
+            None
+        }
+    })
+    .map(|text| {
+        text.lines()
             .filter_map(|l| l.split_once(' '))
             .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
             .collect()

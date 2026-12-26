@@ -200,7 +200,9 @@ impl S3Store {
             Limits::new(Duration::from_secs(call_secs)),
         )
         .map_err(|e| StoreError(self.mask(&format!("the store did not answer: {e}"))))?;
-        Ok((out.success(), out.stdout_text(), self.mask(&out.stderr_text())))
+        // Each line of it is the store's answer for one record, so a missing line is not "not there".
+        let answers = out.stdout().text().map_err(|cut| StoreError(self.mask(&cut.to_string())))?;
+        Ok((out.success(), answers, self.mask(&out.stderr().shown())))
     }
 
     pub(super) fn mask(&self, t: &str) -> String {

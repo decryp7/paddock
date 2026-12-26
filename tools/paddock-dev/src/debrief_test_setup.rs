@@ -406,11 +406,8 @@ impl Steps for Real {
         let limits = paddock_proc::Limits::new(FETCH_LIMIT).max_output(FETCH_OUTPUT);
         let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("cannot run sh: {e}"))?;
         match out.outcome {
-            paddock_proc::Outcome::Exited(s) if s.success() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            paddock_proc::Outcome::Exited(s) => {
-                let tail = String::from_utf8_lossy(&out.stderr);
-                Err(format!("the fetch script ended with {s}: {}", tail.trim()))
-            }
+            paddock_proc::Outcome::Exited(s) if s.success() => Ok(out.stdout().text()?),
+            paddock_proc::Outcome::Exited(s) => Err(format!("the fetch script ended with {s}: {}", out.stderr().shown().trim())),
             paddock_proc::Outcome::TimedOut => Err(format!("the fetch took longer than {} s", FETCH_LIMIT.as_secs())),
             paddock_proc::Outcome::OutputCap => Err("the fetch script wrote too much".to_owned()),
         }

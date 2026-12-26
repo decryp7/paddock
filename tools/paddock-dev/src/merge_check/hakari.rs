@@ -102,7 +102,8 @@ pub fn check(git: &Git, tree: &str, files: &HashMap<String, String>, cargo: &str
         paddock_proc::Outcome::Exited(st) => st.code(),
         _ => None,
     };
-    match interpret(code, &String::from_utf8_lossy(&out.stdout), &out.stderr_text())? {
+    let (stdout, stderr) = said(code, &out)?;
+    match interpret(code, &stdout, &stderr)? {
         None => Ok(Vec::new()),
         Some(excerpts) => Ok(vec![Finding {
             commit: None,
@@ -114,6 +115,15 @@ pub fn check(git: &Git, tree: &str, files: &HashMap<String, String>, cargo: &str
     }
 }
 
+/// Its two streams. Exit 1 is the answer "it differs", and the difference is on either of them; every other end speaks for itself.
+fn said(code: Option<i32>, out: &paddock_proc::Output) -> Result<(String, String), paddock_proc::Cut> {
+    if code == Some(1) {
+        Ok((out.stdout().text()?, out.stderr().text()?))
+    } else {
+        Ok((out.stdout().shown(), out.stderr().shown()))
+    }
+}
+
 fn extract(tarball: &Path, into: &Path) -> Result<(), String> {
     let mut cmd = command("tar");
     cmd.arg("-xf").arg(tarball).arg("-C").arg(into);
@@ -121,13 +131,25 @@ fn extract(tarball: &Path, into: &Path) -> Result<(), String> {
     if out.success() {
         Ok(())
     } else {
-        Err(format!("tar could not unpack the tree: {}", out.stderr_text().trim()))
+        Err(format!("tar could not unpack the tree: {}", out.stderr().shown().trim()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_difference_that_came_only_in_part_is_not_known() {
+        use paddock_proc::{Outcome, Output};
+        let ran = |code| Output::fake(Outcome::fake_exit(code), "a\n", "b\n");
+        for (code, known) in [(0, true), (1, false), (2, true)] {
+            assert!(said(Some(i32::from(code)), &ran(code)).is_ok(), "whole at exit {code}");
+            for cut in [ran(code).cut_stdout(), ran(code).cut_stderr(), ran(code).held()] {
+                assert_eq!(said(Some(i32::from(code)), &cut).is_ok(), known, "exit {code}: {cut:?}");
+            }
+        }
+    }
 
     #[test]
     fn exit_zero_is_clean() {
