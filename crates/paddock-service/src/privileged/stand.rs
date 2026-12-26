@@ -446,7 +446,7 @@ impl End {
         match self {
             Self::Unchanged => format!("Nothing was changed. Try again; {if_again}."),
             Self::OthersStay => format!(
-                "Nothing was changed. The service of another program is still registered. Try again; {if_again}."
+                "Nothing was changed. A service is still registered that does not start this program. Try again; {if_again}."
             ),
             // The package's unit is there also when nobody uses it.
             Self::NothingMade { old_deleted }

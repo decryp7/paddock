@@ -554,7 +554,7 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
     );
     assert!(
         err.to_string()
-            .contains("another version was installed meanwhile")
+            .contains("another version was probably installed")
     );
     let files = mac_disk();
     files.fail_with(Some(std::io::ErrorKind::PermissionDenied));
@@ -3309,11 +3309,7 @@ fn a_service_of_another_program_is_named_when_the_install_ends_early() {
         let why = machine.install().unwrap_err().to_string();
         let held = machine.scm.service("DynoHelper");
         assert_eq!(held.is_none(), open, "{why}");
-        assert_eq!(
-            why.contains("another program is still registered"),
-            !open,
-            "{why}"
-        );
+        assert_eq!(why.contains("does not start this program"), !open, "{why}");
     }
 }
 

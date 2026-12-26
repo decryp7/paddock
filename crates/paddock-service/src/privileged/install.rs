@@ -1210,7 +1210,7 @@ impl<'a> Installer<'a> {
             if now != written {
                 return Err(failed(
                     Step::VerifyProgram,
-                    "the program is not the one that this install wrote; another version was installed meanwhile",
+                    "the program is not the one that this install wrote; only an administrator can change it, so another version was probably installed meanwhile",
                 )
                 .into());
             }
