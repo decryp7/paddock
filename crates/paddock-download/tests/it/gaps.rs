@@ -433,6 +433,33 @@ fn a_partial_file_that_cannot_be_looked_at_stays() {
     let e = downloader().download(&ctx, &req).unwrap_err();
     assert!(matches!(e, DownloadError::Io(_)), "{e}");
     assert!(req.part_path().symlink_metadata().is_ok());
+    assert!(
+        e.to_string()
+            .contains(&req.part_path().display().to_string()),
+        "{e}"
+    );
+}
+
+/// Without its note a partial file would be thrown away for a new start. A folder in the place of the note can be read as a file by
+/// nobody, on no system.
+#[test]
+fn a_partial_file_stays_while_its_note_cannot_be_read() {
+    let data = blob(100 * 1024);
+    let d2 = data.clone();
+    let server = Server::start(move |r, _| partial(r, &d2));
+    let dir = tempfile::tempdir().unwrap();
+    let req = Request::new(&server.url("/f"), dir.path().join("f.bin"), pinned(&data)).unwrap();
+    std::fs::write(req.part_path(), &data[..1000]).unwrap();
+    std::fs::create_dir(req.resume_path()).unwrap();
+    assert!(req.resumable().is_none());
+    let (ctx, _) = job();
+    let e = downloader().download(&ctx, &req).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains(&req.resume_path().display().to_string()),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(req.part_path()).unwrap(), data[..1000]);
 }
 
 // ---- phase constants ----

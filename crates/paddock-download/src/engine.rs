@@ -299,9 +299,11 @@ impl Downloader {
             There::Yes(found) => found.len(),
             There::No => 0,
             // It is not thrown away because it can't be looked at for a moment.
-            There::NotKnown(why) => return Err(DownloadError::Io(why)),
+            There::NotKnown(why) => return Err(DownloadError::at(&part)(why)),
         };
         let have = ResumeState::load(&resume_path)
+            // Without its note the partial file would be thrown away.
+            .map_err(DownloadError::at(&resume_path))?
             .filter(|s| s.matches(&state) && s.hashed <= part_len)
             .map_or(0, |s| s.hashed);
         if have == 0 {
@@ -313,8 +315,9 @@ impl Downloader {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(&part)?;
-        file.set_len(size)?;
+            .open(&part)
+            .map_err(DownloadError::at(&part))?;
+        file.set_len(size).map_err(DownloadError::at(&part))?;
         let mut hasher = HashingWriter::new(io::sink());
         if have > 0 {
             ctx.phase(Phase::bytes(
@@ -325,7 +328,9 @@ impl Downloader {
             hash_prefix(&file, have, &mut hasher, ctx, &ctl.cancel)?;
         }
         state.hashed = have;
-        state.save(&resume_path)?;
+        state
+            .save(&resume_path)
+            .map_err(DownloadError::at(&resume_path))?;
         ctx.phase(Phase::bytes(phases::DOWNLOAD, "Downloading", Some(size)));
         ctx.add(have);
         ctl.frontier.store(have, Ordering::Release);
@@ -391,7 +396,7 @@ impl Downloader {
         }
         let part = req.part_path();
         remove(&req.resume_path());
-        let file = File::create(&part)?;
+        let file = File::create(&part).map_err(DownloadError::at(&part))?;
         ctx.phase(Phase::bytes(phases::DOWNLOAD, "Downloading", size));
         let stream = Stream {
             ctl: ctl.clone(),
@@ -505,9 +510,9 @@ impl Downloader {
         }
         {
             let _saving = ctx.uncancellable("Saving the file");
-            done.file.sync_all()?;
+            done.file.sync_all().map_err(DownloadError::at(&part))?;
             drop(done.file);
-            std::fs::rename(&part, req.dest())?;
+            std::fs::rename(&part, req.dest()).map_err(DownloadError::at(req.dest()))?;
             remove(&resume_path);
             sync_dir(req.dest());
         }
