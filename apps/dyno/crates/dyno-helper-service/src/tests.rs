@@ -215,11 +215,14 @@ fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(Output::code(0))
     });
-    let flag = running.clone();
-    sys.on("systemctl disable --now", move |_, _| {
-        flag.store(false, std::sync::atomic::Ordering::SeqCst);
-        Ok(Output::code(0))
-    });
+    // An update stops the unit and leaves it switched on.
+    for stops in ["systemctl disable --now", "systemctl stop"] {
+        let flag = running.clone();
+        sys.on(stops, move |_, _| {
+            flag.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(Output::code(0))
+        });
+    }
     let report = install_in_place(
         Os::Linux,
         &roots(),

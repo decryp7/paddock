@@ -737,11 +737,12 @@ mod tests {
     }
 
     /// Whether the child has ended while the run's waiter has not reaped it yet (it is called from `on_start`, before the waiter exists):
-    /// a zombie on Unix (`sys::is_zombie`: macOS `p_stat`, Linux `/proc`; the unreaped pid cannot be handed on), the signaled handle on
+    /// a zombie on Unix (`sys::is_ended`: macOS `p_stat`, Linux `/proc`; the unreaped pid cannot be handed on), the signaled handle on
     /// Windows. One look; a caller polls it with the hang guard.
     fn ended_unreaped(id: crate::ProcessId) -> bool {
         // conformance: pid-liveness — the child of this test, not yet reaped: its pid cannot have been handed on
-        crate::sys::is_zombie(id.pid()) || crate::statewait::wait_exited(id, Duration::ZERO)
+        crate::sys::is_ended(id.pid()) == Some(true)
+            || crate::statewait::wait_exited(id, Duration::ZERO)
     }
 
     /// A program that ended before the limit but whose status the run's waiter had not read when the limit ran out ended on its own: the

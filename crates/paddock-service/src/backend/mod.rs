@@ -19,6 +19,7 @@
 )]
 
 mod launchd;
+pub(crate) mod scm_setup;
 mod systemd;
 pub(crate) mod windows;
 
@@ -286,12 +287,26 @@ pub struct Inspection {
 
 impl Inspection {
     /// The registration is gone or switched off and the OS no longer runs the job: what a removal has to leave. A packaged
-    /// unit stays on disk, so "switched off" counts; a job that is still running or that the OS keeps refusing does not.
+    /// unit stays on disk, so "switched off" counts; a job that is still running, that the OS keeps refusing or that it says nothing about
+    /// does not.
     pub fn withdrawn(&self) -> bool {
-        matches!(
-            self.registration,
-            Registration::Absent | Registration::SwitchedOff
-        ) && !matches!(self.job, Job::Running | Job::Refused)
+        // No `_` in either: a new state has to be judged by whoever adds it.
+        let registered = match self.registration {
+            Registration::Absent | Registration::SwitchedOff => false,
+            Registration::Registered
+            | Registration::NeedsApproval
+            | Registration::Unavailable(_) => true,
+        };
+        let job = match self.job {
+            Job::Absent | Job::NotRunning | Job::Failed(_) => false,
+            Job::Running | Job::Refused | Job::Unknown => true,
+        };
+        !registered && !job
+    }
+
+    /// The OS didn't say what is registered, or whether the job runs.
+    pub(crate) fn not_known(&self) -> bool {
+        matches!(self.registration, Registration::Unavailable(_)) || self.job == Job::Unknown
     }
 
     /// An inspection of nothing.
@@ -406,6 +421,22 @@ pub trait Backend: Send {
     /// # Errors
     /// [`RegisterError`]; a write whose read-back disagrees is [`RegisterError::NotAsWritten`], never `Ok`.
     fn register(&mut self) -> Result<Inspection, RegisterError>;
+    /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
+    /// nobody starts the old program while it is replaced.
+    ///
+    /// # Errors
+    /// The OS didn't say, or didn't do it. The service runs on.
+    fn hold(&mut self) -> Result<Held, String> {
+        Ok(Held::AsBefore)
+    }
+    /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
+    /// stays, so a cut at any moment leaves one that the OS starts. The default is `register`, for mechanisms whose `register` writes over it.
+    ///
+    /// # Errors
+    /// As for `register`.
+    fn update(&mut self) -> Result<Inspection, RegisterError> {
+        self.register()
+    }
     /// Removes the registration and returns what the OS holds afterwards (the post-inspection).
     ///
     /// # Errors
@@ -470,6 +501,23 @@ pub trait Backend: Send {
         Ok(None)
     }
 }
+
+/// What [`Backend::hold`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Nothing: only an administrator can start this kind of service anyway.
+    AsBefore,
+    /// The users can't start it any more.
+    ForAdministrators,
+    /// Nothing: this registration must not stay; the log says why.
+    MustGo,
+}
+
+/// What a user hears when the service that was there before was deleted and the new one was refused.
+pub(crate) const OLD_IS_GONE: &str = "The old service was deleted. Install it again.";
+
+/// What a user hears when an update ends between [`Held::ForAdministrators`] and the end of [`Backend::update`].
+pub(crate) const ONLY_ADMINISTRATORS: &str = "Until it is installed again, it starts with the computer, and otherwise only an administrator can start it.";
 
 /// How often a step is asked for when it gives no answer, and the pause between two tries.
 pub(crate) const ANSWER_TRIES: u32 = 5;

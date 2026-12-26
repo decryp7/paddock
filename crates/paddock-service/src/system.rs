@@ -66,6 +66,32 @@ fn helper(program: &str, at: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
+/// What `out` of `program` says. A text that isn't whole is no answer: what is missing could be what decides.
+pub(crate) fn said(program: &str, out: &paddock_proc::Output) -> Result<Output, RunError> {
+    if out.outcome == Outcome::TimedOut {
+        return Err(RunError::TimedOut(program.to_string()));
+    }
+    if out.truncated {
+        return Err(RunError::NoReply(format!(
+            "only a part of what {program} printed could be read"
+        )));
+    }
+    // Without `stop_on_cap` a run only ends by exiting.
+    let code = if let Outcome::Exited(status) = out.outcome {
+        status.code()
+    } else {
+        None
+    };
+    heard(
+        program,
+        Output {
+            code,
+            stdout: out.stdout_text(),
+            stderr: out.stderr_text(),
+        },
+    )
+}
+
 impl System for RealSystem {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
         let resolved = crate::privileged::system_tool(program).map_err(|e| {
@@ -75,23 +101,7 @@ impl System for RealSystem {
         let out =
             paddock_proc::run_bounded(cmd, Limits::new(self.timeout).max_output(MAX_HELPER_OUTPUT))
                 .map_err(|e| RunError::NotStarted(format!("{program}: {e}")))?;
-        if out.outcome == Outcome::TimedOut {
-            return Err(RunError::TimedOut(program.to_string()));
-        }
-        // Without `stop_on_cap` a run only ends by exiting.
-        let code = if let Outcome::Exited(status) = out.outcome {
-            status.code()
-        } else {
-            None
-        };
-        heard(
-            program,
-            Output {
-                code,
-                stdout: out.stdout_text(),
-                stderr: out.stderr_text(),
-            },
-        )
+        said(program, &out)
     }
 
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String> {
@@ -297,13 +307,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_prints_more_than_a_pipe_holds_is_read_while_it_runs() {
-        // 300 kB: more than the 64 KiB a pipe buffers. Read only after the exit, the helper would block and time out.
+        // More than the 64 KiB a pipe buffers. Read only after the exit, the helper would block and time out.
         let mut s = RealSystem::new().with_timeout(Duration::from_secs(20));
         let o = s
-            .run("/bin/sh", &["-c", "head -c 300000 /dev/zero | tr '\\0' a"])
+            .run("/bin/sh", &["-c", "head -c 200000 /dev/zero | tr '\\0' a"])
             .unwrap();
-        // It finished (no timeout) and the output is kept up to the cap.
-        assert_eq!((o.code, o.stdout.len()), (Some(0), MAX_HELPER_OUTPUT));
+        assert_eq!((o.code, o.stdout.len()), (Some(0), 200_000));
+        // More than is kept: the part that is there is no answer, although the helper ended well.
+        let cut = s.run("/bin/sh", &["-c", "head -c 300000 /dev/zero | tr '\\0' a"]);
+        assert!(matches!(cut, Err(RunError::NoReply(_))), "{cut:?}");
     }
 
     #[test]

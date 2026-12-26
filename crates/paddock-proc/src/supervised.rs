@@ -1273,11 +1273,11 @@ mod tests {
         });
     }
 
-    /// Linux shows a program as ended (`Z`) once its first thread has ended, also while its other threads run on. The system still says of
-    /// its own child that it runs, and gives the status when all have ended.
+    /// Linux shows a program as ended (`Z`) once its first thread has ended, also while its other threads run on. It is gone when all have
+    /// ended, collected or not.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_child_without_its_first_thread_looks_gone_and_still_runs() {
+    fn a_child_without_its_first_thread_runs_until_its_other_threads_end() {
         let dir = tempfile::tempdir().unwrap();
         let (gone, release) = (dir.path().join("gone"), dir.path().join("release"));
         let tool = paddock_testkit::StandIn::new(dir.path(), "tool")
@@ -1285,13 +1285,39 @@ mod tests {
             .install()
             .unwrap();
         let mut s = Supervised::spawn(crate::command(tool.program())).unwrap();
-        paddock_testkit::wait::wait_until("the end of its first thread", || {
-            gone.try_exists().unwrap()
-        });
         let id = s.process().unwrap();
-        assert_eq!(id.presence(), crate::Presence::Gone);
-        assert_eq!(s.try_exit_status().unwrap(), None, "it still runs");
+        assert!(crate::statewait::still_running_after(id, || {
+            paddock_testkit::wait::wait_until("the end of its first thread", || {
+                gone.try_exists().unwrap()
+            });
+        }));
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", id.pid())).unwrap();
+        assert_eq!(
+            crate::runstate::parse_stat_state(&state),
+            Some('Z'),
+            "{state}"
+        );
+        let table = || crate::own::look(None, &[]);
+        let seen = |rows: &[crate::own::Seen]| rows.iter().find(|r| r.id == id).map(|r| r.zombie);
+        assert_eq!(id.presence(), crate::Presence::Running);
+        assert!(!crate::own::has_ended(id) && !crate::sys::root_ended(id));
+        assert_eq!(
+            seen(&table()),
+            Some(false),
+            "the list of leftovers names it"
+        );
+        assert_eq!(s.try_exit_status().unwrap(), None);
         std::fs::write(&release, "").unwrap();
+        // Ended, and nobody has collected it yet: the leftovers leave it out.
+        let ended = crate::statewait::state_after(id, || {
+            paddock_testkit::wait::wait_for("its end", || {
+                crate::sys::peek_child(id.pid()).unwrap()
+            });
+        });
+        assert_eq!(ended, crate::RunState::Exited);
+        assert_eq!(id.presence(), crate::Presence::Gone);
+        assert!(crate::own::has_ended(id) && crate::sys::root_ended(id));
+        assert_ne!(seen(&table()), Some(false));
         let status = paddock_testkit::wait::wait_for("its end", || s.try_exit_status().unwrap());
         assert_eq!(status.code(), Some(3));
     }

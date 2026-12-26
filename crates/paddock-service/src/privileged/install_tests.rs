@@ -85,8 +85,12 @@ struct State {
     evict_error: Option<String>,
     unregister_error: Option<String>,
     registration_override: Option<Registration>,
+    /// What is registered once a registration was refused.
+    after_a_refusal: Option<Registration>,
     job_override: Option<Job>,
     points_here: Option<bool>,
+    /// What is registered first is another program's.
+    others: bool,
     /// The running job's process, and how many asks it stays alive for.
     process: Option<paddock_proc::ProcessId>,
     alive_polls: u32,
@@ -114,20 +118,26 @@ fn look(s: &mut State) -> Inspection {
 
 /// What the scripted OS holds now, without logging or advancing anything.
 fn view(s: &State) -> Inspection {
+    // What a test says about the outcome holds once something was registered or removed.
+    let begun = s.registered || s.log.iter().any(|l| l == "register" || l == "unregister");
+    let said = |now: Registration| match &s.registration_override {
+        Some(said) if begun => said.clone(),
+        _ => now,
+    };
     Inspection {
-        registration: s.registration_override.clone().unwrap_or(if s.registered {
+        registration: said(if s.registered {
             Registration::Registered
         } else {
             Registration::Absent
         }),
-        job: s.job_override.unwrap_or(if s.running {
+        job: s.job_override.filter(|_| begun).unwrap_or(if s.running {
             Job::Running
         } else if s.registered {
             Job::NotRunning
         } else {
             Job::Absent
         }),
-        points_here: s.points_here,
+        points_here: s.points_here.or(s.registered.then_some(!s.others)),
         ..Inspection::absent()
     }
 }
@@ -167,9 +177,13 @@ impl Backend for Scripted {
         let mut s = self.0.lock().unwrap();
         s.log.push("register".into());
         if let Some(e) = s.register_error.clone() {
+            if let Some(now) = s.after_a_refusal.clone() {
+                s.registration_override = Some(now);
+            }
             return Err(e);
         }
         s.registered = true;
+        s.others = false;
         s.polls_since_register = 0;
         Ok(look(&mut s))
     }
@@ -403,7 +417,7 @@ fn a_fresh_macos_install_copies_checks_registers_and_confirms() {
 }
 
 #[test]
-fn an_update_replaces_the_registration_and_waits_for_the_old_job() {
+fn an_update_keeps_the_registration_and_waits_for_the_old_job() {
     let files = mac_disk();
     files.put_file(MAC_PROGRAM, b"helper build 0", 0, 0o755);
     let backend = Scripted::with(|s| {
@@ -424,9 +438,8 @@ fn an_update_replaces_the_registration_and_waits_for_the_old_job() {
     assert_eq!(report.phases[0].phase, Step::StopExisting);
     let log = backend.log();
     let evict = log.iter().position(|l| l == "evict").unwrap();
-    let unregister = log.iter().position(|l| l == "unregister").unwrap();
     let register = log.iter().position(|l| l == "register").unwrap();
-    assert!(evict < unregister && unregister < register);
+    assert!(evict < register && !log.iter().any(|l| l == "unregister"));
     assert_eq!(
         log.iter().filter(|l| *l == "pause").count(),
         3,
@@ -755,12 +768,33 @@ fn confirm_judges_the_inspection_register_returned_and_asks_the_os_again_only_to
 #[test]
 fn stopping_an_older_registration_reports_what_it_could_not_do() {
     let layout = layout_for(Os::MacOs);
-    let backend = Scripted::with(|s| {
-        s.registered = true;
-        s.evict_error = Some("bootout: no such process".into());
-        s.job_held_polls = 100;
-        s.starts_after_polls = Some(0);
-    });
+    let held = |others| {
+        Scripted::with(|s| {
+            s.registered = true;
+            s.others = others;
+            s.evict_error = Some("bootout: no such process".into());
+            s.job_held_polls = 21;
+            s.starts_after_polls = Some(0);
+        })
+    };
+    // The service of this program stays, and nothing is replaced under it.
+    let (files, backend) = (mac_disk(), held(false));
+    files.put_file(MAC_PROGRAM, b"helper build 0", 0, 0o755);
+    let err = run_install(&layout, &files, &backend, &FakeSystem::new(), SOURCE).unwrap_err();
+    assert!(
+        err.to_string().contains("bootout: no such process")
+            && err.to_string().contains("nothing was replaced"),
+        "{err}"
+    );
+    let program = files.content_of(Path::new(MAC_PROGRAM));
+    assert_eq!(program.as_deref(), Some(b"helper build 0".as_slice()));
+    assert!(
+        !backend
+            .log()
+            .iter()
+            .any(|l| l == "unregister" || l == "register")
+    );
+    let backend = held(true);
     let report = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap();
     let detail = &report.phases[0].detail;
     assert!(
@@ -769,6 +803,7 @@ fn stopping_an_older_registration_reports_what_it_could_not_do() {
     );
     let backend = Scripted::with(|s| {
         s.registered = true;
+        s.others = true;
         s.unregister_error = Some("plist locked".into());
     });
     let err = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap_err();
@@ -1153,31 +1188,8 @@ fn macos_registers_a_daemon_plist_that_runs_the_protected_copy() {
 
 #[test]
 fn windows_creates_the_service_with_one_privilege_and_a_start_dacl() {
-    let layout = layout_for(Os::Windows);
     let sys = FakeSystem::new();
-    sys.answer(
-        "sc qprivs DynoHelper",
-        Output::ok("SERVICE_NAME: DynoHelper\n PRIVILEGES : SeChangeNotifyPrivilege\n"),
-    );
-    sys.answer("sc query", Output::ok("STATE : 4  RUNNING\nPID : 0\n"));
-    sys.answer(
-        "sc qc",
-        Output::ok(&format!(
-            "START_TYPE : 2 AUTO_START\n BINARY_PATH_NAME : \"{WIN_PROGRAM}\" --service\n"
-        )),
-    );
-    let mut backend =
-        crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
-    let files = windows_disk();
-    let os = FakeSystem::new();
-    os.answer(
-        "icacls C:\\Program Files\\Dyno Helper",
-        Output::ok(ICACLS_GOOD),
-    );
-    let (mut f, mut o, mut trust) = (files.clone(), os.clone(), win_trust());
-    let report = Installer::new(&layout, &mut f, backend.as_mut(), &mut o)
-        .with_trust(&mut trust)
-        .install(Path::new(WIN_SOURCE));
+    let report = install_on(Os::Windows, &sys, 0);
     assert!(report.is_ok(), "{report:?}");
     let commands = sys.commands();
     let at = |prefix: &str| {
@@ -1221,118 +1233,1342 @@ fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
     }
 }
 
-/// A machine whose service manager remembers what the install did, and the install on it. The registration goes away with `sc delete`,
-/// `launchctl bootout` or `systemctl disable`. The first `slow` looks at a service that was started still show what stood there before.
-fn install_on(os: Os, sys: &FakeSystem, slow: u32) -> Result<Report, InstallError> {
-    use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-    // What the service manager holds: nothing, a service that does not run, one that runs.
-    const NONE: u8 = 0;
-    const MADE: u8 = 1;
-    const RUNS: u8 = 2;
-    let layout = layout_for(os);
-    let holds = Arc::new(AtomicU8::new(NONE));
-    let slow = Arc::new(AtomicU32::new(slow));
-    let turn = |line: &str, to: u8| {
-        let holds = holds.clone();
-        sys.on(line, move |_, _| {
-            holds.store(to, Ordering::Relaxed);
-            Ok(Output::code(0))
-        });
-    };
-    let ask = |line: &str, answers: [Output; 3]| {
-        let (holds, slow) = (holds.clone(), slow.clone());
-        sys.on(line, move |_, _| {
-            let mut now = holds.load(Ordering::Relaxed);
-            let left = slow.load(Ordering::Relaxed);
-            if now == RUNS && left > 0 {
-                slow.store(left - 1, Ordering::Relaxed);
-                now = if os == Os::Windows { MADE } else { NONE };
+/// A machine whose service manager remembers what was done to it, with the disk that the helper's program is on.
+struct Machine {
+    os: Os,
+    layout: Layout,
+    sys: FakeSystem,
+    files: FakeFiles,
+    /// Windows' services.
+    scm: crate::testing::FakeScm,
+    /// Whether launchd has the job, or systemd starts the unit with the computer.
+    on: Flag,
+    /// Whether it runs (macOS, Linux).
+    runs: Flag,
+    /// What a look at the folder and the program shows on Windows.
+    look: Look,
+}
+
+/// Who can change the folder and the program of the service, and what of them can't be looked at.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Look {
+    open: Option<PathBuf>,
+    hidden: Vec<PathBuf>,
+}
+
+/// The trust rule's machine of [`win_trust`] with places that others can change or that can't be looked at. An install asks it nothing else.
+struct Seen(crate::privileged::trust_fake::FakePort, Look);
+
+impl TrustPort for Seen {
+    fn style(&self) -> Style {
+        Style::Windows
+    }
+    fn node(&mut self, path: &str) -> std::io::Result<Option<crate::privileged::trust::Node>> {
+        use crate::privileged::trust::{Ace, SID_USERS, Security};
+        use crate::privileged::trust_fake::FULL;
+        if self.1.hidden.iter().any(|p| p == Path::new(path)) {
+            return Err(std::io::Error::other("the disk did not answer"));
+        }
+        let mut node = self.0.node(path)?;
+        if self.1.open.as_deref() == Some(Path::new(path))
+            && let Some(Security::Windows(rights)) = node.as_mut().map(|n| &mut n.security)
+            && let Some(dacl) = &mut rights.dacl
+        {
+            dacl.push(Ace::allow(SID_USERS, FULL));
+        }
+        Ok(node)
+    }
+    fn canonical(&mut self, _: &str) -> std::io::Result<String> {
+        unreachable!()
+    }
+    fn walk(
+        &mut self,
+        _: &str,
+        _: usize,
+    ) -> std::io::Result<Vec<(String, crate::privileged::trust::Node)>> {
+        unreachable!()
+    }
+    fn create_dir(&mut self, _: &str) -> std::io::Result<()> {
+        unreachable!()
+    }
+    fn lock_dir(&mut self, _: &str) -> std::io::Result<()> {
+        unreachable!()
+    }
+    fn rename_aside(&mut self, _: &str) -> std::io::Result<String> {
+        unreachable!()
+    }
+    fn sweep_aside(&mut self, _: &str, _: &str, _: usize) -> std::io::Result<Vec<String>> {
+        unreachable!()
+    }
+    fn remove_tree(&mut self, _: &str) -> std::io::Result<()> {
+        unreachable!()
+    }
+}
+
+type Flag = Arc<std::sync::atomic::AtomicBool>;
+
+fn is(flag: &Flag) -> bool {
+    flag.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a machine holds about the helper: Windows' service, the plist, whether it is switched on, whether it runs, and its program.
+type Held = (
+    Option<crate::testing::HeldService>,
+    Option<String>,
+    bool,
+    bool,
+    Option<Vec<u8>>,
+);
+
+const OLD: &[u8] = b"helper build 1";
+const NEW: &[u8] = b"helper build 2";
+
+impl Machine {
+    /// The first `slow` looks at a service that was started still show what stood there before.
+    fn new(os: Os, sys: &FakeSystem, slow: u32) -> Self {
+        let files = match os {
+            Os::MacOs => mac_disk(),
+            Os::Windows => windows_disk(),
+            Os::Linux => FakeFiles::new(),
+        };
+        let machine = Self {
+            os,
+            layout: layout_for(os),
+            sys: sys.clone(),
+            files,
+            scm: crate::testing::FakeScm::default(),
+            on: Flag::default(),
+            runs: Flag::default(),
+            look: Look::default(),
+        };
+        machine.ships(OLD);
+        let (on, runs, scm) = (
+            machine.on.clone(),
+            machine.runs.clone(),
+            machine.scm.clone(),
+        );
+        let slow = std::sync::atomic::AtomicU32::new(slow);
+        // The state that a look shows.
+        let shown = move || {
+            use std::sync::atomic::Ordering::Relaxed;
+            let now = match os {
+                Os::Windows => scm.service("DynoHelper").is_some_and(|s| s.runs),
+                _ => is(&runs),
+            };
+            now && slow
+                .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        };
+        let set = |line: &str, on: Option<bool>, runs: Option<bool>| {
+            let flags = [(machine.on.clone(), on), (machine.runs.clone(), runs)];
+            sys.on(line, move |_, _| {
+                for (flag, to) in &flags {
+                    if let Some(to) = to {
+                        flag.store(*to, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                Ok(Output::code(0))
+            });
+        };
+        match os {
+            Os::Windows => {
+                machine.scm.answer_on(sys);
+                let scm = machine.scm.clone();
+                sys.on("sc query", move |_, _| {
+                    Ok(if scm.service("DynoHelper").is_none() {
+                        Output::code(1060)
+                    } else if shown() {
+                        Output::ok("STATE : 4  RUNNING\nPID : 0\n")
+                    } else {
+                        Output::ok("STATE : 1  STOPPED\nPID : 0\n")
+                    })
+                });
+                sys.answer(
+                    "icacls C:\\Program Files\\Dyno Helper",
+                    Output::ok(ICACLS_GOOD),
+                );
             }
-            Ok(answers[usize::from(now)].clone())
+            Os::MacOs => {
+                set("/bin/launchctl bootstrap", Some(true), Some(true));
+                set("/bin/launchctl bootout", Some(false), Some(false));
+                sys.put_process_that_ends(42);
+                sys.on("/bin/launchctl print system", move |_, _| {
+                    Ok(if is(&on) && shown() {
+                        Output::ok("\tstate = running\n\tpid = 42\n")
+                    } else {
+                        Output::code(113)
+                    })
+                });
+            }
+            Os::Linux => {
+                let unit = machine.layout.registration.clone().unwrap();
+                sys.put_file(
+                    &unit,
+                    &format!(
+                        "[Service]\nExecStart={} serve\n",
+                        machine.layout.program.display()
+                    ),
+                );
+                sys.answer("systemctl show -p MainPID", Output::ok("MainPID=0\n"));
+                set("systemctl enable", Some(true), Some(true));
+                set("systemctl disable", Some(false), Some(false));
+                set("systemctl stop", None, Some(false));
+                sys.on("systemctl is-enabled", move |_, _| {
+                    Ok(if is(&on) {
+                        Output::ok("enabled\n")
+                    } else {
+                        off("disabled\n")
+                    })
+                });
+                sys.on("systemctl is-active", move |_, _| {
+                    Ok(if shown() {
+                        Output::ok("active\n")
+                    } else {
+                        off("inactive\n")
+                    })
+                });
+            }
+        }
+        machine
+    }
+
+    /// One on which the old version runs, and the new one is there to be installed.
+    fn with_the_old_version(os: Os) -> Self {
+        let machine = Self::new(os, &FakeSystem::new(), 0);
+        machine.install().unwrap();
+        assert_eq!(machine.at_boot().as_deref(), Some(OLD), "{os:?}");
+        machine.ships(NEW);
+        machine.sys.clear_calls();
+        machine
+    }
+
+    fn source(&self) -> &'static str {
+        match self.os {
+            Os::MacOs => SOURCE,
+            Os::Windows => WIN_SOURCE,
+            Os::Linux => LINUX_PROGRAM,
+        }
+    }
+
+    /// Dyno's installer (Linux: the package) puts this version there.
+    fn ships(&self, program: &[u8]) {
+        let owner = if self.os == Os::MacOs { 501 } else { 0 };
+        self.files.put_file(self.source(), program, owner, 0o755);
+    }
+
+    fn work<T>(&self, work: impl FnOnce(Installer<'_>) -> T) -> T {
+        let mut backend = crate::privileged::backend_for(
+            &self.layout,
+            &helper_spec(),
+            Box::new(self.sys.clone()),
+        )
+        .unwrap();
+        let (mut f, mut o) = (self.files.clone(), self.sys.clone());
+        let mut trust = Seen(win_trust(), self.look.clone());
+        let installer = Installer::new(&self.layout, &mut f, backend.as_mut(), &mut o);
+        work(if self.os == Os::Windows {
+            installer.with_trust(&mut trust)
+        } else {
+            installer
+        })
+    }
+
+    /// The folder of the install; `None` for the package's program of Linux.
+    fn folder(&self) -> Option<PathBuf> {
+        self.layout.copy.as_ref().map(|c| c.folder.clone())
+    }
+
+    /// From now on a look at the folder and the program shows this.
+    fn shows(&mut self, look: Look) {
+        let hidden: Vec<&Path> = look.hidden.iter().map(PathBuf::as_path).collect();
+        if self.os != Os::Windows {
+            self.files.hide(&hidden);
+        }
+        match &look.open {
+            Some(open) if Some(open) == self.folder().as_ref() => {
+                self.files.put_dir(open, 501, 0o777);
+            }
+            Some(open) => {
+                let program = self.files.content_of(open).unwrap();
+                self.files.put_file(open, &program, 501, 0o777);
+            }
+            None => {}
+        }
+        self.look = look;
+    }
+
+    fn install(&self) -> Result<Report, InstallError> {
+        self.work(|i| i.install(Path::new(self.source())))
+    }
+
+    fn uninstall(&self) -> Result<Report, InstallError> {
+        self.work(|i| i.uninstall())
+    }
+
+    fn cut(&self, step: Option<usize>) {
+        let cut = step.map(crate::testing::Cut::at);
+        self.sys.cut(cut.clone());
+        self.files.cut(cut);
+    }
+
+    /// The program that the system starts with the computer.
+    fn at_boot(&self) -> Option<Vec<u8>> {
+        let program = match self.os {
+            Os::Windows => {
+                let held = self.scm.service("DynoHelper")?;
+                assert_eq!(held.values["ObjectName"], "REG_SZ    LocalSystem");
+                (held.values["Start"] == "REG_DWORD    0x2").then_some(())?;
+                let line = held.values["ImagePath"].strip_prefix("REG_EXPAND_SZ    ")?;
+                crate::render::windows_program_of(line)?
+            }
+            Os::MacOs => crate::parse::plist_program(&self.plist()?)?,
+            Os::Linux => is(&self.on).then(|| LINUX_PROGRAM.to_string())?,
+        };
+        self.files.content_of(Path::new(&program))
+    }
+
+    fn plist(&self) -> Option<String> {
+        let plist = (self.os == Os::MacOs).then_some(self.layout.registration.as_deref()?)?;
+        self.sys.file(plist)
+    }
+
+    fn held(&self) -> Held {
+        let mut service = self.scm.service("DynoHelper");
+        if let Some(held) = &mut service {
+            // Windows reads "not there" as 0: `sc sidtype none` writes the 0 that a new service doesn't have.
+            let none = "REG_DWORD    0x0".to_string();
+            held.values.entry("ServiceSidType".into()).or_insert(none);
+        }
+        (
+            service,
+            self.plist(),
+            is(&self.on),
+            is(&self.runs),
+            self.files.content_of(&self.layout.program),
+        )
+    }
+
+    fn ran(&self, command: &str) -> bool {
+        self.sys.commands().iter().any(|c| c.starts_with(command))
+    }
+}
+
+const SYSTEMS: [Os; 3] = [Os::Windows, Os::MacOs, Os::Linux];
+
+/// An install on a new machine.
+fn install_on(os: Os, sys: &FakeSystem, slow: u32) -> Result<Report, InstallError> {
+    Machine::new(os, sys, slow).install()
+}
+
+/// Power is lost, or somebody ends the update, before each of its steps in turn: the system starts the old or the new program with the
+/// computer, never none. A second run then ends as one full run does.
+#[test]
+fn an_update_that_is_cut_off_at_any_step_leaves_a_service_that_starts() {
+    use crate::testing::Cut;
+    for os in SYSTEMS {
+        let full = Machine::with_the_old_version(os);
+        full.install().unwrap();
+        assert_eq!(full.at_boot().as_deref(), Some(NEW));
+        let mut steps = 0;
+        loop {
+            let machine = Machine::with_the_old_version(os);
+            machine.cut(Some(steps));
+            let done = Cut::run(|| machine.install());
+            machine.cut(None);
+            if let Some(done) = done {
+                done.unwrap();
+                break;
+            }
+            let case = format!(
+                "{os:?}, cut off at step {steps}: {:#?}",
+                machine.sys.commands()
+            );
+            let starts = machine.at_boot();
+            assert!(
+                starts.as_deref() == Some(OLD) || starts.as_deref() == Some(NEW),
+                "{case}"
+            );
+            machine.install().unwrap_or_else(|e| panic!("{e}: {case}"));
+            assert_eq!(machine.held(), full.held(), "{case}");
+            steps += 1;
+        }
+        assert!(steps >= 8, "{os:?}: {steps}");
+    }
+}
+
+/// Every command of an update loses its answer in turn, once or for good: the service is never removed for it, and the system starts it with
+/// the computer. An update that says "done" is done.
+#[test]
+fn an_update_without_an_answer_leaves_a_service_that_starts() {
+    for os in SYSTEMS {
+        let good = Machine::with_the_old_version(os);
+        good.install().unwrap();
+        let steps = good.sys.commands();
+        for (n, step) in steps.iter().enumerate() {
+            let skip = steps[..n].iter().filter(|c| *c == step).count();
+            for (times, works) in [(1, false), (1, true), (u32::MAX, false), (u32::MAX, true)] {
+                for how in no_answers() {
+                    let machine = Machine::with_the_old_version(os);
+                    machine
+                        .sys
+                        .lose_answer(step, skip, times, works, how.clone());
+                    let done = machine.install();
+                    let case = format!(
+                        "{os:?}, step {n} `{step}`, {how:?} {times} times, done {works}: {done:?} {:#?}",
+                        machine.sys.commands()
+                    );
+                    assert!(machine.at_boot().is_some(), "{case}");
+                    let removes = ["sc delete", "systemctl disable"];
+                    assert!(!removes.iter().any(|r| machine.ran(r)), "{case}");
+                    // One lost answer of a step that did its work costs nothing.
+                    assert!(done.is_ok() || times > 1 || !works, "{case}");
+                    // A step that writes and did not is run again.
+                    let writes = ["icacls", "sc config", "sc privs", "sc sdset", "sc failure"];
+                    let again = times == 1 && writes.iter().any(|w| step.starts_with(w));
+                    assert!(done.is_ok() || !again, "{case}");
+                    if done.is_ok() {
+                        assert_eq!(machine.held(), good.held(), "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same for an uninstall: it says "gone" only when the service and its program are gone, and one lost answer doesn't keep it from that.
+#[test]
+fn an_uninstall_without_an_answer_never_says_gone() {
+    for os in SYSTEMS {
+        let good = Machine::with_the_old_version(os);
+        good.uninstall().unwrap();
+        let steps = good.sys.commands();
+        for (n, step) in steps.iter().enumerate() {
+            let skip = steps[..n].iter().filter(|c| *c == step).count();
+            for (times, works) in [(1, false), (1, true), (u32::MAX, false), (u32::MAX, true)] {
+                let machine = Machine::with_the_old_version(os);
+                let how = no_answers()[0].clone();
+                machine.sys.lose_answer(step, skip, times, works, how);
+                let done = machine.uninstall();
+                let case = format!(
+                    "{os:?}, step {n} `{step}`, {times} times, done {works}: {done:?} {:#?}",
+                    machine.sys.commands()
+                );
+                let gone = machine.held() == good.held();
+                assert!(gone || done.is_err(), "{case}");
+                let again = ["sc delete", "systemctl disable"]
+                    .iter()
+                    .any(|w| step.starts_with(w));
+                if times == 1 && (works || again) {
+                    assert!(done.is_ok(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// `sc config` changes only what it is given. Whatever somebody changed at the service, an update leaves the same as a new install. What can
+/// be set back is set back in place; for the rest the service is made again.
+#[test]
+fn an_update_over_a_changed_service_ends_like_a_new_install() {
+    use crate::testing::HeldService;
+    type Change = fn(&mut HeldService);
+    fn set(s: &mut HeldService, name: &str, value: &str) {
+        s.values.insert(name.into(), value.into());
+    }
+    let fresh = Machine::new(Os::Windows, &FakeSystem::new(), 0);
+    fresh.ships(NEW);
+    fresh.install().unwrap();
+    let like_new = fresh.held();
+    let in_place: [(&str, Change); 15] = [
+        ("nothing", |_| {}),
+        ("other arguments", |s| {
+            let other = format!("REG_EXPAND_SZ    \"{WIN_PROGRAM}\" --other");
+            set(s, "ImagePath", &other);
+        }),
+        ("another name", |s| {
+            set(s, "DisplayName", "REG_SZ    Something else")
+        }),
+        ("account", |s| set(s, "ObjectName", "REG_SZ    .\\ana")),
+        ("start by hand", |s| set(s, "Start", "REG_DWORD    0x3")),
+        ("switched off", |s| set(s, "Start", "REG_DWORD    0x4")),
+        ("late start", |s| {
+            set(s, "DelayedAutostart", "REG_DWORD    0x1")
+        }),
+        ("shared process", |s| set(s, "Type", "REG_DWORD    0x20")),
+        ("error control", |s| {
+            set(s, "ErrorControl", "REG_DWORD    0x3")
+        }),
+        ("a dependency", |s| {
+            set(s, "DependOnService", "REG_MULTI_SZ    RpcSs\\0http")
+        }),
+        ("an account of its own", |s| {
+            set(s, "ServiceSidType", "REG_DWORD    0x1")
+        }),
+        ("more rights", |s| {
+            set(s, "RequiredPrivileges", "REG_MULTI_SZ    SeDebugPrivilege")
+        }),
+        ("no list of rights", |s| {
+            s.values.remove("RequiredPrivileges");
+        }),
+        ("a program after a failure", |s| {
+            set(s, "FailureCommand", "REG_SZ    x.exe")
+        }),
+        ("no restart", |s| {
+            s.values.remove("FailureActions");
+            s.values.remove("FailureActionsOnNonCrashFailures");
+        }),
+    ];
+    let made_again: [(&str, Change); 5] = [
+        // A handle that was opened with these rights outlives them.
+        ("everybody may change it", |s| {
+            s.rights = "D:(A;;GA;;;WD)".into()
+        }),
+        // Windows would start `C:\\Program` first.
+        ("a path without its quotes", |s| {
+            set(
+                s,
+                "ImagePath",
+                &format!("REG_EXPAND_SZ    {WIN_PROGRAM} --service"),
+            );
+        }),
+        ("a value that a new one doesn't have", |s| {
+            set(s, "Environment", "REG_MULTI_SZ    A=b");
+        }),
+        ("a start by an event", |s| s.keys.push("TriggerInfo".into())),
+        ("a group", |s| set(s, "Group", "REG_SZ    Base")),
+    ];
+    let cases = in_place
+        .iter()
+        .map(|c| (c, false))
+        .chain(made_again.iter().map(|c| (c, true)));
+    for ((what, change), again) in cases {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", change);
+        machine.install().unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(machine.held(), like_new, "{what}");
+        assert_eq!(machine.ran("sc delete"), again, "{what}");
+        assert_eq!(machine.ran("sc create"), again, "{what}");
+    }
+}
+
+/// A step of the update fails for a reason that has nothing to do with the service (Windows is short of something, shuts down, or refuses):
+/// that alone never deletes it.
+#[test]
+fn a_step_that_fails_deletes_no_service() {
+    let says = |words: &str| Output {
+        stderr: words.into(),
+        ..Output::code(1)
+    };
+    let mut ends = [1, 5, 1055, 1115, 1722, 1727].map(Output::code).to_vec();
+    ends.push(says("Boot-out failed: 1: Operation not permitted"));
+    ends.push(says("Failed to enable unit: Access denied"));
+    for os in SYSTEMS {
+        let good = Machine::with_the_old_version(os);
+        good.install().unwrap();
+        let steps = good.sys.commands();
+        assert!(steps.len() >= 6, "{steps:?}");
+        for step in &steps {
+            for end in &ends {
+                let machine = Machine::with_the_old_version(os);
+                machine.sys.answer(step, end.clone());
+                let done = machine.install();
+                let case = format!("{os:?}, `{step}` ends with {end:?}: {done:?}");
+                assert!(!machine.ran("sc delete"), "{case}");
+                assert!(!machine.ran("systemctl disable"), "{case}");
+                let starts = machine.at_boot();
+                assert!(
+                    starts.as_deref() == Some(OLD) || starts.as_deref() == Some(NEW),
+                    "{case}"
+                );
+                match done {
+                    Ok(_) if os == Os::Windows => {
+                        assert_eq!(machine.held(), good.held(), "{case}");
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        let why = why.to_string();
+                        let next = ["again", "administrator rights", "stays"];
+                        assert!(next.iter().any(|n| why.contains(n)), "{case}");
+                    }
+                }
+            }
+        }
+    }
+    // The plist can't be written: the old one is still there, whole, and names the program that was copied. Linux' unit is the package's.
+    use std::io::ErrorKind::{PermissionDenied, StorageFull};
+    for kind in [PermissionDenied, StorageFull] {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        let plist = machine.plist();
+        machine.sys.fail_writes(Some(kind));
+        let done = machine.install();
+        assert!(done.is_err(), "{kind:?}");
+        assert_eq!(machine.plist(), plist, "{kind:?}: {done:?}");
+        assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{kind:?}");
+        machine.sys.fail_writes(None);
+        machine.install().unwrap();
+        assert!(is(&machine.runs), "{kind:?}");
+    }
+    // Nobody could be kept from starting the old program: it isn't stopped.
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.sys.answer("sc sdset", Output::code(5));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("it was not stopped"), "{why}");
+    assert!(!machine.ran("sc stop"));
+    // Windows is asked how the service is set up now, and says no: nobody knows whether it is right, so it isn't started.
+    let asked = "reg query HKLM";
+    let unreadable = Machine::with_the_old_version(Os::Windows);
+    // It fails and prints something all the same: that is no answer.
+    let text = "HKEY_LOCAL_MACHINE\\X\\DynoHelper\r\n    Group    REG_SZ    Base\r\n";
+    unreadable.sys.answer(
+        asked,
+        Output {
+            stdout: text.into(),
+            ..Output::code(1)
+        },
+    );
+    // The access list is read twice: before the stop, and here.
+    let rights = Machine::with_the_old_version(Os::Windows);
+    let (scm, asked) = (rights.scm.clone(), std::sync::atomic::AtomicU32::new(0));
+    rights.sys.on("sc sdshow", move |_, _| {
+        let first = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+        let held = scm.service("DynoHelper").unwrap().rights;
+        Ok(if first {
+            Output::ok(&held)
+        } else {
+            Output::code(5)
+        })
+    });
+    for machine in [unreadable, rights] {
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("It stays"), "{why}");
+        assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
+    }
+}
+
+/// The person switched the service off, or macOS waits for their approval: that is their choice and no fault of the service, so an update
+/// leaves it registered.
+#[test]
+fn an_update_of_a_service_that_is_switched_off_keeps_it() {
+    // launchd takes it or refuses it; its switch is off either way, and stays off.
+    for refuses in [false, true] {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        let listed =
+            "\tdisabled services = {\n\t\t\"net.decryptology.dyno.helper\" => disabled\n\t}\n";
+        machine
+            .sys
+            .answer("/bin/launchctl print-disabled", Output::ok(listed));
+        if refuses {
+            let says = "Bootstrap failed: 119: Service is disabled";
+            machine.sys.answer(
+                "/bin/launchctl bootstrap",
+                Output {
+                    stderr: says.into(),
+                    ..Output::code(119)
+                },
+            );
+        }
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("stays registered"), "{why}");
+        assert!(
+            why.contains("disabled") || why.contains("switched off"),
+            "{why}"
+        );
+        assert_eq!(machine.at_boot().as_deref(), Some(NEW), "{why}");
+        assert!(!machine.ran("/bin/launchctl enable"));
+    }
+    // Windows and Linux: an install switches it on, whoever asked for it (`Installer::install`).
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.values.insert("Start".into(), "REG_DWORD    0x4".into());
+    });
+    machine.install().unwrap();
+    assert!(!machine.ran("sc delete"));
+    let machine = Machine::with_the_old_version(Os::Linux);
+    machine
+        .on
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    machine.install().unwrap();
+    assert!(!machine.ran("systemctl disable"));
+}
+
+/// A step is refused before the update comes to the folder and the program. A service that others can change doesn't stay for it: it would
+/// start with the computer. What could not be looked at is no proof, and a refusal alone isn't either.
+#[test]
+fn a_step_that_is_refused_keeps_no_service_that_others_can_change() {
+    let (mut removed, mut kept) = (0, 0);
+    for os in SYSTEMS {
+        let good = Machine::with_the_old_version(os);
+        good.install().unwrap();
+        let mut steps = good.sys.commands();
+        steps.dedup();
+        // No command, but the disk refuses the copy.
+        steps.push("copy".into());
+        let program = good.layout.program.clone();
+        let folder = good.folder();
+        let mut looks = vec![Look::default()];
+        let look = |open: Option<&PathBuf>, hidden: &[&PathBuf]| Look {
+            open: open.cloned(),
+            hidden: hidden.iter().map(|p| (*p).clone()).collect(),
+        };
+        looks.push(look(Some(&program), &[]));
+        looks.push(look(None, &[&program]));
+        if let Some(folder) = &folder {
+            looks.push(look(Some(folder), &[]));
+            looks.push(look(None, &[folder, &program]));
+            looks.push(look(Some(folder), &[&program]));
+            looks.push(look(Some(&program), &[folder]));
+        }
+        for step in &steps {
+            for look in &looks {
+                let mut machine = Machine::with_the_old_version(os);
+                machine.shows(look.clone());
+                if step == "copy" {
+                    machine.files.refuse_the_copy();
+                } else {
+                    machine.sys.answer(step, Output::code(5));
+                }
+                let done = machine.install();
+                let case = format!("{os:?}, `{step}` is refused, {look:?}: {done:?}");
+                let stays = machine.at_boot().is_some();
+                // On Windows the program can't be judged without its folder.
+                let mut open = look.open.as_ref().is_some_and(|p| {
+                    os != Os::Windows
+                        || !look.hidden.contains(&folder.clone().unwrap())
+                        || p != &program
+                });
+                // The update put a right program in the place of the open one.
+                if os == Os::MacOs && look.open.as_ref() == Some(&program) {
+                    open = machine.files.facts_of(&program).unwrap().owner != Some(0);
+                }
+                let nothing_done = done
+                    .as_ref()
+                    .is_err_and(|why| why.to_string().contains("nothing was changed"));
+                assert_eq!(stays, !open || nothing_done, "{case}");
+                if open && !nothing_done {
+                    removed += 1;
+                    let why = done.unwrap_err();
+                    let says = why.to_string();
+                    assert!(
+                        says.contains("The service was removed. Install it again")
+                            // The refused step is asked by the removal too.
+                            || says.contains("The service could not be removed (")
+                            || why == InstallError::NeedsElevation,
+                        "{case}"
+                    );
+                    assert!(!says.contains("stays"), "{case}");
+                } else {
+                    kept += 1;
+                    let deletes = ["sc delete", "systemctl disable"];
+                    assert!(!deletes.iter().any(|d| machine.ran(d)), "{case}");
+                }
+            }
+        }
+    }
+    assert!(removed > 30 && kept > 60, "{removed} removed, {kept} kept");
+}
+
+/// The copy was made, and nobody can say whether others can change it: it isn't started, and what was there before stays.
+#[test]
+fn a_program_that_cannot_be_looked_at_is_not_started() {
+    for os in SYSTEMS {
+        for ours in [false, true] {
+            let mut machine = if ours {
+                Machine::with_the_old_version(os)
+            } else {
+                Machine::new(os, &FakeSystem::new(), 0)
+            };
+            let program = machine.layout.program.clone();
+            machine.shows(Look {
+                open: None,
+                hidden: vec![program],
+            });
+            let done = machine.install();
+            assert!(done.is_err(), "{os:?}, ours {ours}: {done:?}");
+            assert_eq!(machine.at_boot().is_some(), ours, "{os:?}: {done:?}");
+            let starts = ["sc start", "/bin/launchctl bootstrap", "systemctl enable"];
+            assert!(!starts.iter().any(|s| machine.ran(s)), "{os:?}: {done:?}");
+        }
+    }
+}
+
+/// What a person reads about a service that was there before says what is true of it now, and says it once.
+#[test]
+fn the_text_about_a_service_that_was_there_before_fits_what_is_registered() {
+    let update = |registration: Registration| {
+        let backend = Scripted::with(|s| {
+            s.registered = true;
+            s.register_error = Some(RegisterError::Refused("busy".into()));
+            s.after_a_refusal = Some(registration);
         });
+        let files = mac_disk();
+        files.put_file(MAC_PROGRAM, b"helper build 0", 0, 0o755);
+        let layout = layout_for(Os::MacOs);
+        run_install(&layout, &files, &backend, &FakeSystem::new(), SOURCE)
+            .unwrap_err()
+            .to_string()
     };
-    match os {
-        Os::Windows => {
-            sys.emulate_scm();
-            sys.answer(
-                "sc qprivs",
-                Output::ok("PRIVILEGES : SeChangeNotifyPrivilege\n"),
-            );
-            // The last step before the start.
-            turn("sc failureflag", MADE);
-            turn("sc start", RUNS);
-            turn("sc stop", MADE);
-            ask(
-                "sc query",
-                [
-                    Output::code(1060),
-                    Output::ok("STATE : 1  STOPPED"),
-                    Output::ok("STATE : 4  RUNNING"),
-                ],
-            );
-            sys.answer(
-                "icacls C:\\Program Files\\Dyno Helper",
-                Output::ok(ICACLS_GOOD),
-            );
-        }
-        Os::MacOs => {
-            turn("/bin/launchctl bootstrap", RUNS);
-            turn("/bin/launchctl bootout", NONE);
-            ask(
-                "/bin/launchctl print system",
-                [
-                    Output::code(113),
-                    Output::code(113),
-                    Output::ok("\tstate = running\n\tpid = 42\n"),
-                ],
-            );
-        }
-        Os::Linux => {
-            let unit = layout.registration.clone().unwrap();
-            sys.put_file(
-                &unit,
-                &format!("[Service]\nExecStart={} serve\n", layout.program.display()),
-            );
-            sys.answer("systemctl show -p MainPID", Output::ok("MainPID=0\n"));
-            turn("systemctl enable", RUNS);
-            turn("systemctl disable", NONE);
-            ask(
-                "systemctl is-enabled",
-                [
-                    off("disabled\n"),
-                    off("disabled\n"),
-                    Output::ok("enabled\n"),
-                ],
-            );
-            ask(
-                "systemctl is-active",
-                [off("inactive\n"), off("inactive\n"), Output::ok("active\n")],
-            );
+    let gone = update(Registration::Absent);
+    assert!(
+        gone.contains("no longer registered. Install it again"),
+        "{gone}"
+    );
+    assert!(!gone.contains("stays"), "{gone}");
+    for off in [Registration::SwitchedOff, Registration::NeedsApproval] {
+        let why = update(off);
+        assert!(
+            why.contains("Switch it on in System Settings > General > Login Items"),
+            "{why}"
+        );
+        assert!(
+            why.contains("stays registered") && !why.contains("Install it again"),
+            "{why}"
+        );
+    }
+    let why = update(Registration::Registered);
+    assert!(
+        why.contains("stays registered") && why.contains("Install it again"),
+        "{why}"
+    );
+
+    // The service had rights that aren't ours, so it was deleted first; then Windows refuses the new one.
+    for step in ["sc create", "sc start"] {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", |s| {
+            s.rights = "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BU)".into();
+        });
+        machine.sys.answer(
+            step,
+            Output {
+                stderr: "no".into(),
+                ..Output::code(1)
+            },
+        );
+        let why = machine.install().unwrap_err().to_string();
+        assert!(machine.scm.service("DynoHelper").is_none(), "{step}: {why}");
+        let says = "The old service was deleted. Install it again.";
+        assert_eq!(why.matches(says).count(), 1, "{step}: {why}");
+        assert_eq!(why.matches("nstall it again").count(), 1, "{step}: {why}");
+    }
+}
+
+/// The registration was read back, and its text is not the one that was written: that is as wrong as another program.
+#[test]
+fn a_registration_that_reads_back_with_another_text_is_removed() {
+    let read = |current| {
+        let mut look = Inspection::absent();
+        look.registration = Registration::Registered;
+        look.points_here = Some(true);
+        look.definition_current = current;
+        ProvenBad::not_written(&RegisterError::NotAsWritten(look))
+            .is_some_and(|bad| bad.removes(Before::Own))
+    };
+    assert!(read(Some(false)));
+    assert!(!read(Some(true)) && !read(None));
+}
+
+/// What the system answers about a service that was ours removes it only when it starts another program.
+#[test]
+fn an_answer_removes_a_new_service_and_not_one_that_was_there() {
+    type Case = (&'static str, fn(&mut State));
+    let cases: [Case; 7] = [
+        ("refused", |s| {
+            s.register_error = Some(RegisterError::Refused("busy".into()));
+        }),
+        ("no rights", |s| {
+            s.register_error = Some(RegisterError::NeedsElevation);
+        }),
+        ("the register step wants approval", |s| {
+            s.register_error = Some(RegisterError::NeedsApproval);
+        }),
+        ("approval", |s| {
+            s.registration_override = Some(Registration::NeedsApproval);
+        }),
+        ("switched off", |s| {
+            s.registration_override = Some(Registration::SwitchedOff);
+        }),
+        ("not started", |s| s.job_override = Some(Job::Refused)),
+        ("never starts", |_| {}),
+    ];
+    for (what, set) in cases {
+        for ours in [false, true] {
+            let backend = Scripted::with(|s| {
+                s.registered = ours;
+                set(s);
+            });
+            let layout = layout_for(Os::MacOs);
+            let done = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE);
+            let why = done.unwrap_err();
+            let log = backend.log();
+            let case = format!("{what}, ours {ours}: {why:?} {log:?}");
+            assert_eq!(log.iter().any(|l| l == "unregister"), !ours, "{case}");
+            if ours && why != InstallError::NeedsElevation {
+                assert!(why.to_string().contains("stays registered"), "{case}");
+            }
         }
     }
-    let files = match os {
-        Os::MacOs => mac_disk(),
-        Os::Windows => windows_disk(),
-        Os::Linux => {
-            let files = FakeFiles::new();
-            files.put_file(LINUX_PROGRAM, b"helper build 1", 0, 0o755);
-            files
+    // Somebody registers another program during the update: that was read, so it goes.
+    let machine = Machine::with_the_old_version(Os::MacOs);
+    let (sys, plist) = (
+        machine.sys.clone(),
+        machine.layout.registration.clone().unwrap(),
+    );
+    // The path as the plist has it: a Windows host joins it with a backslash.
+    let old = machine.plist().unwrap();
+    let ours = crate::parse::plist_program(&old).unwrap();
+    let other = old.replace(&ours, "/tmp/other");
+    assert_eq!(
+        crate::parse::plist_program(&other).as_deref(),
+        Some("/tmp/other")
+    );
+    machine.sys.before_each(move |line| {
+        if line.starts_with("/bin/launchctl bootstrap") {
+            sys.put_file(&plist, &other);
+        }
+    });
+    let done = machine.install();
+    assert!(done.is_err() && machine.plist().is_none(), "{done:?}");
+}
+
+/// The new version changes a property, and a step of its set-up fails, so the old value is still there: that is no reason to delete the
+/// service. Every property that this copy judges is changed in turn, whatever the list of them holds.
+#[test]
+fn a_step_that_fails_to_change_a_property_deletes_no_service() {
+    let ends: Vec<Result<Output, RunError>> = [1, 5, 1055, 1115, 1722, 1727]
+        .map(|code| Ok(Output::code(code)))
+        .into_iter()
+        .chain([Err(no_answers()[0].clone())])
+        .collect();
+    let good = Machine::with_the_old_version(Os::Windows);
+    good.install().unwrap();
+    let new = good.held().0.unwrap();
+    let steps = good.sys.commands();
+    let set_up = |step: &&String| step.starts_with("sc ") || step.starts_with("reg query HKLM");
+    let mut kept_old = std::collections::BTreeSet::new();
+    for name in crate::backend::scm_setup::KNOWN {
+        let old = match new.values.get(name).and_then(|v| v.split_once("    ")) {
+            Some(("REG_DWORD", n)) => {
+                let n = u32::from_str_radix(n.trim_start_matches("0x"), 16).unwrap();
+                format!("REG_DWORD    0x{:x}", n + 1)
+            }
+            Some(("REG_BINARY", hex)) => format!("REG_BINARY    FF{}", &hex[2..]),
+            Some((kind, text)) => format!("{kind}    {text} old"),
+            None => "REG_SZ    old".into(),
+        };
+        let machine = || {
+            let machine = Machine::with_the_old_version(Os::Windows);
+            machine.scm.change("DynoHelper", |s| {
+                s.values.insert(name.into(), old.clone());
+            });
+            machine
+        };
+        let whole = machine();
+        whole.install().unwrap();
+        assert_eq!(whole.held(), good.held(), "{name}");
+        assert!(!whole.ran("sc delete"), "{name} is set back in place");
+        for step in steps.iter().filter(set_up) {
+            for end in &ends {
+                let machine = machine();
+                let says = end.clone();
+                machine.sys.on(step, move |_, _| says.clone());
+                let done = machine.install();
+                let case = format!("{name}, `{step}` ends with {end:?}: {done:?}");
+                assert!(!machine.ran("sc delete"), "{case}");
+                let held = machine.scm.service("DynoHelper").expect(&case);
+                match done {
+                    Ok(_) => assert_eq!(machine.held(), good.held(), "{case}"),
+                    Err(why) if held.values.get(name) == Some(&old) && machine.ran("sc config") => {
+                        kept_old.insert(name);
+                        assert!(!machine.ran("sc start"), "{case}");
+                        let why = why.to_string();
+                        assert!(why.contains("It stays. Install it again"), "{case}");
+                        assert!(why.contains("only an administrator can start it"), "{case}");
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    // Each of them had a step whose failure left the old value.
+    assert_eq!(kept_old.len(), crate::backend::scm_setup::KNOWN.len());
+    // A value that no step sets back: with a failed step nobody knows whether it is the only difference.
+    let whole = || {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", |s| {
+            s.values.insert("Group".into(), "REG_SZ    Base".into());
+        });
+        machine
+    };
+    let machine = whole();
+    machine.install().unwrap();
+    let steps = machine.sys.commands();
+    let delete = steps
+        .iter()
+        .position(|s| s.starts_with("sc delete"))
+        .unwrap();
+    for step in steps[..delete].iter().filter(set_up) {
+        let machine = whole();
+        machine.sys.answer(step, Output::code(1722));
+        let done = machine.install();
+        assert!(!machine.ran("sc delete"), "`{step}`: {done:?}");
+    }
+}
+
+/// A service that has to be made again if it is read in full: it holds a key that no step sets back.
+fn that_must_be_made_again() -> Machine {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.keys.push("TriggerInfo".into());
+    });
+    machine
+}
+
+/// What Windows says about the service is cut somewhere, as the real runner reports it: that is no answer, so nothing is deleted.
+#[test]
+fn a_service_whose_text_was_cut_is_never_deleted() {
+    let whole = that_must_be_made_again();
+    let query = r"reg query HKLM\SYSTEM\CurrentControlSet\Services\DynoHelper";
+    let text = whole.scm.printed("DynoHelper");
+    whole.install().unwrap();
+    assert!(whole.ran("sc delete") && whole.ran(query));
+    for cut in (0..=text.len()).filter(|n| text.is_char_boundary(*n)) {
+        let machine = that_must_be_made_again();
+        let part = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(std::process::ExitStatus::default()),
+            stdout: text.as_bytes()[..cut].to_vec(),
+            stderr: Vec::new(),
+            truncated: true,
+        };
+        machine
+            .sys
+            .on(query, move |_, _| crate::system::said("reg", &part));
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("It stays"), "cut at {cut}: {why}");
+        assert!(!machine.ran("sc delete"), "cut at {cut}");
+    }
+}
+
+/// Rights that can't be read are not known, so the service isn't stopped. Rights that were read and are not ours: it is made again.
+#[test]
+fn rights_that_cannot_be_read_delete_no_service() {
+    let planned = crate::hardening::SDDL_USERS_MAY_START;
+    let cut = &planned[..planned.len() - 1];
+    let cases = [
+        ("", false),
+        ("\r\n", false),
+        ("Something else", false),
+        (cut, false),
+        ("D:XX(A;;GA;;;WD)", false),
+        ("D:(A;;GA;;;WD)", true),
+        ("D:PAI(A;;GA;;;WD)", true),
+    ];
+    for (rights, read) in cases {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let (says, first) = (rights.to_string(), Flag::default());
+        let scm = machine.scm.clone();
+        machine.sys.on("sc sdshow", move |_, _| {
+            let asked = first.swap(true, std::sync::atomic::Ordering::Relaxed);
+            let now = || scm.service("DynoHelper").map(|s| s.rights);
+            let text = if asked { now() } else { Some(says.clone()) };
+            Ok(text.map_or(Output::code(1060), |t| Output::ok(&t)))
+        });
+        let done = machine.install();
+        let case = format!("`{rights}`: {done:?}");
+        assert_eq!(machine.ran("sc delete"), read, "{case}");
+        assert_eq!(machine.ran("sc stop"), read, "{case}");
+        assert_eq!(done.is_ok(), read, "{case}");
+        if let Err(why) = done {
+            assert!(why.to_string().contains("no access list"), "{case}");
+        }
+    }
+}
+
+/// The error says only what is known: whether the service is still there, and who can start it.
+#[test]
+fn an_update_that_ends_at_the_delete_or_the_last_rights_says_what_is_not_known() {
+    let lost = || RunError::NoReply("a signal ended sc".into());
+    // `done`: the step did its work before its answer was lost.
+    for done in [false, true] {
+        let machine = that_must_be_made_again();
+        machine
+            .sys
+            .lose_answer("sc delete DynoHelper", 0, u32::MAX, done, lost());
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("isn't known whether it was deleted"), "{why}");
+        assert!(why.contains("Install it again"), "{why}");
+        assert!(!why.contains("It stays"), "{why}");
+        assert_eq!(machine.scm.service("DynoHelper").is_none(), done, "{why}");
+        assert!(!machine.ran("sc create"), "{why}");
+
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let planned = crate::hardening::SDDL_USERS_MAY_START;
+        let step = format!("sc sdset DynoHelper {planned}");
+        machine.sys.lose_answer(&step, 0, u32::MAX, done, lost());
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("isn't known who can start it"), "{why}");
+        assert!(why.contains("Install it again"), "{why}");
+        assert!(!why.contains("only an administrator"), "{why}");
+    }
+    let machine = that_must_be_made_again();
+    machine.sys.answer("sc delete", Output::code(1072));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("isn't known whether it was deleted"), "{why}");
+    assert!(!machine.ran("sc create"));
+}
+
+/// The old service is gone and the new one is refused: no half-made one stays, and the error says that there is none.
+#[test]
+fn an_update_that_fails_after_the_delete_says_that_the_old_service_is_gone() {
+    for step in [
+        "sc create",
+        "sc failure DynoHelper",
+        "sc qprivs",
+        "sc start",
+    ] {
+        let machine = that_must_be_made_again();
+        let (scm, step_) = (machine.scm.clone(), step.to_string());
+        // Only after the delete: the same step of the set-up in place works.
+        let old = Flag::default();
+        let gone = old.clone();
+        machine.sys.before_each(move |line| {
+            if line.starts_with("sc delete") {
+                gone.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        machine.sys.on(step, move |args, _| {
+            Ok(if is(&old) {
+                Output::code(5)
+            } else {
+                assert_ne!(step_, "sc create");
+                scm.answer(args)
+            })
+        });
+        let why = machine.install().unwrap_err().to_string();
+        assert!(
+            why.contains("The old service was deleted. Install it again."),
+            "{step}: {why}"
+        );
+        assert_eq!(why.matches("nstall it again").count(), 1, "{step}: {why}");
+        assert!(
+            !why.contains("not started") || step == "sc qprivs",
+            "{step}: {why}"
+        );
+        // Whatever was started is stopped before it is deleted.
+        let ran = machine.sys.commands();
+        let last = |verb: &str| ran.iter().rposition(|c| c.starts_with(verb));
+        assert!(last("sc stop") > last("sc start"), "{step}: {ran:?}");
+        assert!(last("sc stop") < last("sc delete"), "{step}: {ran:?}");
+        assert!(!why.contains("stays"), "{step}: {why}");
+        assert!(machine.scm.service("DynoHelper").is_none(), "{step}: {why}");
+    }
+}
+
+/// Windows says that it set the rights, and they are not there: the update isn't done.
+#[test]
+fn an_update_looks_whether_the_users_may_start_the_service_again() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let planned = crate::hardening::SDDL_USERS_MAY_START;
+    let step = format!("sc sdset DynoHelper {planned}");
+    machine.sys.answer(&step, Output::code(0));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("its rights are"), "{why}");
+    assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
+}
+
+/// The backend's update holds the service itself: called alone, it doesn't take the planned rights for a difference.
+#[test]
+fn an_update_of_the_backend_alone_deletes_nothing() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let sys = Box::new(machine.sys.clone());
+    let mut backend = crate::privileged::backend_for(&machine.layout, &helper_spec(), sys).unwrap();
+    backend.update().unwrap();
+    assert!(machine.ran("sc config") && !machine.ran("sc delete"));
+}
+
+/// An update that ends early says that the users can't start the service until the next one.
+#[test]
+fn an_update_that_ends_early_says_who_can_start_the_service() {
+    for (os, step, says) in [
+        (Os::Windows, "icacls", true),
+        (Os::MacOs, "/bin/launchctl bootout", false),
+    ] {
+        let machine = Machine::with_the_old_version(os);
+        machine.sys.answer(step, Output::code(5));
+        let why = machine.install().unwrap_err().to_string();
+        assert_eq!(
+            why.contains("only an administrator can start it"),
+            says,
+            "{why}"
+        );
+    }
+    // The program that was copied is not the one that was written, so the service is removed: nothing starts with the computer any more.
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.files.tamper(true);
+    let why = machine.install().unwrap_err().to_string();
+    assert!(machine.at_boot().is_none());
+    assert!(!why.contains("starts with the computer"), "{why}");
+}
+
+/// The service has to be made again, and Windows doesn't delete it: no second one is made over it.
+#[test]
+fn a_service_that_cannot_be_deleted_is_not_made_again() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.keys.push("TriggerInfo".into());
+    });
+    machine.sys.answer("sc delete", Output::code(5));
+    machine.install().unwrap_err();
+    assert!(machine.ran("sc delete") && !machine.ran("sc create"));
+}
+
+/// The programs that were started, one after the other, on a machine where somebody else (`admin`: with the rights for it) starts the stopped
+/// service right before each command that `when` names (its number and its words).
+fn somebody_starts_it(
+    admin: bool,
+    when: impl Fn(usize, &str) -> bool + Send + Sync + 'static,
+) -> (Machine, Result<Report, InstallError>, Vec<Vec<u8>>) {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let start = {
+        let (scm, files, started) = (machine.scm.clone(), machine.files.clone(), started.clone());
+        let program = machine.layout.program.clone();
+        move |admin: bool| {
+            let Some(held) = scm.service("DynoHelper") else {
+                return Output::code(1060);
+            };
+            let users = held.rights.split('(').find(|ace| ace.ends_with(";IU)"));
+            if held.runs {
+                return Output::code(1056);
+            }
+            if !admin && !users.is_some_and(|ace| ace.contains("RP")) {
+                return Output::code(5);
+            }
+            scm.change("DynoHelper", |s| s.runs = true);
+            started
+                .lock()
+                .unwrap()
+                .push(files.content_of(&program).unwrap());
+            Output::code(0)
         }
     };
-    let source = match os {
-        Os::MacOs => SOURCE,
-        Os::Windows => WIN_SOURCE,
-        Os::Linux => LINUX_PROGRAM,
-    };
-    let mut backend =
-        crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
-    let (mut f, mut o, mut trust) = (files, sys.clone(), win_trust());
-    let installer = Installer::new(&layout, &mut f, backend.as_mut(), &mut o);
-    if os == Os::Windows {
-        installer.with_trust(&mut trust).install(Path::new(source))
-    } else {
-        installer.install(Path::new(source))
+    let ours = start.clone();
+    machine.sys.on("sc start", move |_, _| Ok(ours(true)));
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    machine.sys.before_each(move |line| {
+        let n = step.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if when(n, line) {
+            start(admin);
+        }
+    });
+    let done = machine.install();
+    let started = started.lock().unwrap().clone();
+    (machine, done, started)
+}
+
+/// Any user may start the helper, and Dyno's agent does when it finds it stopped. During an update nobody but an administrator can, so the old
+/// program never starts in between; and whoever starts it, an update that says "done" has left the new one running.
+#[test]
+fn nobody_gets_the_old_program_started_during_an_update() {
+    let new = |started: &[Vec<u8>]| started.iter().all(|p| p == NEW) && !started.is_empty();
+    let (machine, done, started) = somebody_starts_it(false, |_, _| true);
+    done.unwrap();
+    assert!(new(&started), "{started:?}");
+    let steps = machine.sys.commands().len();
+    for step in 0..steps {
+        let (machine, done, started) = somebody_starts_it(false, move |n, _| n == step);
+        done.unwrap_or_else(|e| panic!("step {step}: {e}"));
+        assert!(new(&started), "step {step}: {started:?}");
+        assert!(machine.scm.service("DynoHelper").unwrap().runs);
+        let (machine, done, started) = somebody_starts_it(true, move |n, _| n == step);
+        assert!(machine.at_boot().is_some());
+        if done.is_ok() {
+            assert_eq!(started.last().map(Vec::as_slice), Some(NEW), "step {step}");
+        }
     }
+    // An administrator who doesn't stop doing it: the update says so, and the service stays.
+    let begun = std::sync::atomic::AtomicBool::new(false);
+    let (machine, done, _) = somebody_starts_it(true, move |_, line| {
+        let copies = line.starts_with("icacls");
+        begun.fetch_or(copies, std::sync::atomic::Ordering::Relaxed) || copies
+    });
+    let why = done.unwrap_err().to_string();
+    assert!(why.contains("was started again meanwhile"), "{why}");
+    assert_eq!(machine.at_boot().as_deref(), Some(NEW));
+}
+
+/// A service of another program (a 0.x helper) doesn't stay: it is deleted first, as ever.
+#[test]
+fn a_service_of_another_program_is_deleted_before_the_new_one_is_made() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        let other = "REG_EXPAND_SZ    \"C:\\Old\\helper.exe\"";
+        s.values.insert("ImagePath".into(), other.into());
+    });
+    machine.install().unwrap();
+    assert!(machine.ran("sc delete") && machine.ran("sc create") && !machine.ran("sc config"));
+    assert_eq!(machine.at_boot().as_deref(), Some(NEW));
+}
+
+/// A plist that names no program starts nothing: the install writes it again.
+#[test]
+fn a_damaged_plist_is_replaced() {
+    let machine = Machine::with_the_old_version(Os::MacOs);
+    let plist = machine.layout.registration.clone().unwrap();
+    machine.sys.put_file(&plist, "<plist");
+    machine.install().unwrap();
+    assert_eq!(machine.at_boot().as_deref(), Some(NEW));
+}
+
+/// Whether a service is there, or whose it is, isn't known: it is asked again, and without an answer nothing is changed.
+#[test]
+fn an_install_that_cannot_find_out_what_is_there_changes_nothing() {
+    for os in SYSTEMS {
+        let machine = Machine::with_the_old_version(os);
+        let before = machine.held();
+        let question = match os {
+            Os::Windows => "sc qc",
+            Os::MacOs => "/bin/launchctl print-disabled",
+            Os::Linux => "systemctl is-enabled",
+        };
+        machine
+            .sys
+            .on(question, |_, _| Err(no_answers()[0].clone()));
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert_eq!(machine.held(), before, "{os:?}");
+        assert!(machine.sys.now() >= Waits::default().begin, "{os:?}");
+    }
+    // It answers, and the text names no program.
+    let machine = Machine::with_the_old_version(Os::Windows);
+    let before = machine.held();
+    machine.sys.answer("sc qc", Output::ok("START_TYPE : 2\n"));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("which program the service starts"), "{why}");
+    assert_eq!(machine.held(), before);
+}
+
+/// The program or its folder is shown to be wrong after the old service was stopped: that service must not start it. When nobody could look,
+/// the service stays.
+#[test]
+fn an_update_whose_program_is_shown_to_be_wrong_leaves_no_service() {
+    type Fault = fn(&FakeFiles) -> &FakeFiles;
+    let cases: [(&str, Fault, bool); 3] = [
+        ("other bytes", |f| f.tamper(true), false),
+        ("not root's", |f| f.new_files_belong_to(501), false),
+        ("it can't be written", |f| f.refuse_the_copy(), true),
+    ];
+    for (what, fault, stays) in cases {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        fault(&machine.files);
+        let done = machine.install();
+        assert!(done.is_err(), "{what}");
+        assert_eq!(machine.at_boot().is_some(), stays, "{what}: {done:?}");
+    }
+    let reason = |reason| Untrusted {
+        path: "C:\\x".into(),
+        reason,
+    };
+    assert!(ProvenBad::untrusted(&reason(Reason::NullDacl)).is_some());
+    assert!(ProvenBad::untrusted(&reason(Reason::Unreadable("busy".into()))).is_none());
 }
 
 fn off(word: &str) -> Output {
@@ -1756,7 +2992,7 @@ fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
     assert_eq!((asked("process"), asked("alive 4242")), (3, 2), "{log:?}");
 }
 
-/// Who starts an update gives it a time (Dyno's installer 2 minutes): one that begins late could be ended between "delete" and "create".
+/// Who starts an update gives it a time (Dyno's installer 2 minutes): one that begins late could be ended while the service is stopped.
 #[test]
 fn a_service_manager_that_takes_its_time_does_not_get_an_update_begun_late() {
     let slow = |not_told: u32, held: u32| {

@@ -279,7 +279,7 @@ fn a_registration_that_reads_back_wrong_is_deleted_and_never_started() {
         let mut b = scm(&sys);
         let e = b.register().unwrap_err();
         assert!(
-            matches!(&e, RegisterError::Refused(t) if t.contains("deleted and not started")),
+            matches!(&e, RegisterError::Refused(t) if t.contains("deleted, and it was not started")),
             "{held:?}: {e}"
         );
         let cmds = sys.commands();
