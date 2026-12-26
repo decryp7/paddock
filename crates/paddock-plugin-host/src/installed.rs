@@ -146,6 +146,15 @@ pub struct PluginsDir {
     clock: Arc<dyn Clock>,
 }
 
+/// What [`PluginsDir::list`] found.
+#[derive(Debug, Default)]
+pub struct Listed {
+    /// The installed plugins, by id; one that cannot be read with its id and the reason.
+    pub plugins: Vec<Result<Installed, (String, PackageError)>>,
+    /// Why the folder could not be read to its end: there may be more plugins than these.
+    pub unread: Option<PackageError>,
+}
+
 impl PluginsDir {
     /// Plugins under `root`, time stamps from `clock`.
     pub fn new(root: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> PluginsDir {
@@ -250,23 +259,22 @@ impl PluginsDir {
     }
 
     /// Every installed plugin, by id; one that cannot be read is listed with the reason, never skipped.
-    pub fn list(&self) -> Vec<Result<Installed, (String, PackageError)>> {
-        let unread = |why| {
-            let folder = self.root.display().to_string();
-            Err((folder, io(why)))
-        };
+    pub fn list(&self) -> Listed {
+        let mut listed = Listed::default();
         let entries = match there(std::fs::read_dir(&self.root)) {
             There::Yes(entries) => entries,
-            There::No => return Vec::new(),
-            There::NotKnown(why) => return vec![unread(why)],
+            There::No => return listed,
+            There::NotKnown(why) => {
+                listed.unread = Some(io(why));
+                return listed;
+            }
         };
         let mut ids: Vec<String> = Vec::new();
-        let mut unreadable = None;
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(why) => {
-                    unreadable = Some(unread(why));
+                    listed.unread = Some(io(why));
                     break;
                 }
             };
@@ -281,14 +289,12 @@ impl PluginsDir {
             }
         }
         ids.sort();
-        ids.into_iter()
-            .filter_map(|id| {
-                self.load(&id)
-                    .transpose()
-                    .map(|r| r.map_err(|e| (id.clone(), e)))
-            })
-            .chain(unreadable)
-            .collect()
+        let plugins = ids.into_iter().filter_map(|id| {
+            let read = self.load(&id).transpose()?;
+            Some(read.map_err(|e| (id, e)))
+        });
+        listed.plugins = plugins.collect();
+        listed
     }
 
     /// Whether the program of `plugin` is still the one that was verified at install. A changed or replaced program is
