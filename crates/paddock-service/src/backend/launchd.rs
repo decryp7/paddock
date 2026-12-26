@@ -110,6 +110,11 @@ fn process_of(
     let report =
         ask_job(sys, target).map_err(|why| format!("`launchctl print {target}`: {why}"))?;
     let pid = report.pid;
+    if report.running && pid.is_none() {
+        return Err(format!(
+            "`launchctl print {target}`: the job runs, and its process is not named"
+        ));
+    }
     pid.map(|pid| identified(sys.process(pid), pid)).transpose()
 }
 

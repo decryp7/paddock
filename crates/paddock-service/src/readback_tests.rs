@@ -992,6 +992,15 @@ fn a_process_that_the_system_does_not_tell_is_not_called_none() {
         sys.answer("systemctl show", Output::ok(text));
         assert!(unit.job_process().is_err(), "{text:?}");
     }
+    // The same at the other two.
+    sys.answer(
+        "/bin/launchctl print",
+        launchd_print("running", 1, "\tpid = 4242\n"),
+    )
+    .answer("sc queryex", Output::ok("STATE : 4  RUNNING\nPID : 4242\n"));
+    for why in [launchd_file(&sys).job_process(), scm(&sys).job_process()] {
+        assert!(why.as_ref().is_err_and(|w| w.contains("4242")), "{why:?}");
+    }
     // A service that Windows does not know runs nothing.
     sys.answer("sc queryex", Output::code(1060));
     assert_eq!(scm(&sys).job_process(), Ok(None));

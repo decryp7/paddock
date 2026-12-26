@@ -525,9 +525,16 @@ impl Supervised {
 
     /// Whether the process still runs. One that the OS says nothing of counts as running, unless its identity is known to be gone.
     pub fn is_running(&mut self) -> bool {
-        self.child
-            .as_mut()
-            .is_some_and(|c| may_run(c.try_wait(), self.process, |id| id.presence()))
+        self.child.as_mut().is_some_and(|c| {
+            let said = c.try_wait();
+            #[cfg(test)]
+            let said = if tests::NO_WORD.get() {
+                Err(std::io::Error::other("no word"))
+            } else {
+                said
+            };
+            may_run(said, self.process, |id| id.presence())
+        })
     }
 
     /// The most memory the watcher has seen (0 without a cap).
@@ -846,6 +853,20 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::Mutex;
+
+    thread_local! {
+        /// The OS does not say on this thread whether a child has ended.
+        pub(super) static NO_WORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_running_child_that_the_os_says_nothing_of_is_running() {
+        let mut s = Supervised::spawn(child(Mode::Sleep)).unwrap();
+        NO_WORD.set(true);
+        let runs = s.is_running();
+        NO_WORD.set(false);
+        assert!(runs);
+    }
 
     #[test]
     fn a_child_that_the_os_says_nothing_of_may_run_until_its_identity_is_gone() {

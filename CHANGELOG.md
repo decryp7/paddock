@@ -23,8 +23,12 @@ Conventional Commits; one semver tag for the whole repo.
   process is known to have ended. `paddock-env`: a damaged file that was just set aside is not removed as the oldest copy after the clock was set back.
 - `paddock-service`: on Linux the login item says why the app's program can't be found.
 - `paddock-service`: a state file that can't be read or is damaged proves no service: a start keeps waiting, and a first run doesn't say that its
-  service came up. An uninstall whose service can't say which process it runs changes nothing and says so; before, it removed the program
-  without waiting for that process.
+  service came up. An uninstall whose service can't say which process it runs leaves the service as it is and says so; before, it
+  removed the program without waiting for that process. The waits of an installation end by the clock too, and an update whose first questions
+  took 30 s (`Waits::begin`) doesn't begin; before, it could be ended between "delete" and "create". A launchd job without a state, or one that
+  runs without a process number, isn't called stopped.
+- Tests: `FakeSystem` answers a command nobody gave it an answer for as a machine without services does, and fails the test for a question it
+  doesn't know; before, every such answer was an empty success.
 - `paddock-pitwall`: only a refused connection is called "not running". Any other failure is said, and so are a discovery file that can't be used
   and the last failed look of a pairing that ran out of time.
 - `paddock-run`: a front in a folder whose name can't stand in a list of folders starts nothing and says why; before, two such fronts started each

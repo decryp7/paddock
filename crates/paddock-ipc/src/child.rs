@@ -172,6 +172,19 @@ fn connect_on(
     )
 }
 
+/// Starts the thread that does `then` once the host has closed `input`.
+fn lifeline_on(input: impl Read + Send + 'static, then: impl FnOnce() + Send + 'static) {
+    paddock_proc::cleanup::logged(
+        "starting the lifeline thread (the child will not exit when its host dies)",
+        std::thread::Builder::new()
+            .name("paddock-ipc-lifeline".into())
+            .spawn(move || {
+                until_closed(input);
+                then();
+            }),
+    );
+}
+
 /// Reads until the host has closed `input`. A read that a signal broke off is made again: the host is still there.
 fn until_closed(mut input: impl Read) {
     let mut sink = [0u8; 256];
@@ -191,15 +204,7 @@ fn until_closed(mut input: impl Read) {
 /// The lifeline of a child that has no connection to close: when the host closes stdin (or dies), exit at once. Once the
 /// peer is up use [`lifeline_closing`]: two threads in `exit` crashed the store worker.
 pub fn lifeline() {
-    paddock_proc::cleanup::logged(
-        "starting the lifeline thread (the child will not exit when its host dies)",
-        std::thread::Builder::new()
-            .name("paddock-ipc-lifeline".into())
-            .spawn(|| {
-                until_closed(io::stdin());
-                std::process::exit(0);
-            }),
-    );
+    lifeline_on(io::stdin(), || std::process::exit(0));
 }
 
 /// The lifeline of a child whose connection is up: when the host closes stdin (or dies) it **closes the connection**, so
@@ -208,16 +213,10 @@ pub fn lifeline() {
 /// itself. Call [`exit_phase_begun`] from a `main` that does not go through [`serve`].
 pub fn lifeline_closing(peer: &Peer) {
     let peer = peer.clone();
-    paddock_proc::cleanup::logged(
-        "starting the lifeline thread (the child will not exit when its host dies)",
-        std::thread::Builder::new()
-            .name("paddock-ipc-lifeline".into())
-            .spawn(move || {
-                until_closed(io::stdin());
-                let end = || end_without_destructors(0);
-                lifeline_end(&peer, &PHASE, LIFELINE_WAIT, &mut io::stderr(), end);
-            }),
-    );
+    lifeline_on(io::stdin(), move || {
+        let end = || end_without_destructors(0);
+        lifeline_end(&peer, &PHASE, LIFELINE_WAIT, &mut io::stderr(), end);
+    });
 }
 
 /// What the lifeline does once stdin is closed: close `peer`, wait for `main` to claim the exit, and if it does not within
@@ -315,6 +314,26 @@ mod tests {
         let mut broken = Pipe(vec![Err(io::ErrorKind::BrokenPipe.into())]);
         until_closed(&mut broken);
         assert!(broken.0.is_empty());
+    }
+
+    /// Both lifelines start through this one: what they do comes after the host's end, not after a signal.
+    #[test]
+    fn the_lifeline_s_thread_goes_on_after_a_signal() {
+        struct Heard(std::sync::mpsc::Receiver<io::Result<usize>>);
+        impl Read for Heard {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0.recv().unwrap_or(Ok(0))
+            }
+        }
+        let (host, heard) = std::sync::mpsc::sync_channel(0);
+        let (ended, end) = std::sync::mpsc::channel();
+        lifeline_on(Heard(heard), move || ended.send(()).unwrap());
+        // The thread takes each answer only when it reads again, so it is alive after the signal.
+        host.send(Err(io::ErrorKind::Interrupted.into())).unwrap();
+        host.send(Ok(1)).unwrap();
+        assert!(end.try_recv().is_err(), "it ended while the host is there");
+        host.send(Ok(0)).unwrap();
+        end.recv_timeout(HANG_GUARD).unwrap();
     }
 
     #[test]
