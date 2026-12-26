@@ -438,7 +438,8 @@ fn bound_conversation(c: &mut Conversation, overflow: Overflow) {
 }
 
 fn size_of(data: &Data) -> u64 {
-    serde_json::to_vec(data).map_or(u64::MAX, |v| v.len() as u64)
+    // conformance: dropped-error — not known counts as small, so no conversation goes for it; the save writes the same data and tells the error
+    serde_json::to_vec(data).map_or(0, |v| v.len() as u64)
 }
 
 /// The bounds of a [`ConversationStore`]. The defaults are [`MAX_CONVERSATIONS`] and [`MAX_FILE_BYTES`]; tests use small

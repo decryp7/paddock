@@ -68,14 +68,14 @@ impl Feeds {
 }
 
 /// Why a feed could not be registered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
     /// The channel name is not valid.
     Channel(ChannelError),
     /// Another feed has the name.
     Duplicate,
-    /// The forwarding thread could not start.
-    Thread,
+    /// The forwarding thread could not start; why, as the system says it.
+    Thread(String),
 }
 
 impl fmt::Display for RegisterError {
@@ -83,7 +83,12 @@ impl fmt::Display for RegisterError {
         match self {
             Self::Channel(e) => e.fmt(f),
             Self::Duplicate => f.write_str("a live feed with this name is already registered"),
-            Self::Thread => f.write_str("the live feed's forwarding thread could not start"),
+            Self::Thread(why) => {
+                write!(
+                    f,
+                    "the live feed's forwarding thread could not start: {why}"
+                )
+            }
         }
     }
 }
@@ -123,7 +128,7 @@ pub fn register<R: Runtime, S: LiveState>(
                 let _ = app.emit(&event, &frame);
             }
         })
-        .map_err(|_| RegisterError::Thread)
+        .map_err(|e| RegisterError::Thread(e.to_string()))
 }
 
 /// Why a live command could not answer. On the wire `{ code, message, retryable }`, like a command refusal.

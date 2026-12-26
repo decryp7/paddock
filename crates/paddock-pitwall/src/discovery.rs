@@ -198,15 +198,19 @@ impl Locator {
 
 fn read_bounded(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
+    let cannot = |e: &std::io::Error| format!("Pitwall's discovery file cannot be read ({e})");
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Pitwall's discovery file cannot be read ({e})")),
+        Err(e) => return Err(cannot(&e)),
     };
     let mut text = String::new();
     f.take(MAX_BYTES + 1)
         .read_to_string(&mut text)
-        .map_err(|_| "Pitwall's discovery file is damaged".to_string())?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => format!("Pitwall's discovery file is damaged ({e})"),
+            _ => cannot(&e),
+        })?;
     Ok(Some(text))
 }
 
@@ -362,8 +366,17 @@ mod tests {
         std::fs::write(d.path().join(FILE_NAME), [0xff, 0xfe, 0xfd]).unwrap();
         assert!(matches!(
             locator(d.path(), None).look(),
-            Found::Guess { note: Some(_), .. }
+            Found::Guess { note: Some(n), .. } if n.contains("damaged")
         ));
+        // What cannot be read is not called damaged; here a folder has the name.
+        std::fs::remove_file(d.path().join(FILE_NAME)).unwrap();
+        std::fs::create_dir(d.path().join(FILE_NAME)).unwrap();
+        let found = locator(d.path(), None).look();
+        assert!(
+            matches!(&found, Found::Guess { note: Some(n), .. } if n.contains("cannot be read")),
+            "{found:?}"
+        );
+        std::fs::remove_dir(d.path().join(FILE_NAME)).unwrap();
         // A file the user cannot read is reported, not a crash.
         #[cfg(unix)]
         {

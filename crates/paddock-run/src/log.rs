@@ -232,7 +232,10 @@ impl Logger {
 
     /// Every line recorded by this logger so far.
     pub fn lines(&self) -> Vec<String> {
-        self.mem.lock().map(|m| m.clone()).unwrap_or_default()
+        self.mem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether some recorded line contains `needle`.
@@ -244,6 +247,22 @@ impl Logger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_that_panicked_hides_no_line() {
+        let clock = std::sync::Arc::new(crate::clock::SystemClock);
+        let log = Logger::new("r-1".into(), 1, clock, None, false);
+        log.info("run.test", "said before", &[]);
+        let panicked = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _held = log.mem.lock().unwrap();
+                panic!("while it holds the lines");
+            })
+            .join()
+        });
+        assert!(panicked.is_err());
+        assert!(log.has("said before"), "{:?}", log.lines());
+    }
 
     /// The threads of a run write one log: each event is one line of its own.
     #[test]

@@ -11,7 +11,7 @@ use paddock_env::{known, warned};
 use std::path::PathBuf;
 
 fn schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
-    state(app)
+    set_up(app)
         .map(|w| w.config.schemes.clone())
         .unwrap_or_default()
 }

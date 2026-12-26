@@ -379,9 +379,10 @@ impl Package {
         let file = std::fs::File::open(path)
             .map_err(|e| PackageError::Io(format!("cannot open {}: {e}", path.display())))?;
         let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(not_a_package)?;
-        let entry = zip
-            .by_name(&expected.path)
-            .map_err(|_| PackageError::MissingFile(expected.path.clone()))?;
+        let entry = zip.by_name(&expected.path).map_err(|e| match e {
+            zip::result::ZipError::FileNotFound => PackageError::MissingFile(expected.path.clone()),
+            e => not_a_package(e),
+        })?;
         let mut out = std::fs::File::create(dest)
             .map_err(|e| PackageError::Io(format!("cannot write {}: {e}", dest.display())))?;
         let result = hash_bounded(entry, expected.size.max(1), &expected.path, |b| {
@@ -1273,6 +1274,17 @@ pub(crate) mod tests {
         assert_eq!(
             pkg.extract(&p, WIN, &dest).unwrap_err().code(),
             "missingFile"
+        );
+        // It is listed, and its own header is damaged: that is not "missing".
+        let (p, pkg) = changed(b"x");
+        let mut bytes = std::fs::read(&p).unwrap();
+        let name = bytes.windows(exe.len()).position(|w| w == exe.as_bytes());
+        // The name stands 30 bytes after the start of the header.
+        bytes[name.unwrap() - 30] = 0;
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(
+            pkg.extract(&p, WIN, &dest).unwrap_err().code(),
+            "notAPackage"
         );
         assert_eq!(
             pkg.extract(&t.path().join("none"), WIN, &dest)

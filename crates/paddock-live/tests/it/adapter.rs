@@ -184,11 +184,12 @@ fn a_channel_registers_once_and_its_name_is_checked() {
     );
     for e in [
         RegisterError::Duplicate,
-        RegisterError::Thread,
         RegisterError::Channel(ChannelError::Length),
     ] {
         assert!(!e.to_string().is_empty());
     }
+    let full = RegisterError::Thread("too many threads".into());
+    assert!(full.to_string().contains("too many threads"), "{full}");
     hub.close();
 }
 

@@ -16,6 +16,7 @@ pub(super) struct Machine {
 
 /// The machine, as `step.start` names it.
 pub(super) fn host() -> Host {
+    // conformance: dropped-error — the name of the system then stands without a version
     let version = sysinfo::System::os_version().unwrap_or_default();
     // Windows says `11 (26100)`.
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
@@ -133,9 +134,18 @@ fn pressure() -> Reading<u64> {
     }
     match std::fs::read_to_string("/proc/pressure/cpu") {
         Ok(text) => waited(&text).ok_or(Unread::Failed),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Unread::NotAllowed),
+        Err(e) => Err(no_pressure(e.kind())),
+    }
+}
+
+/// What it says when the pressure file cannot be read.
+fn no_pressure(why: std::io::ErrorKind) -> Unread {
+    use std::io::ErrorKind::{NotFound, PermissionDenied, Unsupported};
+    match why {
+        PermissionDenied => Unread::NotAllowed,
         // A kernel without it, or one that has it switched off.
-        Err(_) => Err(Unread::NotOffered),
+        NotFound | Unsupported => Unread::NotOffered,
+        _ => Unread::Failed,
     }
 }
 
@@ -158,6 +168,20 @@ mod tests {
         assert_eq!(waited(text), Some(81_234));
         assert_eq!(waited("full avg10=0.00 total=7\n"), None);
         assert_eq!(waited("some avg10=0.00\n"), None);
+    }
+
+    #[test]
+    fn a_pressure_file_that_fails_is_not_called_one_that_is_not_offered() {
+        use std::io::ErrorKind;
+        let said = [
+            (ErrorKind::PermissionDenied, Unread::NotAllowed),
+            (ErrorKind::NotFound, Unread::NotOffered),
+            (ErrorKind::Unsupported, Unread::NotOffered),
+            (ErrorKind::Interrupted, Unread::Failed),
+        ];
+        for (kind, reads) in said {
+            assert_eq!(no_pressure(kind), reads, "{kind:?}");
+        }
     }
 
     /// Whatever this machine can say lies within what it has.

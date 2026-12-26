@@ -306,9 +306,11 @@ fn default_spin(idle: Duration, cores: u32) -> Duration {
     idle.saturating_mul(cores.max(1)).min(ceiling)
 }
 
-/// The cores this machine runs at once (1 when the OS does not say).
+/// The cores this machine runs at once. Not known counts as many: the spin limit is then the longest, so no start is ended for it.
 fn cores() -> u32 {
-    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+    std::thread::available_parallelism()
+        // conformance: dropped-error — it only sets a limit, and the longest one then holds
+        .map_or(u32::MAX, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
 
 /// The CPU time is read every this many looks (a look is one accept slice).
@@ -457,6 +459,11 @@ mod tests {
         );
         assert_eq!(default_spin(S(15), 0), S(15), "no core count is one core");
         assert!(cores() >= 1);
+        assert_eq!(
+            default_spin(S(15), u32::MAX),
+            S(60),
+            "not known: the longest"
+        );
     }
 
     const S: fn(u64) -> Duration = Duration::from_secs;

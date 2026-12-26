@@ -74,10 +74,15 @@ pub fn teardown_step_on(
             f();
         });
     let end = match spawned {
-        Err(_) => StepEnd::Failed,
+        Err(why) => {
+            log::warn!(Step = step, error:% = why; "Teardown: no thread could start for {step}");
+            StepEnd::Failed
+        }
         Ok(_) => match clock.wait(limit, &done) {
             Ok(()) => StepEnd::TimedOut,
+            // conformance: dropped-error — the wait ends early only because the step is done; whether by a panic is asked here, and the hook logged it
             Err(_) if panicked.load(Ordering::SeqCst) => StepEnd::Failed,
+            // conformance: dropped-error — as above
             Err(_) => StepEnd::Done,
         },
     };
