@@ -793,8 +793,11 @@ mod tests {
         let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
         cfg.root = dir.path().to_path_buf();
         cfg.record = true;
-        let clock: Arc<dyn crate::clock::Clock> =
-            Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        // It stands still, so that the log's name is known, and at the time the files below get: with a time weeks ahead of theirs the run
+        // cleans them up as old ones while they are read here.
+        // clock: data — the time of day of the run
+        let now = crate::clock::Clock::now_micros(&crate::clock::SystemClock) / 1_000_000;
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::at_secs(now));
         let args = Argv::new(["true"]);
         let log = cfg
             .runs_dir()

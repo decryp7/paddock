@@ -1650,6 +1650,49 @@ fn a_command_that_the_system_says_nothing_of_is_still_watched() {
     }
 }
 
+/// A program that looks gone still runs while the system can say that it does: then the step is not over, and its status is not lost.
+#[test]
+fn a_command_that_only_looks_gone_is_waited_for() {
+    SILENT.set(true);
+    LOOKS_GONE.set(true);
+    let (ended, _) = launched("three", None, false);
+    SILENT.set(false);
+    LOOKS_GONE.set(false);
+    let code = ended.status.and_then(|s| s.code());
+    assert_eq!((code, ended.by), (Some(3), By::Itself));
+}
+
+/// The same with a real one: its first thread has ended, and Linux shows it as gone while another thread runs on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_without_its_first_thread_keeps_its_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, release) = (dir.path().join("gone"), dir.path().join("release"));
+    let tool = paddock_testkit::StandIn::new(dir.path(), "tool")
+        .answers(paddock_testkit::Actions::new().loses_its_first_thread(&gone, &release))
+        .install()
+        .unwrap();
+    let command = paddock_proc::attached_command(tool.program());
+    let step = Step::new(command, "tool", title("build"), Work::Test);
+    // The launcher asks this at each turn, right after its look at the command.
+    let mut looks = 0;
+    let mut stop = || {
+        looks += u32::from(gone.try_exists().unwrap());
+        if looks == 5 {
+            std::fs::write(&release, "").unwrap();
+        }
+        None
+    };
+    SILENT.set(true);
+    let ended = run(step, None, &mut stop);
+    SILENT.set(false);
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    let code = ended.status.and_then(|s| s.code());
+    assert_eq!((code, ended.by), (Some(3), By::Itself));
+}
+
 /// A file of a test's child, beside the file named by [`DEAF`].
 fn marker(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(DEAF).unwrap()).with_extension(name)

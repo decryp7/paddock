@@ -1411,18 +1411,19 @@ fn no_answers() -> [RunError; 2] {
 #[test]
 fn a_start_without_an_answer_is_waited_for() {
     for (os, start, removes) in [
-        (Os::Windows, "sc start DynoHelper", "sc delete"),
+        (Os::Windows, "sc start", "sc delete"),
         (
             Os::MacOs,
-            "/bin/launchctl bootstrap system /Library/LaunchDaemons/net.decryptology.dyno.helper.plist",
+            "/bin/launchctl bootstrap",
             "/bin/launchctl bootout",
         ),
-        (
-            Os::Linux,
-            "systemctl enable --now dyno-helper.service",
-            "systemctl disable",
-        ),
+        (Os::Linux, "systemctl enable", "systemctl disable"),
     ] {
+        // The whole command as this system writes it: its paths differ.
+        let good = FakeSystem::new();
+        assert!(install_on(os, &good, 0).is_ok());
+        let steps = good.commands();
+        let start = steps.iter().find(|c| c.starts_with(start)).unwrap();
         for how in no_answers() {
             for (slow, comes) in [(6, true), (u32::MAX, false)] {
                 let sys = FakeSystem::new();
@@ -1441,6 +1442,14 @@ fn a_start_without_an_answer_is_waited_for() {
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "never came")]
+fn a_command_that_was_to_lose_its_answer_and_never_came_fails_the_test() {
+    let sys = FakeSystem::new();
+    sys.lose_answer("sc begin", 0, 1, false, no_answers()[0].clone());
+    assert!(install_on(Os::Windows, &sys, 0).is_ok());
 }
 
 /// "It exists" is fine only after a try that may have made it. At the first try the service is somebody else's.

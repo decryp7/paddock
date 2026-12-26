@@ -298,7 +298,8 @@ impl RunRecord {
 pub fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let size = match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => m.len(),
-        _ => return Err("not a file".into()),
+        Ok(_) => return Err("not a file".into()),
+        Err(why) => return Err(why.to_string()),
     };
     if size > MAX_BYTES as u64 {
         return Err(format!("the file has {size} bytes, more than {MAX_BYTES}"));

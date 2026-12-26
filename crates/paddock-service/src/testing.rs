@@ -56,6 +56,16 @@ struct Lost {
     times: u32,
     done: bool,
     how: RunError,
+    came: bool,
+}
+
+/// A command that never came has tested nothing: one written another way than the backend writes it (`/` for `\` on Windows).
+impl Drop for Lost {
+    fn drop(&mut self) {
+        if !self.came && !std::thread::panicking() {
+            panic!("`{}` was to lose its answer and never came", self.line);
+        }
+    }
 }
 
 /// A recording [`System`]. Clones share one state, so a test keeps a handle while the backend owns another. Commands
@@ -77,6 +87,8 @@ impl FakeSystem {
 
     /// The command `line` gives no answer, `times` times, after it was run `skip` times; `how` says what became of it. `done`: it did its work
     /// all the same.
+    ///
+    /// The test fails when this machine goes away and the command has not come so often.
     pub fn lose_answer(
         &self,
         line: &str,
@@ -91,6 +103,7 @@ impl FakeSystem {
             times,
             done,
             how,
+            came: false,
         });
         self
     }
@@ -341,6 +354,7 @@ impl System for FakeSystem {
                 lost.skip -= 1;
             } else if lost.times > 0 {
                 lost.times -= 1;
+                lost.came = true;
                 if !lost.done {
                     return Err(lost.how.clone());
                 }
