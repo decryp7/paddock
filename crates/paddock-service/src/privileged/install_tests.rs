@@ -1737,6 +1737,124 @@ fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
     assert_eq!((asked("process"), asked("alive 4242")), (3, 2), "{log:?}");
 }
 
+/// "Runs nothing" and "nobody can tell" at the three service managers: only the second refuses, and it changes nothing.
+#[test]
+fn an_uninstall_tells_a_service_that_does_not_run_from_one_that_nobody_can_ask() {
+    let failed = |code: i32, stderr: &str| Output {
+        code: Some(code),
+        stderr: stderr.into(),
+        ..Output::default()
+    };
+    // What the question for the process answers; whether the uninstall goes on.
+    let (go, no) = (true, false);
+    let stopped = Output::ok("STATE : 1  STOPPED\nPID : 0\n");
+    let no_systemd = "System has not been booted with systemd as init system";
+    let cases = [
+        (Os::Windows, "not running", Ok(stopped.clone()), go),
+        (Os::Windows, "not registered", Ok(Output::code(1060)), go),
+        (Os::Windows, "about to be deleted", Ok(stopped), go),
+        (Os::Windows, "manager refuses", Ok(Output::code(5)), no),
+        (
+            Os::MacOs,
+            "not running",
+            Ok(Output::ok("\tstate = not running\n")),
+            go,
+        ),
+        (Os::MacOs, "not registered", Ok(Output::code(113)), go),
+        (
+            Os::MacOs,
+            "broken plist, never loaded",
+            Ok(Output::code(113)),
+            go,
+        ),
+        (
+            Os::MacOs,
+            "manager fails",
+            Ok(failed(1, "Input/output error")),
+            no,
+        ),
+        (
+            Os::Linux,
+            "not running, not registered or a broken unit",
+            Ok(Output::ok("MainPID=0\n")),
+            go,
+        ),
+        (Os::Linux, "no systemd", Ok(failed(1, no_systemd)), no),
+        (Os::Windows, "no answer", Err(no_answers()[0].clone()), no),
+        (Os::MacOs, "no answer", Err(no_answers()[0].clone()), no),
+        (Os::Linux, "no answer", Err(no_answers()[0].clone()), no),
+    ];
+    for (os, case, answer, goes_on) in cases {
+        let layout = layout_for(os);
+        let sys = FakeSystem::new();
+        let (files, program, command, removes) = match os {
+            Os::Windows => (
+                windows_disk(),
+                WIN_PROGRAM,
+                "`sc queryex DynoHelper`",
+                ["sc stop", "sc delete"],
+            ),
+            Os::MacOs => (
+                mac_disk(),
+                MAC_PROGRAM,
+                "`launchctl print system/net.decryptology.dyno.helper`",
+                ["/bin/launchctl bootout", "/bin/launchctl unload"],
+            ),
+            Os::Linux => (
+                FakeFiles::new(),
+                LINUX_PROGRAM,
+                "`systemctl show dyno-helper.service`",
+                ["systemctl stop", "systemctl disable"],
+            ),
+        };
+        files.put_file(program, b"x", 0, 0o755);
+        match os {
+            Os::Windows => {
+                sys.answer("sc query", Output::code(1060));
+                sys.on("sc queryex", move |_, _| answer.clone());
+            }
+            Os::MacOs => {
+                // The answer holds until the job is taken out.
+                let out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let taken = out.clone();
+                sys.on("/bin/launchctl bootout", move |_, _| {
+                    taken.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok(Output::code(0))
+                });
+                sys.on("/bin/launchctl print system", move |_, _| {
+                    if out.load(std::sync::atomic::Ordering::Relaxed) {
+                        Ok(Output::code(113))
+                    } else {
+                        answer.clone()
+                    }
+                });
+            }
+            Os::Linux => {
+                sys.answer("systemctl is-enabled", off("disabled\n"));
+                sys.answer("systemctl is-active", off("inactive\n"));
+                sys.on("systemctl show -p MainPID", move |_, _| answer.clone());
+            }
+        }
+        let mut backend =
+            crate::privileged::backend_for(&layout, &helper_spec(), Box::new(sys.clone())).unwrap();
+        let (mut f, mut o) = (files.clone(), sys.clone());
+        let done = Installer::new(&layout, &mut f, backend.as_mut(), &mut o).uninstall();
+        let commands = sys.commands();
+        let case = format!("{os:?}, {case}: {done:?} {commands:#?}");
+        assert_eq!(done.is_ok(), goes_on, "{case}");
+        let removed = commands
+            .iter()
+            .any(|c| removes.iter().any(|r| c.starts_with(r)));
+        assert_eq!(removed, goes_on, "{case}");
+        if let Err(e) = done {
+            assert!(files.facts_of(Path::new(program)).is_some(), "{case}");
+            for said in [command, "nothing was changed", "restart the computer"] {
+                assert!(e.to_string().contains(said), "{said}: {case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_service_removing_itself_unregisters_before_it_stops_because_the_stop_ends_the_process_running_the_steps()
  {

@@ -641,8 +641,8 @@ impl Backend for WindowsService {
                 .map(|pid| identified(self.sys.as_mut(), pid))
                 .transpose(),
             Ok(o) if o.code == Some(sc_exit::DOES_NOT_EXIST) => Ok(None),
-            Ok(o) => Err(format!("sc queryex: {}", o.reason())),
-            Err(e) => Err(format!("sc.exe {e}")),
+            Ok(o) => Err(format!("`sc queryex {name}`: {}", o.reason())),
+            Err(e) => Err(format!("`sc queryex {name}` {e}")),
         }
     }
 

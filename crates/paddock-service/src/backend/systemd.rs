@@ -383,8 +383,11 @@ impl Backend for Systemd {
                 .ok_or("systemctl show does not say which process the service has")?
                 .map(|pid| identified(self.sys.as_mut(), pid))
                 .transpose(),
-            Ok(o) => Err(format!("systemctl show: {}", explain_systemctl(&o.stderr))),
-            Err(e) => Err(format!("systemctl show {e}")),
+            Ok(o) => Err(format!(
+                "`systemctl show {unit}`: {}",
+                explain_systemctl(&o.stderr)
+            )),
+            Err(e) => Err(format!("`systemctl show {unit}` {e}")),
         }
     }
 

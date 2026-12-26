@@ -553,7 +553,7 @@ impl<'a> Installer<'a> {
                     return Err(failed(
                         Step::StopExisting,
                         format!(
-                            "which process the service runs could not be found out for {} s ({why}); nothing was changed; try again, or restart the computer first",
+                            "which process the service runs could not be found out for {} s ({why}); nothing was changed; restart the computer and try again; if it says the same then, the service manager itself needs repair: the command named here has to answer before the service can be removed safely",
                             self.waits.gone.as_secs()
                         ),
                     ));

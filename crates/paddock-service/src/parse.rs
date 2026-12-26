@@ -324,7 +324,6 @@ pub fn sc_pid(sc_queryex: &str) -> Option<Option<u32>> {
         .split_whitespace()
         .next()?
         .parse()
-        // conformance: dropped-error — `None` says that the text names no number
         .ok()
         .map(process_or_none)
 }
@@ -338,7 +337,6 @@ fn process_or_none(pid: u32) -> Option<u32> {
 pub fn parse_main_pid(show: &str) -> Option<Option<u32>> {
     show.lines()
         .find_map(|l| l.trim().strip_prefix("MainPID="))
-        // conformance: dropped-error — `None` says that the text names no number
         .and_then(|v| v.trim().parse().ok())
         .map(process_or_none)
 }

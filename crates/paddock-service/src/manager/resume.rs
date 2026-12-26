@@ -49,6 +49,7 @@ impl Manager {
         if self
             .record
             .peek()
+            // conformance: dropped-error — as said above: the plan answers
             .is_ok_and(|rec| rec.attempts_of(&self.version) >= crate::plan::MAX_ATTEMPTS)
             && !((self.answers)() || inspection.job == Job::Running)
         {

@@ -106,7 +106,9 @@ fn process_of(
     sys: &mut dyn System,
     target: &str,
 ) -> Result<Option<paddock_proc::ProcessId>, String> {
-    let pid = ask_job(sys, target)?.pid;
+    let report =
+        ask_job(sys, target).map_err(|why| format!("`launchctl print {target}`: {why}"))?;
+    let pid = report.pid;
     pid.map(|pid| identified(sys, pid)).transpose()
 }
 

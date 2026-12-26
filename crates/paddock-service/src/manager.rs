@@ -344,7 +344,9 @@ impl Manager {
     /// or after this attempt's register call, and the registration points at this copy. A record that cannot be used does not say when
     /// that call was, so it proves nothing.
     pub(crate) fn proves_ours(&mut self, i: &Inspection, answers: bool) -> bool {
-        (answers || (i.job == crate::backend::Job::Running && self.running_twice())) && self.job_may_be_ours().is_ok_and(|ours| ours)
+        (answers || (i.job == crate::backend::Job::Running && self.running_twice()))
+            // conformance: dropped-error — a record that cannot be used proves nothing; its text is in the log of the writer's `load`
+            && self.job_may_be_ours().is_ok_and(|ours| ours)
             && i.points_here != Some(false)
             // On a mechanism that can tell, the registration is this version's definition.
             && i.definition_current != Some(false)
