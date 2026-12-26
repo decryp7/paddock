@@ -2,7 +2,7 @@
 //! atomically after each change.
 //!
 //! - **Versioned**: [`FORMAT_VERSION`]. A file written by a newer app version is not read (its fields may mean something
-//!   else) and is moved aside as `settings.json.v<N>`, so a downgrade never overwrites it.
+//!   else) and is moved aside as `settings.json.v<N>` (`.v<N>.1`, ... when that name is taken), so a downgrade never overwrites it.
 //! - **Tolerant**: a missing file means defaults; a damaged one (not JSON, the wrong shape, larger than
 //!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. A file
 //!   that can't be read or can't be moved aside stays where it is, and nothing is saved over it ([`Loaded::keep`]). Each
@@ -23,7 +23,7 @@ pub const FILE_NAME: &str = "settings.json";
 pub const FORMAT_VERSION: u32 = 1;
 /// Largest settings file read; a larger one is not a settings file.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
-/// How many damaged copies are kept beside the file (`.corrupt`, `.corrupt.1`, ...); the oldest slot is reused.
+/// How many copies of a kind are kept beside the file (`.corrupt`, `.corrupt.1`, ...); the last slot is reused.
 const MAX_KEPT: u32 = 5;
 
 /// The file's content: raw values per section. Sections nobody registers (a feature that is off in this build) are kept
@@ -76,17 +76,14 @@ pub struct Loaded {
 pub fn load(path: &Path) -> Loaded {
     match read(path) {
         Ok(None) => Loaded::default(),
-        Ok(Some(file)) if file.version > FORMAT_VERSION => {
-            let aside = path.with_file_name(format!("{}.v{}", file_name(path), file.version));
-            unused(
-                LoadProblemKind::Newer,
-                format!(
-                    "The settings were written by a newer version of the app (format {}).",
-                    file.version
-                ),
-                moved(path, &aside),
-            )
-        }
+        Ok(Some(file)) if file.version > FORMAT_VERSION => unused(
+            LoadProblemKind::Newer,
+            format!(
+                "The settings were written by a newer version of the app (format {}).",
+                file.version
+            ),
+            keep_aside(path, &format!("v{}", file.version)),
+        ),
         Ok(Some(file)) => Loaded {
             file,
             ..Loaded::default()
@@ -94,13 +91,25 @@ pub fn load(path: &Path) -> Loaded {
         Err(Failure::Damaged(why)) => unused(
             LoadProblemKind::Damaged,
             format!("The settings file could not be read ({why})."),
-            keep_aside(path),
+            keep_aside(path, "corrupt"),
         ),
         Err(Failure::Unreadable(why)) => unused(
             LoadProblemKind::Unreadable,
             "The settings file could not be opened.".into(),
             Err(why),
         ),
+    }
+}
+
+/// The file at `path` as [`load`] would use it (defaults when there is none), without touching it. `Err` says why it is not used.
+pub fn peek(path: &Path) -> Result<SettingsFile, String> {
+    match read(path) {
+        Ok(None) => Ok(SettingsFile::default()),
+        Ok(Some(file)) if file.version > FORMAT_VERSION => {
+            Err(format!("written by a newer app (format {})", file.version))
+        }
+        Ok(Some(file)) => Ok(file),
+        Err(Failure::Damaged(why) | Failure::Unreadable(why)) => Err(why),
     }
 }
 
@@ -191,14 +200,14 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Moves a damaged file aside to the first free `.corrupt` slot (the last one is replaced when all are taken).
-fn keep_aside(path: &Path) -> Result<String, String> {
+/// Moves a file aside to the first free slot of `kind` (`.corrupt`, `.v7`); the last one is replaced when all are taken.
+fn keep_aside(path: &Path, kind: &str) -> Result<String, String> {
     let base = file_name(path);
     let slot = |n: u32| {
         path.with_file_name(if n == 0 {
-            format!("{base}.corrupt")
+            format!("{base}.{kind}")
         } else {
-            format!("{base}.corrupt.{n}")
+            format!("{base}.{kind}.{n}")
         })
     };
     let target = (0..MAX_KEPT)
@@ -336,7 +345,12 @@ mod tests {
             (LoadProblemKind::Newer, Some("settings.json.v7"))
         );
         assert!(p.message.contains("format 7"));
-        assert!(t.path().join("settings.json.v7").try_exists().unwrap());
+        // A second one, after another downgrade, does not take the place of the first.
+        std::fs::write(&path, r#"{ "version": 7, "sections": {} }"#).unwrap();
+        let kept = load(&path).problem.unwrap().kept_as;
+        assert_eq!(kept.as_deref(), Some("settings.json.v7.1"));
+        let first = std::fs::read_to_string(t.path().join("settings.json.v7")).unwrap();
+        assert!(first.contains(r#""x": 1"#), "{first}");
     }
 
     #[test]

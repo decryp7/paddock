@@ -100,14 +100,23 @@ pub fn logging_section(handle: LogHandle) -> Arc<dyn Configurable> {
 }
 
 /// The saved logging settings in the settings file at `path`, for installing the log before the app's settings are
-/// managed. A missing, damaged or newer file gives the defaults (the settings service reports that itself).
+/// managed. It only reads: a damaged or newer file gives the defaults and stays where it is, so that [`Settings::open`], which comes
+/// after the log, finds it, keeps it aside and reports it.
 pub fn stored(path: &Path) -> LogSettings {
-    let settings = Settings::open(path);
-    if settings.register(Arc::new(schema())).is_err() {
+    // conformance: dropped-error — there is no log yet, and `Settings::open` finds the same cause in the same file and says it
+    let Ok(settings) = Settings::peek(path) else {
         return LogSettings::default();
-    }
+    };
+    let schema = Arc::new(schema());
+    // Both answers are errors only for a schema that does not fit `LogSettings`, which the tests below would show.
     settings
-        .decode::<LogSettings>(LOGGING)
+        .register(schema)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            settings
+                .decode::<LogSettings>(LOGGING)
+                .map_err(|e| e.to_string())
+        })
         .map(LogSettings::clamped)
         .unwrap_or_default()
 }
@@ -224,5 +233,23 @@ mod tests {
             LogSettings::default(),
             "damaged file: the defaults"
         );
+    }
+
+    /// The order of a real start: the log reads its level, then the settings are opened. The first step used to move the file aside, so the
+    /// second one found nothing and reported nothing.
+    #[test]
+    fn a_file_that_is_not_used_is_still_there_for_the_settings_to_report() {
+        for (text, kept_as) in [
+            ("{ not json", "settings.json.corrupt"),
+            (r#"{"version":7,"sections":{}}"#, "settings.json.v7"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(paddock_settings::FILE_NAME);
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(stored(&file), LogSettings::default());
+            let settings = Settings::open(&file);
+            let problem = settings.problem().expect("the problem is reported");
+            assert_eq!(problem.kept_as.as_deref(), Some(kept_as));
+        }
     }
 }

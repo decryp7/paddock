@@ -262,6 +262,8 @@ struct State {
     file: SettingsFile,
     sections: Vec<Registered>,
     restart_pending: bool,
+    /// The last save failed: the values in use are not all in the file, so the same values again are saved, not taken as done.
+    unsaved: bool,
 }
 
 impl State {
@@ -307,6 +309,19 @@ impl Settings {
             log::warn!(target: "paddock_settings", "{}", p.message);
         }
         Settings::with(Some(path), loaded)
+    }
+
+    /// The settings in the file at `path`, for a look before the app opens them: nothing is moved aside and nothing is ever saved. `Err`
+    /// says why the file is not used; [`Settings::open`] says it again and keeps the file aside.
+    pub fn peek(path: &Path) -> Result<Settings, String> {
+        let file = file::peek(path)?;
+        Ok(Settings::with(
+            None,
+            Loaded {
+                file,
+                ..Loaded::default()
+            },
+        ))
     }
 
     /// Settings that live in memory only (tests, a portable or safe mode that must not write).
@@ -430,12 +445,30 @@ impl Settings {
         })
     }
 
+    /// Writes the file and remembers whether that worked ([`State::unsaved`]).
+    fn save(&self, file: &SettingsFile) -> Result<(), SettingsError> {
+        let saved = match (&self.path, &self.keep) {
+            (None, _) => Ok(()),
+            (Some(path), None) => {
+                file::save(path, file).map_err(|e| SettingsError::Save(e.to_string()))
+            }
+            (Some(path), Some(why)) => Err(SettingsError::Kept(format!(
+                "{} still holds settings that this app could not use ({why}). Close the app, repair or move that file and start the app \
+                 again.",
+                path.display()
+            ))),
+        };
+        write(&self.state).unsaved = saved.is_err();
+        saved
+    }
+
     /// Changes section `id`: `values` (a JSON object) is laid over the current values (a key left out keeps its value,
     /// `null` puts it back to the default), validated, applied, saved and announced. Refused values come back in
-    /// [`SetResult::errors`] and change nothing; the same values again change nothing and announce nothing.
+    /// [`SetResult::errors`] and change nothing; the same values again change nothing and announce nothing. While the last save failed
+    /// they are saved once more, or give the error once more.
     pub fn set(&self, id: &str, values: &Value) -> Result<SetResult, SettingsError> {
         let _one = lock(&self.writer);
-        let (index, section, configurable, before) = {
+        let (index, section, configurable, before, unsaved) = {
             let state = read(&self.state);
             let i = state.find(id)?;
             let r = &state.sections[i];
@@ -444,6 +477,7 @@ impl Settings {
                 r.section.clone(),
                 r.configurable.clone(),
                 r.values.clone(),
+                state.unsaved,
             )
         };
         let merged = match values {
@@ -469,6 +503,10 @@ impl Settings {
             }
         };
         if valid == before {
+            if unsaved {
+                let file = read(&self.state).file.clone();
+                self.save(&file)?;
+            }
             return Ok(SetResult {
                 applied: true,
                 restart_required: false,
@@ -491,17 +529,7 @@ impl Settings {
             state.restart_pending |= restart_required;
             (state.file.clone(), state.restart_pending)
         };
-        let saved = match (&self.path, &self.keep) {
-            (None, _) => Ok(()),
-            (Some(path), None) => {
-                file::save(path, &next_file).map_err(|e| SettingsError::Save(e.to_string()))
-            }
-            (Some(path), Some(why)) => Err(SettingsError::Kept(format!(
-                "{} still holds settings that this app could not use ({why}). Close the app, repair or move that file and start the app \
-                 again.",
-                path.display()
-            ))),
-        };
+        let saved = self.save(&next_file);
         let change = SettingsChanged {
             section: id.to_string(),
             values: valid.to_json(),
@@ -836,12 +864,43 @@ mod tests {
             .unwrap_err();
         assert!(matches!(e, SettingsError::Kept(_)));
         assert!(!e.retryable() && e.to_string().contains("could not be saved"));
+        let again = settings.set("sd.general", &json!({ "count": 1 }));
+        assert!(
+            matches!(again, Err(SettingsError::Kept(_))),
+            "the same value is still not saved"
+        );
         assert_eq!(
             settings.values("sd.general").unwrap().int("count"),
             Some(1),
             "in effect"
         );
         assert_eq!(lock(&sink.0).len(), 1, "and announced");
+    }
+
+    /// The same value again is saved once the cause is gone: it used to be answered with "applied" while no file held it.
+    #[test]
+    fn a_value_that_was_not_saved_is_saved_when_it_is_set_again() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("settings.json");
+        let settings = Settings::open(&path);
+        settings.register(Arc::new(schema())).unwrap();
+        let sink = Arc::new(Recorder::default());
+        settings.set_sink(sink.clone());
+        let set = || settings.set("sd.general", &json!({ "count": 1 }));
+        std::fs::create_dir(&path).unwrap(); // no file can take the place of a folder
+        for _ in 0..2 {
+            assert!(matches!(set(), Err(SettingsError::Save(_))));
+        }
+        std::fs::remove_dir(&path).unwrap();
+        assert!(set().unwrap().applied);
+        assert_eq!(lock(&sink.0).len(), 1, "one change, announced once");
+        let again = Settings::open(&path);
+        again.register(Arc::new(schema())).unwrap();
+        assert_eq!(again.values("sd.general").unwrap().int("count"), Some(1));
+        // Everything is saved, so the same value writes nothing: a file that is gone stays gone.
+        std::fs::remove_file(&path).unwrap();
+        assert!(set().unwrap().applied);
+        assert!(!path.try_exists().unwrap());
     }
 
     #[test]
@@ -943,7 +1002,7 @@ mod tests {
                     "corrupt.4",
                 ][..],
             ),
-            (newer, &["v7"][..]),
+            (newer, &["v7", "v7.1", "v7.2", "v7.3", "v7.4"][..]),
         ] {
             let t = tempfile::tempdir().unwrap();
             let path = t.path().join("settings.json");
