@@ -2355,6 +2355,29 @@ mod tests {
         drop(serving);
     }
 
+    #[test]
+    fn a_caller_from_another_computer_is_closed_not_served() {
+        capture_logs();
+        let serving = serve_loopback(
+            test_server(),
+            Arc::new(crate::keys::KeyStore::new()),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            4,
+        )
+        .unwrap();
+        let (server_end, mut client) = pair();
+        // An address for documentation (RFC 5737): nobody has it.
+        accepting_of(&serving).serve(server_end, SocketAddr::from(([192, 0, 2, 1], 4242)));
+        assert!(serving.conns.lock().unwrap().is_empty(), "it is served");
+        client
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
+        let mut heard = Vec::new();
+        client.read_to_end(&mut heard).unwrap();
+        assert!(heard.is_empty(), "{heard:?}");
+        drop(serving);
+    }
+
     /// Review P2 of 7e76cc53c: the stop took the connection list before the accept thread had ended, so a connection the
     /// accept thread added meanwhile was neither waited for nor counted. A stand-in accept thread adds one (stuck) as soon
     /// as it sees the stop; the stop must count it.

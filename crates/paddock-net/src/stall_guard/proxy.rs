@@ -224,6 +224,14 @@ fn handle(client: TcpStream, shared: &Shared) -> std::io::Result<()> {
     Ok(())
 }
 
+fn hear(from: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<usize> {
+    #[cfg(test)]
+    if tests::SIGNAL.take() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    from.read(buf)
+}
+
 /// Copies `from` to `to` until either ends or the watch says to cut; then closes both sockets.
 fn pump(
     mut from: TcpStream,
@@ -236,7 +244,7 @@ fn pump(
     let limits = shared.limits;
     let mut buf = [0u8; 16 * 1024];
     while !done.load(Ordering::SeqCst) {
-        match from.read(&mut buf) {
+        match hear(&mut from, &mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 {
@@ -322,6 +330,46 @@ fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
 mod tests {
     use super::*;
     use paddock_env::clock::ManualClock;
+
+    thread_local! {
+        /// A signal breaks off the next read of this thread.
+        pub(super) static SIGNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn quiet() -> Shared {
+        Shared {
+            upstream: String::new(),
+            limits: Limits::default(),
+            breaker: Mutex::new(Breaker::default()),
+            stop: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            log: Arc::new(|_| {}),
+            clock: Arc::new(ManualClock::at_unix(0)),
+        }
+    }
+
+    #[test]
+    fn a_pump_goes_on_after_a_signal() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pair = || {
+            let near = TcpStream::connect(port.local_addr().unwrap()).unwrap();
+            (near, port.accept().unwrap().0)
+        };
+        let ((mut client, from), (to, mut store)) = (pair(), pair());
+        client.write_all(b"question").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let shared = quiet();
+        let watch = Mutex::new(Watch::new(shared.clock.instant()));
+        SIGNAL.set(true);
+        pump(from, to, &watch, &AtomicBool::new(false), &shared, true);
+        assert!(!SIGNAL.get(), "no signal came");
+        let mut came = String::new();
+        store
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
+        store.read_to_string(&mut came).unwrap();
+        assert_eq!(came, "question");
+    }
 
     #[test]
     fn a_signal_does_not_cut_a_connection() {
