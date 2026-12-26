@@ -151,7 +151,7 @@ fn not_an_archive_is_unsupported_and_a_missing_file_is_an_io_error() {
         ),
         Err(ArchiveError::Io { .. })
     ));
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn damaged_and_truncated_archives_are_corrupt_and_leave_nothing() {
         let e = run(&a, &d.path().join("o"), &Options::default()).unwrap_err();
         assert!(matches!(e, ArchiveError::Corrupt(_)), "{name}: {e:?}");
         assert!(e.to_string().contains("damaged"));
-        assert!(!d.path().join("o").exists(), "{name}");
+        assert!(!d.path().join("o").try_exists().unwrap(), "{name}");
         assert_eq!(
             others(
                 d.path(),
@@ -226,7 +226,7 @@ fn path_traversal_and_friends_are_refused_and_nothing_escapes() {
             );
             assert!(e.to_string().contains("refused"));
             assert!(
-                !dest.exists(),
+                !dest.try_exists().unwrap(),
                 "{fmt} {bad}: the destination is not created"
             );
             assert_eq!(
@@ -354,7 +354,7 @@ fn limits_are_enforced_while_writing() {
             "{name}: {e:?}"
         );
     }
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
     let deep = write(
         d.path(),
         "deep.tar",
@@ -460,7 +460,7 @@ fn an_expansion_bomb_is_stopped_by_the_ratio_in_every_format() {
             "{e}"
         );
     }
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
     // The xz reader stops while expanding (it is stored here: the test encoder does not compress), and removes the expanded tar.
     let xz = write(d.path(), "b.tar.xz", &xz(&tar_bytes(&entries)));
     let tight = Options {
@@ -666,7 +666,7 @@ fn links_that_point_out_of_the_tree_are_refused_whatever_the_policy() {
         ),
         Err(ArchiveError::Unsafe { .. })
     ));
-    assert!(!d.path().join("o").exists());
+    assert!(!d.path().join("o").try_exists().unwrap());
 }
 
 #[test]
