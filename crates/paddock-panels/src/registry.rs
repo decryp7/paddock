@@ -8,7 +8,7 @@
 use crate::panel::{Panel, valid_view_id};
 use crate::wire::{PanelError, PanelErrorCode};
 use paddock_commands::labels::{Label, POPOUT_PREFIX};
-use paddock_env::VersionedFile;
+use paddock_env::{VersionedFile, known};
 use paddock_window::bounds::SavedBounds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -163,7 +163,11 @@ impl Memory {
             .filter_map(|(k, v)| {
                 Some((
                     k,
-                    serde_json::from_value::<SavedBounds>(v).ok()?.sanitized()?,
+                    known(
+                        "The remembered place of a pop-out is damaged and left out",
+                        serde_json::from_value::<SavedBounds>(v),
+                    )?
+                    .sanitized()?,
                 ))
             })
             .take(MAX_REMEMBERED)
@@ -203,7 +207,15 @@ impl Memory {
         let Some(file) = &self.file else { return };
         let views = snapshot
             .into_iter()
-            .filter_map(|(k, b)| Some((k, serde_json::to_value(b).ok()?)))
+            .filter_map(|(k, b)| {
+                Some((
+                    k,
+                    known(
+                        "The place of a pop-out is not kept",
+                        serde_json::to_value(b),
+                    )?,
+                ))
+            })
             .collect();
         if let Err(e) = file.save(&MemoryFile { views }) {
             log::warn!(target: "paddock_panels", Error = e.to_string().as_str(); "Pop-out places not saved");

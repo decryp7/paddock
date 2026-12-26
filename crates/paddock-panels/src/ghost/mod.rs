@@ -23,6 +23,7 @@ pub mod request;
 pub use request::GhostContent;
 
 use geometry::{GhostSize, Placement, Screen, place};
+use paddock_env::known;
 use std::time::Duration;
 
 /// The ghost window's label (no capability pattern matches it, and no command accepts it).
@@ -228,7 +229,10 @@ pub fn positioning_supported(
 
 /// The script that hands the page its content: a JSON literal, never markup.
 pub fn content_script(content: &GhostContent) -> Option<String> {
-    let json = serde_json::to_string(content).ok()?;
+    let json = known(
+        "The preview of a dragged panel stays empty",
+        serde_json::to_string(content),
+    )?;
     Some(format!(
         "window.paddockGhost && window.paddockGhost({json});"
     ))

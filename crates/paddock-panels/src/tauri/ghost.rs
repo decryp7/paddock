@@ -10,12 +10,13 @@ use crate::ghost::{
 };
 use crate::wire::{GhostRequest, PanelError, PanelErrorCode, PopOutBounds};
 use ::tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window};
+use paddock_env::{known, warned};
 use std::time::Duration;
 
 /// Can windows be placed on screen here? Not on Wayland (unless GTK runs on XWayland).
 pub fn positioning_supported_here() -> bool {
-    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-    let gdk = std::env::var("GDK_BACKEND").ok();
+    let wayland = paddock_env::var("WAYLAND_DISPLAY");
+    let gdk = paddock_env::var("GDK_BACKEND");
     positioning_supported(std::env::consts::OS, wayland.as_deref(), gdk.as_deref())
 }
 
@@ -39,13 +40,17 @@ pub(super) fn screens_from(all: &[::tauri::Monitor]) -> Vec<Screen> {
 /// The displays as `host` window sees them (none when the window is gone).
 pub(super) fn screens<R: Runtime>(app: &AppHandle<R>, host: &str) -> Vec<Screen> {
     crate::tauri::window(app, host)
-        .and_then(|w| w.available_monitors().ok())
+        .and_then(|w| known("The screens are not known", w.available_monitors()))
         .map(|all| screens_from(&all))
         .unwrap_or_default()
 }
 
 fn cursor<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
-    app.cursor_position().ok().map(|p| (p.x, p.y))
+    known(
+        "The place of the pointer is not known",
+        app.cursor_position(),
+    )
+    .map(|p| (p.x, p.y))
 }
 
 /// Hands the page its content again (also after the page reloads).
@@ -58,8 +63,9 @@ pub(super) fn push_content<R: Runtime>(app: &AppHandle<R>) {
     if let (Some(webview), Some(script)) = (
         app.get_webview_window(GHOST_LABEL),
         content_script(&content),
-    ) {
-        let _ = webview.eval(script).inspect_err(native::content_lost);
+    ) && let Err(e) = webview.eval(script)
+    {
+        native::content_lost(&e);
     }
 }
 
@@ -122,10 +128,16 @@ fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) {
         return;
     };
     let size = ::tauri::PhysicalSize::new(p.rect.width, p.rect.height);
-    if w.outer_size().ok() != Some(size) {
-        let _ = w.set_size(size);
+    if known("The size of a window is not known", w.outer_size()) != Some(size) {
+        warned(
+            "The preview of a dragged panel keeps its size",
+            w.set_size(size),
+        );
     }
-    let _ = w.set_position(::tauri::PhysicalPosition::new(p.rect.x, p.rect.y));
+    warned(
+        "The preview of a dragged panel stays where it is",
+        w.set_position(::tauri::PhysicalPosition::new(p.rect.x, p.rect.y)),
+    );
 }
 
 pub(super) fn show<R: Runtime>(app: &AppHandle<R>) {
