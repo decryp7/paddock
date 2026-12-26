@@ -34,6 +34,23 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// The positive control of the ban in `crates/clippy.toml`: each expectation is unfulfilled, and Clippy fails, when its path is no longer
+    /// banned. And the reason for it: a name with a zero byte can't be looked at, and all four say "no".
+    #[test]
+    fn the_silent_looks_are_what_the_clippy_ban_catches() {
+        let path = std::path::Path::new("a\0b");
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let exists = path.exists();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_file = path.is_file();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_dir = path.is_dir();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_symlink = path.is_symlink();
+        assert_eq!([exists, is_file, is_dir, is_symlink], [false; 4]);
+        assert!(matches!(there(path.metadata()), There::NotKnown(_)));
+    }
+
     #[test]
     fn only_a_name_that_nothing_has_is_not_there() {
         let d = tempfile::tempdir().unwrap();

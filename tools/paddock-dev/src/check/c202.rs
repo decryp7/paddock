@@ -4,7 +4,8 @@
 //!
 //! **Why a check beside Clippy.** `clippy::let_underscore_must_use` sees `let _ =` and nothing else, and one lint alone moves the fault to
 //! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
-//! So Clippy holds `let _ =` (this check holds that every crate root denies it) and `Path::exists`, and this check holds the rest.
+//! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root denies it. The ban in `crates/clippy.toml` holds
+//! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included. This check holds `.ok()` and the `let Ok(..)` forms.
 //!
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's

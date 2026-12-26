@@ -863,15 +863,17 @@ fn spawn(arg: &Value, dir: &Path) -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or("spawn needs a program")?;
     let beside: PathBuf = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    let start = match std::fs::metadata(&beside) {
+        Ok(found) if found.is_file() => beside,
+        Ok(_) => PathBuf::from(program),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PathBuf::from(program),
+        Err(e) => return Err(format!("cannot look at {}: {e}", beside.display())),
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "the stand-in is compiled alone by rustc with no dependencies (stand_in.rs builds it), so it cannot reach paddock_env's constructor"
     )]
-    let mut cmd = Command::new(if beside.is_file() {
-        beside
-    } else {
-        PathBuf::from(program)
-    });
+    let mut cmd = Command::new(start);
     cmd.args(
         arg.get("args")
             .and_then(Value::as_arr)

@@ -11,7 +11,8 @@ Conventional Commits; one semver tag for the whole repo.
   a stored key that is no key any more. Dyno: a job that no thread can run is refused and no longer counts as running.
 - An error in `crates/` can't be thrown away without a word any more: conformance C202 and the lint `let_underscore_must_use` refuse it outside
   tests. A place where the error doesn't matter says why beside it (`// conformance: dropped-error — <why>`). An exception to the lint needs a
-  `reason`, and no crate root takes it back.
+  `reason`, and no crate root takes it back. `crates/clippy.toml` bans `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included:
+  they say "no" for a folder that can't be read. The apps and `tools/paddock-dev` are not covered yet.
 - `paddock-env`: `there` tells "it is there", "it isn't" and "not known" apart. New: `nobody_waits` for a message whose reader may be gone, and
   `var`, which warns about a value that is no Unicode. `AppDirs::for_app` and `VersionedFile::save` answer an error where the system doesn't say
   what is there; a file that can't be read isn't replaced.
