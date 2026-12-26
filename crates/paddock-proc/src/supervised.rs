@@ -1202,6 +1202,25 @@ mod tests {
         });
     }
 
+    /// Linux shows a program as ended (`Z`) once its first thread has ended, also while its other threads run on. The system still says of
+    /// its own child that it runs, and gives the status when all have ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_without_its_first_thread_looks_gone_and_still_runs() {
+        let mut command = child(Mode::LosesFirstThread);
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut s = Supervised::spawn(command).unwrap();
+        let input = s.take_stdin().unwrap();
+        let id = s.process().unwrap();
+        paddock_testkit::wait::wait_until("the end of its first thread", || {
+            id.presence() == crate::Presence::Gone
+        });
+        assert_eq!(s.try_exit_status().unwrap(), None, "it still runs");
+        drop(input);
+        let status = paddock_testkit::wait::wait_for("its end", || s.try_exit_status().unwrap());
+        assert_eq!(status.code(), Some(3));
+    }
+
     /// Linux keeps the first 15 bytes of a program's name, so a longer one can end in the middle of a letter, and the line of `/proc` that
     /// holds it is no UTF-8 text. Such a program is known and ended like any other.
     #[cfg(target_os = "linux")]
