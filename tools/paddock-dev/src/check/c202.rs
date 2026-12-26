@@ -16,6 +16,11 @@
 //! 3. the reason stands beside it: `// conformance: dropped-error — <why the failure does not matter here>` on the line of the site or the line
 //!    above. The report lists every such place. A comment that excuses nothing is a finding of its own.
 //!
+//! An exception to the lint needs a reason too: `#[allow(clippy::let_underscore_must_use)]`, or `expect` or `warn`, without `reason = ".."` is a
+//! finding, and at the head of a root it is one with a reason as well, because it takes the `deny` back for the whole crate. Clippy's own
+//! `allow_attributes_without_reason` asks this of every lint (102 places in the product code of `crates/` on 26 December 2026, 5 of them this
+//! lint's) and lets a root take its `deny` back.
+//!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
 //! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
 //! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
@@ -93,6 +98,10 @@ const FIX: &str = "Pass the error on, or answer with something that can say \"no
 const FIX_REASON: &str = "Write after the dash why the failure does not matter at this place, not that it is ignored.";
 const FIX_UNUSED: &str =
     "Remove the comment, or put it on the line above the place it is for: left alone it would excuse the next one written under it.";
+const FIX_LIFTED: &str =
+    "Say why the failure does not matter at this place: `#[expect(clippy::let_underscore_must_use, reason = \"..\")]`.";
+const FIX_LIFTED_ROOT: &str =
+    "Remove it: the crate would drop errors without a word again. A single place that may says so with `#[expect(.., reason = \"..\")]`.";
 const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
 
 /// Which form threw the error away.
@@ -173,6 +182,8 @@ struct Walk {
     sites: Vec<Site>,
     /// Modules in files of their own that only tests see.
     test_modules: Vec<String>,
+    /// The lines of the attributes that take [`LINT`] back without a reason.
+    lifted: Vec<usize>,
 }
 
 impl Walk {
@@ -225,6 +236,12 @@ impl Walk {
 }
 
 impl<'ast> Visit<'ast> for Walk {
+    fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+        if lifts(&a.meta) == Some(Reason::Missing) {
+            self.lifted.push(a.pound_token.span.start().line);
+        }
+    }
+
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         if !only_tests(&m.attrs) {
             syn::visit::visit_item_mod(self, m);
@@ -335,6 +352,44 @@ fn denies(attr: &syn::Meta) -> bool {
         && parts.any(denies)
 }
 
+/// Whether an exception to [`LINT`] says why; the missing reason is the smaller one, so it wins among several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    Missing,
+    Given,
+}
+
+/// Whether an attribute takes [`LINT`] back (or its whole group), alone or behind a condition that a shipped build can meet.
+fn lifts(attr: &syn::Meta) -> Option<Reason> {
+    let syn::Meta::List(l) = attr else { return None };
+    let level = ["allow", "expect", "warn"].iter().any(|level| l.path.is_ident(level));
+    if !level && !l.path.is_ident("cfg_attr") {
+        return None;
+    }
+    // What does not parse stops the compiler; here it lifts nothing.
+    // conformance: dropped-error — as above
+    let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
+    if !level {
+        let mut parts = parts.iter();
+        return parts
+            .next()
+            .filter(|cfg| can_be(true, cfg))
+            .and_then(|_| parts.filter_map(lifts).min());
+    }
+    let named = |p: &syn::Meta| {
+        p.path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == LINT || s.ident == "restriction")
+    };
+    let said = |p: &syn::Meta| match p {
+        syn::Meta::NameValue(v) => v.path.is_ident("reason") && v.value.to_token_stream().to_string().trim_matches('"').trim() != "",
+        _ => false,
+    };
+    let reason = if parts.iter().any(said) { Reason::Given } else { Reason::Missing };
+    parts.iter().any(named).then_some(reason)
+}
+
 /// One file that was read, with what [`scan_file`] found in it.
 struct File {
     rel: String,
@@ -348,6 +403,9 @@ struct Scanned {
     test_modules: Vec<String>,
     /// Whether the head of the file denies [`LINT`].
     denies: bool,
+    /// The lines of the attributes that take [`LINT`] back without a reason, and of those at the head of the file with or without one.
+    lifted: Vec<usize>,
+    lifted_at_head: Vec<usize>,
 }
 
 fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
@@ -359,7 +417,11 @@ fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
     w.sites.sort();
     // An empty file has nothing for the lint to look at.
     let denies = file.items.is_empty() || file.attrs.iter().any(|a| denies(&a.meta));
+    let shipped = !only_tests(&file.attrs);
+    let at_head = file.attrs.iter().filter(|a| shipped && lifts(&a.meta).is_some());
     Ok(Scanned {
+        lifted: w.lifted,
+        lifted_at_head: at_head.map(|a| a.pound_token.span.start().line).collect(),
         sites: w.sites,
         test_modules: w.test_modules,
         denies,
@@ -396,6 +458,20 @@ fn judge(rel: &str, text: &str, sites: &[Site]) -> Vec<Finding> {
         out.push(finding(rel, line, "this comment excuses no dropped error", FIX_UNUSED));
     }
     out
+}
+
+/// The findings of the attributes that take [`LINT`] back.
+fn judge_lifted(rel: &str, scanned: &Scanned) -> Vec<Finding> {
+    let head: &[usize] = if root(rel) { &scanned.lifted_at_head } else { &[] };
+    let whole = head.iter().map(|line| {
+        let message = "this takes the `deny` of `let_underscore_must_use` back for the whole crate";
+        finding(rel, *line, message, FIX_LIFTED_ROOT)
+    });
+    let place = scanned.lifted.iter().filter(|line| !head.contains(line)).map(|line| {
+        let message = "this lets `let _ =` throw an error away and gives no reason";
+        finding(rel, *line, message, FIX_LIFTED)
+    });
+    whole.chain(place).collect()
 }
 
 /// Whether the check reads the file: production code of a shared crate, as far as the path says.
@@ -487,13 +563,13 @@ impl Check for C202 {
 
     fn control(&self) -> Control {
         let red = "crates/paddock-a/src/red.rs";
-        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9].into_iter().map(|line| (red, line)).collect();
+        let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11].into_iter().map(|line| (red, line)).collect();
         expect.push(("crates/paddock-b/src/lib.rs", 1));
         Control {
             files: vec![
                 (
                     red,
-                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n",
+                    "fn a() -> Option<String> {\n    std::fs::read_to_string(p).ok()\n}\nfn b() {\n    let Ok(e) = std::fs::read_dir(d) else { return };\n    if let Ok(t) = look(e) {}\n    while let Ok(t) = next() {}\n    let x = y.and_then(Result::ok);\n    log!(\"{}\", look().ok());\n}\n#[allow(clippy::let_underscore_must_use)]\nfn c() {}\n",
                 ),
                 (
                     "crates/paddock-a/src/lib.rs",
@@ -545,10 +621,11 @@ impl Check for C202 {
             crates.entry(crate_of(&file.rel)).or_default().push(file);
         }
         for (name, files) in crates {
-            let found = files
-                .iter()
-                .filter(|f| asked.contains(&*f.rel))
-                .flat_map(|f| judge(&f.rel, &f.text, &f.scanned.sites));
+            let found = files.iter().filter(|f| asked.contains(&*f.rel)).flat_map(|f| {
+                let mut all = judge(&f.rel, &f.text, &f.scanned.sites);
+                all.extend(judge_lifted(&f.rel, &f.scanned));
+                all
+            });
             match held(&files) {
                 Held::Yes => findings.extend(found),
                 Held::NotYet(at) => {

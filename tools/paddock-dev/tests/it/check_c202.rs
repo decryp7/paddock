@@ -309,6 +309,41 @@ fn only_a_deny_that_holds_everywhere_makes_a_crate_held() {
     }
 }
 
+/// The lint is taken back only with a reason, at one place, and never for the whole crate.
+#[test]
+fn an_exception_to_the_lint_says_why_and_never_covers_a_crate() {
+    let lint = "clippy::let_underscore_must_use";
+    let of = |file: &str, attr: &str| {
+        let body = format!("{attr}\nfn f() {{}}\n");
+        let files = [("crates/a/src/lib.rs", HEAD.to_owned()), (file, format!("{HEAD}{body}"))];
+        let files: Vec<(&str, &str)> = files.iter().map(|(rel, text)| (*rel, text.as_str())).collect();
+        found(&files).into_iter().map(|f| f.1).collect::<Vec<_>>()
+    };
+    let (root, below) = ("crates/a/src/lib.rs", "crates/a/src/x.rs");
+    for (attr, red) in [
+        (format!("#[allow({lint})]"), true),
+        (format!("#[expect({lint}, {lint}_untyped)]"), true),
+        (format!("#[expect({lint}, reason = \" \")]"), true),
+        (format!("#[cfg_attr(windows, allow({lint}))]"), true),
+        ("#[allow(clippy::restriction)]".into(), true),
+        (format!("#[expect({lint}, reason = \"nobody waits\")]"), false),
+        (format!("#[cfg_attr(windows, allow({lint}, reason = \"nobody waits\"))]"), false),
+        (format!("#[cfg_attr(test, allow({lint}))]"), false),
+        (format!("#[cfg(test)]\n#[allow({lint})]"), false),
+        ("#[allow(clippy::unwrap_used)]".into(), false),
+        (format!("#[deny({lint})]"), false),
+    ] {
+        let want: &[usize] = if red { &[2] } else { &[] };
+        assert_eq!(of(root, &attr), want, "{attr}");
+        assert_eq!(of(below, &attr), want, "{attr}");
+    }
+    let whole = format!("#![allow({lint}, reason = \"nobody waits\")]");
+    assert_eq!(of(root, &whole), [2], "with a reason too");
+    assert!(of(below, &whole).is_empty(), "one file is one place");
+    let bare = format!("#![allow({lint})]");
+    assert_eq!((of(root, &bare), of(below, &bare)), (vec![2], vec![2]));
+}
+
 /// Asked for one file, the check still knows its crate: the root that denies the lint, and the module that only tests see.
 #[test]
 fn a_run_over_some_files_reads_the_roots_of_their_crates() {
