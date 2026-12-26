@@ -15,6 +15,7 @@
 use crate::input_hash::{self, EMBEDDED, Exec, Real};
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -92,8 +93,9 @@ pub fn is_installed(exec: &dyn Exec, root: &Path) -> bool {
     let stamp = std::fs::read_to_string(dir.join(STAMP_NAME))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    PrePush::of(&hooks.join("pre-push")) == PrePush::Ours
-        && dir.join(BIN_NAME).is_file()
+    // What cannot be looked at is not known to be installed: it is installed again, which says why it cannot.
+    matches!(PrePush::of(&hooks.join("pre-push")), Ok(PrePush::Ours))
+        && matches!(there(dir.join(BIN_NAME).metadata()), There::Yes(m) if m.is_file())
         && stamp.is_some_and(|s| EMBEDDED.is_some_and(|h| s["hash"].as_str() == Some(h)))
 }
 
@@ -223,14 +225,18 @@ pub enum PrePush {
 }
 
 impl PrePush {
-    /// What is at `hook` (the `pre-push` file of the hooks folder).
-    pub fn of(hook: &Path) -> PrePush {
-        match std::fs::read_to_string(hook) {
-            Err(_) => PrePush::Missing,
-            Ok(t) if t == PRE_PUSH => PrePush::Ours,
-            Ok(t) if t.contains("lefthook") => PrePush::LefthookStub,
-            Ok(_) => PrePush::Foreign,
-        }
+    /// What is at `hook` (the `pre-push` file of the hooks folder). `Err`: not known, so nothing is written over it.
+    pub fn of(hook: &Path) -> std::io::Result<PrePush> {
+        let text = match there(std::fs::read(hook)) {
+            There::Yes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            There::No => return Ok(PrePush::Missing),
+            There::NotKnown(e) => return Err(e),
+        };
+        Ok(match text {
+            t if t == PRE_PUSH => PrePush::Ours,
+            t if t.contains("lefthook") => PrePush::LefthookStub,
+            _ => PrePush::Foreign,
+        })
     }
 }
 
@@ -248,10 +254,11 @@ fn hooks_dir(exec: &dyn Exec, root: &Path) -> Result<PathBuf, CliError> {
 pub fn pre_push_warning(exec: &dyn Exec, root: &Path) -> Option<String> {
     let dir = hooks_dir(exec, root).ok()?;
     let why = match PrePush::of(&dir.join("pre-push")) {
-        PrePush::Ours => return None,
-        PrePush::Missing => "there is none, so a push runs no gate",
-        PrePush::LefthookStub => "it is lefthook's, which skips the whole gate when its own list of pushed files is empty",
-        PrePush::Foreign => "it is another program's file",
+        Ok(PrePush::Ours) => return None,
+        Ok(PrePush::Missing) => "there is none, so a push runs no gate".to_string(),
+        Ok(PrePush::LefthookStub) => "it is lefthook's, which skips the whole gate when its own list of pushed files is empty".to_string(),
+        Ok(PrePush::Foreign) => "it is another program's file".to_string(),
+        Err(e) => format!("it cannot be read ({e})"),
     };
     Some(format!(
         "::warning::pre-push: the installed git pre-push hook in {} is not Paddock's: {why}. Next step: ./dev hooks install",
@@ -296,16 +303,17 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     let fail = |what: &str, e: std::io::Error| {
         CliError::failure(format!("{what}: {e}.")).with_hint("Check that the folder is writable, then run ./dev hooks install again.")
     };
-    if !exe.is_file() {
+    let is_file = exe.metadata().map(|m| m.is_file());
+    if !is_file.map_err(|e| fail(&format!("{} could not be looked at", exe.display()), e))? {
         return Err(CliError::failure(format!("{} is not a file.", exe.display())).with_hint("Run it as ./dev hooks install."));
     }
     let common = exec
         .run("git", &["rev-parse", "--path-format=absolute", "--git-common-dir"], root, None)
         .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository."))?;
     let common = PathBuf::from(common.trim());
-    if !common.is_dir() {
+    if let Err(e) = common.metadata() {
         return Err(
-            CliError::failure(format!("git's common folder {} does not exist.", common.display()))
+            CliError::failure(format!("git's common folder {} cannot be used: {e}.", common.display()))
                 .with_hint("Run ./dev hooks install inside a git repository."),
         );
     }
@@ -340,7 +348,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     let hooks = hooks_dir(exec, root)?;
     std::fs::create_dir_all(&hooks).map_err(|e| fail(&format!("{} could not be made", hooks.display()), e))?;
     let hook = hooks.join("pre-push");
-    let before = PrePush::of(&hook);
+    let before = PrePush::of(&hook).map_err(|e| fail(&format!("{} could not be read, so it stays as it is", hook.display()), e))?;
     if matches!(before, PrePush::Foreign | PrePush::LefthookStub) {
         let old = hooks.join("pre-push.old");
         std::fs::copy(&hook, &old).map_err(|e| fail(&format!("{} could not be saved as {}", hook.display(), old.display()), e))?;
@@ -1110,6 +1118,34 @@ mod tests {
             std::fs::metadata(hooks.join("pre-push")).unwrap().permissions().mode() & 0o777,
             0o755
         );
+    }
+
+    /// A hook that is no text is another program's all the same: it is saved before ours takes its place. One that cannot be read (a link to
+    /// itself, for root too) stays, and the command says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_cannot_be_read_as_text_is_never_overwritten_unsaved() {
+        let f = fixture();
+        let hooks = f.root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-push");
+        let theirs = b"#!/bin/sh\necho \xff\n";
+        std::fs::write(&hook, theirs).unwrap();
+        install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        assert_eq!(std::fs::read(hooks.join("pre-push.old")).unwrap(), theirs);
+        assert_eq!(std::fs::read_to_string(&hook).unwrap(), PRE_PUSH);
+
+        std::fs::remove_file(&hook).unwrap();
+        std::os::unix::fs::symlink(&hook, &hook).unwrap();
+        let refused = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap_err();
+        assert!(
+            refused.message.contains("could not be read, so it stays as it is"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(std::fs::read_link(&hook).unwrap(), hook);
+        let warning = pre_push_warning(&f.exec, &f.root).unwrap();
+        assert!(warning.contains("it cannot be read"), "{warning}");
     }
 
     #[cfg(unix)]

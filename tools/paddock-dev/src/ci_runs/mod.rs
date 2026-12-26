@@ -216,7 +216,7 @@ pub(crate) fn token_from(value: Option<String>) -> Result<String, CliError> {
 
 /// The folder containing `.git`, from `start` upwards.
 pub(crate) fn find_root(start: &std::path::Path) -> Option<PathBuf> {
-    start.ancestors().find(|d| d.join(".git").exists()).map(PathBuf::from)
+    crate::ci_run::find_root(start)
 }
 
 /// The verdict of `workflow` on `sha` from the family's server: the one reader (`ci verdict` and the pre-push shortcut). Without a

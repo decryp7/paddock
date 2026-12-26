@@ -126,15 +126,16 @@ fn run_checked(cmd: std::process::Command, limit: Duration, what: &str) -> Resul
 }
 
 impl Host for Real {
-    fn exists(&self, path: &str) -> bool {
-        self.root.join(path).exists()
+    fn exists(&self, path: &str) -> Result<bool, String> {
+        self.root.join(path).try_exists().map_err(|e| e.to_string())
     }
 
     fn key_of(&self, keys: &[String]) -> Result<String, String> {
         let mut h = Sha256::new();
         for k in keys {
             let p = self.root.join(k);
-            let part = if p.is_dir() {
+            let is_dir = p.metadata().map_err(|e| format!("{k} cannot be read: {e}"))?.is_dir();
+            let part = if is_dir {
                 // A folder's committed tree id: one git call, content-addressed.
                 crate::git::Git::new(&self.root)
                     .text(&["rev-parse", &format!("HEAD:{k}")])

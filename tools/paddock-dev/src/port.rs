@@ -6,6 +6,7 @@
 use crate::check_ids::{self, RefTaken};
 use crate::input_hash::{Exec, Real};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -39,20 +40,29 @@ pub fn claim_ref(key: &str) -> String {
 }
 
 /// True when the thing to port still exists in the tree at `root`: the module of check `C<n>`, or the file at the path.
-fn source_exists(root: &Path, what: &str, key: &str) -> bool {
+fn source_exists(root: &Path, what: &str, key: &str) -> std::io::Result<bool> {
     if let Some(n) = key.strip_prefix('C') {
         let prefix = format!("C{n}-");
-        return std::fs::read_dir(root.join(CHECKS_DIR))
-            .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&prefix)))
-            .unwrap_or(false);
+        let found = match there(std::fs::read_dir(root.join(CHECKS_DIR))) {
+            There::Yes(found) => found,
+            There::No => return Ok(false),
+            There::NotKnown(e) => return Err(e),
+        };
+        for e in found {
+            if e?.file_name().to_string_lossy().starts_with(&prefix) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
-    root.join(what.trim_start_matches("./")).exists()
+    root.join(what.trim_start_matches("./")).try_exists()
 }
 
 /// Claims `what` for `owner` on origin. `Held` by another builder is a refusal naming the ref; a source already gone is a refusal too.
 pub fn claim(exec: &dyn Exec, root: &Path, what: &str, owner: &str, today: &str) -> Result<Report, CliError> {
     let key = key_of(what)?;
-    if !source_exists(root, what, &key) {
+    let source = source_exists(root, what, &key);
+    if !source.map_err(|e| CliError::failure(format!("::error::port claim: {what} cannot be looked at: {e}; no claim was made.")))? {
         return Err(CliError::refused(format!(
             "::error::port claim: {what} is not in this tree, so the port is already retired (or the name is wrong); no claim was made."
         ))

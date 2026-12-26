@@ -1,6 +1,7 @@
 //! The real machine behind the start checks: one function per fixed kind, over the job's environment.
 
 use super::{Seen, World};
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -108,9 +109,16 @@ impl World for Real {
         if !cfg!(target_os = "linux") {
             return own_network_seen(None, None);
         }
-        own_network_seen(
-            Some(Path::new("/.dockerenv").exists()),
-            std::fs::read_to_string("/proc/net/dev").ok().as_deref(),
-        )
+        let mark = Path::new("/.dockerenv");
+        let container = match mark.try_exists() {
+            Ok(container) => container,
+            Err(e) => {
+                return Seen::NotMeasured(format!(
+                    "whether this job runs in a container is not known: {} cannot be looked at ({e})",
+                    mark.display()
+                ));
+            }
+        };
+        own_network_seen(Some(container), std::fs::read_to_string("/proc/net/dev").ok().as_deref())
     }
 }

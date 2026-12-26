@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 /// What the step touches: the worktree's files, the per-worktree stamps and the commands.
 pub trait Host {
     /// Whether the repository-relative `path` exists in the worktree.
-    fn exists(&self, path: &str) -> bool;
+    fn exists(&self, path: &str) -> Result<bool, String>;
     /// The content key of the `keys` (files: their bytes; folders: their committed tree id), or why it cannot be read.
     fn key_of(&self, keys: &[String]) -> Result<String, String>;
     /// The key the last good setup of `id` saw.
@@ -101,7 +101,13 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
                 Ok(k) => k,
                 Err(why) => return Verdict::NotMeasured(format!("its key cannot be read: {why}")),
             };
-            let there = e.provides.iter().all(|p| host.exists(p));
+            let mut there = true;
+            for p in &e.provides {
+                match host.exists(p) {
+                    Ok(is_there) => there &= is_there,
+                    Err(why) => return Verdict::NotMeasured(format!("whether {p} is there is not known: {why}")),
+                }
+            }
             let same = e.keys.is_empty() || host.stamp(&e.id).as_deref() == Some(key.as_str());
             if there && same {
                 return Verdict::Current;
@@ -109,8 +115,12 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
             match host.run_setup(&e.setup) {
                 Err(why) => Verdict::Failed(why),
                 Ok(()) => {
-                    if let Some(missing) = e.provides.iter().find(|p| !host.exists(p)) {
-                        return Verdict::Failed(format!("`{}` ended well but {missing} is still missing", e.setup));
+                    for p in &e.provides {
+                        match host.exists(p) {
+                            Ok(true) => {}
+                            Ok(false) => return Verdict::Failed(format!("`{}` ended well but {p} is still missing", e.setup)),
+                            Err(why) => return Verdict::Failed(format!("`{}` ended well but {p} cannot be looked at: {why}", e.setup)),
+                        }
                     }
                     if !e.keys.is_empty()
                         && let Err(why) = host.write_stamp(&e.id, &key)

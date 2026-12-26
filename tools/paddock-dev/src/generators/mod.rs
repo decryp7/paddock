@@ -24,6 +24,7 @@ pub mod run;
 use crate::git::Git;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_cli::{Outcome, Verdict};
+use paddock_env::{There, there};
 use registry::{PATH, Registry};
 use run::{Checked, Runner};
 use serde_json::json;
@@ -317,7 +318,7 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
 /// what is missing (ER-33).
 pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) -> (Vec<String>, Option<String>) {
     // A tree with no generator registry has no generator to need anything.
-    if !root.join(registry::PATH).exists() {
+    if matches!(there(root.join(registry::PATH).metadata()), There::No) {
         return (Vec::new(), None);
     }
     let Ok(reg) = load(root) else {

@@ -14,6 +14,7 @@
 //! replaced by an atomic rename.
 
 use paddock_ci_config::settings::PADDOCK_DEV_HOME;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -89,7 +90,7 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
     let place = || std::fs::create_dir_all(&dir).and_then(|()| place_new(bin, &path));
     place()
         .or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && bin.is_file() {
+            if e.kind() == std::io::ErrorKind::NotFound && !matches!(there(bin.metadata()), There::No) {
                 place()
             } else {
                 Err(e)

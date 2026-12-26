@@ -36,6 +36,7 @@ mod tests_installers;
 #[cfg(test)]
 mod tests_review;
 
+use paddock_env::{There, there};
 pub use proof::Proof;
 pub use real::{active_tree, rerun_failed_jobs};
 
@@ -1143,7 +1144,8 @@ fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> V
     };
     log.lines()
         .map(str::trim)
-        .filter(|c| *c != tip && record::path(state, c).is_file())
+        // A record that cannot be looked at is not used: the apps are built again.
+        .filter(|c| *c != tip && matches!(there(record::path(state, c).metadata()), There::Yes(m) if m.is_file()))
         .map(str::to_string)
         .collect()
 }

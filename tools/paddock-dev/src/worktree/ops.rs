@@ -8,6 +8,7 @@ use super::procs;
 use crate::git::{Git, GitError};
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -256,7 +257,8 @@ fn find_secondary(repo: &Repo, path: &Path) -> Result<(WorktreeInfo, String), Cl
         Some(w) if w.path != list[0].path => Ok((w.clone(), k)),
         Some(_) => Err(CliError::refused(format!("{k} is the primary checkout, not an agent worktree."))
             .with_hint("Work in a worktree made with `./dev worktree add`.")),
-        None if Path::new(&k).join(".git").is_file() => Err(CliError::refused(format!(
+        // Both answers refuse; the look only chooses the words.
+        None if matches!(there(Path::new(&k).join(".git").metadata()), There::Yes(m) if m.is_file()) => Err(CliError::refused(format!(
             "{k} has a `.git` file but git no longer lists it as a worktree of this repository."
         ))
         .with_hint(
@@ -529,7 +531,7 @@ fn need_agent(caller: &Caller, what: &str) -> Result<Agent, CliError> {
 /// also a folder of the current directory is taken as that path, so a path never changes meaning.
 fn by_name(repo: &Repo, path: &Path) -> Result<std::path::PathBuf, CliError> {
     let text = path.to_string_lossy();
-    if text.is_empty() || text.contains(['/', '\\']) || path.exists() {
+    if text.is_empty() || text.contains(['/', '\\']) || !matches!(there(path.metadata()), There::No) {
         return Ok(path.to_path_buf());
     }
     let list = worktrees(repo).map_err(git_failure)?;

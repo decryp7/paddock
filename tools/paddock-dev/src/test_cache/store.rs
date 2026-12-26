@@ -4,6 +4,7 @@
 //! its rows), and the RustFS bucket of §4 is the CI adapter behind the same trait.
 
 use super::key::{RunnerClass, SCHEMA};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -233,7 +234,8 @@ impl FsStore {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                // What cannot be looked at is no record that can be read: the tests run then.
+                if matches!(there(p.metadata()), There::Yes(m) if m.is_dir()) {
                     todo.push(p);
                 } else if p.extension().is_some_and(|x| x == "json") {
                     out.push(p);

@@ -6,12 +6,14 @@
 use crate::check::CheckOutput;
 use crate::check::baseline;
 use crate::check::record::Precondition;
+use paddock_env::{There, there};
 use std::path::Path;
 
 /// `git args` in `root` (a work tree): its standard output, or the [`CheckOutput`] the check returns instead: `not applicable` for an
 /// export, `not measured` (precondition unmet, which the host reports as an unwaivable error) for a git that failed in a checkout.
 pub fn git_listing(root: &Path, args: &[&str]) -> Result<String, CheckOutput> {
-    let checkout = root.ancestors().any(|d| d.join(".git").exists());
+    // A `.git` that cannot be looked at is there or not: git, asked below, says which, and why it cannot tell.
+    let checkout = root.ancestors().any(|d| !matches!(there(d.join(".git").metadata()), There::No));
     if !checkout {
         return Err(CheckOutput::not_applicable("not a git checkout (an export): nothing to check"));
     }

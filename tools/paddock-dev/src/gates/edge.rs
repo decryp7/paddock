@@ -2,6 +2,7 @@
 
 use super::ci::Sources;
 use crate::ci_files;
+use paddock_env::{There, there};
 use std::fs;
 use std::path::Path;
 
@@ -9,40 +10,57 @@ fn read(p: &Path) -> Result<String, String> {
     fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-fn entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    let mut v: Vec<_> = fs::read_dir(dir).map(|d| d.flatten().collect()).unwrap_or_default();
-    v.sort_by_key(|e| e.file_name());
-    v
+/// The folders in `dir`, by name; none when it is not there.
+fn folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let found = match there(fs::read_dir(dir)) {
+        There::Yes(found) => found,
+        There::No => return Ok(Vec::new()),
+        There::NotKnown(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut v = Vec::new();
+    for e in found {
+        let path = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if path.metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_dir() {
+            v.push(path);
+        }
+    }
+    v.sort();
+    Ok(v)
+}
+
+/// Whether something is at `p`.
+fn is_there(p: &Path) -> Result<bool, String> {
+    p.try_exists().map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// Reads the workflows, the shared actions and `apps/*/paddock.ci.json` below `root`.
 pub fn load_sources(root: &Path) -> Result<Sources, String> {
     let mut s = Sources::default();
-    if root.join(ci_files::WORKFLOWS).is_dir() {
+    if is_there(&root.join(ci_files::WORKFLOWS))? {
         let found = ci_files::workflows(root)?.into_iter();
         s.workflows = found
             .map(|(name, text)| (format!("{}/{name}", ci_files::WORKFLOWS), text))
             .collect();
     }
-    if root.join(ci_files::ACTIONS).is_dir() {
+    if is_there(&root.join(ci_files::ACTIONS))? {
         let found = ci_files::actions(root)?.into_iter();
         s.actions = found.map(|(name, text)| (format!("{}/{name}", ci_files::ACTIONS), text)).collect();
     }
-    for e in entries(&root.join("apps")) {
-        let name = e.file_name().to_string_lossy().to_string();
-        let p = e.path().join("paddock.ci.json");
-        if p.is_file() {
+    for app in folders(&root.join("apps"))? {
+        let name = app.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let p = app.join("paddock.ci.json");
+        if is_there(&p)? {
             s.contracts.insert(name, read(&p)?);
         }
     }
     for project in crate::ci_run::contract::ROOT_PROJECTS {
         let p = root.join(project).join("paddock.ci.json");
-        if p.is_file() {
+        if is_there(&p)? {
             s.root_contracts.insert(project.to_string(), read(&p)?);
         }
     }
     let tools = root.join(".gitea/exit-tools.toml");
-    if tools.is_file() {
+    if is_there(&tools)? {
         s.exit_tools = read(&tools)?;
     }
     Ok(s)
@@ -87,7 +105,7 @@ impl Tree for GitTree {
 /// on purpose). One implementation, `conformance/src/util/full-checkout.mjs`, which also serves conformance and `dev plan`.
 pub fn sparse_problem(root: &Path) -> Option<String> {
     let script = "conformance/src/util/full-checkout.mjs";
-    if !root.join(script).is_file() {
+    if matches!(there(root.join(script).metadata()), There::No) {
         return sparse_checkout_on(root).then(|| MISSING_CONFORMANCE.to_string());
     }
     match Real.run("node", &[script, "."], root, None) {
@@ -116,7 +134,8 @@ pub fn error_line(message: &str) -> Option<String> {
 /// `list` is the JavaScript host's list plus the checks only the Rust host has (pair P3, ADR 0022 amendment 2026-11-19: `./dev
 /// conformance list` holds them, their source is `tools/paddock-dev/src/check/c<n>.rs`): C100 counts them as checks like any other.
 pub fn conformance_json(root: &Path, sub: &str) -> Result<String, String> {
-    if !root.join("conformance/bin/paddock-conformance.mjs").is_file() {
+    // One that cannot be looked at goes to node, which says why.
+    if matches!(there(root.join("conformance/bin/paddock-conformance.mjs").metadata()), There::No) {
         return Err(MISSING_CONFORMANCE.to_string());
     }
     let js = Real

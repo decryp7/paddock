@@ -1011,6 +1011,19 @@ mod tests {
         assert!(kept.0.contains("whether a run holds it is not known"), "{}", kept.0);
     }
 
+    /// The pool makes nothing where it could not look: the folder may be a worktree in use.
+    #[cfg(unix)]
+    #[test]
+    fn the_pool_takes_no_worktree_that_it_cannot_look_at() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        std::os::unix::fs::symlink(wt.join(".git"), wt.join(".git")).unwrap();
+        let (root, lock) = (wt.parent().unwrap(), wt.with_extension("lock"));
+        let taken = super::super::pool::take(&repo, root, "other", &lock, "test", "HEAD", &mut || panic!("it is made"));
+        let Err(why) = taken else { panic!("it was taken") };
+        assert!(why.contains("whether other is a worktree is not known"), "{why}");
+    }
+
     #[test]
     fn a_held_slot_or_lane_is_never_removed_an_idle_slot_is_kept_and_an_idle_lane_expires() {
         let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {

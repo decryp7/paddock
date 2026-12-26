@@ -32,6 +32,7 @@ use crate::ci_tool::ToolCall;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_JOB_TEMP, PADDOCK_PS};
+use paddock_env::{There, there};
 use paddock_proc::{ProcessId, StartTime};
 use regex::Regex;
 use std::collections::HashMap;
@@ -224,9 +225,14 @@ pub fn run_with(
         }
     }
 
-    match step.var(PADDOCK_JOB_TEMP.name).map(PathBuf::from).filter(|t| t.is_dir()) {
-        Some(tmp) => sweep_temp(&mut step, &tmp, &prefix, home.as_deref()),
-        None => step.say("host-cleanup: no temp folder of this job (PADDOCK_JOB_TEMP); temp folders are left to the runner"),
+    let tmp = step.var(PADDOCK_JOB_TEMP.name).map(PathBuf::from);
+    match tmp.map(|t| (there(t.metadata()), t)) {
+        Some((There::Yes(m), tmp)) if m.is_dir() => sweep_temp(&mut step, &tmp, &prefix, home.as_deref()),
+        Some((There::NotKnown(e), tmp)) => step.say(format!(
+            "::warning::host-cleanup: {} cannot be looked at ({e}); the temp folders in it are left to the runner",
+            tmp.display()
+        )),
+        _ => step.say("host-cleanup: no temp folder of this job (PADDOCK_JOB_TEMP); temp folders are left to the runner"),
     }
     if args.build_outputs {
         if let Some(target) = step.var("CARGO_TARGET_DIR").map(PathBuf::from) {

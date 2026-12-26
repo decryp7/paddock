@@ -6,6 +6,7 @@
 //! passed in.
 
 use jiff::civil::Date;
+use paddock_env::{There, there};
 use std::path::Path;
 
 /// The marker's prefix.
@@ -75,13 +76,29 @@ pub fn parse_line(line: &str) -> Option<Result<(End, String), String>> {
     Some(Ok((End::Until { since, until }, reason.into())))
 }
 
-fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
+/// The Rust and JavaScript files below `dir`; `unread`: what may hold one and cannot be read, with its cause.
+fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>, unread: &mut Vec<String>) {
+    let read = std::fs::read_dir(dir).and_then(|rd| rd.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let paths = match there(read) {
+        There::Yes(paths) => paths,
+        There::No => return,
+        There::NotKnown(e) => {
+            unread.push(format!("{}: it cannot be read ({e})", dir.display()));
+            return;
+        }
+    };
+    for p in paths {
+        let is_dir = match there(p.metadata()) {
+            There::Yes(m) => m.is_dir(),
+            There::No => continue,
+            There::NotKnown(e) => {
+                unread.push(format!("{}: it cannot be looked at ({e})", p.display()));
+                continue;
+            }
+        };
+        if is_dir {
             if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "node_modules")) {
-                files(&p, out);
+                files(&p, out, unread);
             }
         } else if p.extension().is_some_and(|x| x == "rs" || x == "mjs") {
             out.push(p);
@@ -94,12 +111,18 @@ pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
     let (mut markers, mut bad) = (Vec::new(), Vec::new());
     let mut all = Vec::new();
     for d in SCAN {
-        files(&root.join(d), &mut all);
+        files(&root.join(d), &mut all, &mut bad);
     }
     all.sort();
     for f in all {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let text = match std::fs::read_to_string(&f) {
+            Ok(text) => text,
+            Err(e) => {
+                bad.push(format!("{rel}: it cannot be read ({e})"));
+                continue;
+            }
+        };
         for (i, l) in text.lines().enumerate() {
             match parse_line(l) {
                 None => {}

@@ -308,7 +308,7 @@ pub fn keep_in(dirs: &[PathBuf], profile: &str, label: &str) -> Result<Report, C
         let from = dir.join("nextest").join(profile).join("junit.xml");
         // One folder named twice (the build folder is `./target`) is kept once.
         let key = paddock_env::winpath::real(&from).unwrap_or_else(|_| from.clone());
-        if !from.is_file() || !seen.insert(key) {
+        if !seen.insert(key) {
             continue;
         }
         let to = from.with_file_name(format!("junit-{label}.xml"));
@@ -317,6 +317,7 @@ pub fn keep_in(dirs: &[PathBuf], profile: &str, label: &str) -> Result<Report, C
                 lines.push_str(&format!("test-results: kept {} as {}\n", from.display(), to.display()));
                 kept.push(to.display().to_string());
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => lines.push_str(&format!(
                 "::warning::test-results: {} could not be kept as {} ({e}); the next nextest run writes over it, so this job's results lack that run's tests\n",
                 from.display(),

@@ -1734,6 +1734,28 @@ fn kept_clone_makes_the_clone_again_when_it_is_unmarked() {
     assert!(seen.stdout.contains("(created, profile lean"), "{}", seen.stdout);
 }
 
+/// To make it again would delete it, so a clone whose marker cannot be looked at (a link to itself, for root too) stays, and the job builds
+/// from the work folder.
+#[cfg(unix)]
+#[test]
+fn kept_clone_keeps_a_clone_that_cannot_be_looked_at() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let kept = "home/.paddock-ci/src/decryp7_paddock-crate-s1/.git/paddock-kept-clone";
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            std::fs::remove_file(fx.p(kept)).unwrap();
+            std::os::unix::fs::symlink(fx.p(kept), fx.p(kept)).unwrap();
+        },
+        &step,
+    );
+    assert!(
+        seen.stdout.contains("is a clone of this step is not known") && !seen.stdout.contains("(created, profile lean"),
+        "{}",
+        seen.stdout
+    );
+}
+
 #[test]
 fn kept_clone_makes_the_clone_again_when_it_is_too_big() {
     let step = kept_step("macOS", "lean", vec![]);

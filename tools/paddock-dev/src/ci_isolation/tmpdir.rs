@@ -183,16 +183,15 @@ fn set_private(p: &str) -> std::io::Result<()> {
 /// `setup`: the lines of the job's temp and socket folders for `$GITHUB_ENV`.
 pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     let t = job_temp(ctx)?;
-    if !Path::new(&t).is_dir() {
+    match there(Path::new(&t).metadata()) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Err(die(format!("the per-job temp folder {t} of the runner does not exist"))),
         // macOS: a lost Removable Volumes grant makes the folder look missing; say that first, as job-tmpdir.sh does (this runs before
         // job-isolation's acquire, which used to be the first to look).
-        if ctx.get("RUNNER_OS") == Some("macOS")
-            && let Err(e) = std::fs::metadata(&t)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
+        There::NotKnown(e) if ctx.get("RUNNER_OS") == Some("macOS") => {
             return Err(super::volume::lost(&format!("cannot look at {t}"), &e.to_string()));
         }
-        return Err(die(format!("the per-job temp folder {t} of the runner does not exist")));
+        There::NotKnown(e) => return Err(die(format!("the per-job temp folder {t} of the runner cannot be looked at: {e}"))),
     }
     let os = ctx.get("RUNNER_OS").unwrap_or("");
     let env_file = ctx.need("GITHUB_ENV", "GITHUB_ENV is not set")?;

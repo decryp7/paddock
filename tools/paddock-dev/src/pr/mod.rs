@@ -28,6 +28,7 @@ use crate::wait::CurlHttp;
 use clap::{Args, Subcommand};
 use gitea::Api;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -129,23 +130,24 @@ pub(crate) fn root_of(given: &Option<PathBuf>) -> Result<PathBuf, CliError> {
         return Ok(r.clone());
     }
     let here = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder is unknown: {e}")))?;
-    here.ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(PathBuf::from)
+    crate::ci_run::find_root(&here)
         .ok_or_else(|| CliError::usage("no repository checkout was found from the current folder.").with_hint("Pass --root <checkout>."))
 }
 
 /// The app folders (`apps/<app>/paddock.ci.json`), sorted.
-fn apps(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(root.join("apps"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().join("paddock.ci.json").is_file())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
+fn apps(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut out = apps_any(root)?;
+    let mut unread = None;
+    out.retain(|a| match there(root.join("apps").join(a).join("paddock.ci.json").metadata()) {
+        There::Yes(m) => m.is_file(),
+        There::No => false,
+        There::NotKnown(e) => {
+            unread = Some(e);
+            false
+        }
+    });
     out.sort();
-    out
+    unread.map_or(Ok(out), Err)
 }
 
 pub(crate) fn known(root: &Path) -> Result<Vec<labels::LabelSpec>, CliError> {
@@ -153,7 +155,8 @@ pub(crate) fn known(root: &Path) -> Result<Vec<labels::LabelSpec>, CliError> {
     let text = std::fs::read_to_string(&path).map_err(|e| {
         CliError::failure(format!("cannot read {}: {e}", path.display())).with_hint("Run from a checkout that has .gitea/.")
     })?;
-    labels::parse(&text, &apps(root)).map_err(|e| CliError::failure(format!("{}: {e}", path.display())))
+    let apps = apps(root).map_err(|e| CliError::failure(format!("the apps below {} cannot be listed: {e}", root.display())))?;
+    labels::parse(&text, &apps).map_err(|e| CliError::failure(format!("{}: {e}", path.display())))
 }
 
 /// git in the checkout.
@@ -235,31 +238,42 @@ fn failed(what: &str) -> impl Fn(String) -> CliError + '_ {
 }
 
 /// The plan files under `root`, repository-relative and sorted.
-fn plan_files(root: &Path) -> Vec<String> {
+fn plan_files(root: &Path) -> std::io::Result<Vec<String>> {
     let mut dirs = vec!["docs/plans".to_string()];
-    dirs.extend(apps_any(root).into_iter().map(|a| format!("apps/{a}/docs/plans")));
+    dirs.extend(apps_any(root)?.into_iter().map(|a| format!("apps/{a}/docs/plans")));
     let mut out = Vec::new();
     for d in dirs {
-        for e in std::fs::read_dir(root.join(&d)).into_iter().flatten().flatten() {
+        for e in listed(&root.join(&d))? {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.ends_with(".md") && e.path().is_file() {
+            if n.ends_with(".md") && e.path().metadata()?.is_file() {
                 out.push(format!("{d}/{n}"));
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Every folder under `apps/` (a plan may live in an app without a CI contract).
-fn apps_any(root: &Path) -> Vec<String> {
-    std::fs::read_dir(root.join("apps"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect()
+fn apps_any(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for e in listed(&root.join("apps"))? {
+        if e.path().metadata()?.is_dir()
+            && let Ok(name) = e.file_name().into_string()
+        {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+/// What is in `dir`; nothing when it is not there.
+fn listed(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match there(std::fs::read_dir(dir)) {
+        There::Yes(entries) => entries.collect(),
+        There::No => Ok(Vec::new()),
+        There::NotKnown(e) => Err(e),
+    }
 }
 
 /// Runs one `pr` command.
@@ -347,7 +361,11 @@ pub fn command(c: PrCommand) -> Result<Report, CliError> {
         } => {
             let root = root_of(&common.root)?;
             let token = token()?;
-            let files = if files.is_empty() { plan_files(&root) } else { files };
+            let files = if files.is_empty() {
+                plan_files(&root).map_err(|e| CliError::failure(format!("the plans below {} cannot be listed: {e}", root.display())))?
+            } else {
+                files
+            };
             let mut http = CurlHttp;
             let mut api = Api::new(&mut http, &common.server, &common.repo, &token);
             let pulls = api.pulls("all").map_err(failed("pr plan-status"))?;

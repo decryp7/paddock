@@ -21,6 +21,7 @@
 
 use super::{Check, CheckScope};
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -176,7 +177,13 @@ pub fn generate(root: &Path, registry: &[Box<dyn Check>]) -> Result<Vec<(&'stati
     Ok(vec![
         (CONTRACT, contract_text(&read(CONTRACT)?, &ids, &js)?),
         (README, readme_text(&read(README)?, &mine)?),
-        (TOOLING, tooling_text(&read(TOOLING)?, |p| root.join(p).exists())?),
+        (
+            TOOLING,
+            tooling_text(&read(TOOLING)?, |p| {
+                // An entry leaves the list only when its file is known to be gone.
+                !matches!(there(root.join(p).metadata()), There::No)
+            })?,
+        ),
     ])
 }
 

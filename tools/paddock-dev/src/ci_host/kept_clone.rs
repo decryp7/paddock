@@ -648,7 +648,13 @@ fn run_inner(
 
     // --- the clone ---
     let mut mode_created = args.fresh;
-    if !mode_created && flow.healthy() {
+    let healthy = !mode_created
+        && match flow.healthy() {
+            Ok(healthy) => healthy,
+            // It stays as it is: starting again would delete it.
+            Err(why) => fallback!(why),
+        };
+    if healthy {
         let kib = flow
             .kc
             .git(false, &["-C", &stable_text, "count-objects", "-v"])
@@ -884,15 +890,19 @@ impl Flow {
         std::fs::write(info.join("sparse-checkout"), text).map_err(|e| e.to_string())
     }
 
-    /// Exit 0 when the kept folder holds a usable clone of this repository, made by this step (the marker).
-    fn healthy(&self) -> bool {
+    /// Whether the kept folder holds a usable clone of this repository, made by this step (the marker). `Err`: not known.
+    fn healthy(&self) -> Result<bool, String> {
         let t = self.stable_text();
-        self.stable.join(".git").join("paddock-kept-clone").is_file()
-            && self.kc.git(false, &["-C", &t, "rev-parse", "--git-dir"]).is_ok()
+        match there(self.stable.join(".git").join("paddock-kept-clone").metadata()) {
+            There::Yes(m) if m.is_file() => {}
+            There::Yes(_) | There::No => return Ok(false),
+            There::NotKnown(e) => return Err(format!("whether {t} is a clone of this step is not known ({e})")),
+        }
+        Ok(self.kc.git(false, &["-C", &t, "rev-parse", "--git-dir"]).is_ok()
             && self
                 .kc
                 .git(false, &["-C", &t, "config", "remote.origin.url"])
-                .is_ok_and(|u| u == self.url)
+                .is_ok_and(|u| u == self.url))
     }
 
     /// The first local config key outside the allow-list (empty when there is none).

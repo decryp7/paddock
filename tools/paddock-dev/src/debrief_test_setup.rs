@@ -28,6 +28,7 @@
 
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use paddock_run::launch::Own;
 use paddock_run::program::Job;
 use paddock_run::runner::{Given, RunOpts};
@@ -146,14 +147,11 @@ pub fn pinned_version(script: &str) -> Result<String, String> {
 /// still names the stable C API's version) else `duckdb.h` (`DUCKDB_API_VERSION_*`); `None` when there is no readable header.
 /// The same rule as `header_version` in `scripts/ci/libduckdb-env.sh`.
 pub fn header_version(dir: &Path) -> Option<String> {
-    let (file, prefix) = if dir.join("duckdb_v2.h").is_file() {
-        ("duckdb_v2.h", "DUCKDB_V2_API_VERSION")
-    } else if dir.join("duckdb.h").is_file() {
-        ("duckdb.h", "DUCKDB_API_VERSION")
-    } else {
-        return None;
+    let (text, prefix) = match there(std::fs::read_to_string(dir.join("duckdb_v2.h"))) {
+        There::Yes(text) => (text, "DUCKDB_V2_API_VERSION"),
+        There::No => (std::fs::read_to_string(dir.join("duckdb.h")).ok()?, "DUCKDB_API_VERSION"),
+        There::NotKnown(_) => return None,
     };
-    let text = std::fs::read_to_string(dir.join(file)).ok()?;
     let part = |name: &str| -> Option<String> {
         let key = format!("#define {prefix}_{name} ");
         text.lines()
@@ -172,7 +170,9 @@ pub fn present_lib(cache: &Path, version: &str) -> Option<PathBuf> {
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.join(".verified").is_file() && header_version(p).as_deref() == Some(version))
+        // A copy that cannot be looked at is not used: it is fetched again.
+        .filter(|p| matches!(there(p.join(".verified").metadata()), There::Yes(m) if m.is_file()))
+        .filter(|p| header_version(p).as_deref() == Some(version))
         .collect();
     found.sort();
     found.into_iter().next()
@@ -328,8 +328,10 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
         .ok()
         .and_then(|made| std::fs::read_to_string(places.stamp()).ok().map(|t| (t, made)));
     let newest = steps.newest_input(&places.worktree).unwrap_or(None);
+    // A program that cannot be looked at is built again.
+    let is_built = |exe: &Path| matches!(there(exe.metadata()), There::Yes(m) if m.is_file());
     let reason = build_reason(
-        worker.is_file() && plugins.is_file(),
+        is_built(&worker) && is_built(&plugins),
         stamp.as_ref().map(|(t, m)| (t.as_str(), *m)),
         &want,
         newest,
@@ -341,9 +343,14 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
             CliError::failure(format!("The Debrief build for the tests failed: {why}.")).with_hint("Read the build output above.")
         })?;
         for exe in [&worker, &plugins] {
-            if !exe.is_file() {
+            let why = match exe.metadata() {
+                Ok(m) if m.is_file() => None,
+                Ok(_) => Some("it is not a file".to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = why {
                 return Err(CliError::failure(format!(
-                    "The build ended well but {} is missing, so the tests cannot find it.",
+                    "The build ended well but {} is missing, so the tests cannot find it ({why}).",
                     exe.display()
                 ))
                 .with_hint("Check that the packages still build these binaries (apps/debrief/crates)."));

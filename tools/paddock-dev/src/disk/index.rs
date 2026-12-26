@@ -2,6 +2,7 @@
 //! global cache tracker (`cargo clean gc`). It is a cache: the owner records are the source of truth, so a missing or corrupt
 //! index is set aside and rebuilt by the next `scan`, and nothing fails because of it.
 
+use paddock_env::{There, there};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -120,8 +121,13 @@ impl Index {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|err| OpenError::Other(format!("cannot create {}: {err}", parent.display())))?;
         }
-        if path.is_dir() {
-            return Err(OpenError::Damaged(format!("{} is a folder, not a database file", path.display())));
+        match there(path.metadata()) {
+            There::Yes(m) if m.is_dir() => {
+                return Err(OpenError::Damaged(format!("{} is a folder, not a database file", path.display())));
+            }
+            There::Yes(_) | There::No => {}
+            // Not damaged: a damaged one is moved aside.
+            There::NotKnown(e) => return Err(OpenError::Other(format!("{} cannot be looked at: {e}", path.display()))),
         }
         let conn = Connection::open(path).map_err(classify("cannot open the index"))?;
         conn.busy_timeout(timeout).map_err(classify("busy timeout"))?;

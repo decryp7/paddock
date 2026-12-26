@@ -24,6 +24,7 @@ pub mod select;
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
+use paddock_env::{There, there};
 use paddock_run::launch::{self, By, Ended, NotRun, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
@@ -151,7 +152,9 @@ fn join(base: &str, target: &str) -> Result<String, String> {
 
 /// The repository root above `start`: the nearest folder with a `.git` (a folder or the file of a worktree).
 pub fn find_root(start: &Path) -> Option<PathBuf> {
-    start.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    // One that cannot be looked at is taken too: git says why there, where a repository further up would be another one.
+    let has_git = |d: &&Path| !matches!(there(d.join(".git").metadata()), There::No);
+    start.ancestors().find(has_git).map(Path::to_path_buf)
 }
 
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).
@@ -294,13 +297,15 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
         let (text, cwd) = match l {
             Line::Cd(dir) => {
                 let _ = writeln!(out, "+ cd {dir}");
-                if !(crate::pathfind::exists_exact(root, dir) && root.join(dir).is_dir()) {
+                let found = crate::pathfind::exists_exact(root, dir).and_then(|yes| Ok(yes && root.join(dir).metadata()?.is_dir()));
+                let missing = match found {
+                    Ok(true) => None,
+                    Ok(false) => Some("the folder is not in this checkout (a sparse checkout or a stale contract)".to_string()),
+                    Err(e) => Some(format!("whether the folder is in this checkout is not known ({e})")),
+                };
+                if let Some(why) = missing {
                     let cause = format!("ci run {} {}: command failed (exit 1): cd {dir}", args.project, args.phase);
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        error_line(&cause, "the folder is not in this checkout (a sparse checkout or a stale contract)")
-                    );
+                    let _ = writeln!(out, "{}", error_line(&cause, &why));
                     return 1;
                 }
                 continue;

@@ -9,6 +9,7 @@
 //! (ADR 0103, second amendment). A file-system call that hangs is abandoned and the process ends with the step.
 
 use super::Step;
+use paddock_env::{There, there};
 use paddock_proc::ProcessId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -232,7 +233,8 @@ pub fn bounded_marked<T: Send + 'static>(
     // Before the mark: look for it between waits for the result, up to `wait`; from the mark on, `limit`.
     let (mut from, mut bound, mut seen) = (start, mark.wait, false);
     let got = loop {
-        if !seen && mark.file.exists() {
+        // One that cannot be looked at is looked for again; the wait for it ends at `mark.wait` all the same.
+        if !seen && matches!(there(mark.file.metadata()), There::Yes(_)) {
             (from, bound, seen) = (Instant::now(), limit, true);
         }
         let left = bound.saturating_sub(from.elapsed());

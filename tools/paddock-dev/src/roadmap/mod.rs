@@ -14,6 +14,7 @@ use devkit_roadmap::{
     Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Settings, Sight, StartAs, State, Store, Text, about_record, idle,
 };
 use paddock_cli::CliError;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 mod machine;
@@ -51,8 +52,19 @@ pub fn store(folder: &Path) -> Result<Store, CliError> {
 /// The roadmap of `repo`; `None` when it has none. A folder that the setting names must be there.
 pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
     let (folder, set) = place(repo)?;
-    if !set && !folder.join(OPEN_FILE).is_file() {
-        return Ok(None);
+    if !set {
+        let open = folder.join(OPEN_FILE);
+        match there(open.metadata()) {
+            There::Yes(m) if m.is_file() => {}
+            There::Yes(_) | There::No => return Ok(None),
+            There::NotKnown(e) => {
+                return Err(CliError::failure(format!(
+                    "whether this repository has a roadmap is not known: {} cannot be looked at ({e}).",
+                    open.display()
+                ))
+                .with_hint("Give this user the right to read it, then run the command again."));
+            }
+        }
     }
     store(&folder).map(Some)
 }
@@ -388,5 +400,30 @@ pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<
             ),
         }),
         _ => Ok((Some(cleared.head.clone()), None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A roadmap that cannot be looked at (a link to itself, for root too) is not "none": a worktree would start without its entry.
+    #[cfg(unix)]
+    #[test]
+    fn a_roadmap_that_cannot_be_looked_at_is_not_none() {
+        let d = tempfile::tempdir().unwrap();
+        let out = crate::git_env::git().args(["init", "-q"]).current_dir(d.path()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let repo = super::Repo::discover(d.path()).unwrap();
+        assert!(super::find(&repo).unwrap().is_none(), "the control");
+        let open = d.path().join(super::FOLDER).join(super::OPEN_FILE);
+        std::fs::create_dir_all(open.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&open, &open).unwrap();
+        let Err(why) = super::find(&repo) else {
+            panic!("it was taken for none")
+        };
+        assert!(
+            why.message.contains("whether this repository has a roadmap is not known"),
+            "{}",
+            why.message
+        );
     }
 }

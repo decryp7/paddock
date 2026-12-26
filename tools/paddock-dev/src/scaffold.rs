@@ -18,6 +18,13 @@ pub const TESTS_MAIN: &str = "tools/paddock-dev/tests/it/main.rs";
 /// The declaration table of `PADDOCK_*` variables (C175).
 pub const DECLARED: &str = "crates/paddock-ci-config/src/settings/declared.rs";
 
+/// Whether a file of the new module is there already; one that cannot be looked at stops the command before it writes over it.
+fn is_there(root: &Path, file: &str) -> Result<bool, CliError> {
+    root.join(file)
+        .try_exists()
+        .map_err(|e| bad(format!("whether {file} already exists is not known ({e})")))
+}
+
 fn bad(why: String) -> CliError {
     CliError::failure(format!("::error::new: {why}")).with_hint("Fix the name or the register it names, then run it again.")
 }
@@ -204,7 +211,7 @@ pub fn new_module(root: Option<PathBuf>, name: &str, layer: &str) -> Result<Repo
     }
     let src = format!("tools/paddock-dev/src/{name}.rs");
     let test = format!("tools/paddock-dev/tests/it/{name}.rs");
-    if root.join(&src).exists() || root.join(&test).exists() {
+    if is_there(&root, &src)? || is_there(&root, &test)? {
         return Err(bad(format!("{src} or {test} already exists")));
     }
     let lib = edit(&root, LIB, |t| add_pub_mod(t, name))?;
@@ -274,7 +281,7 @@ pub fn new_check(root: Option<PathBuf>, title: &str, owner: &str, branch: Option
         format!("tools/paddock-dev/src/check/c{n}.rs"),
         format!("tools/paddock-dev/tests/it/check_c{n}.rs"),
     );
-    if root.join(&src).exists() || root.join(&test).exists() {
+    if is_there(&root, &src)? || is_there(&root, &test)? {
         return Err(bad(format!(
             "{src} or {test} already exists (the id {id} is reserved for {branch})"
         )));
@@ -349,6 +356,19 @@ mod tests {
 
     /// The commands write all registers or none: on a temporary repository, a module lands in its file, lib.rs, layers.toml and the tests'
     /// main; a second call is refused and changes nothing.
+    /// A file that cannot be looked at (a link to itself, for root too) may be somebody's module: nothing is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_file_that_cannot_be_looked_at_is_not_written_over() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("tools/paddock-dev/src/build.rs");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&src, &src).unwrap();
+        let refused = new_module(Some(d.path().into()), "build", "host").unwrap_err();
+        assert!(refused.message.contains("already exists is not known"), "{}", refused.message);
+        assert_eq!(std::fs::read_link(&src).unwrap(), src);
+    }
+
     #[test]
     fn new_module_writes_every_registration_once() {
         let d = tempfile::tempdir().unwrap();

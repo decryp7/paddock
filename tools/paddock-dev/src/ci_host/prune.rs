@@ -22,6 +22,7 @@ use super::Step;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
+use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -300,7 +301,8 @@ pub fn agent_candidates(home: &Path, repo: &Path, app: &str) -> Vec<(PathBuf, Pa
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_dir())
+            // What cannot be looked at is no candidate, so it stays.
+            .filter(|e| matches!(there(e.path().metadata()), There::Yes(m) if m.is_dir()))
             .map(|e| e.path())
             .collect();
         v.sort();

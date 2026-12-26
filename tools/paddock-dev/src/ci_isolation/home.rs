@@ -75,7 +75,16 @@ pub fn ci_home(ctx: &Ctx) -> R<String> {
         if !(h.starts_with('/') || is_drive_path(&h)) {
             return Err(Stop::line(1, format!("::error::PADDOCK_CI_HOME ({h}) is not an absolute path.")));
         }
-        if !Path::new(&h).is_dir() {
+        let look = there(Path::new(&h).metadata());
+        if let There::NotKnown(e) = &look {
+            return Err(Stop::line(
+                1,
+                format!(
+                    "::error::PADDOCK_CI_HOME ({h}) cannot be looked at ({e}): give the runner's user the right to; the job stops here rather than fill the internal disk."
+                ),
+            ));
+        }
+        if !matches!(look, There::Yes(m) if m.is_dir()) {
             return Err(Stop::line(
                 1,
                 format!(

@@ -4,6 +4,7 @@ use super::ledger::Kind;
 use super::verify::{Ctx, Env, PathOps, Probe};
 use paddock_env::Os;
 use paddock_env::winpath;
+use paddock_env::{There, there};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,18 @@ use std::path::{Path, PathBuf};
 /// and 707; runs 10407 and 10762 timed out a healthy `npm config get` at 10 s on a busy runner).
 fn probe_limits() -> Limits {
     Limits::hang_guarded()
+}
+
+/// A configuration that may be there and could not be looked at is a finding: the build's own program may still read it.
+fn cannot_look(ctx: &mut Ctx, probe: Probe, path: &Path, e: &std::io::Error) {
+    ctx.add(
+        probe,
+        format!(
+            "check broken: whether a configuration is at {} is not known: it cannot be looked at ({e}).",
+            path.display()
+        ),
+        "Give the job's user the right to look there, or remove it from the runner.",
+    );
 }
 
 /// No compile cache: no wrapper, no remote backend, and 0 sccache requests.
@@ -191,7 +204,15 @@ pub(crate) fn cargo_config(ctx: &mut Ctx) {
         }
     }
     for c in candidates {
-        if !c.is_file() || !checked.insert(c.clone()) {
+        match there(c.metadata()) {
+            There::Yes(m) if m.is_file() => {}
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(e) => {
+                cannot_look(ctx, Probe::CargoConfig, &c, &e);
+                continue;
+            }
+        }
+        if !checked.insert(c.clone()) {
             continue;
         }
         let canonical = ctx.opts.paths.real(&c).unwrap_or_else(|_| c.clone());
@@ -219,7 +240,8 @@ pub(crate) fn cargo_config(ctx: &mut Ctx) {
     // `.cargo/ci.toml` is written by build-folder: it may hold only `[build] target-dir` and the remap of that folder
     // (`[target.'cfg(all())'] rustflags = ['--remap-path-prefix=<build folder>=/paddock-target']`; none of `[build]` in a container).
     let ci = clone.join(".cargo").join("ci.toml");
-    if ci.is_file() {
+    // One that cannot be looked at is read as well: the read says why.
+    if !matches!(there(ci.metadata()), There::No) {
         match std::fs::read_to_string(&ci)
             .map_err(|e| e.to_string())
             .and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string()))
@@ -368,7 +390,15 @@ pub(crate) fn npm(ctx: &mut Ctx) {
     );
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     for (what, path) in candidates {
-        if path.is_file() {
+        let file = match there(path.metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            There::NotKnown(e) => {
+                cannot_look(ctx, Probe::Npm, &path, &e);
+                false
+            }
+        };
+        if file {
             let canonical = ctx.opts.paths.real(&path).unwrap_or_else(|_| path.clone());
             if !seen.insert(canonical.clone()) {
                 continue;

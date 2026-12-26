@@ -69,8 +69,8 @@ pub fn entries(dir: &Path) -> Result<Vec<Entry>, String> {
         let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let file = e.file_name().to_string_lossy().into_owned();
         let path = e.path();
-        if path.is_dir() {
-            if path.join("mod.rs").is_file() {
+        if is_dir(&path)? {
+            if is_there(&path.join("mod.rs"))? {
                 let path = path.join("mod.rs");
                 out.push(Entry {
                     name: command_name(&file),
@@ -102,6 +102,17 @@ pub fn entries(dir: &Path) -> Result<Vec<Entry>, String> {
             .then_with(|| a.module.cmp(&b.module))
     });
     Ok(out)
+}
+
+/// Whether the entry `path` of a folder is a folder itself (a link is followed).
+fn is_dir(path: &Path) -> Result<bool, String> {
+    let found = path.metadata().map(|m| m.is_dir());
+    found.map_err(|e| format!("cannot look at {}: {e}", path.display()))
+}
+
+/// Whether there is something at `path`.
+fn is_there(path: &Path) -> Result<bool, String> {
+    path.try_exists().map_err(|e| format!("cannot look at {}: {e}", path.display()))
 }
 
 fn order_of(path: &Path) -> Result<Option<u32>, String> {
@@ -198,23 +209,26 @@ pub fn hand_listed(text: &str) -> Vec<usize> {
 /// text (ER-42).
 pub fn mods_source(dir: &Path, vis: &str, skip: &[&str]) -> Result<String, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut mods: Vec<(String, PathBuf)> = rd
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let file = e.file_name().into_string().ok()?;
-            let path = e.path();
-            if path.is_dir() {
-                path.join("mod.rs").is_file().then(|| (file, path.join("mod.rs")))
-            } else {
-                let name = file.strip_suffix(".rs")?.to_string();
-                (!dir.join(&name).is_dir()).then_some((name, path))
+    let mut mods: Vec<String> = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        let path = e.path();
+        // No module has a name that is not UTF-8.
+        let Ok(file) = e.file_name().into_string() else { continue };
+        if is_dir(&path)? {
+            if is_there(&path.join("mod.rs"))? {
+                mods.push(file);
             }
-        })
-        .filter(|(n, _)| !skip.contains(&n.as_str()))
-        .collect();
+        } else if let Some(name) = file.strip_suffix(".rs")
+            && !is_there(&dir.join(name))?
+        {
+            mods.push(name.to_string());
+        }
+    }
+    mods.retain(|n| !skip.contains(&n.as_str()));
     mods.sort();
     let vis = if vis.is_empty() { String::new() } else { format!("{vis} ") };
-    Ok(mods.iter().map(|(n, _)| format!("{vis}mod {n};\n")).collect())
+    Ok(mods.iter().map(|n| format!("{vis}mod {n};\n")).collect())
 }
 
 /// The first and last line of a generated `mod` region.

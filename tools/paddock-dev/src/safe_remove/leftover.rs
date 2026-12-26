@@ -451,7 +451,8 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     };
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{} cannot be read ({e})", p.display()));
     let leads = |what: &str, to: &str| (!inside(to)).then(|| format!("{what} {to}"));
-    if !git.is_dir() {
+    let kind = git.metadata().map_err(|e| format!("{} cannot be looked at ({e})", git.display()))?;
+    if !kind.is_dir() {
         let text = read(git)?;
         let to = text.trim().strip_prefix("gitdir:").ok_or("its `.git` file names no repository")?;
         return Ok(leads("it belongs to", to.trim()));

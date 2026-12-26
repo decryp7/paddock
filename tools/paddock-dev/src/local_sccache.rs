@@ -34,6 +34,7 @@ use paddock_ci_config::settings::sccache::{
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
+use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -667,7 +668,7 @@ pub fn start_server(
 /// [`prepare`] asks none where the cache is declined. A step has one word of it, why the cache is off; what else there is to say about a
 /// server that works (other base folders, another release) is left to the gates and to `sccache env`.
 pub fn start_before_step(env: &HashMap<String, String>) {
-    if install_path(env).is_ok_and(|bin| bin.is_file()) {
+    if install_path(env).is_ok_and(|bin| !matches!(there(bin.metadata()), There::No)) {
         let _ = say_off(prepare_in(
             env,
             Install::ServerOnly,
@@ -1033,7 +1034,8 @@ fn write_shim(bin: &Path) -> std::io::Result<()> {
 pub(crate) fn launcher_for(from: &Path) -> Option<PathBuf> {
     let primary = crate::worktree::git::Repo::discover(from).ok()?.primary;
     let dev = primary.join("dev");
-    dev.is_file().then_some(dev)
+    // One that cannot be looked at is not recorded: what was recorded before stays.
+    matches!(there(dev.metadata()), There::Yes(m) if m.is_file()).then_some(dev)
 }
 
 /// Puts a copy of the running tool beside this tool's shim (`<tools>/sccache/<version>/<key of the shim>/launch`) so that the shim starts
@@ -1071,7 +1073,7 @@ pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(Path
 /// program). Both are shared, so what is there stays: only `restart` in the main checkout moves them to this tool.
 fn keep_a_launcher(bin: &Path, run: &Path, exe: Option<&Path>, cwd: Option<&Path>) {
     let launch = launch_for(bin);
-    if !launch.is_file()
+    if matches!(there(launch.metadata()), There::No)
         && let Some(exe) = exe
     {
         match record_own_launch(bin, exe) {
@@ -1082,11 +1084,16 @@ fn keep_a_launcher(bin: &Path, run: &Path, exe: Option<&Path>, cwd: Option<&Path
             ),
         }
     }
-    let named = std::fs::read_to_string(run.join("launcher")).unwrap_or_default();
-    if Path::new(named.trim()).is_file() {
+    let named = match there(std::fs::read_to_string(run.join("launcher"))) {
+        There::Yes(named) => named,
+        There::No => String::new(),
+        There::NotKnown(_) => return,
+    };
+    // One that cannot be looked at may be there: it stays, and the shim that runs it says why it cannot.
+    if !named.trim().is_empty() && !matches!(there(Path::new(named.trim()).metadata()), There::No) {
         return;
     }
-    if launch.is_file() {
+    if matches!(there(launch.metadata()), There::Yes(m) if m.is_file()) {
         let _ = std::fs::write(run.join("launcher"), launch.display().to_string());
     } else if let Some(cwd) = cwd {
         record_launcher(run, cwd);
@@ -1336,7 +1343,7 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
 /// Installs the pinned release for this machine when it is not there, and returns the binary.
 fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<PathBuf, String> {
     let bin = install_path(env)?;
-    if bin.is_file() && version_of(&bin, env).as_deref() == Some(SCCACHE_VERSION) {
+    if version_of(&bin, env).as_deref() == Some(SCCACHE_VERSION) {
         return Ok(bin);
     }
     if install != Install::OnDemand {
@@ -1935,7 +1942,7 @@ fn after_start(
     match program.as_deref().and_then(|c| program_version(c, &tools)) {
         Some(v) if v == SCCACHE_VERSION && program.as_deref().and_then(|c| program_path(c, &tools)).as_deref() == Some(bin) => {}
         Some(v) => {
-            let gone = !tools.join(&v).join("sccache").is_file();
+            let gone = matches!(there(tools.join(&v).join("sccache").metadata()), There::No);
             let who = match stopped {
                 Some(st) if st.before.is_some() && (look.listener_id)(port_n) == st.before => format!(
                     "the old server is still the listener: it did not end ({}); no other tool started it",
@@ -2080,7 +2087,7 @@ fn restart_with_setup(
                                 |id| format!("{id:?}")
                             )
                         )
-                    } else if running.is_file() {
+                    } else if !matches!(there(running.metadata()), There::No) {
                         format!("stop it yourself (`{} --stop-server`)", running.display())
                     } else {
                         format!(
@@ -4321,6 +4328,14 @@ mod tests {
         std::fs::remove_file(&launch).unwrap();
         keep_a_launcher(bin.program(), &run, Some(&second), None);
         assert_eq!(shared(&run.join("launcher")), launch_for(bin.program()).display().to_string());
+
+        // What cannot be looked at is not proven gone: nothing takes its place.
+        for it in [launch_for(bin.program()), run.join("launcher")] {
+            std::fs::remove_file(&it).unwrap();
+            std::os::unix::fs::symlink(&it, &it).unwrap();
+            keep_a_launcher(bin.program(), &run, Some(&second), None);
+            assert_eq!(std::fs::read_link(&it).unwrap(), it);
+        }
     }
 
     /// Each text of the wrapper has a place of its own, so two tools never write the same file with different words.

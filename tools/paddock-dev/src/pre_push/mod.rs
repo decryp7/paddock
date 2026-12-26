@@ -342,7 +342,7 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
     }
     // Resolve the nearest ancestor that exists (symlinks followed) and put the rest of the path on it: the check runs before
     // anything is created, so a refused folder is never made.
-    let ancestor = path.ancestors().find(|a| a.exists()).unwrap_or(path);
+    let ancestor = path.ancestors().find(|a| !matches!(there(a.metadata()), There::No)).unwrap_or(path);
     let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
     let resolved = winpath::real(ancestor)
         .map_err(|e| CliError::failure(format!("{} cannot be resolved: {e}.", ancestor.display())))?
@@ -384,7 +384,8 @@ impl Detached {
         #[cfg(unix)]
         {
             let nm = main.join("node_modules");
-            if nm.exists() {
+            // One that cannot be looked at is linked too: what reads through the link says why.
+            if !matches!(there(nm.metadata()), There::No) {
                 let _ = std::os::unix::fs::symlink(&nm, this.path.join("node_modules"));
             }
         }

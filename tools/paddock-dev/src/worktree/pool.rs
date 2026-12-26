@@ -5,6 +5,7 @@
 use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
 use crate::kept_folders::lanes;
+use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -50,14 +51,21 @@ pub fn take(
         Err(e) => return Err(e.to_string()),
     };
     let wanted = root.join(name);
-    if wanted.join(".git").exists() {
+    let git = wanted.join(".git");
+    if git.try_exists().map_err(|e| {
+        format!(
+            "whether {name} is a worktree is not known: {} cannot be looked at ({e}); give this user the right to look at it",
+            git.display()
+        )
+    })? {
         return Ok(Taken::Ready {
             lock,
             path: wanted,
             made: false,
         });
     }
-    if std::fs::symlink_metadata(&wanted).is_ok() {
+    // What is not proven absent is somebody's.
+    if !matches!(there(std::fs::symlink_metadata(&wanted)), There::No) {
         return Ok(Taken::Foreign(format!("{} exists and is no worktree", wanted.display())));
     }
     before_make()?;

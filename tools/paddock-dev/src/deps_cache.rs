@@ -139,7 +139,7 @@ impl Cache {
         std::fs::create_dir_all(&self.root)
             .map_err(|e| format!("cannot make {}: {e}. Next: make the folder writable", self.root.display()))?;
         let owner = self.root.join("owner.json");
-        if !owner.exists() {
+        if matches!(there(owner.metadata()), There::No) {
             let text = json!({
                 "owner": "./dev deps (tools/paddock-dev/src/deps_cache.rs)",
                 "what": "content-keyed copies of node_modules and ui/dist; worktrees get copy-on-write clones",
@@ -323,16 +323,20 @@ impl Cache {
             for rel in roots {
                 // per-item: one clone per folder of the entry (see clone_out).
                 let src = tree.join(rel);
-                if !src.is_dir() {
-                    return Err(format!("the build left no {} in {}", rel, tree.display()));
+                let left = src.metadata().map(|m| m.is_dir());
+                if !left.map_err(|e| format!("the build left no {rel} in {}: {e}", tree.display()))? {
+                    return Err(format!("the build left no folder {rel} in {}", tree.display()));
                 }
                 let dest = payload.join(rel);
                 std::fs::create_dir_all(dest.parent().unwrap_or(&payload))
                     .map_err(|e| format!("cannot make a folder in {}: {e}", payload.display()))?;
                 clone_tree(&staging, &src, &dest)?;
             }
-            if let Some(missing) = markers.iter().find(|m| !payload.join(m).exists()) {
-                return Err(format!("the build is incomplete: {missing} is missing, so it is not stored"));
+            for m in markers {
+                let whole = payload.join(m).try_exists();
+                if !whole.map_err(|e| format!("whether the build is complete is not known, so it is not stored: {m}: {e}"))? {
+                    return Err(format!("the build is incomplete: {m} is missing, so it is not stored"));
+                }
             }
             let (files, bytes) = tree_files(&payload).map_err(|e| format!("cannot count the files in {}: {e}", payload.display()))?;
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -645,15 +649,24 @@ pub fn node_roots(root: &Path) -> Vec<String> {
         .unwrap_or_default();
     for p in patterns {
         for ws in expand(root, &p) {
-            if root.join(&ws).join("node_modules").is_dir() {
+            if may_be_folder(&root.join(&ws).join("node_modules")) {
                 found.push(format!("{ws}/node_modules"));
             }
         }
     }
-    found.retain(|r| root.join(r).is_dir());
+    found.retain(|r| may_be_folder(&root.join(r)));
     found.sort();
     found.dedup();
     found
+}
+
+/// Whether a folder may be at `p`. One that cannot be looked at stays in the list: its copy fails and says why, where an entry without it
+/// would be stored as a whole one.
+fn may_be_folder(p: &Path) -> bool {
+    match p.metadata() {
+        Ok(m) => m.is_dir(),
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    }
 }
 
 /// The folders a workspace pattern names: literal segments and `*` for any folder.
@@ -675,7 +688,7 @@ fn expand(root: &Path, pattern: &str) -> Vec<String> {
         }
         paths = next;
     }
-    paths.retain(|p| root.join(p).is_dir());
+    paths.retain(|p| may_be_folder(&root.join(p)));
     paths
 }
 
@@ -760,7 +773,8 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
     let name = ui_key(&dist, &css, &deps, &other_inputs(root));
     if stamp_is(root, "ui/dist/.source-hash", &dist)
         && stamp_is(root, "ui/projects/paddock-ui/css/.source-hash", &css)
-        && root.join("ui/projects/paddock-ui/css/tokens.css").is_file()
+        // One that cannot be looked at is not taken as built: it is fetched or built again.
+        && matches!(there(root.join("ui/projects/paddock-ui/css/tokens.css").metadata()), There::Yes(m) if m.is_file())
     {
         return Ok((Fetched::Hit, name));
     }

@@ -299,7 +299,7 @@ fn make_executable(path: &Path) {
 /// `PATH` without the folders that hold `name`.
 fn path_without(env: &mut Env, names: &[&str]) {
     let kept: Vec<_> = std::env::split_paths(env.get("PATH").unwrap_or_default())
-        .filter(|d| !names.iter().any(|n| d.join(n).exists()))
+        .filter(|d| !names.iter().any(|n| d.join(n).try_exists().expect("a folder of PATH")))
         .collect();
     env.set("PATH", std::env::join_paths(kept).expect("PATH").to_string_lossy().into_owned());
 }
@@ -311,7 +311,7 @@ impl Fixture {
     pub fn build(root: &Path, write_npm: &dyn Fn(&Path, &Path, &Path)) -> Fixture {
         // Plain, not `\\?\C:\...`: the fixture hands these paths to git (HOME) and writes them into files, and git on Windows cannot open
         // a config file through a verbatim path ("unknown error occurred while reading the configuration files").
-        assert!(root.exists(), "root exists");
+        assert!(root.try_exists().expect("root"), "root exists");
         let root = paddock_env::winpath::real_or_given(root);
         let home = root.join("home");
         let temp = root.join("job");
@@ -471,7 +471,7 @@ impl Fixture {
         while let Some(dir) = stack.pop() {
             for e in fs::read_dir(&dir).expect("read_dir").flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if e.file_type().expect("file type").is_dir() {
                     stack.push(p);
                 } else {
                     fs::OpenOptions::new()
@@ -659,7 +659,7 @@ impl Fixture {
                 let npm: Vec<PathBuf> = ["npm", "npm.exe", "npm.cmd"]
                     .iter()
                     .map(|n| bin.join(n))
-                    .filter(|p| p.is_file())
+                    .filter(|p| p.try_exists().expect("npm"))
                     .collect();
                 assert!(!npm.is_empty(), "no npm under {} to take away", bin.display());
                 for p in npm {

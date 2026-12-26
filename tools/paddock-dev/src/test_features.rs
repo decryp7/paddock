@@ -20,6 +20,7 @@
 
 use crate::ci_run::contract;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -106,8 +107,13 @@ pub fn apps(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(&dir).map_err(|e| format!("{} cannot be read: {e}", dir.display()))? {
         let e = e.map_err(|e| format!("{} cannot be read: {e}", dir.display()))?;
-        if e.path().join(contract::FILE).is_file() {
-            out.push(e.file_name().to_string_lossy().into_owned());
+        let contract = e.path().join(contract::FILE);
+        match there(contract.metadata()) {
+            There::Yes(m) if m.is_file() => out.push(e.file_name().to_string_lossy().into_owned()),
+            There::Yes(_) | There::No => {}
+            // A file beside the apps' folders holds no contract.
+            There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
+            There::NotKnown(why) => return Err(format!("{} cannot be looked at: {why}", contract.display())),
         }
     }
     out.sort();
@@ -119,7 +125,8 @@ fn tauri_dir(app_dir: &Path) -> Option<PathBuf> {
     ["app/src-tauri", "src-tauri"]
         .iter()
         .map(|d| app_dir.join(d))
-        .find(|d| d.join("tauri.conf.json").is_file())
+        // One that cannot be looked at is taken: the read of it says why.
+        .find(|d| !matches!(there(d.join("tauri.conf.json").metadata()), There::No))
 }
 
 /// The file names of every `bundle.externalBin` in the `tauri*.conf.json` files of `dir` (the platform and sidecar

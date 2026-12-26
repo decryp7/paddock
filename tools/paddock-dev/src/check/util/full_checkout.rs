@@ -32,8 +32,15 @@ pub fn problem(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
     }
     let mut missing: Vec<String> = Vec::new();
     for f in folders.into_iter().filter(|f| !f.is_empty()) {
-        if !missing.contains(&f) && !root.join(&f).exists() {
-            missing.push(f);
+        match root.join(&f).try_exists() {
+            Ok(true) => {}
+            Ok(false) if missing.contains(&f) => {}
+            Ok(false) => missing.push(f),
+            Err(e) => {
+                return Some(format!(
+                    "::error::Whether this checkout has {f}, which the gates read, is not known ({e}). Fix: give this user the right to look at it."
+                ));
+            }
         }
     }
     if missing.is_empty() {

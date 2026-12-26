@@ -18,6 +18,7 @@
 
 use super::{Ctx, R, Sinks};
 use paddock_ci_config::settings::declared;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -195,8 +196,29 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
         .get(declared::PADDOCK_GIT_PRIVATE.name)
         .map(|p| PathBuf::from(p.replace('\\', "/")));
     let home = ctx.get("USERPROFILE").or_else(|| ctx.get("HOME")).map(PathBuf::from);
-    let Ok(rd) = std::fs::read_dir(&root) else { return };
-    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let listed = std::fs::read_dir(&root).and_then(|rd| rd.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let mut dirs = match there(listed) {
+        There::Yes(found) => found,
+        There::No => return,
+        There::NotKnown(e) => {
+            io.say(format!(
+                "::warning::git-private: nothing in {} is cleaned: it cannot be listed ({e})",
+                root.display()
+            ));
+            return;
+        }
+    };
+    dirs.retain(|p| match there(p.metadata()) {
+        There::Yes(m) => m.is_dir(),
+        There::No => false,
+        There::NotKnown(e) => {
+            io.say(format!(
+                "::warning::git-private: kept {}: it cannot be looked at ({e})",
+                p.display()
+            ));
+            false
+        }
+    });
     dirs.sort();
     for d in dirs {
         let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -313,6 +335,24 @@ mod tests {
         std::fs::write(c.join(OWNER_FILE), format!("{OWNER_HEADER}\ngit_version=x\n")).unwrap();
         assert_eq!(owner_key(&c), None, "no key");
         assert_eq!(owner_key(&copy(&r, "git-bbbb", false)), None, "no file");
+    }
+
+    /// A folder that cannot be listed, and a copy that cannot be looked at, stay and are named.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_sweep_cannot_look_at_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let link = r.join("paddock-git/git-loop");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let said = run(&temp, None);
+        assert!(said.contains("git-loop: it cannot be looked at"), "{said}");
+        std::fs::remove_file(&link).unwrap();
+        let root = r.join("paddock-git");
+        std::fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&root, &root).unwrap();
+        let said = run(&temp, None);
+        assert!(said.contains("is cleaned: it cannot be listed"), "{said}");
     }
 
     #[test]

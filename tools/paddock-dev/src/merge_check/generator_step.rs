@@ -11,6 +11,7 @@ use crate::generators::{
 };
 use crate::git::Git;
 use paddock_cli::Exit;
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -45,7 +46,8 @@ fn unmeasured(why: &str, next: &str) -> Step {
 
 /// Runs the generator checks a merge makes due. `None` when the repository declares no registry (nothing to check).
 pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Option<Step> {
-    if !root.join(PATH).exists() {
+    // One that cannot be looked at is not "no registry": loading it says why, and the step is not measured.
+    if matches!(there(root.join(PATH).metadata()), There::No) {
         return None;
     }
     let reg = match generators::load(root) {
@@ -140,5 +142,36 @@ pub(super) fn checkout_problem(git: &Git, merge: &Merge) -> Option<(String, Stri
             format!("git status failed: {e}"),
             "run from the worktree that holds the merge".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A register that cannot be looked at (a link to itself, for root too) is not a repository without one: the merge is not let through.
+    #[cfg(unix)]
+    #[test]
+    fn a_register_that_cannot_be_looked_at_is_not_measured() {
+        use super::*;
+        use crate::generators::run::{Ran, Spec};
+        struct NothingRuns;
+        impl Runner for NothingRuns {
+            fn run(&self, _: &Path, argv: &[String], _: std::time::Duration, _: &Spec) -> Ran {
+                panic!("{argv:?} was run")
+            }
+            fn exists(&self, _: &Path) -> std::io::Result<bool> {
+                Ok(true)
+            }
+            fn subject(&self, _: &Path) -> paddock_cli::Subject {
+                panic!("nothing is due")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (git, merge) = (Git::new(d.path()), Merge::new(Vec::new(), "tree", "a merge"));
+        let step = || run(d.path(), &git, &merge, false, &NothingRuns, &|_| {});
+        assert!(step().is_none(), "the control: there is no register");
+        let register = d.path().join(PATH);
+        std::fs::create_dir_all(register.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&register, &register).unwrap();
+        assert_eq!(step().unwrap().exit, Exit::NotMeasured);
     }
 }

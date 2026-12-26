@@ -151,6 +151,26 @@ fn the_site_variables_and_the_keys_are_written_with_mode_600() {
     assert_eq!(m.worktree_root, Some(home.targets().join("wt")));
 }
 
+/// The key file is written whole, so one that cannot be read as text stops the command: nothing of the person's is lost.
+#[test]
+fn a_key_file_that_cannot_be_read_is_left_as_it_is() {
+    let g = gitea();
+    let home = Home::new();
+    let theirs = b"export THEIRS=\xff\n";
+    std::fs::create_dir_all(home.file().parent().unwrap()).unwrap();
+    std::fs::write(home.file(), theirs).unwrap();
+    let mut m = Fake::new(g.url());
+    let Err(refused) = run(&home.opts(false), &home.env(), &mut m) else {
+        panic!("the file was taken for an empty one")
+    };
+    assert!(
+        refused.message.contains("cannot be read") && refused.message.contains("nothing is written"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(std::fs::read(home.file()).unwrap(), theirs);
+}
+
 #[test]
 fn what_the_file_already_holds_is_kept() {
     let g = gitea();

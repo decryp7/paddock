@@ -812,9 +812,7 @@ impl Step<'_> {
 
     fn configure(&mut self, args: &SetupRustArgs) -> Phase {
         // The pinned copy first (the install added it to PATH for later steps only), then PATH.
-        let pinned = self.pinned_dir();
-        let first: Vec<PathBuf> = if pinned.is_dir() { vec![pinned] } else { Vec::new() };
-        let Some(sccache) = self.find("sccache", &first) else {
+        let Some(sccache) = self.find("sccache", &[self.pinned_dir()]) else {
             self.say("::warning::sccache is not available on this runner; building without the compile cache.");
             return Ok(());
         };
@@ -1137,7 +1135,7 @@ impl Step<'_> {
                     self,
                     "a release or tag build keeps no compile cache a branch job can write (ADR 0085)",
                 )
-            } else if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
+            } else if dir_writable(Path::new(&mount)) {
                 match self.lane(&mount) {
                     Ok(lane) => {
                         self.keep_cargo_downloads(&mount, &lane);

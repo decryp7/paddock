@@ -19,6 +19,7 @@ use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
 use crate::wait::CurlHttp;
+use paddock_env::{There, there};
 use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -469,7 +470,8 @@ impl Real {
             .lines()
             .rev()
             .map(str::trim)
-            .find(|l| !l.is_empty() && Path::new(l).is_file())
+            // A program that cannot be looked at could not be run either.
+            .find(|l| !l.is_empty() && matches!(there(Path::new(l).metadata()), There::Yes(m) if m.is_file()))
             .map(PathBuf::from)
             .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
         let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
@@ -528,11 +530,24 @@ impl Real {
         }
         let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
         let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
-        let found = std::fs::read_dir(&dir).ok().and_then(|d| {
-            d.filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-")) && p.is_file())
-        });
+        let listed = std::fs::read_dir(&dir).and_then(|d| d.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+        let listed = match there(listed) {
+            There::Yes(listed) => listed,
+            There::No => Vec::new(),
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "whether main's tool {} is built here is not known: {}: {e}",
+                    h.hash,
+                    dir.display()
+                ));
+            }
+        };
+        let is_tool = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-"));
+        // One that cannot be looked at stays the found one: running it says why.
+        let found = listed
+            .into_iter()
+            .filter(is_tool)
+            .find(|p| !matches!(there(p.metadata()), There::No));
         found.map(|p| (p, h.hash.clone())).ok_or_else(|| {
             format!(
                 "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \

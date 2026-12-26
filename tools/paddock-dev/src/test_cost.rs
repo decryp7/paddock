@@ -28,6 +28,7 @@
 //! `ci test-cost` exits 0 unless `--fail-on-findings`.
 
 use paddock_ci_config::settings::PADDOCK_TEST_COST_REPORT;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 /// A cost class.
@@ -157,7 +158,11 @@ pub fn report_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     // nextest names the workspace's binaries in the build folder (`NEXTEST_BIN_EXE_paddock-dev`): the report goes beside them, never into
     // the checkout.
     let exe = PathBuf::from(get("NEXTEST_BIN_EXE_paddock-dev").or_else(|| get("NEXTEST_BIN_EXE_paddock_dev"))?);
-    let target = exe.ancestors().skip(1).find(|d| d.join("CACHEDIR.TAG").is_file())?;
+    // A mark that cannot be looked at marks nothing: without a report the cost is not measured, never clean.
+    let target = exe
+        .ancestors()
+        .skip(1)
+        .find(|d| matches!(there(d.join("CACHEDIR.TAG").metadata()), There::Yes(m) if m.is_file()))?;
     let run = get("NEXTEST_RUN_ID").unwrap_or_else(|| "run".into());
     Some(target.join("nextest").join("test-cost").join(format!("{run}.jsonl")))
 }
@@ -570,32 +575,31 @@ pub fn wall_asserts(file: &str, source: &str) -> Vec<WallAssert> {
     f.out
 }
 
-/// [`wall_asserts`] over every `.rs` file under `dirs` (sorted, so the list is stable).
-pub fn wall_asserts_in(root: &Path, dirs: &[&str]) -> Vec<WallAssert> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
+/// [`wall_asserts`] over every `.rs` file under `dirs` (sorted, so the list is stable). `Err`: what could not be read.
+pub fn wall_asserts_in(root: &Path, dirs: &[&str]) -> Result<Vec<WallAssert>, String> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.metadata()?.is_dir() {
+                walk(&p, out)?;
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);
             }
         }
+        Ok(())
     }
     let mut files = Vec::new();
     for d in dirs {
-        walk(&root.join(d), &mut files);
+        walk(&root.join(d), &mut files).map_err(|e| format!("{} cannot be read whole: {e}", root.join(d).display()))?;
     }
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        if let Ok(text) = std::fs::read_to_string(&f) {
-            let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-            out.extend(wall_asserts(&rel, &text));
-        }
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("{} cannot be read: {e}", f.display()))?;
+        let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        out.extend(wall_asserts(&rel, &text));
     }
-    out
+    Ok(out)
 }
 
 /// The only paths no audit reads, declared once: prose of the design record. Every audit that scans the tree

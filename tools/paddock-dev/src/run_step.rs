@@ -2,6 +2,7 @@
 //! ended. Here stand what `run` cannot know (this repository's folders, [`around`]) and the limits of a push row.
 
 use paddock_ci_config::settings::PADDOCK_QUEUE_STALL;
+use paddock_env::{There, there};
 use paddock_run::program::{Around, Job};
 use paddock_run::runner::Over;
 use std::collections::HashMap;
@@ -67,11 +68,13 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
         set.push((crate::places::DEV_TARGETS_ENV.to_string(), d.clone().into_os_string()));
     }
     // With settings that cannot be read a run has the usual limits and no id of its session; elsewhere than here there are none.
-    let own = top.filter(|t| t.join(crate::run_settings::RUNS).exists()).and_then(|t| {
-        crate::run_settings::Settings::read(&t)
-            .map_err(|e| eprintln!("::warning::run: {e}. The usual limits hold, and the judge only reports."))
-            .ok()
-    });
+    let own = top
+        .filter(|t| !matches!(there(t.join(crate::run_settings::RUNS).metadata()), There::No))
+        .and_then(|t| {
+            crate::run_settings::Settings::read(&t)
+                .map_err(|e| eprintln!("::warning::run: {e}. The usual limits hold, and the judge only reports."))
+                .ok()
+        });
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {
         called: "./dev run".into(),

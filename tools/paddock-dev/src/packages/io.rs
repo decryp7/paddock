@@ -87,7 +87,7 @@ pub fn entry_points(lib_root: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
             let sub = e.path();
-            if sub.join("ng-package.json").exists() {
+            if is_there(&sub.join("ng-package.json"))? {
                 let rel = sub.strip_prefix(root).unwrap_or(&sub);
                 found.push(
                     rel.components()
@@ -106,13 +106,18 @@ pub fn entry_points(lib_root: &Path) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+/// Whether something is at `path`.
+fn is_there(path: &Path) -> Result<bool, String> {
+    path.try_exists().map_err(|e| format!("cannot look at {}: {e}", path.display()))
+}
+
 /// The npm packages in `projects_dir` (every `@decryp7/*` package.json that is not private), built into `dist_dir/<folder>`.
 pub fn npm_packages(projects_dir: &Path, dist_dir: &Path) -> Result<Vec<NpmPackage>, String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(projects_dir).map_err(|e| format!("cannot read {}: {e}", projects_dir.display()))? {
         let e = e.map_err(|e| e.to_string())?;
         let manifest = e.path().join("package.json");
-        if !e.file_type().map_err(|e| e.to_string())?.is_dir() || !manifest.exists() {
+        if !e.file_type().map_err(|e| e.to_string())?.is_dir() || !is_there(&manifest)? {
             continue;
         }
         let text = std::fs::read_to_string(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
@@ -142,7 +147,7 @@ pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, build: bool) -> Result<Pa
         procs.run("npm", &["run", "build:e2e"], &ui)?;
     }
     let dist = ui.join("dist/paddock-ui");
-    if !dist.join("package.json").exists() {
+    if !is_there(&dist.join("package.json"))? {
         return Err("ui/dist/paddock-ui is not built (a dry run without --skip-build builds it)".into());
     }
     for f in ["LICENSE-MIT", "LICENSE-APACHE"] {
@@ -174,7 +179,7 @@ pub fn list_crate(procs: &mut dyn Procs, c: &CrateInfo, crates_dir: &Path, out: 
 
 /// Prints what an npm package would hold.
 pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dyn FnMut(&str)) -> Result<(), String> {
-    if !Path::new(&p.dist).join("package.json").exists() {
+    if !is_there(&Path::new(&p.dist).join("package.json"))? {
         let rel = Path::new(&p.dist).strip_prefix(root).unwrap_or(Path::new(&p.dist));
         return Err(format!("{} is not built: {} is missing", p.name, rel.display()));
     }
@@ -228,7 +233,7 @@ pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<
         ));
     }
     let fresh = file.with_extension("unpacked");
-    if dist.exists() {
+    if is_there(dist)? {
         return Err(format!(
             "{} is there already: a publishing run builds nothing and starts from a fresh checkout",
             dist.display()

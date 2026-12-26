@@ -12,6 +12,7 @@
 
 use crate::ci_tool::{ToolCall, tail};
 use crate::wait::Clock;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -106,7 +107,8 @@ pub fn fetch(
         let limit = call.limit();
         let ran = call.run(env, log).map_err(Failed::Start)?;
         let status = status_of(&ran.stdout);
-        let present = dest.is_file();
+        // A file that cannot be looked at is no download anybody can use: the try counts as failed and says so.
+        let present = matches!(there(dest.metadata()), There::Yes(m) if m.is_file());
         if ran.success && present {
             let _ = writeln!(
                 log,

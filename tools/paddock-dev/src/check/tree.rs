@@ -120,15 +120,23 @@ impl Tree {
     pub fn exists(&self, rel: &str) -> bool {
         match &self.memory {
             Some(m) => m.contains_key(rel) || self.is_dir(rel),
-            None => crate::pathfind::exists_exact(&self.root, rel),
+            None => self.looked_for(rel, crate::pathfind::exists_exact(&self.root, rel)),
         }
+    }
+
+    /// What a look for `rel` gave. One that failed makes the listing incomplete, so no check passes on "it is not there".
+    fn looked_for(&self, rel: &str, look: std::io::Result<bool>) -> bool {
+        look.unwrap_or_else(|e| {
+            self.unlisted.borrow_mut().push(format!("{rel} ({e})"));
+            false
+        })
     }
 
     /// Whether the path is a folder.
     pub fn is_dir(&self, rel: &str) -> bool {
         match &self.memory {
             Some(m) => m.keys().any(|k| k.starts_with(&format!("{rel}/"))),
-            None => crate::pathfind::exists_exact(&self.root, rel) && self.root.join(rel).is_dir(),
+            None => self.exists(rel) && self.looked_for(rel, self.root.join(rel).metadata().map(|m| m.is_dir())),
         }
     }
 
