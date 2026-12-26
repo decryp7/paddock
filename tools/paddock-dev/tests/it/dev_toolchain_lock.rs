@@ -49,7 +49,7 @@ fn function_of(first: &str) -> Option<String> {
 fn find_tool(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|d| d.join(name))
-        .find(|p| p.is_file())
+        .find(|p| paddock_testkit::path::is_file(p))
 }
 
 /// A scratch place: the lock folder's home, the scripts, and a child that stays alive until the test ends.
@@ -193,7 +193,7 @@ impl Rig {
         {
             let from = find_tool(t).unwrap_or_else(|| panic!("premise: the test host has `{t}`"));
             let to = bin.join(t);
-            if !to.exists() {
+            if !to.try_exists().unwrap() {
                 symlink(from, to).unwrap();
             }
         }
@@ -224,7 +224,7 @@ fn dead_pid() -> u32 {
 /// is the guard of a shell that exits on a failed `exec` redirection, which macOS's `sh` does not do.
 fn dash() -> PathBuf {
     find_tool("dash")
-        .or_else(|| Some(PathBuf::from("/bin/dash")).filter(|p| p.is_file()))
+        .or_else(|| Some(PathBuf::from("/bin/dash")).filter(|p| paddock_testkit::path::is_file(p)))
         .expect(
             "not measured: `dash` is not installed here; install it (apt-get install dash) so the test of a failed `exec` redirection runs",
         )

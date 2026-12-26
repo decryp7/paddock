@@ -597,7 +597,7 @@ mod processes {
         assert!(paddock_proc::ask(launcher));
         let status = child.wait().unwrap();
         assert_eq!(status.signal(), Some(15), "{status:?}");
-        assert!(saw.exists(), "the command was not told");
+        assert!(saw.try_exists().unwrap(), "the command was not told");
         assert!(!command.confirmed_running());
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
     }

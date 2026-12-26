@@ -212,8 +212,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let away = away(d.path());
         away.go_on(&away.parts(), "").unwrap();
-        assert!(away.path().exists() && !away.parts().exists());
-        assert!(d.path().join("outside/f").exists());
+        assert!(away.path().try_exists().unwrap() && !away.parts().try_exists().unwrap());
+        assert!(d.path().join("outside/f").try_exists().unwrap());
     }
 
     /// A folder that nobody may read keeps a leftover at the first question already; this is one that gets so afterwards.
@@ -240,12 +240,16 @@ mod tests {
             why.contains("it/a (") && !why.contains("it/empty") && !why.contains("it/b"),
             "{why}"
         );
-        assert!(!away.parts().join("empty").exists() && !away.parts().join("b").exists());
+        assert!(!away.parts().join("empty").try_exists().unwrap() && !away.parts().join("b").try_exists().unwrap());
         let command = why.split('`').nth(1).unwrap();
         // It deletes, so it runs only where the folder is this test's own.
         assert!(away.path().starts_with(d.path()) && command.ends_with(&format!("rm -rf {}", away.path().display())));
         let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
-        assert!(!away.path().exists(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
+        assert!(
+            !away.path().try_exists().unwrap(),
+            "{command}: {}",
+            String::from_utf8_lossy(&said.stderr)
+        );
     }
 
     /// The second pass asks itself whether this is a test run: nothing is made or deleted here, the folder is not there.

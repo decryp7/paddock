@@ -7,7 +7,9 @@ fn a_second_ready_check_reuses_the_build_folder_the_first_left_in_its_lane() {
     with_workspace(&r);
     let seen = Mutex::new(Vec::new());
     let rows = Fake(|root: &Path| {
-        seen.lock().unwrap().push(root.join("crates/target/debug/warm.rlib").exists());
+        seen.lock()
+            .unwrap()
+            .push(root.join("crates/target/debug/warm.rlib").try_exists().unwrap());
         put(root, "crates/target/debug/warm.rlib", 16);
         compiles(root)
     });
@@ -46,21 +48,21 @@ fn a_lane_build_folder_over_its_cap_loses_its_incremental_caches_when_the_lane_i
     put(&gen_ws, "debug/kept/g.rlib", 64 * 1024);
     // Positive control: under the cap nothing goes.
     let report = capped(&r, &["clean"], &rows, u64::MAX);
-    assert!(target.join("incremental").exists(), "{}", report.text);
-    assert!(gen_ws.join("debug/incremental").exists(), "{}", report.text);
+    assert!(target.join("incremental").try_exists().unwrap(), "{}", report.text);
+    assert!(gen_ws.join("debug/incremental").try_exists().unwrap(), "{}", report.text);
     // 100 KiB: over with the incremental caches (128 KiB), under without them (64 KiB).
     let report = capped(&r, &["clean"], &rows, 100 * 1024);
     assert_eq!(report.exit, Exit::Ok, "{}", report.text);
     assert!(
-        !target.join("incremental").exists(),
+        !target.join("incremental").try_exists().unwrap(),
         "the folder over its cap kept its incremental caches"
     );
     assert!(
-        target.join("kept/c.rlib").exists(),
+        target.join("kept/c.rlib").try_exists().unwrap(),
         "the cap removed more than the incremental caches"
     );
     assert!(
-        !gen_ws.join("debug/incremental").exists() && gen_ws.join("debug/kept/g.rlib").exists(),
+        !gen_ws.join("debug/incremental").try_exists().unwrap() && gen_ws.join("debug/kept/g.rlib").try_exists().unwrap(),
         "the lane's gen-check workspace folder was not cut to its cap"
     );
     assert!(lane_is_free(&r, 0), "the lane's lock is held after the run");

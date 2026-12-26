@@ -4090,7 +4090,10 @@ mod tests {
         assert!(e.message.contains("pid 4242") && e.message.contains("pid:99"), "{}", e.message);
         assert!(!log.contains("superseded"), "{log}");
         let base = dir.path().join("worktrees").join(crate::wait_lock::file_name(&one));
-        assert!(!base.with_extension("supersede").exists(), "the running wait is never asked to end");
+        assert!(
+            !base.with_extension("supersede").try_exists().unwrap(),
+            "the running wait is never asked to end"
+        );
         assert!(std::fs::read_to_string(base.with_extension("info")).unwrap().starts_with("4242 "));
         drop(first);
     }

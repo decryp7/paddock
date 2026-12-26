@@ -527,7 +527,7 @@ mod tests {
         let text = std::fs::read_to_string(d.path().join(file_name("t"))).unwrap();
         assert!(text.starts_with("12 "), "{text}");
         drop(l);
-        assert!(!d.path().join(file_name("t")).exists());
+        assert!(!d.path().join(file_name("t")).try_exists().unwrap());
     }
 
     #[test]
@@ -542,7 +542,7 @@ mod tests {
         let l = acquire(&a, "t").unwrap();
         std::fs::write(d.path().join(file_name("t")), "99 5\nt\n").unwrap();
         drop(l);
-        assert!(d.path().join(file_name("t")).exists());
+        assert!(d.path().join(file_name("t")).try_exists().unwrap());
     }
 
     fn set_age(path: &std::path::Path, secs: u64) {
@@ -602,7 +602,7 @@ mod tests {
             presence: &gone,
         };
         assert!(matches!(acquire(&b, "t").unwrap_err(), LockError::Held { .. }));
-        assert!(take.exists(), "the paused taker's takeover file stays");
+        assert!(take.try_exists().unwrap(), "the paused taker's takeover file stays");
         assert!(
             std::fs::read_to_string(&file).unwrap().starts_with("10 "),
             "and the lock is untouched"
@@ -649,7 +649,7 @@ mod tests {
         let tmp = a.dir.join(file_name("t")).with_extension(format!("tmp{}", std::process::id()));
         std::fs::create_dir(&tmp).unwrap();
         assert!(matches!(acquire(&a, "t"), Err(LockError::Io(_))));
-        assert!(!a.dir.join(file_name("t")).exists(), "no half-written lock");
+        assert!(!a.dir.join(file_name("t")).try_exists().unwrap(), "no half-written lock");
     }
 
     fn wt<'a>(dir: &Path, root: &str, pid: u32, presence: &'a dyn Fn(ProcessId) -> Presence) -> WorktreeLocks<'a> {
@@ -686,7 +686,10 @@ mod tests {
             assert_eq!((h.id, h.target.as_str(), h.max_secs, h.began_unix), (me(10), "pid:7", 300, 1_000));
             assert_eq!(h.left_secs(1_100), 200);
         }
-        assert!(first.info.is_file(), "the first one is untouched by the refusals");
+        assert!(
+            paddock_testkit::path::is_file(&first.info),
+            "the first one is untouched by the refusals"
+        );
         assert_eq!(std::fs::read_to_string(&first.info).unwrap(), first.mine);
     }
 
@@ -730,7 +733,7 @@ mod tests {
         let l = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "t", 60).unwrap();
         let info = l.info.clone();
         drop(l);
-        assert!(!info.exists(), "its description goes with it");
+        assert!(!info.try_exists().unwrap(), "its description goes with it");
         assert!(acquire_worktree(&wt(d.path(), "/w/one", 11, &running), "t", 60).is_ok());
     }
 

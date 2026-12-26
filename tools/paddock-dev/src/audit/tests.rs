@@ -838,7 +838,7 @@ fn the_base_folder_is_the_remotes_tip_not_a_stale_main() {
             base: base.to_string(),
         };
         let work = b.prepare().unwrap();
-        assert!(work.join("moved-by-main.toml").is_file(), "base {base}");
+        assert!(paddock_testkit::path::is_file(work.join("moved-by-main.toml")), "base {base}");
         b.release();
     }
 }

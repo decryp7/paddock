@@ -503,7 +503,7 @@ mod tests {
         // A green with no fix items and a red one write no note.
         let other = tempfile::tempdir().unwrap();
         record_landing(other.path(), "ci.yml", sha, verdict::Verdict::Green { run: 1 }, true).unwrap();
-        assert!(!fix_items::note_path(other.path()).exists());
+        assert!(!fix_items::note_path(other.path()).try_exists().unwrap());
     }
 
     /// A tree whose one marker ended in 2020 (always past, no clock needed) and whose lessons file is `lessons`.
@@ -548,7 +548,7 @@ mod tests {
             r.text
         );
         assert_eq!(r.data["late"], 1);
-        assert!(!dir.path().join("docs").exists(), "it writes nothing");
+        assert!(!dir.path().join("docs").try_exists().unwrap(), "it writes nothing");
         // Positive control: a tree with no late marker is exit 0.
         let none = tempfile::tempdir().unwrap();
         assert_eq!(late_markers(none.path()).data["late"], 0);

@@ -584,7 +584,7 @@ mod tests {
             lines.contains(&format!("TMPDIR={temp}")) && lines.contains(&format!("PADDOCK_JOB_TEMP={temp}")),
             "{lines}"
         );
-        assert!(base.starts_with(&format!("{sockets}/pd-")) && Path::new(&base).is_dir());
+        assert!(base.starts_with(&format!("{sockets}/pd-")) && paddock_testkit::path::is_dir(Path::new(&base)));
         assert_eq!(
             std::fs::read_to_string(Path::new(&base).join(".owner")).unwrap(),
             format!("{temp}\n")
@@ -601,7 +601,7 @@ mod tests {
             ("PADDOCK_SOCKET_BASE", &base),
         ]);
         assert_eq!(go(&c2, &["tmpdir", "remove"]).0, 0);
-        assert!(!Path::new(&base).exists());
+        assert!(!Path::new(&base).try_exists().unwrap());
     }
 
     /// A folder that a test left undeletable turns the job red and is named, the socket folder still goes, and the sweep of a later job
@@ -632,9 +632,9 @@ mod tests {
         let red = go(&c, &["release"]);
         let swept = go(&c, &["tmpdir", "sweep"]);
         let left = (
-            mine.join("ok/in").exists(),
-            mine.with_extension("owner").exists(),
-            Path::new(&base).exists(),
+            mine.join("ok/in").try_exists().unwrap(),
+            mine.with_extension("owner").try_exists().unwrap(),
+            Path::new(&base).try_exists().unwrap(),
         );
         drop(shut);
         assert_eq!(red.0, 1, "{}", red.2);
@@ -648,7 +648,9 @@ mod tests {
         std::fs::create_dir(&base).unwrap();
         let green = go(&c, &["release"]);
         assert_eq!(green.0, 0, "{}", green.2);
-        assert!(!mine.exists() && !mine.with_extension("owner").exists() && !Path::new(&base).exists());
+        assert!(
+            !mine.try_exists().unwrap() && !mine.with_extension("owner").try_exists().unwrap() && !Path::new(&base).try_exists().unwrap()
+        );
     }
 
     #[test]
@@ -681,7 +683,7 @@ mod tests {
         let (code, _, err) = go(&c, &["tmpdir", "remove"]);
         assert_eq!(code, 1);
         assert!(err.contains("will not remove"), "{err}");
-        assert!(other.is_dir());
+        assert!(paddock_testkit::path::is_dir(&other));
     }
 
     #[test]
@@ -699,7 +701,9 @@ mod tests {
         let c = ctx(&[("RUNNER_OS", "Linux"), ("RUNNER_TEMP", &temp), ("PADDOCK_SOCKET_ROOT", &sockets)]);
         let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
-        assert!(!Path::new(&dead).exists() && Path::new(&live).exists() && Path::new(&no_owner).exists());
+        assert!(
+            !Path::new(&dead).try_exists().unwrap() && Path::new(&live).try_exists().unwrap() && Path::new(&no_owner).try_exists().unwrap()
+        );
     }
 
     /// A look that failed is not "gone": the folder stays and the job's log says so. A name with a zero byte can be looked at by nobody, root
@@ -813,7 +817,7 @@ mod tests {
             ("RUNNER_TOOL_CACHE", &tools),
         ]);
         assert_eq!(go(&c, &["tmpdir", "sweep"]).0, 0);
-        assert!(!Path::new(&dead).exists() && !Path::new(&bare).exists());
+        assert!(!Path::new(&dead).try_exists().unwrap() && !Path::new(&bare).try_exists().unwrap());
         assert_eq!(
             std::fs::read_to_string(&calls).unwrap(),
             format!("--stop-server uds={dead}/{}\n", crate::sccache_endpoint::SOCKET_FILE),
@@ -842,7 +846,7 @@ mod tests {
             ("RUNNER_TOOL_CACHE", &tools),
         ]);
         assert_eq!(go(&c, &["tmpdir", "remove"]).0, 0);
-        assert!(!Path::new(&base).exists());
+        assert!(!Path::new(&base).try_exists().unwrap());
         assert!(
             std::fs::read_to_string(&calls)
                 .unwrap()

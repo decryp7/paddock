@@ -93,7 +93,7 @@ fn a_command_runs_with_its_exit_code_and_its_log_in_the_dev_targets_folder() {
         logs("one") >= 2 && logs("built") >= 1,
         "the log's folder is the name, else the program's"
     );
-    assert!(dt.join("run").is_dir(), "the state folder");
+    assert!(paddock_testkit::path::is_dir(dt.join("run")), "the state folder");
     let (code, out, _) = dev(d.path(), &dt, &["run", "dir"]);
     assert_eq!((code, out.trim()), (0, dt.join("run").to_str().unwrap()));
 }
@@ -167,7 +167,7 @@ fn a_line_that_is_none_and_a_name_that_is_gone_say_what_to_type() {
             "{err}"
         );
     }
-    assert!(!d.path().join("dt").exists(), "nothing was started or kept");
+    assert!(!d.path().join("dt").try_exists().unwrap(), "nothing was started or kept");
 }
 
 /// Called as a tool, this program is that tool's front before it is anything of this repository's: it works outside a repository, without the
@@ -193,7 +193,7 @@ fn called_by_the_name_of_a_tool_it_is_that_tool_and_nothing_else() {
     let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "{text}{err}");
     assert!(text.starts_with("run --json held="), "{text}{err}");
-    assert!(!store.exists(), "nothing of ./dev was looked at");
+    assert!(!store.try_exists().unwrap(), "nothing of ./dev was looked at");
 }
 
 /// The words of a source line that name this project: an app, the family, its server's program. The crates it is built from do not count.
@@ -242,7 +242,7 @@ fn tree_the_crate_of_run_names_no_app_no_project_and_no_server() {
     let (mut read, mut found, mut todo) = (0, Vec::new(), vec![root.join("crates/paddock-run/src")]);
     while let Some(dir) = todo.pop() {
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
-            if e.path().is_dir() {
+            if paddock_testkit::path::is_dir(e.path()) {
                 todo.push(e.path());
                 continue;
             }

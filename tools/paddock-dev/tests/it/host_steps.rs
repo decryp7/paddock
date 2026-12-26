@@ -677,7 +677,7 @@ fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
     assert!(calls.contains("ReparsePoint"), "{calls}\n{}", String::from_utf8_lossy(&out.stdout));
     assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
     assert!(
-        fx.p("ws/ui/.angular/cache/kept-entry").is_file(),
+        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/kept-entry")),
         "nothing was removed through the junction"
     );
 }
@@ -710,14 +710,14 @@ fn the_tag_script_fails_closed_when_the_file_system_cannot_say_and_removes_a_rea
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(
-        fx.p("ws/ui/.angular/cache/entry").is_file(),
+        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/entry")),
         "nothing is removed when the answer is not True or False"
     );
     let fx = fixture();
     fx.write("ws/ui/.angular/cache/entry", "x");
     let out = tag_script(&fx, "echo False\n");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!fx.p("ws/ui/.angular/cache").exists(), "a real folder is removed");
+    assert!(!fx.p("ws/ui/.angular/cache").try_exists().unwrap(), "a real folder is removed");
 }
 
 /// Runs the tag script from `fx`'s workspace with stand-in `cygpath`, a `cmd` that records its calls (`rmdir` succeeds) and a `powershell`
@@ -1402,7 +1402,7 @@ fn kept_fixture(fx: &Fx) {
 fn bootstrap_at(fx: &Fx, sha: &str) {
     let ws = fx.p("work/abc/hostexecutor");
     let url = format!("file://{}", paddock_testkit::path::text(fx.p("origin.git")));
-    if !ws.exists() {
+    if !ws.try_exists().unwrap() {
         git(fx, &fx.root(), &["clone", "-q", "--no-checkout", &url, "work/abc/hostexecutor"]);
         git(
             fx,
@@ -1502,7 +1502,7 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
             "facts: status {:?}",
             q(&["status", "--porcelain", "--ignored"]).lines().collect::<Vec<_>>()
         ),
-        format!("facts: marker {}", stable.join(".git/paddock-kept-clone").exists()),
+        format!("facts: marker {}", stable.join(".git/paddock-kept-clone").try_exists().unwrap()),
         // What the Linux legs' full checkout has and a job reads (`git merge-base HEAD origin/main`): `none` when git cannot say.
         format!(
             "facts: merge-base with origin/main {}",
@@ -1930,7 +1930,7 @@ fn kept_clone_no_workflow_or_action_sets_the_clock_mark() {
     while let Some(dir) = stack.pop() {
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 stack.push(p);
             } else if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("PADDOCK_KEPT_CLONE_CLOCK_MARK")) {
                 seen.push(p.display().to_string());

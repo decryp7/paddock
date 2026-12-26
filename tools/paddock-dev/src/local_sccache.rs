@@ -2791,12 +2791,12 @@ mod tests {
             matches!(prepare_in(&e, Install::ServerOnly, None, &|_| {}), Outcome::Ready(_)),
             "a typed step does without: its cargo has the machine's wrapper"
         );
-        assert!(!rustc_wrapper_for(bin.program()).exists());
+        assert!(!rustc_wrapper_for(bin.program()).try_exists().unwrap());
         assert!(
             matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)),
             "the install path writes it"
         );
-        assert!(rustc_wrapper_for(bin.program()).exists());
+        assert!(rustc_wrapper_for(bin.program()).try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -2854,7 +2854,7 @@ mod tests {
         ]);
         assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Off { warn: true, .. }));
         assert!(
-            !home.path().join("tools").exists() && !home.path().join("sccache-run").exists(),
+            !home.path().join("tools").try_exists().unwrap() && !home.path().join("sccache-run").try_exists().unwrap(),
             "nothing was made or run"
         );
     }
@@ -3008,7 +3008,7 @@ mod tests {
             Outcome::Off { reason, warn } => assert!(warn && reason.contains("./dev sccache env"), "{reason}"),
             Outcome::Ready(_) => panic!("nothing is installed"),
         }
-        assert!(!home.path().join("tools").exists(), "nothing was made");
+        assert!(!home.path().join("tools").try_exists().unwrap(), "nothing was made");
     }
 
     #[cfg(unix)]
@@ -3046,9 +3046,9 @@ mod tests {
         let url = format!("file://{}", paddock_testkit::path::text(&base));
         let bad = install_from(&bin, &url, "t", "tar.gz", &"0".repeat(64), &e).unwrap_err();
         assert!(bad.contains("checksum mismatch"), "{bad}");
-        assert!(!bin.exists(), "nothing is put in place");
+        assert!(!bin.try_exists().unwrap(), "nothing is put in place");
         install_from(&bin, &url, "t", "tar.gz", &sum, &e).unwrap();
-        assert!(bin.is_file());
+        assert!(paddock_testkit::path::is_file(&bin));
         assert_eq!(version_of(&bin, &e).as_deref(), Some(SCCACHE_VERSION));
     }
 
@@ -3306,7 +3306,7 @@ mod tests {
                 "never a bare sccache client with nobody listening"
             );
             assert_eq!(f.rustc.calls().unwrap().len(), 1, "plain rustc ran the compile");
-            assert!(!f.run.join("start.lock").exists(), "the start lock is released");
+            assert!(!f.run.join("start.lock").try_exists().unwrap(), "the start lock is released");
         }
 
         /// A C compile asks what a rustc compile asks. sccache's own start would put a server below the step that compiles, with the step's
@@ -3390,9 +3390,9 @@ mod tests {
                 .env("SCCACHE_SERVER_PORT", down.to_string())
                 .spawn()
                 .unwrap();
-            paddock_testkit::wait_for("the first start to be running", || started.exists().then_some(()));
+            paddock_testkit::wait_for("the first start to be running", || started.try_exists().unwrap().then_some(()));
             let lock = f.run.join("start.lock");
-            assert!(lock.is_dir(), "premise: the running start holds the lock");
+            assert!(paddock_testkit::path::is_dir(&lock), "premise: the running start holds the lock");
             // Three minutes pass (injected): the start is still running.
             let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
             std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
@@ -3444,7 +3444,7 @@ mod tests {
             let down = super::free_port();
             assert!(f.compile(down));
             assert_eq!(f.dev.calls().unwrap().len(), 1, "the dead starter's lock was not taken");
-            assert!(!lock.exists(), "the taker releases the lock");
+            assert!(!lock.try_exists().unwrap(), "the taker releases the lock");
         }
 
         /// A lock without a pid file (an old shim's, or a start between `mkdir` and the pid) still goes by age, as before: two minutes.
@@ -3513,7 +3513,7 @@ mod tests {
             std::fs::write(&bin, "x").unwrap();
             let why = check_shim(&bin).unwrap_err();
             assert!(why.contains("Next: run `./dev sccache env`"), "{why}");
-            assert!(!rustc_wrapper_for(&bin).exists(), "the check wrote it");
+            assert!(!rustc_wrapper_for(&bin).try_exists().unwrap(), "the check wrote it");
             write_shim(&bin).unwrap();
             check_shim(&bin).unwrap();
             std::fs::write(rustc_wrapper_for(&bin), "#!/bin/sh\nexec old\n").unwrap();
@@ -4307,7 +4307,7 @@ mod tests {
         assert_eq!(before, after);
         // Its own builds use its own wrapper, which has a launcher of its own.
         assert!(ready.vars.contains(&("RUSTC_WRAPPER".into(), mine.display().to_string())));
-        assert!(mine.is_file());
+        assert!(paddock_testkit::path::is_file(&mine));
         // The launcher too: a branch makes one for its own wrapper, and one that is there stays, whichever tool of that wrapper comes next.
         let (first, second) = (h.path().join("first"), h.path().join("second-tool"));
         std::fs::write(&first, "first").unwrap();
@@ -4389,7 +4389,10 @@ mod tests {
         assert!(record_launcher(&run, &w1));
         let recorded = PathBuf::from(std::fs::read_to_string(run.join("launcher")).unwrap());
         assert_eq!(recorded, main.join("dev"));
-        assert!(recorded.is_file(), "still there after the recording run exits");
+        assert!(
+            paddock_testkit::path::is_file(&recorded),
+            "still there after the recording run exits"
+        );
         assert!(
             !record_launcher(&run, &root.join("plain")),
             "not a repository: nothing recorded, the old file is left"
@@ -4532,7 +4535,13 @@ mod tests {
         // After the older program stopped itself, the port is the pinned release's (the fake listener stays bound).
         let stopped = older.dir().join("stopped");
         let pinned = r.bin.program().display().to_string();
-        let who = move |_: u16| Some(if stopped.exists() { pinned.clone() } else { program.clone() });
+        let who = move |_: u16| {
+            Some(if stopped.try_exists().unwrap() {
+                pinned.clone()
+            } else {
+                program.clone()
+            })
+        };
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let look = test_look_unknown_pid(&who, &kids, &say);
@@ -4571,13 +4580,21 @@ mod tests {
         let launch = launch_for(r.bin.program());
         let stopped = older.dir().join("stopped");
         let pinned = r.bin.program().display().to_string();
-        let who = move |_: u16| Some(if stopped.exists() { pinned.clone() } else { program.clone() });
+        let who = move |_: u16| {
+            Some(if stopped.try_exists().unwrap() {
+                pinned.clone()
+            } else {
+                program.clone()
+            })
+        };
         let (seen_launch, seen_config) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
         let (run2, launch2, config2) = (run.clone(), launch.clone(), config.clone());
         // Called while the old server still runs (before its stop): what a compile arriving now would find.
         let kids = |_: u16| {
-            seen_launch
-                .set(launch2.is_file() && std::fs::read_to_string(run2.join("launcher")).is_ok_and(|t| Path::new(t.trim()) == launch2));
+            seen_launch.set(
+                paddock_testkit::path::is_file(&launch2)
+                    && std::fs::read_to_string(run2.join("launcher")).is_ok_and(|t| Path::new(t.trim()) == launch2),
+            );
             seen_config.set(std::fs::read_to_string(&config2).is_ok_and(|t| t.contains("0.22.0") && !t.contains(old_shim)));
             false
         };
@@ -5163,10 +5180,13 @@ mod tests {
         let sparse = |len: u64| std::fs::File::create(&log).unwrap().set_len(len).unwrap();
         sparse(63 * 1024 * 1024);
         rotate_log(&log, LOG_LIMIT);
-        assert!(log.exists(), "63 MiB stays");
+        assert!(log.try_exists().unwrap(), "63 MiB stays");
         sparse(65 * 1024 * 1024);
         rotate_log(&log, LOG_LIMIT);
-        assert!(!log.exists() && d.path().join("sccache.log.1").exists(), "65 MiB moves aside");
+        assert!(
+            !log.try_exists().unwrap() && d.path().join("sccache.log.1").try_exists().unwrap(),
+            "65 MiB moves aside"
+        );
     }
 
     #[test]
@@ -5175,11 +5195,14 @@ mod tests {
         let log = d.path().join("sccache.log");
         std::fs::write(&log, vec![b'x'; 100]).unwrap();
         rotate_log(&log, 100);
-        assert!(log.exists() && !d.path().join("sccache.log.1").exists(), "at the limit it stays");
+        assert!(
+            log.try_exists().unwrap() && !d.path().join("sccache.log.1").try_exists().unwrap(),
+            "at the limit it stays"
+        );
         std::fs::write(&log, vec![b'x'; 101]).unwrap();
         std::fs::write(d.path().join("sccache.log.1"), "older").unwrap();
         rotate_log(&log, 100);
-        assert!(!log.exists(), "the next start writes a fresh one");
+        assert!(!log.try_exists().unwrap(), "the next start writes a fresh one");
         assert_eq!(
             std::fs::metadata(d.path().join("sccache.log.1")).unwrap().len(),
             101,

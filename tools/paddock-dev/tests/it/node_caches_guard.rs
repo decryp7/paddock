@@ -225,7 +225,7 @@ fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does()
         std::fs::symlink_metadata(ws.join("ui/.angular/cache")).is_err(),
         "the kept link is removed"
     );
-    assert!(kept.is_dir(), "what the link pointed at is never touched");
+    assert!(paddock_testkit::path::is_dir(&kept), "what the link pointed at is never touched");
     // Red proof: the same command on a branch keeps the slot's folders and (re)links the Angular cache, so this test sees the difference.
     let (out, ws, _, written, _e) = run_node_caches("refs/heads/topic");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

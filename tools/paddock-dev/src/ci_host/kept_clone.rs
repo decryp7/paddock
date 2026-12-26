@@ -1264,7 +1264,7 @@ mod tests {
             "the limit counted from the mark is the phase's own, 1 s, not the setup's: {text}"
         );
         assert!(
-            mark.exists() && git.calls().unwrap().len() == 1,
+            mark.try_exists().unwrap() && git.calls().unwrap().len() == 1,
             "the git reached its hang (mark written, one call recorded) before the phase ended"
         );
     }

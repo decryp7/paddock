@@ -231,7 +231,7 @@ mod tests {
             let mut clock = Sleeps::default();
             let mut log = Vec::new();
             let r = fetch(&HashMap::new(), &base, "https://u:pw@h/x", &dest, &mut clock, &mut log);
-            (r, clock.0, String::from_utf8(log).unwrap(), dest.exists())
+            (r, clock.0, String::from_utf8(log).unwrap(), dest.try_exists().unwrap())
         }
 
         #[test]

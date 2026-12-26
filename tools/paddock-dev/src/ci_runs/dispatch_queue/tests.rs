@@ -284,7 +284,7 @@ fn a_dead_holders_slot_is_taken_over() {
     let mut dead = dead;
     dead.admit().unwrap();
     let path = dead.abandon();
-    assert!(path.exists(), "a killed holder leaves its file");
+    assert!(path.try_exists().unwrap(), "a killed holder leaves its file");
     let mut t = q.join("fix/live", 10, me()).unwrap();
     let one = list(&[(1, "ci.yml", "trial/fix/a", "in_progress")]);
     let (got, log) = wait(&q, &mut t, vec![one], None, Duration::from_secs(60));
@@ -294,7 +294,7 @@ fn a_dead_holders_slot_is_taken_over() {
     );
     assert!(log.contains("queue: took over the turn of fix_dead (pid 903"), "{log}");
     assert!(
-        !path.exists(),
+        !path.try_exists().unwrap(),
         "the dead holder's ticket is removed by the one that took the turn over"
     );
 }
@@ -317,13 +317,13 @@ fn a_live_holders_ticket_is_never_taken_over_and_dropping_removes_it() {
     let mut t = q.join("fix/live", 10, me()).unwrap();
     let scan = q.scan(&t.path).unwrap();
     assert_eq!(scan.live.len(), 1, "{scan:?}");
-    assert!(scan.taken_over.is_empty() && held_path.exists());
+    assert!(scan.taken_over.is_empty() && held_path.try_exists().unwrap());
     let own = t.path.clone();
     let _ = &mut t;
     drop(t);
-    assert!(!own.exists(), "the file goes with its holder");
+    assert!(!own.try_exists().unwrap(), "the file goes with its holder");
     drop(held);
-    assert!(!held_path.exists());
+    assert!(!held_path.try_exists().unwrap());
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn a_ticket_that_is_still_being_made_is_not_read() {
     std::fs::write(q.dir.join("making.99.5.tmp"), b"").unwrap();
     let scan = q.scan(&t.path).unwrap();
     assert!(scan.live.is_empty() && scan.taken_over.is_empty(), "{scan:?}");
-    assert!(q.dir.join("making.99.5.tmp").exists());
+    assert!(q.dir.join("making.99.5.tmp").try_exists().unwrap());
 }
 
 #[test]

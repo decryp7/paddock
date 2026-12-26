@@ -219,10 +219,10 @@ fn a_switch_leaves_no_file_of_the_earlier_branch_behind_but_keeps_a_target_folde
     assert_eq!(slot.path(), path);
     assert_eq!(git_in(&path, &["rev-parse", "HEAD"]), f.b, "switched to the target");
     for gone in ["untracked.txt", "out.gen", "cache"] {
-        assert!(!path.join(gone).exists(), "{gone} of the earlier branch is gone");
+        assert!(!path.join(gone).try_exists().unwrap(), "{gone} of the earlier branch is gone");
     }
-    assert!(path.join("target/t").exists(), "a target folder stays warm");
-    assert!(path.join("b.txt").exists());
+    assert!(path.join("target/t").try_exists().unwrap(), "a target folder stays warm");
+    assert!(path.join("b.txt").try_exists().unwrap());
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn a_slot_someone_worked_in_is_skipped_with_the_reason_and_nothing_in_it_is_touc
     assert!(why[1].contains("land-2") && why[1].contains("no record"), "{why:?}");
     assert_eq!(std::fs::read_to_string(path.join("a.txt")).unwrap(), "someone's edit\n");
     assert!(
-        path.join("notes.txt").exists(),
+        path.join("notes.txt").try_exists().unwrap(),
         "an untracked file is not cleaned in a slot that was skipped"
     );
     assert_eq!(git_in(&path, &["rev-parse", "HEAD"]), f.a, "not switched");
@@ -430,16 +430,19 @@ fn the_switch_keeps_what_the_register_provides_while_its_stamp_matches_and_remov
     let slot = slot_of(f.claim("next", &c));
     assert_eq!(slot.path(), path);
     assert!(
-        path.join("node_modules/.package-lock.json").exists(),
+        path.join("node_modules/.package-lock.json").try_exists().unwrap(),
         "a current prerequisite stays warm"
     );
-    assert!(path.join("tools/made.txt").exists(), "an entry without keys is never stale");
     assert!(
-        !path.join("ui/dist").exists(),
+        path.join("tools/made.txt").try_exists().unwrap(),
+        "an entry without keys is never stale"
+    );
+    assert!(
+        !path.join("ui/dist").try_exists().unwrap(),
         "a provided path whose stamp does not match is removed, to be made again"
     );
     assert!(
-        !path.join("cache").exists(),
+        !path.join("cache").try_exists().unwrap(),
         "an ignored folder no prerequisite provides is removed"
     );
 }
@@ -456,7 +459,7 @@ fn the_owner_record_of_a_slot_survives_the_switch() {
     std::fs::write(f.main.join(".git/info/exclude"), format!("{}\n", crate::disk::record::FILE)).unwrap();
     let _slot = slot_of(f.claim("next", &f.b));
     assert!(
-        path.join(crate::disk::record::FILE).exists(),
+        path.join(crate::disk::record::FILE).try_exists().unwrap(),
         "the owner record stays, so `worktree drop` and `clean` find the folder"
     );
 }
@@ -704,7 +707,10 @@ fn a_file_saved_while_ci_ran_is_foreign_to_the_next_claim_and_what_was_recorded_
         why[0].contains("saved-during-the-wait.txt") && !why[0].contains("made-by-the-push-check.txt"),
         "the file of the wait is named, the landing's own is not: {why:?}"
     );
-    assert!(path.join("saved-during-the-wait.txt").exists(), "and it is not deleted");
+    assert!(
+        path.join("saved-during-the-wait.txt").try_exists().unwrap(),
+        "and it is not deleted"
+    );
 }
 
 fn claim_with_line_endings(f: &Fixture, line_endings: &dyn Fn(&Path) -> Vec<String>) -> Claimed {
@@ -792,5 +798,5 @@ fn only_the_line_ending_settings_of_the_machines_configuration_are_taken_over_an
     let from_config = |_: &Path| line_endings_from_file(&config);
     let why = busy_of(claim_with_line_endings(&f, &from_config));
     assert!(why[0].contains("notes.local"), "the file the global ignore hides is named: {why:?}");
-    assert!(path.join("notes.local").exists(), "and it is not deleted");
+    assert!(path.join("notes.local").try_exists().unwrap(), "and it is not deleted");
 }

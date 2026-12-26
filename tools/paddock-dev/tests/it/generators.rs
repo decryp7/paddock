@@ -46,9 +46,14 @@ fn the_registry_of_the_repository_is_well_formed_and_names_what_exists() {
     for g in &reg.generators {
         // An entry that is not on every tree says so with `requires`; the others name a folder and files that exist.
         if g.requires.is_empty() {
-            assert!(root.join(&g.cwd).is_dir(), "{}: cwd {} is not a folder", g.id, g.cwd);
+            assert!(
+                paddock_testkit::path::is_dir(root.join(&g.cwd)),
+                "{}: cwd {} is not a folder",
+                g.id,
+                g.cwd
+            );
             for p in g.paths.iter().filter(|p| !p.contains(['*', '?'])) {
-                assert!(root.join(p).exists(), "{}: path {p} does not exist", g.id);
+                assert!(root.join(p).try_exists().unwrap(), "{}: path {p} does not exist", g.id);
             }
         }
         assert!(g.regenerate.len() > 8, "{}: no regenerate command", g.id);

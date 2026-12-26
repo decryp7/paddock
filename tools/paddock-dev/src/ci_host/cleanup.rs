@@ -462,9 +462,16 @@ mod tests {
         let fake = Fake::new(&[]);
         let (code, _, _) = go(&sc, &args("pitwall", &[]), &fake);
         assert_eq!(code, 0);
-        assert!(!sc.tmp.join("pitwall-abc").exists() && !sc.tmp.join("pitwall-def").exists() && !sc.tmp.join("pitwall-file").exists());
-        assert!(sc.tmp.join("other-job").exists(), "other folders stay");
-        assert!(sc.cwd.join("dist/x").exists(), "build outputs stay without --build-outputs");
+        assert!(
+            !sc.tmp.join("pitwall-abc").try_exists().unwrap()
+                && !sc.tmp.join("pitwall-def").try_exists().unwrap()
+                && !sc.tmp.join("pitwall-file").try_exists().unwrap()
+        );
+        assert!(sc.tmp.join("other-job").try_exists().unwrap(), "other folders stay");
+        assert!(
+            sc.cwd.join("dist/x").try_exists().unwrap(),
+            "build outputs stay without --build-outputs"
+        );
         let target = sc.d.path().join("target");
         for p in ["dist", "debug", "release"] {
             std::fs::create_dir_all(target.join(p)).unwrap();
@@ -477,9 +484,12 @@ mod tests {
         let mut a = args("pitwall", &[]);
         a.build_outputs = true;
         go(&sc2, &a, &fake);
-        assert!(!sc2.cwd.join("dist").exists() && !sc2.cwd.join("app/coverage").exists());
-        assert!(!target.join("dist").exists() && !target.join("debug").exists());
-        assert!(target.join("release/blob").exists(), "only dist and debug of the target folder");
+        assert!(!sc2.cwd.join("dist").try_exists().unwrap() && !sc2.cwd.join("app/coverage").try_exists().unwrap());
+        assert!(!target.join("dist").try_exists().unwrap() && !target.join("debug").try_exists().unwrap());
+        assert!(
+            target.join("release/blob").try_exists().unwrap(),
+            "only dist and debug of the target folder"
+        );
     }
 
     #[test]
@@ -491,7 +501,10 @@ mod tests {
         a.temp_prefix = Some("pitwall-it-".into());
         let (code, out, _) = go(&sc, &a, &Fake::new(&[]));
         assert_eq!(code, 0);
-        assert!(sc.tmp.join("pitwall-it-other-job").exists(), "a concurrent job's test folder stays");
+        assert!(
+            sc.tmp.join("pitwall-it-other-job").try_exists().unwrap(),
+            "a concurrent job's test folder stays"
+        );
         assert!(out.contains("no temp folder of this job"), "{out}");
     }
 
@@ -519,7 +532,7 @@ mod tests {
         assert_eq!(go(&sc, &a, &fake).0, 2);
         a.temp_prefix = Some("job-".into());
         assert_eq!(go(&sc, &a, &fake).0, 0);
-        assert!(sc.tmp.join("keep-me").exists() && !sc.tmp.join("job-1").exists());
+        assert!(sc.tmp.join("keep-me").try_exists().unwrap() && !sc.tmp.join("job-1").try_exists().unwrap());
         assert!(fake.ended.borrow().is_empty());
     }
 

@@ -288,7 +288,10 @@ mod tests {
                 assert!(got.is_ok(), "{name}: {got:?}");
             } else {
                 assert!(matches!(got, Err(RemoveError::Refused(_))), "{name}: {got:?}");
-                assert!(d.path().join("root/a/b/f").exists(), "{name}: a refusal removes nothing");
+                assert!(
+                    d.path().join("root/a/b/f").try_exists().unwrap(),
+                    "{name}: a refusal removes nothing"
+                );
             }
             // `gone` is what an ok row removes; a row refused here (ok-fold|refused-nofold where case matters) removes nothing.
             if want_ok && gone != "-" {
@@ -298,7 +301,7 @@ mod tests {
                 );
             }
             assert!(
-                d.path().join("outside/keep/f").exists(),
+                d.path().join("outside/keep/f").try_exists().unwrap(),
                 "{name}: the folder outside the root was touched"
             );
             rows += 1;
@@ -344,7 +347,7 @@ mod tests {
                     );
                 }
                 assert!(
-                    d.path().join("outside/keep/f").exists(),
+                    d.path().join("outside/keep/f").try_exists().unwrap(),
                     "{name}: the folder outside the root was touched"
                 );
                 rows += 1;
@@ -357,7 +360,7 @@ mod tests {
     fn a_folder_under_the_root_goes_with_its_content() {
         let (_d, root) = tree();
         assert_eq!(remove_under(&root, &root.join("a"), None), Ok(true));
-        assert!(!root.join("a").exists());
+        assert!(!root.join("a").try_exists().unwrap());
         assert_eq!(remove_under(&root, &root.join("a"), None), Ok(false), "not there is the goal");
     }
 
@@ -377,7 +380,7 @@ mod tests {
                 bad.display()
             );
         }
-        assert!(d.path().join("outside").exists() && root.join("a/b/f").exists());
+        assert!(d.path().join("outside").try_exists().unwrap() && root.join("a/b/f").try_exists().unwrap());
     }
 
     #[test]
@@ -408,10 +411,10 @@ mod tests {
         std::fs::write(outside.join("keep"), b"x").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
         assert_eq!(remove_under(&root, &root.join("link"), None), Ok(true));
-        assert!(!root.join("link").exists() && outside.join("keep").exists());
+        assert!(!root.join("link").try_exists().unwrap() && outside.join("keep").try_exists().unwrap());
         std::os::unix::fs::symlink(&outside, root.join("l2")).unwrap();
         assert_eq!(remove_under(&root, &root.join("l2"), None), Ok(true));
-        assert!(outside.join("keep").exists());
+        assert!(outside.join("keep").try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -427,7 +430,10 @@ mod tests {
             matches!(&r, Err(RemoveError::Refused(m)) if m.contains("passes through the link")),
             "{r:?}"
         );
-        assert!(outside.join("deep/keep").exists(), "what the link points at is untouched");
+        assert!(
+            outside.join("deep/keep").try_exists().unwrap(),
+            "what the link points at is untouched"
+        );
         // A missing middle folder is just "not there".
         assert_eq!(remove_under(&root, &root.join("none/deeper"), None), Ok(false));
     }
@@ -518,6 +524,6 @@ mod tests {
     fn a_file_goes_too() {
         let (_d, root) = tree();
         assert_eq!(remove_under(&root, &root.join("a/b/f"), None), Ok(true));
-        assert!(root.join("a/b").exists());
+        assert!(root.join("a/b").try_exists().unwrap());
     }
 }

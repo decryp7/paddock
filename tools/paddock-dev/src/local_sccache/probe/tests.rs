@@ -232,7 +232,10 @@ impl World {
     }
 
     fn bypass(&self) -> bool {
-        self.run().join(format!("bypass-{}", self.env["SCCACHE_SERVER_PORT"])).exists()
+        self.run()
+            .join(format!("bypass-{}", self.env["SCCACHE_SERVER_PORT"]))
+            .try_exists()
+            .unwrap()
     }
 }
 
@@ -325,7 +328,7 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
     set_bypass(&run, &port.to_string());
     age_bypass(&run, port, 3600);
     assert!(
-        run.join(format!("bypass-{port}")).exists() && bypass_age(&run, &port.to_string()).is_none(),
+        run.join(format!("bypass-{port}")).try_exists().unwrap() && bypass_age(&run, &port.to_string()).is_none(),
         "positive control: the file is there and has run out"
     );
     let cache = w.home.path().join("cache").display().to_string();
@@ -345,7 +348,7 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
     waiter.join().unwrap();
     assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
     assert!(
-        !run.join(format!("bypass-{port}")).exists(),
+        !run.join(format!("bypass-{port}")).try_exists().unwrap(),
         "a server started here answers for itself: the old bypass file is gone"
     );
 }
@@ -414,7 +417,7 @@ fn restart_with_a_fresh_bypass(listening: bool) {
     assert_eq!(made.lines().collect::<Vec<_>>(), wanted, "the restart stops and starts");
     let run = run_folder(&env).unwrap();
     assert!(
-        !run.join(format!("bypass-{port}")).exists(),
+        !run.join(format!("bypass-{port}")).try_exists().unwrap(),
         "the bypass about the old server is gone"
     );
     drop(home);
@@ -864,9 +867,12 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
         assert_eq!(w.calls(), r.calls, "the tool only starts, never stops: {seen_text}");
         if matches!(r.prep, Prep::OlderRelease) {
             let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("oldcompiles");
-            assert!(old.exists(), "the test compile ran through the older client: {seen_text}");
             assert!(
-                !tools.with_file_name("envs").exists(),
+                old.try_exists().unwrap(),
+                "the test compile ran through the older client: {seen_text}"
+            );
+            assert!(
+                !tools.with_file_name("envs").try_exists().unwrap(),
                 "and not through this tool's pin: {seen_text}"
             );
         }

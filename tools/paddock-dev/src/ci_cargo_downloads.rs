@@ -505,12 +505,11 @@ mod tests {
             &cargo_home.join("registry/cache/index.crates.io-1949cf8c6b5b557f/serde-1.0.0.crate"),
             10,
         );
-        assert!(
+        assert!(paddock_testkit::path::is_file(
             kept.join("registry/cache/index.crates.io-1949cf8c6b5b557f/serde-1.0.0.crate")
-                .is_file()
-        );
+        ));
         // The unpacked sources stay in the job.
-        assert!(!cargo_home.join("registry/src").exists());
+        assert!(!cargo_home.join("registry/src").try_exists().unwrap());
     }
 
     #[test]
@@ -540,8 +539,14 @@ mod tests {
         put(&kept.join("registry/cache/index.crates.io-x/a-1.0.0.crate"), 3000);
         let r = keep(&mount, &kept, &cargo_home, 2000, None, &Checksums::new()).unwrap();
         assert_eq!((r.outcome.clone(), r.crates, r.bytes), (Outcome::Cleared, 1, 3000));
-        assert!(!kept.join("registry/cache/index.crates.io-x").exists(), "the old crates are gone");
-        assert!(kept.join("registry/cache").is_dir() && cargo_home.join("registry/cache").is_symlink());
+        assert!(
+            !kept.join("registry/cache/index.crates.io-x").try_exists().unwrap(),
+            "the old crates are gone"
+        );
+        assert!(
+            paddock_testkit::path::is_dir(kept.join("registry/cache"))
+                && cargo_home.join("registry/cache").symlink_metadata().unwrap().is_symlink()
+        );
     }
 
     #[test]
@@ -556,10 +561,16 @@ mod tests {
         let expected = named(&[("mine-1.0.0.crate", 5), ("both-1.0.0.crate", 11)]);
         let r = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &expected).unwrap();
         assert_eq!((r.outcome.clone(), r.crates, r.adopted), (Outcome::Hit, 1, 1), "{r:?}");
-        assert!(cargo_home.join("registry/cache").is_symlink() && cargo_home.join("registry/index").is_symlink());
-        assert!(kept.join("registry/cache/index.crates.io-x/mine-1.0.0.crate").is_file(), "adopted");
         assert!(
-            kept.join("registry/index/index.crates.io-x/.cache/m/i/mine").is_file(),
+            cargo_home.join("registry/cache").symlink_metadata().unwrap().is_symlink()
+                && cargo_home.join("registry/index").symlink_metadata().unwrap().is_symlink()
+        );
+        assert!(
+            paddock_testkit::path::is_file(kept.join("registry/cache/index.crates.io-x/mine-1.0.0.crate")),
+            "adopted"
+        );
+        assert!(
+            paddock_testkit::path::is_file(kept.join("registry/index/index.crates.io-x/.cache/m/i/mine")),
             "the index too"
         );
         assert_eq!(
@@ -585,7 +596,7 @@ mod tests {
         put(&cargo_home.join("registry/cache"), 5);
         let e = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new()).unwrap_err();
         assert!(e.contains("is a file"), "{e}");
-        assert!(cargo_home.join("registry/cache").is_file());
+        assert!(paddock_testkit::path::is_file(cargo_home.join("registry/cache")));
     }
 
     #[test]
@@ -613,9 +624,9 @@ mod tests {
         let expected = named(&[("good-1.0.0.crate", 100), ("cut-1.0.0.crate", 100), ("forged-1.0.0.crate", 101)]);
         let r = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &expected).unwrap();
         assert_eq!(r.verified, Verified { ok: 1, bad: 2, unnamed: 1 }, "{r:?}");
-        assert!(kept.join(dir).join("good-1.0.0.crate").is_file());
+        assert!(paddock_testkit::path::is_file(kept.join(dir).join("good-1.0.0.crate")));
         for gone in ["cut-1.0.0.crate", "forged-1.0.0.crate", "stranger-9.9.9.crate"] {
-            assert!(!kept.join(dir).join(gone).exists(), "{gone} must be gone");
+            assert!(!kept.join(dir).join(gone).try_exists().unwrap(), "{gone} must be gone");
         }
     }
 
@@ -636,11 +647,12 @@ mod tests {
         let expected = named(&[("good-1.0.0.crate", 100), ("real-1.0.0.crate", 100), ("other-1.0.0.crate", 100)]);
         let r = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &expected).unwrap();
         assert_eq!(r.verified, Verified { ok: 1, bad: 3, unnamed: 0 }, "{r:?}");
-        assert!(dir.join("good-1.0.0.crate").is_file());
+        assert!(paddock_testkit::path::is_file(dir.join("good-1.0.0.crate")));
         assert!(std::fs::symlink_metadata(dir.join("real-1.0.0.crate")).is_err(), "the link is gone");
         assert!(std::fs::symlink_metadata(kept.join("registry/cache/index.crates.io-linked")).is_err());
         assert!(
-            outside.join("real-1.0.0.crate").is_file() && outside.join("inner/other-1.0.0.crate").is_file(),
+            paddock_testkit::path::is_file(outside.join("real-1.0.0.crate"))
+                && paddock_testkit::path::is_file(outside.join("inner/other-1.0.0.crate")),
             "what a link pointed at is never touched"
         );
     }
@@ -660,10 +672,10 @@ mod tests {
             "the lane's folder is a real folder now"
         );
         assert!(
-            outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate").is_file(),
+            paddock_testkit::path::is_file(outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate")),
             "the target of the link is untouched"
         );
-        assert!(cargo_home.join("registry/cache").is_symlink());
+        assert!(cargo_home.join("registry/cache").symlink_metadata().unwrap().is_symlink());
     }
 
     #[test]
@@ -676,7 +688,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, kept.join("registry/cache")).unwrap();
         keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new()).unwrap();
         assert!(std::fs::symlink_metadata(kept.join("registry/cache")).unwrap().is_dir());
-        assert!(outside.join("x").is_file(), "the target of the link is untouched");
+        assert!(
+            paddock_testkit::path::is_file(outside.join("x")),
+            "the target of the link is untouched"
+        );
     }
 
     #[test]
@@ -689,9 +704,16 @@ mod tests {
         let e = keep_bounded(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new(), 1).unwrap_err();
         assert!(e.contains("holds more than 1 entries"), "{e}");
         for name in KEPT {
-            assert!(!cargo_home.join("registry").join(name).is_symlink(), "{name} must not be linked");
+            let linked = match paddock_env::there(cargo_home.join("registry").join(name).symlink_metadata()) {
+                paddock_env::There::Yes(m) => m.is_symlink(),
+                paddock_env::There::No => false,
+                paddock_env::There::NotKnown(e) => panic!("{name}: {e}"),
+            };
+            assert!(!linked, "{name} must not be linked");
         }
-        assert!(cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate").is_file());
+        assert!(paddock_testkit::path::is_file(
+            cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate")
+        ));
     }
 
     #[test]

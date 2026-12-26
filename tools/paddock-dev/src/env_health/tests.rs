@@ -602,8 +602,8 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = prune(&mut g, &k).unwrap_err();
         assert!(e.why.contains("another volume is mounted at") && e.freed == 0, "{e:?}");
-        assert!(theirs.exists() && dir.join("debug/keep.rlib").exists());
-        assert!(!dt.join("tt").exists(), "nothing was moved");
+        assert!(theirs.try_exists().unwrap() && dir.join("debug/keep.rlib").try_exists().unwrap());
+        assert!(!dt.join("tt").try_exists().unwrap(), "nothing was moved");
     }
 
     #[test]
@@ -664,8 +664,11 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &old);
         assert!(g.remove_incremental(&k).unwrap() >= 4096);
-        assert!(!old.join("debug/incremental").exists());
-        assert!(old.join("debug/keep.rlib").exists(), "only the incremental caches go first");
+        assert!(!old.join("debug/incremental").try_exists().unwrap());
+        assert!(
+            old.join("debug/keep.rlib").try_exists().unwrap(),
+            "only the incremental caches go first"
+        );
         age(&old, 10 * IN_USE_SECS);
         assert!(g.remove_folder(&k).unwrap() > 0);
         let names = |d: &Path| {
@@ -698,7 +701,7 @@ mod real {
         drop(shut);
         let e = r.unwrap_err();
         assert!(e.why.contains("cannot be moved") && e.freed == 0, "{e:?}");
-        assert!(dir.join("debug/keep.rlib").exists() && dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/keep.rlib").try_exists().unwrap() && dir.join("debug/incremental/x/blob").try_exists().unwrap());
         assert!(std::fs::read_dir(dt.join("tt")).unwrap().next().is_none());
     }
 
@@ -745,7 +748,7 @@ mod real {
         };
         assert!(freed >= 4096, "the first folder went and is reported: {freed}");
         assert!(!why.is_empty());
-        assert!(!dir.join("debug/incremental").exists());
+        assert!(!dir.join("debug/incremental").try_exists().unwrap());
     }
 
     #[test]
@@ -783,7 +786,7 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("git could not be read"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = tmp.path().join("gone").display().to_string();
@@ -829,7 +832,7 @@ mod real {
         for e in [g.remove_incremental(&k).unwrap_err(), g.remove_folder(&k).unwrap_err()] {
             assert!(e.why.contains("held by a build"), "{}", e.why);
         }
-        assert!(dir.join("debug/incremental/x/blob").exists() && dir.join("debug/keep.rlib").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap() && dir.join("debug/keep.rlib").try_exists().unwrap());
         drop(held);
         assert!(g.remove_incremental(&k).is_ok(), "free once the build ends");
     }
@@ -847,7 +850,7 @@ mod real {
         assert!(record::touch(&dir));
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("was used"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -897,7 +900,7 @@ mod real {
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("worktree it serves is live"), "{}", e.why);
-        assert!(dir.join("debug/incremental/x/blob").exists());
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
     }
 
     #[test]
@@ -997,13 +1000,16 @@ mod real {
         );
         let o = run(&super::reading(90), &Config::default(), &mut sim, true, Some(Level::Warn));
         assert!(
-            !own.join("debug/incremental").exists(),
+            !own.join("debug/incremental").try_exists().unwrap(),
             "the incremental data went: {:?}",
             o.removed
         );
-        assert!(own.join("debug/build/x-1/out/generated.rs").exists(), "an old OUT_DIR file stays");
-        assert!(record::path_of(&own).exists(), "the folder's owner record stays");
-        assert!(own.exists(), "the job's own folder is never removed whole");
+        assert!(
+            own.join("debug/build/x-1/out/generated.rs").try_exists().unwrap(),
+            "an old OUT_DIR file stays"
+        );
+        assert!(record::path_of(&own).try_exists().unwrap(), "the folder's owner record stays");
+        assert!(own.try_exists().unwrap(), "the job's own folder is never removed whole");
     }
 }
 
@@ -1273,7 +1279,10 @@ fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
     let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
     let said = said.join("\n");
     assert!(said.contains("the prune is not started: only main's tool starts it"), "{said}");
-    assert!(!tmp.path().join(super::schedule::LOG_FILE).exists(), "nothing was started: {said}");
+    assert!(
+        !tmp.path().join(super::schedule::LOG_FILE).try_exists().unwrap(),
+        "nothing was started: {said}"
+    );
 }
 
 /// A clean that main's tool should have made and did not is said, with who makes it.

@@ -31,7 +31,7 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
             let Ok(rd) = std::fs::read_dir(&p) else { continue };
             for e in rd.flatten() {
                 let q = e.path();
-                if q.is_dir() {
+                if paddock_testkit::path::is_dir(&q) {
                     if !matches!(q.file_name().and_then(|n| n.to_str()), Some("target" | "node_modules")) {
                         stack.push(q);
                     }

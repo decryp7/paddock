@@ -242,7 +242,7 @@ mod tests {
             paddock_testkit::path::text(d.path().join("home"))
         );
         let canon = paddock_env::winpath::real(&d.path().join("home")).unwrap();
-        let kept = if Path::new(&kept).exists() {
+        let kept = if Path::new(&kept).try_exists().unwrap() {
             kept
         } else {
             format!("{}/.paddock-ci/target-spotter-rust-s1", paddock_testkit::path::text(&canon))
@@ -257,7 +257,7 @@ mod tests {
             format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
             "a kept folder says so: incremental builds pay there"
         );
-        assert!(Path::new(&kept).is_dir());
+        assert!(paddock_testkit::path::is_dir(Path::new(&kept)));
         assert_eq!(out, format!("build folder: {kept}\n"));
         let (_, _, env2, _) = go(d.path(), &ws, "macOS", "spotter-rust", "s2");
         assert!(

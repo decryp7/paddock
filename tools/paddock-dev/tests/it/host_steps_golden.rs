@@ -144,7 +144,7 @@ fn prune_folder_caps_a_folder_incremental_caches_first_and_refuses_a_bad_cap() {
     let r = dev(&root, &["prune-folder", &a, "300"], &[("PADDOCK_PRUNE_UNIT", "kb".into())]);
     assert_eq!(r.code, 0);
     assert!(r.stdout.contains("removing incremental caches"), "{}", r.stdout);
-    assert!(!dir.join("debug/incremental").exists() && dir.join("debug/deps/blob").exists());
+    assert!(!dir.join("debug/incremental").try_exists().unwrap() && dir.join("debug/deps/blob").try_exists().unwrap());
     assert_eq!(dev(&root, &["prune-folder", &a, "many"], &[]).code, 2);
 }
 
@@ -165,7 +165,7 @@ fn host_cleanup_refuses_bad_arguments_with_exit_2_and_sweeps_only_its_prefix_of_
     assert_eq!(dev(&root, &["host-cleanup", "--id", "x", "--temp-prefix", "../"], &vars).code, 2);
     let r = dev(&root, &["host-cleanup", "--id", "pitwall"], &vars);
     assert_eq!(r.code, 0, "{}", r.stdout);
-    assert!(!tmp.join("pitwall-abc").exists() && tmp.join("other-job").exists());
+    assert!(!tmp.join("pitwall-abc").try_exists().unwrap() && tmp.join("other-job").try_exists().unwrap());
 }
 
 #[test]

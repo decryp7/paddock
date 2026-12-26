@@ -90,7 +90,7 @@ fn files(dir: &Path, ext: &[&str], out: &mut Vec<PathBuf>) {
     entries.sort();
     for p in entries {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             if name != "tests" && name != "node_modules" && name != "target" {
                 files(&p, ext, out);
             }
@@ -118,7 +118,7 @@ fn scan(repo: &Path) -> Vec<(String, usize)> {
     // Every shared crate's production source.
     if let Ok(read) = std::fs::read_dir(repo.join("crates")) {
         for e in read.filter_map(|e| e.ok()) {
-            if e.path().join("src").is_dir() {
+            if paddock_testkit::path::is_dir(e.path().join("src")) {
                 dirs.push((format!("crates/{}/src", e.file_name().to_string_lossy()), &[".rs"][..], true));
             }
         }
@@ -146,7 +146,7 @@ fn no_file_tests_a_train_branch_name_outside_the_role_reader_except_the_train_co
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let found = scan(&repo);
     assert!(
-        Path::new(&repo).join(READER).exists(),
+        Path::new(&repo).join(READER).try_exists().unwrap(),
         "the reader {READER} moved: update this guard"
     );
     let allowed = |f: &str| TRAIN_CODE.iter().find(|(a, _, _)| *a == f).map(|(_, n, _)| *n);

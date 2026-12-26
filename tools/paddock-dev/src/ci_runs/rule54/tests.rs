@@ -1307,7 +1307,7 @@ fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_l
     let unfinished = server("not measured");
     assert!(matches!(with(&|_| Presence::Gone, &unfinished), S::NotHeld(w) if w.contains("did not measure")));
     assert!(
-        record::running_path(dir.path(), TIP).is_file(),
+        paddock_testkit::path::is_file(record::running_path(dir.path(), TIP)),
         "the reader never deletes the running record"
     );
     // A finished record of an app wins over the stopped run's.

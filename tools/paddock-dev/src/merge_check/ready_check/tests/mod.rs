@@ -153,7 +153,7 @@ const GREEN: [(&str, &str, &str); 6] = [
 fn compiles(root: &Path) -> Result<GateRun, String> {
     if let Ok(uses) = std::fs::read_to_string(root.join("uses.txt")) {
         let needed = uses.trim().strip_prefix("needs ").unwrap().to_string();
-        if !root.join(&needed).exists() {
+        if !root.join(&needed).try_exists().unwrap() {
             let mut rows = GREEN.to_vec();
             rows[2] = ("clippy crates", "failed", "error[E0432]: unresolved import `gone`\nsecond line");
             return answer(5, &rows);
@@ -258,7 +258,7 @@ fn needs_ui_branch(r: &Fixture) {
 
 /// "The generator row": it reads `ui/dist` of the merged tree and cannot look without it, as `gen_dir check` cannot.
 fn reads_ui_dist(root: &Path) -> Result<GateRun, String> {
-    if root.join("ui/x.ts").exists() && !root.join("ui/dist").exists() {
+    if root.join("ui/x.ts").try_exists().unwrap() && !root.join("ui/dist").try_exists().unwrap() {
         let mut rows = GREEN.to_vec();
         rows[4] = (
             "goldens",

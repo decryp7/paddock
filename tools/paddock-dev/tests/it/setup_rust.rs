@@ -553,18 +553,16 @@ fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_fi
         !std::path::Path::new(&cargo_home)
             .join(crate_dir)
             .join("planted-9.9.9.crate")
-            .exists(),
+            .try_exists()
+            .unwrap(),
         "the crate no lockfile names is gone"
     );
     assert!(
-        std::path::Path::new(&cargo_home)
-            .join(crate_dir)
-            .join("serde-1.0.0.crate")
-            .is_file(),
+        paddock_testkit::path::is_file(std::path::Path::new(&cargo_home).join(crate_dir).join("serde-1.0.0.crate")),
         "the job reads the kept crate through Cargo's own path"
     );
     assert!(
-        !std::path::Path::new(&cargo_home).join("registry/src").exists(),
+        !std::path::Path::new(&cargo_home).join("registry/src").try_exists().unwrap(),
         "unpacked sources stay in the job"
     );
     // A lane with nothing kept is a miss, and the compile cache's folder is not the cargo folder.
@@ -607,7 +605,7 @@ fn a_test_run_of_the_command_works_on_its_own_cargo_home_never_the_one_of_the_en
     let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(
-        r.root.join("cargo-home/registry/cache").is_symlink(),
+        r.root.join("cargo-home/registry/cache").symlink_metadata().unwrap().is_symlink(),
         "the link is made in that folder: {}",
         rs.out
     );
@@ -639,7 +637,7 @@ fn a_linux_run_with_only_the_tests_environment_names_no_path_outside_the_tests_f
         );
     }
     assert!(
-        !std::path::Path::new(&named("PADDOCK_SCCACHE_MOUNT").unwrap()).exists(),
+        !std::path::Path::new(&named("PADDOCK_SCCACHE_MOUNT").unwrap()).try_exists().unwrap(),
         "the default mount does not exist"
     );
     let rs = r.rust(&LOCAL, &extra);
@@ -681,8 +679,11 @@ fn without_any_lockfile_nothing_is_linked_the_lane_is_left_alone_and_the_warning
         "{}",
         rs.out
     );
-    assert!(!r.root.join("cargo-home/registry/cache").exists(), "nothing is linked");
-    assert!(kept.join("a-1.0.0.crate").is_file(), "the lane is not wiped for want of a lockfile");
+    assert!(!r.root.join("cargo-home/registry/cache").try_exists().unwrap(), "nothing is linked");
+    assert!(
+        paddock_testkit::path::is_file(kept.join("a-1.0.0.crate")),
+        "the lane is not wiped for want of a lockfile"
+    );
 }
 
 #[test]
@@ -775,16 +776,23 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
     let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);
     for gone in ["paddock-dev", "npm", "a"] {
-        assert!(!mount.join(gone).exists(), "{gone} was left by an older job and idle: {}", rs.out);
+        assert!(
+            !mount.join(gone).try_exists().unwrap(),
+            "{gone} was left by an older job and idle: {}",
+            rs.out
+        );
     }
     assert!(
-        mount.join("angular/e2e/y").exists(),
+        mount.join("angular/e2e/y").try_exists().unwrap(),
         "a young folder stays: an older job may be using it"
     );
     for kept in ["sccache-s3/a/b/c/entry", "unrelated/file"] {
-        assert!(mount.join(kept).exists(), "{kept} is not in the list of what is removed");
+        assert!(
+            mount.join(kept).try_exists().unwrap(),
+            "{kept} is not in the list of what is removed"
+        );
     }
-    assert!(mount.join("lanes").is_dir(), "the slot locks stay");
+    assert!(paddock_testkit::path::is_dir(mount.join("lanes")), "the slot locks stay");
     assert!(
         rs.out.contains("removed what older jobs left at the root") && rs.out.contains("paddock-dev"),
         "logged: {}",
@@ -1071,7 +1079,7 @@ fn a_download_with_the_wrong_checksum_fails_the_step() {
     );
     assert!(rs.out.contains("Next step:"), "{}", rs.out);
     assert_eq!(rs.path, "", "nothing is put on PATH");
-    assert!(!r.root.join("tools/sccache/0.22.0/sccache").exists());
+    assert!(!r.root.join("tools/sccache/0.22.0/sccache").try_exists().unwrap());
 }
 
 #[test]
@@ -1235,7 +1243,7 @@ fn a_container_jobs_s3_tier_is_a_sibling_of_its_lane_folder_and_never_shared_bet
             !dir.starts_with(&format!("{lane_dir}/")) && dir != mount && !dir.starts_with(&format!("{mount}/s3")),
             "the S3 tier is inside the LRU-evicted lane folder or shared: {dir}"
         );
-        assert!(Path::new(&dir).is_dir(), "{dir} was made");
+        assert!(paddock_testkit::path::is_dir(Path::new(&dir)), "{dir} was made");
         stop_guard(guard_port(&rs.env));
         tiers.push(dir);
     }

@@ -481,7 +481,10 @@ mod tests {
             );
             // Another agent's `./dev` prunes the entry (or a failed probe removes the binary) mid-run: the cached name is gone.
             std::fs::remove_file(&cached).unwrap();
-            assert!(held.path().is_file(), "{tool}: the held binary is still there for the later steps");
+            assert!(
+                paddock_testkit::path::is_file(held.path()),
+                "{tool}: the held binary is still there for the later steps"
+            );
             #[cfg(unix)]
             {
                 let out = paddock_proc::command(held.path()).output().unwrap();
@@ -493,8 +496,8 @@ mod tests {
             }
             let path = held.path().to_path_buf();
             drop(held);
-            assert!(!path.exists(), "{tool}: the hold is removed when the run ends");
-            assert!(home.path().join("held").is_dir());
+            assert!(!path.try_exists().unwrap(), "{tool}: the hold is removed when the run ends");
+            assert!(paddock_testkit::path::is_dir(home.path().join("held")));
         }
     }
 
@@ -528,10 +531,10 @@ mod tests {
         let gone = holds.remove(0);
         let gone_path = gone.path().to_path_buf();
         drop(gone);
-        assert!(!gone_path.exists(), "the dropped hold is removed");
+        assert!(!gone_path.try_exists().unwrap(), "the dropped hold is removed");
         for h in &holds {
             assert!(
-                h.path().is_file(),
+                paddock_testkit::path::is_file(h.path()),
                 "{} is still there after another hold's drop",
                 h.path().display()
             );
@@ -562,7 +565,7 @@ mod tests {
         // Positive control: a free name is placed, with the program's bytes.
         let free = home.path().join("free");
         place_new(&bin, &free).unwrap();
-        assert!(free.is_file());
+        assert!(paddock_testkit::path::is_file(&free));
         assert_eq!(std::fs::read(&free).unwrap(), std::fs::read(&bin).unwrap());
     }
 
@@ -583,7 +586,7 @@ mod tests {
         // Another run starts and holds the same binary; its sweep must not take the first run's hold away.
         let second = hold("a-tool", &cached, &env).unwrap();
         assert!(
-            first.path().is_file(),
+            paddock_testkit::path::is_file(first.path()),
             "a hold made a moment ago is not stale, whatever the binary's age"
         );
         drop(second);
@@ -619,7 +622,7 @@ mod tests {
         }
         drop(held);
         assert!(
-            folder.is_dir(),
+            paddock_testkit::path::is_dir(&folder),
             "the entry's folder stays for the next hold; the prune removes it with the entry"
         );
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
@@ -657,8 +660,8 @@ mod tests {
             },
             "{r:?}"
         );
-        assert!(!entry.join(&dead_in_entry).exists() && !dir.path().join(&dead_flat).exists());
-        assert!(entry.join(&live_in_entry).exists() && entry.is_dir());
+        assert!(!entry.join(&dead_in_entry).try_exists().unwrap() && !dir.path().join(&dead_flat).try_exists().unwrap());
+        assert!(entry.join(&live_in_entry).try_exists().unwrap() && paddock_testkit::path::is_dir(&entry));
     }
 
     /// A hold named as `hold` names it (`<tool>-<pid>-<nanos, hex>.<namespace, hex>`, the namespace left out for the old name), made
@@ -749,14 +752,17 @@ mod tests {
             },
             "{r:?}"
         );
-        assert!(!dir.path().join(&dead).exists(), "the hold of a dead run goes");
+        assert!(!dir.path().join(&dead).try_exists().unwrap(), "the hold of a dead run goes");
         assert!(
-            !dir.path().join(&handed_on).exists(),
+            !dir.path().join(&handed_on).try_exists().unwrap(),
             "a pid that now names a later process is not the run that held"
         );
-        assert!(dir.path().join(&live).exists(), "the hold of a run that is there stays");
+        assert!(
+            dir.path().join(&live).try_exists().unwrap(),
+            "the hold of a run that is there stays"
+        );
         for n in &garbled {
-            assert!(dir.path().join(n).exists(), "{n} stays");
+            assert!(dir.path().join(n).try_exists().unwrap(), "{n} stays");
         }
     }
 
@@ -788,10 +794,10 @@ mod tests {
             "{r:?}"
         );
         for n in &young {
-            assert!(dir.path().join(n).exists(), "{n}: young, kept whatever its pid");
+            assert!(dir.path().join(n).try_exists().unwrap(), "{n}: young, kept whatever its pid");
         }
         for n in &old {
-            assert!(!dir.path().join(n).exists(), "{n}: over a week old, removed");
+            assert!(!dir.path().join(n).try_exists().unwrap(), "{n}: over a week old, removed");
         }
     }
 
@@ -807,7 +813,7 @@ mod tests {
             let name = hold_name("paddock-dev", 4242, age, Some(OWN));
             std::fs::write(dir.path().join(&name), "").unwrap();
             let r = sweep_with(dir.path(), OWN, &gone, &running, linux, SystemTime::now());
-            (r, dir.path().join(&name).exists())
+            (r, dir.path().join(&name).try_exists().unwrap())
         };
         let (r, kept) = run(6 * DAY, true);
         assert!(kept && r.removed == 0 && r.live == 1, "Linux, under a week: kept and live: {r:?}");
@@ -820,7 +826,7 @@ mod tests {
         let name = hold_name("paddock-dev", 4242, DAY, Some(OWN));
         std::fs::write(dir.path().join(&name), "").unwrap();
         let r = sweep_with(dir.path(), OWN, &gone, &|_| paddock_proc::Presence::Gone, true, SystemTime::now());
-        assert!(r.removed == 1 && !dir.path().join(&name).exists(), "{r:?}");
+        assert!(r.removed == 1 && !dir.path().join(&name).try_exists().unwrap(), "{r:?}");
     }
 
     /// A process table that cannot be read says `Unknown`: the hold stays and is counted, never removed.
@@ -846,7 +852,7 @@ mod tests {
                 unverified: 1
             }
         );
-        assert!(dir.path().join(&name).exists());
+        assert!(dir.path().join(&name).try_exists().unwrap());
     }
 
     /// The first pid namespace has the same inode on every Linux kernel (`PROC_PID_INIT_INO`, 0xEFFFFFFC), so two hosts or VMs that
@@ -887,7 +893,7 @@ mod tests {
             }
         );
         assert!(
-            dir.path().join(&name).exists(),
+            dir.path().join(&name).try_exists().unwrap(),
             "another machine's young hold is kept though its pid is dead here"
         );
     }
@@ -928,8 +934,11 @@ mod tests {
                 unverified: 0
             }
         );
-        assert!(dir.path().join(&young).exists(), "a young hold stays: its pid was never checked");
-        assert!(!dir.path().join(&old).exists(), "over a week old, it goes by age");
+        assert!(
+            dir.path().join(&young).try_exists().unwrap(),
+            "a young hold stays: its pid was never checked"
+        );
+        assert!(!dir.path().join(&old).try_exists().unwrap(), "over a week old, it goes by age");
     }
 
     /// `hold` writes the namespace the sweep reads, so a run's own hold is judged by identity, never by age alone.
@@ -986,7 +995,7 @@ mod tests {
         // The test binary runs from cargo's target folder, never from a cache: no hold.
         let home = tempfile::tempdir().unwrap();
         assert_eq!(hold_self(&env_for(home.path())), None);
-        assert!(!home.path().join("held").exists());
+        assert!(!home.path().join("held").try_exists().unwrap());
     }
 
     /// A paddock-dev outside the cache (`target/debug/paddock-dev`, a hook's copy, a cache entry) is started by its own path.
@@ -1039,7 +1048,7 @@ mod tests {
         fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if paddock_testkit::path::is_dir(&p) {
                     rust_files(&p, out);
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     out.push(p);

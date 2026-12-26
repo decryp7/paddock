@@ -69,7 +69,7 @@ mod tests {
         let sub = home.path().join("p");
         let err = private_env(&sub, DEFAULT_PORT).unwrap_err();
         assert!(err.contains("shared sccache server"), "{err}");
-        assert!(!sub.exists(), "positive control: a refused call wrote nothing");
+        assert!(!sub.try_exists().unwrap(), "positive control: a refused call wrote nothing");
         assert!(private_env(&sub, DEFAULT_PORT + 1).is_ok(), "the next port is fine");
     }
 }

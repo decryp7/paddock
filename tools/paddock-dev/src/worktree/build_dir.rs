@@ -174,7 +174,7 @@ mod tests {
         let main = d.path().join("main");
         std::fs::create_dir_all(main.join(".git")).unwrap();
         named("mains", &main);
-        assert!(!targets.join("mains").exists());
+        assert!(!targets.join("mains").try_exists().unwrap());
         crate::kept_folders::record_owner(&targets.join("theirs"), "another", &wt).unwrap();
         named("theirs", &wt);
         assert_eq!(owner("theirs").unwrap().0, "another");

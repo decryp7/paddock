@@ -380,7 +380,7 @@ mod tests {
         });
         assert!(matches!(r, Err(Phase::Timeout)), "the phase ends at its wait");
         assert!(before_mark, "it ended before its mark");
-        assert!(!file.exists(), "no mark was written");
+        assert!(!file.try_exists().unwrap(), "no mark was written");
     }
 
     /// The functions of a test module's text that bound work with a phase (`.phase(`, `bounded`, `bounded_hung`, `bounded_marked`,

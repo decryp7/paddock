@@ -237,7 +237,7 @@ mod tests {
         // against the current folder would find it. Nothing is written anywhere.
         let toml = [".toml".to_string()];
         assert!(
-            Path::new("Cargo.toml").is_file(),
+            paddock_testkit::path::is_file(Path::new("Cargo.toml")),
             "the control: the current folder holds Cargo.toml"
         );
         let sep = if cfg!(windows) { ";" } else { ":" };

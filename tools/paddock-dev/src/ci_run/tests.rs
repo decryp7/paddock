@@ -101,7 +101,7 @@ fn a_line_that_cannot_be_recorded_still_runs() {
     let r = Repo::new("ui", &json(&["echo ran > here", "exit 7"]));
     let (code, log) = r.run("ui", "checks", |_| {}, &[(RECORDER, NO_ROOM)]);
     assert_eq!(code, 7, "{log}");
-    assert!(r.root().join("here").exists(), "{log}");
+    assert!(r.root().join("here").try_exists().unwrap(), "{log}");
 }
 
 fn json(lines: &[&str]) -> String {
@@ -119,8 +119,11 @@ fn the_failing_line_names_itself_stops_there_and_a_cd_holds_for_the_lines_after_
         log.contains("::error::command failed (exit 7): exit 7 (in sub)"),
         "it names itself: {log}"
     );
-    assert!(r.root().join("sub/here").exists(), "a cd holds for the lines after it");
-    assert!(!r.root().join("sub/never").exists(), "the lines after a failure do not run");
+    assert!(r.root().join("sub/here").try_exists().unwrap(), "a cd holds for the lines after it");
+    assert!(
+        !r.root().join("sub/never").try_exists().unwrap(),
+        "the lines after a failure do not run"
+    );
     assert!(log.contains("Next step:"), "ER-27: the next step is on the error line: {log}");
 }
 
@@ -156,7 +159,7 @@ fn every_line_runs_with_errexit_nounset_and_pipefail_like_the_script() {
     let r = Repo::new("ui", &json(&["false; touch after-false", "touch ok"]));
     let (code, _) = r.run("ui", "checks", |_| {}, &[]);
     assert_ne!(code, 0);
-    assert!(!r.root().join("after-false").exists(), "set -e");
+    assert!(!r.root().join("after-false").try_exists().unwrap(), "set -e");
     // set -u: an unset variable is an error
     let r = Repo::new("ui", &json(&["echo $NOT_SET_ANYWHERE > u"]));
     assert_ne!(r.run("ui", "checks", |_| {}, &[]).0, 0, "set -u");
@@ -172,7 +175,7 @@ fn keep_going_runs_every_line_and_exits_1_with_one_error_per_failure() {
     let r = Repo::new("ui", &json(&["exit 3", "touch second", "exit 4"]));
     let (code, log) = r.run("ui", "checks", |a| a.keep_going = true, &[]);
     assert_eq!(code, 1);
-    assert!(r.root().join("second").exists());
+    assert!(r.root().join("second").try_exists().unwrap());
     assert_eq!(log.matches("::error::").count(), 2, "{log}");
     assert!(log.contains("3 command(s), 2 failed"), "{log}");
 }
@@ -193,7 +196,7 @@ fn a_line_that_overruns_is_ended_at_the_limit_with_its_whole_tree() {
     assert_eq!(code, 124, "{log}");
     assert!(started.elapsed() < Duration::from_secs(20), "bounded");
     assert!(log.contains("timed out after 1 s"), "{log}");
-    assert!(!r.root().join("never").exists());
+    assert!(!r.root().join("never").try_exists().unwrap());
 }
 
 #[test]
@@ -223,7 +226,7 @@ fn list_prints_the_lines_with_their_folders_and_runs_nothing() {
     let (code, log) = r.run("ui", "checks", |a| a.list = true, &[]);
     assert_eq!(code, 0);
     assert_eq!(log, "[.] touch a\ncd sub\n[sub] touch b\ncd sub\n[sub] touch c\n");
-    assert!(!r.root().join("a").exists());
+    assert!(!r.root().join("a").try_exists().unwrap());
 }
 
 /// `--list` prints the contract's lines whatever the run's selection keeps: it answers what the phase declares (the ESLint wiring test
@@ -240,7 +243,7 @@ fn list_prints_the_declared_lines_even_when_the_runs_selection_skips_the_phase()
     let (code, log) = r.run("ui", "checks", |_| {}, &sel);
     assert_eq!(code, 0);
     assert!(log.contains("skipped, not run: this run's selection"), "{log}");
-    assert!(!r.root().join("a").exists());
+    assert!(!r.root().join("a").try_exists().unwrap());
 }
 
 #[test]
@@ -332,7 +335,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let mut out = Vec::new();
     let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
     assert_eq!(code, 130);
-    assert!(!r.root().join("one").exists());
+    assert!(!r.root().join("one").try_exists().unwrap());
 }
 
 /// A stop while a line runs ends it, long before its limit.
@@ -356,12 +359,12 @@ fn a_stop_ends_the_line_that_runs() {
             let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
             (code, String::from_utf8(out).unwrap())
         });
-        paddock_testkit::wait::wait_until("the line runs", || r.root().join("one").exists());
+        paddock_testkit::wait::wait_until("the line runs", || r.root().join("one").try_exists().unwrap());
         stop.store(true, Ordering::SeqCst);
         ran.join().unwrap()
     });
     assert_eq!(code, 130, "{out}");
-    assert!(out.contains("(cancelled,") && !r.root().join("two").exists(), "{out}");
+    assert!(out.contains("(cancelled,") && !r.root().join("two").try_exists().unwrap(), "{out}");
 }
 
 // ---- parity with what CI ran before the executor (golden from the YAML and scripts at 11c365fc4) ----

@@ -200,10 +200,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let lock = d.path().join("land.lock");
         assert!(matches!(take_at(&lock, &["fix/a".to_string()], true), Taken::DryRun));
-        assert!(!lock.exists() && !d.path().join("land.lock.info").exists());
+        assert!(!lock.try_exists().unwrap() && !d.path().join("land.lock.info").try_exists().unwrap());
         assert_eq!(probe_at(&lock), Landing::None);
         let held = take_at(&lock, &["fix/a".to_string()], false);
-        assert!(matches!(held, Taken::Held(_)) && lock.exists());
+        assert!(matches!(held, Taken::Held(_)) && lock.try_exists().unwrap());
     }
 
     /// A landing that finds the lock held for a moment gets it when the other lets go within the wait; one that waits out the wait is told

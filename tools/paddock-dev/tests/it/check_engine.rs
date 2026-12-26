@@ -513,7 +513,7 @@ fn every_rust_only_check_has_recorded_js_answers() {
         }
         if c.origin() == check::Origin::BornInRust {
             assert!(
-                dir.join("../../it").join(format!("check_{}.rs", id.to_lowercase())).is_file(),
+                paddock_testkit::path::is_file(dir.join("../../it").join(format!("check_{}.rs", id.to_lowercase()))),
                 "{id} is born in Rust and has no tests/it/check_{}.rs",
                 id.to_lowercase()
             );
@@ -523,8 +523,8 @@ fn every_rust_only_check_has_recorded_js_answers() {
         let ok = recorded
             .iter()
             .any(|f| f.starts_with(&format!("{low}-")) || f == &format!("corpus-{low}.json"))
-            || dir.join("units").join(format!("{low}.json")).is_file()
-            || matches!(id, "C39" | "C53") && dir.join("expected.json").is_file();
+            || paddock_testkit::path::is_file(dir.join("units").join(format!("{low}.json")))
+            || matches!(id, "C39" | "C53") && paddock_testkit::path::is_file(dir.join("expected.json"));
         assert!(
             ok,
             "{id} has no recorded JS answer: record its cases with `PADDOCK_GOLDEN_BLESS=1` (tests/it/recorded.rs)"

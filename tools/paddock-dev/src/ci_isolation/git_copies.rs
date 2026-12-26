@@ -366,8 +366,8 @@ mod tests {
             long_unused(c);
         }
         let said = run(&temp, Some(&mine));
-        assert!(!stale.exists(), "{said}");
-        assert!(fresh.exists() && mine.exists());
+        assert!(!stale.try_exists().unwrap(), "{said}");
+        assert!(fresh.try_exists().unwrap() && mine.try_exists().unwrap());
         assert!(said.contains("removed the copy"), "{said}");
     }
 
@@ -378,7 +378,7 @@ mod tests {
         let other = copy(&r, "somebody-elses", false);
         long_unused(&other);
         run(&temp, None);
-        assert!(other.exists());
+        assert!(other.try_exists().unwrap());
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
         std::fs::create_dir(&taken).unwrap();
         std::fs::write(Path::new(&taken).join("f"), "x").unwrap();
         let said = run(&temp, None);
-        assert!(stale.exists(), "{said}");
+        assert!(stale.try_exists().unwrap(), "{said}");
         assert!(said.contains("cannot be renamed"), "{said}");
     }
 
@@ -407,10 +407,16 @@ mod tests {
         std::fs::write(t.join("folder/f"), "x").unwrap();
         std::fs::write(t.join("file"), "x").unwrap();
         let said = run(&temp, Some(&mine));
-        assert!(t.join("folder/f").exists() && t.join("file").exists(), "new entries stay: {said}");
+        assert!(
+            t.join("folder/f").try_exists().unwrap() && t.join("file").try_exists().unwrap(),
+            "new entries stay: {said}"
+        );
         let said = run_at(&temp, Some(&mine), SystemTime::now() + DAY * 8);
-        assert!(!t.join("folder").exists() && !t.join("file").exists(), "{said}");
-        assert!(t.is_dir() && mine.join(OWNER_FILE).is_file());
+        assert!(
+            !t.join("folder").try_exists().unwrap() && !t.join("file").try_exists().unwrap(),
+            "{said}"
+        );
+        assert!(paddock_testkit::path::is_dir(&t) && paddock_testkit::path::is_file(mine.join(OWNER_FILE)));
     }
 
     fn at(days: u64) -> Option<SystemTime> {
@@ -512,10 +518,10 @@ mod tests {
         long_unused(&stale);
         let held = try_lock(&r.join("paddock-git/git-8888.lock")).expect("free");
         let said = run(&temp, None);
-        assert!(stale.exists() && said.contains("holds its lock"), "{said}");
+        assert!(stale.try_exists().unwrap() && said.contains("holds its lock"), "{said}");
         drop(held);
         let said = run(&temp, None);
-        assert!(!stale.exists(), "{said}");
+        assert!(!stale.try_exists().unwrap(), "{said}");
     }
 
     #[test]
@@ -525,7 +531,7 @@ mod tests {
         let stale = copy(&r, "git-7777", true);
         std::fs::write(stale.join("used"), "2020-01-01T00:00:00.0000000Z").unwrap();
         let said = run(&temp, None);
-        assert!(!stale.exists(), "{said}");
+        assert!(!stale.try_exists().unwrap(), "{said}");
     }
 
     #[test]
@@ -538,10 +544,10 @@ mod tests {
             std::fs::remove_file(c.join("used")).unwrap();
         }
         let said = run(&temp, None);
-        assert!(left.iter().all(|c| c.exists()), "a copy being made stays: {said}");
+        assert!(left.iter().all(|c| c.try_exists().unwrap()), "a copy being made stays: {said}");
         let said = run_at(&temp, None, SystemTime::now() + DAY * 3);
-        assert!(left.iter().all(|c| !c.exists()), "{said}");
-        assert!(other.exists(), "not our naming: {said}");
+        assert!(left.iter().all(|c| !c.try_exists().unwrap()), "{said}");
+        assert!(other.try_exists().unwrap(), "not our naming: {said}");
     }
 
     #[test]
@@ -561,7 +567,7 @@ mod tests {
         let c = ctx(&[("RUNNER_TEMP", &temp.display().to_string()), ("RUNNER_OS", "Windows")]);
         let (code, _, err) = crate::ci_isolation::testkit::go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
-        assert!(!stale.exists(), "{err}");
+        assert!(!stale.try_exists().unwrap(), "{err}");
     }
 
     /// The action's own lines (between the `owner-begin` and `owner-end` marks of git-private.ps1) write a file that this module reads.
@@ -782,7 +788,10 @@ mod tests {
             owner_key(&copy).is_some() && owner.contains("small"),
             "made from the small Git: {owner}"
         );
-        assert!(last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some() && copy.join("tmp").is_dir());
+        assert!(
+            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some()
+                && paddock_testkit::path::is_dir(copy.join("tmp"))
+        );
         let (said, _, _) = job("runner", &small, &ps1, 2);
         assert!(said.contains("git-private: found "), "{said}");
         // Broken after it was made: the usertemp line is back, so its bash's /tmp is the job's TMP again.
@@ -808,7 +817,7 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(d.path().join("second\\paddock-git"))
             .unwrap()
             .flatten()
-            .filter(|e| e.path().is_dir())
+            .filter(|e| paddock_testkit::path::is_dir(e.path()))
             .collect();
         assert!(left.is_empty(), "a failed copy is left behind: {left:?}");
     }

@@ -107,7 +107,7 @@ mod tests {
         let env = move |k: &str| (k == "GITHUB_OUTPUT").then(|| path.clone());
         let ok = Report::new(json!({"stored": 3}), "stored 3");
         assert_eq!(or_not_held("record", &env, Ok(ok.clone())).unwrap(), ok);
-        assert!(!out.exists(), "nothing written for a held step");
+        assert!(!out.try_exists().unwrap(), "nothing written for a held step");
     }
 
     #[test]

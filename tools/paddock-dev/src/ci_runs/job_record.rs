@@ -1071,7 +1071,7 @@ mod tests {
             ..a
         };
         assert!(write(&bad).is_err());
-        assert!(!d.path().join("bad").exists());
+        assert!(!d.path().join("bad").try_exists().unwrap());
     }
 
     #[test]

@@ -572,12 +572,12 @@ fn eviction_drops_old_records_and_keeps_the_newest() {
     }
     std::fs::write(d.path().join("notes.txt"), "kept: not ours").unwrap();
     assert_eq!(evict(d.path(), std::time::SystemTime::now(), MAX_AGE, 3), 2, "count");
-    assert!(d.path().join("k4.json").exists() && !d.path().join("k0.json").exists());
+    assert!(d.path().join("k4.json").try_exists().unwrap() && !d.path().join("k0.json").try_exists().unwrap());
     // A crashed writer's temporary file (paddock_env::write_atomic's name) goes with the old records.
     std::fs::write(d.path().join(".k9.json.123.0.tmp"), "{").unwrap();
     let later = std::time::SystemTime::now() + MAX_AGE + Duration::from_secs(60);
     assert_eq!(evict(d.path(), later, MAX_AGE, 100), 4, "age");
-    assert!(d.path().join("notes.txt").exists());
+    assert!(d.path().join("notes.txt").try_exists().unwrap());
 }
 
 // The member gate on a train (user, 2026-11-25): each member's author ran the same gate on the member branch, in their own worktree;

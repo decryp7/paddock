@@ -54,7 +54,7 @@ fn no_state_of_the_previous_branch_leaks_into_the_next() {
     let r = repo();
     let seen = Mutex::new(Vec::new());
     let rows = Fake(|root: &Path| {
-        let has = |f: &str| root.join(f).exists();
+        let has = |f: &str| root.join(f).try_exists().unwrap();
         seen.lock()
             .unwrap()
             .push((has("clean.txt"), has("uses.txt"), has("leak.txt"), has("nested")));

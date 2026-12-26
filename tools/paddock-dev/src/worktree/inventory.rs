@@ -1045,10 +1045,14 @@ mod tests {
         let held = hold(lock);
         let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
         let report = clean_free(&repo);
-        assert!(wt.exists(), "a held slot stays: {}", report.text);
+        assert!(wt.try_exists().unwrap(), "a held slot stays: {}", report.text);
         drop(held);
         let report = clean_free(&repo);
-        assert!(wt.exists(), "an idle slot never expires by the age of its lock: {}", report.text);
+        assert!(
+            wt.try_exists().unwrap(),
+            "an idle slot never expires by the age of its lock: {}",
+            report.text
+        );
         assert!(report.text.contains("kept by design"), "{}", report.text);
         // a held lane with an old lock is kept; the same lane idle expires
         let (_d2, repo2, lane) = repo_with_worktree("ready-check-lane-1");
@@ -1057,12 +1061,12 @@ mod tests {
         std::fs::create_dir_all(lane_lock.parent().unwrap()).unwrap();
         let held = hold(lane_lock);
         let report = clean_free(&repo2);
-        assert!(lane.exists(), "a held lane stays: {}", report.text);
+        assert!(lane.try_exists().unwrap(), "a held lane stays: {}", report.text);
         drop(held);
         // The controls name the process list (nobody has a folder inside), so they hold on every system, Windows included.
         let report = clean_free(&repo2);
         assert!(
-            !lane.exists(),
+            !lane.try_exists().unwrap(),
             "the control: an idle lane with a released lock expires: {}",
             report.text
         );
@@ -1070,7 +1074,7 @@ mod tests {
         let (_d3, repo3, wt3) = repo_with_worktree("other");
         let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
         assert!(
-            !wt3.exists(),
+            !wt3.try_exists().unwrap(),
             "the control: an idle merged worktree of another name goes: {}",
             report.text
         );

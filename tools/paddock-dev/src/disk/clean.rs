@@ -477,7 +477,9 @@ mod tests {
     const ALL: [&str; 5] = ["old-build/debug", "tt/keyed", "old-build", "new-build", "somebodys"];
 
     fn there(a: &CleanArgs) -> Vec<&'static str> {
-        ALL.into_iter().filter(|n| a.common.roots[0].join(n).is_dir()).collect()
+        ALL.into_iter()
+            .filter(|n| paddock_testkit::path::is_dir(a.common.roots[0].join(n)))
+            .collect()
     }
 
     /// Whether a folder is a repository of its own is not known: it is not entered, and the clean says so.
@@ -647,7 +649,7 @@ mod tests {
         assert!(none.data["temp"]["skipped"].is_string(), "{}", none.data);
         let dry = run(&a, &env, &mut |_| {}).unwrap();
         assert_eq!(dry.data["temp"]["entries"], limit + 3, "{}", dry.data);
-        assert!(planted.iter().all(|p| p.exists()), "a dry run removes nothing");
+        assert!(planted.iter().all(|p| p.try_exists().unwrap()), "a dry run removes nothing");
         a.apply = true;
         let applied = run(&a, &env, &mut |_| {}).unwrap();
         let gone: Vec<&str> = applied.data["temp"]["removed"]
@@ -657,8 +659,8 @@ mod tests {
             .map(|x| x["name"].as_str().unwrap())
             .collect();
         assert_eq!(gone, ["x9-fixture-000000", "x9-fixture-000001"], "{}", applied.data);
-        assert!(!planted[0].exists() && !planted[1].exists() && planted[2].exists());
-        assert!(tmp.join("not-ours").exists());
+        assert!(!planted[0].try_exists().unwrap() && !planted[1].try_exists().unwrap() && planted[2].try_exists().unwrap());
+        assert!(tmp.join("not-ours").try_exists().unwrap());
     }
 
     /// Reading what other processes use is not implemented on Windows (ADR 0083 §1), so a dry run would remove nothing and `--apply` is refused: no folder is ever

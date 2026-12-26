@@ -125,7 +125,7 @@ fn an_owner_gone_and_pushed_clean_work_is_released_and_dropped_with_its_branch_a
 
     let dry = fx.dev(&["worktree", "clean", "--dry-run"]);
     assert_eq!(removed(&dry), vec![p(&path).to_string()], "{}", dry.json);
-    assert!(path.exists(), "a dry run removes nothing");
+    assert!(path.try_exists().unwrap(), "a dry run removes nothing");
 
     let r = fx.dev(&["worktree", "clean"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
@@ -135,7 +135,10 @@ fn an_owner_gone_and_pushed_clean_work_is_released_and_dropped_with_its_branch_a
         "{}",
         r.json
     );
-    assert!(!path.exists() && !dir.exists(), "the worktree and its recorded build folder go");
+    assert!(
+        !path.try_exists().unwrap() && !dir.try_exists().unwrap(),
+        "the worktree and its recorded build folder go"
+    );
     assert!(fx.lock_reason(&path).is_none());
     assert!(
         !fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/done"]),
@@ -152,7 +155,7 @@ fn an_owner_that_still_runs_keeps_its_lock() {
     let r = fx.dev(&["worktree", "clean"]);
     assert!(removed(&r).is_empty(), "{}", r.json);
     assert!(reason(&r, &path).contains("still runs"), "{}", r.json);
-    assert!(path.exists() && fx.lock_reason(&path).is_some());
+    assert!(path.try_exists().unwrap() && fx.lock_reason(&path).is_some());
 }
 
 #[test]
@@ -212,7 +215,10 @@ fn commits_no_remote_has_are_listed_with_their_reason_and_never_removed() {
     let r = fx.dev(&["worktree", "clean"]);
     assert!(removed(&r).is_empty(), "{}", r.json);
     assert!(reason(&r, &path).contains("no remote branch"), "{}", r.json);
-    assert!(path.exists() && fx.lock_reason(&path).is_some(), "the lock is back or never left");
+    assert!(
+        path.try_exists().unwrap() && fx.lock_reason(&path).is_some(),
+        "the lock is back or never left"
+    );
 }
 
 #[test]
@@ -260,5 +266,5 @@ fn an_unknown_owner_is_released_only_when_old_and_pushed() {
     assert_eq!(removed(&r), vec![p(&old).to_string()], "{}", r.json);
     assert!(reason(&r, &young).contains("names no session"), "{}", r.json);
     assert!(reason(&r, &old_unpushed).contains("no remote branch"), "{}", r.json);
-    assert!(young.exists() && old_unpushed.exists());
+    assert!(young.try_exists().unwrap() && old_unpushed.try_exists().unwrap());
 }

@@ -49,7 +49,7 @@ fn the_shipped_file_parses_and_holds_its_invariants() {
     for n in &c.no_test_cache {
         if let Some(dir) = n.strip_prefix("crate:") {
             assert!(
-                root.join(dir).join("Cargo.toml").is_file(),
+                paddock_testkit::path::is_file(root.join(dir).join("Cargo.toml")),
                 "no_test_cache entry {n} names no crate"
             );
         }
@@ -773,7 +773,7 @@ fn a_corrupt_or_foreign_record_is_a_miss() {
     let mut f = vec![file];
     let mut json = None;
     while let Some(p) = f.pop() {
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             f.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
         } else {
             json = Some(p);

@@ -122,7 +122,7 @@ fn rust_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
+        if paddock_testkit::path::is_dir(&p) {
             if name != "target" && (name != "tests" || in_src) && name != "node_modules" && !name.starts_with('.') {
                 rust_files(root, &p, out);
             }

@@ -401,7 +401,7 @@ mod tests {
         let store = t.path().join("missing-volume").join("paddock-dev-tools");
         let from = tool(t.path(), b"x");
         assert_eq!(publish(&store, H1, &from, false, lim(), "o").unwrap(), Published::NoStore);
-        assert!(!t.path().join("missing-volume").exists());
+        assert!(!t.path().join("missing-volume").try_exists().unwrap());
     }
 
     /// A volume that cannot be looked at (a name with a zero byte, for root too) is not a runner without one: the tool is not kept, and the job
@@ -450,7 +450,7 @@ mod tests {
                 .unwrap_err()
                 .contains("over the entry limit")
         );
-        assert!(!store.join(H1).exists(), "a refused entry leaves nothing");
+        assert!(!store.join(H1).try_exists().unwrap(), "a refused entry leaves nothing");
     }
 
     #[test]
@@ -467,12 +467,12 @@ mod tests {
             panic!("written")
         };
         assert_eq!(ev, vec![H1.to_string()]);
-        assert!(!store.join(H1).exists() && store.join(H2).exists() && store.join(H3).exists());
+        assert!(!store.join(H1).try_exists().unwrap() && store.join(H2).try_exists().unwrap() && store.join(H3).try_exists().unwrap());
         // Positive control of the rule: with room for three, nothing goes.
         let roomy = Limits { entries: 3, ..lim() };
         let from2 = tool(t.path(), b"binary");
         publish(&store, H1, &from2, false, roomy, "o").unwrap();
-        assert!(store.join(H1).exists() && store.join(H2).exists() && store.join(H3).exists());
+        assert!(store.join(H1).try_exists().unwrap() && store.join(H2).try_exists().unwrap() && store.join(H3).try_exists().unwrap());
     }
 
     #[test]
@@ -491,7 +491,7 @@ mod tests {
             panic!("written")
         };
         assert_eq!(ev, vec![H1.to_string()]);
-        assert!(store.join(H2).exists());
+        assert!(store.join(H2).try_exists().unwrap());
     }
 
     #[test]
@@ -509,11 +509,17 @@ mod tests {
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         assert!(
-            store.join("someone-elses-folder").exists(),
+            store.join("someone-elses-folder").try_exists().unwrap(),
             "a folder this command did not make stays"
         );
-        assert!(!store.join(format!(".tmp-{H2}-1")).exists(), "a day-old temp folder goes");
-        assert!(store.join(format!(".tmp-{H3}-1")).exists(), "a young temp folder stays");
+        assert!(
+            !store.join(format!(".tmp-{H2}-1")).try_exists().unwrap(),
+            "a day-old temp folder goes"
+        );
+        assert!(
+            store.join(format!(".tmp-{H3}-1")).try_exists().unwrap(),
+            "a young temp folder stays"
+        );
     }
 
     /// The mark the eviction order reads: a publish of a present entry renews its folder's time, on every OS (on Windows a plain
@@ -543,7 +549,7 @@ mod tests {
         let from = tool(t.path(), b"b");
         let e = publish(&store, H1, &from, false, lim(), "o").unwrap_err();
         assert!(e.contains("held the store lock"), "{e}");
-        assert!(!store.join(H1).exists());
+        assert!(!store.join(H1).try_exists().unwrap());
         assert_eq!(
             fs::read_to_string(store.join(".lock-owner")).unwrap(),
             "holder",

@@ -160,7 +160,7 @@ mod tests {
     fn rs(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 rs(&p, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);

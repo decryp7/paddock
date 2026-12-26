@@ -175,8 +175,8 @@ impl World {
                 }
             }
         }
-        if [NPM, TESTS].contains(&kind) || !self.at(kind).exists() {
-            return !self.at(kind).exists() && self.moved().is_empty();
+        if [NPM, TESTS].contains(&kind) || !self.at(kind).try_exists().unwrap() {
+            return !self.at(kind).try_exists().unwrap() && self.moved().is_empty();
         }
         let mut left = Vec::new();
         files(&self.at(kind), &mut left);
@@ -246,17 +246,17 @@ fn an_old_folder_of_each_kind_goes_and_its_neighbours_stay() {
         let roots = std::slice::from_ref(&w.root);
         assert_eq!(check(what, &w.at(kind), roots, &look(6)), Err(Stays::Young), "{kind}: six days");
         let would = check(what, &w.at(kind), roots, &look(8)).unwrap();
-        assert!(w.at(kind).exists(), "{kind}: a check deletes nothing");
+        assert!(w.at(kind).try_exists().unwrap(), "{kind}: a check deletes nothing");
         let gone = w.remove(kind).unwrap();
         assert!(gone.freed > Some(0) && w.went(kind), "{kind}: {gone:?}");
         assert_eq!(gone.freed.unwrap() + gone.left.unwrap(), would, "{kind}");
         assert_eq!(gone.left, bytes_in(&w.at(kind)), "{kind}");
         // There is nothing left to do, and a clean of the next day says so.
-        if w.at(kind).exists() {
+        if w.at(kind).try_exists().unwrap() {
             assert_eq!(w.remove(kind), Err(Stays::Empty), "{kind}");
         }
         for other in ALL.iter().filter(|o| **o != kind) {
-            assert!(w.at(other).exists(), "{kind} took {other}");
+            assert!(w.at(other).try_exists().unwrap(), "{kind} took {other}");
         }
         assert_eq!(
             std::fs::read_to_string(wt.join("web/node_modules/kept.js")).unwrap(),
@@ -458,7 +458,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
                 other => panic!("{name}, {kind}: {other:?}"),
             };
             assert!(why.contains(words), "{name}, {kind}: {why}");
-            assert!(w.at(kind).exists(), "{name}, {kind}");
+            assert!(w.at(kind).try_exists().unwrap(), "{name}, {kind}");
         }
     }
 }
@@ -602,7 +602,10 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
             continue;
         }
         assert!(got.is_ok(), "{kind}: {got:?}");
-        assert!(!w.at(kind).exists() && w.moved().is_empty(), "{kind}: nobody builds there again");
+        assert!(
+            !w.at(kind).try_exists().unwrap() && w.moved().is_empty(),
+            "{kind}: nobody builds there again"
+        );
     }
 }
 
@@ -624,7 +627,7 @@ fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
         let text = std::fs::read_to_string(&file).unwrap_or("x".into());
         put(&file, &text);
         assert_eq!(w.remove(kind), Err(Stays::Young), "{kind}: {}", file.display());
-        assert!(w.at(kind).exists());
+        assert!(w.at(kind).try_exists().unwrap());
     }
 }
 
@@ -787,7 +790,10 @@ fn nothing_is_held_any_more_when_the_delete_begins() {
             }
             // The record goes last: what a removal that ends here leaves is known by it.
             let own = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("removing-"));
-            assert!(!own || (p.join(record::FILE).is_file() && !p.join("it").exists()), "{kind}");
+            assert!(
+                !own || (paddock_testkit::path::is_file(p.join(record::FILE)) && !p.join("it").try_exists().unwrap()),
+                "{kind}"
+            );
         });
         assert!(gone.is_ok(), "{kind}: {gone:?}");
     }
@@ -857,7 +863,7 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
                 break;
             }
             w.age();
-            if w.at(kind).exists() {
+            if w.at(kind).try_exists().unwrap() {
                 let got = w.remove(kind);
                 assert!(matches!(got, Ok(_) | Err(Stays::Empty)), "{kind}, stopped at {stop}: {got:?}");
             }
@@ -979,7 +985,7 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
     assert!(at.starts_with(&w.root), "{}", at.display());
     let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
     assert!(w.moved().is_empty(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
-    assert!(w.root.join("tt").exists());
+    assert!(w.root.join("tt").try_exists().unwrap());
     assert_eq!(outside.metadata().unwrap().permissions().mode() & 0o777, 0o444, "{command}");
 }
 
@@ -1100,7 +1106,7 @@ fn a_new_file_is_not_written_over_when_the_old_one_is_put_back() {
         "{why}"
     );
     assert!(freed == Some(0) && left > Some(0));
-    assert!(w.at(ORPHAN).join("debug/out/lib.rlib").exists(), "the others are back");
+    assert!(w.at(ORPHAN).join("debug/out/lib.rlib").try_exists().unwrap(), "the others are back");
 }
 
 /// Something without a lock writes into the folder while it goes: what is new stays.
@@ -1141,10 +1147,10 @@ fn an_npm_or_test_run_that_has_a_new_folder_keeps_it() {
         let moved = w.moved();
         assert!(why.contains(&moved[0].display().to_string()), "{kind}: {why}");
         assert_eq!((freed, left), (Some(0), bytes_in(&moved[0])), "{kind}");
-        assert!(new.exists() && !w.at(kind).join(file).exists(), "{kind}");
+        assert!(new.try_exists().unwrap() && !w.at(kind).join(file).try_exists().unwrap(), "{kind}");
         w.age();
         w.clear_moved();
-        assert!(w.moved().is_empty() && new.exists(), "{kind}");
+        assert!(w.moved().is_empty() && new.try_exists().unwrap(), "{kind}");
     }
 }
 
@@ -1278,7 +1284,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
             assert!(!said.contains("Compiling"), "{case}, two at once: {}", package.log());
             assert_eq!(package.log(), "start end start end ", "{case}");
             assert!(done.is_ok(), "{case}: {done:?}");
-            assert_eq!(profile.join(PROGRAM).is_file(), command == "build", "{case}");
+            assert_eq!(paddock_testkit::path::is_file(profile.join(PROGRAM)), command == "build", "{case}");
             w.age();
             assert!(w.remove(ORPHAN).is_ok_and(|g| g.freed > Some(0)) && w.went(ORPHAN), "{case}");
         }

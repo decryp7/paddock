@@ -213,7 +213,7 @@ fn the_audit_reads_the_merge_base_without_fetching_the_files_it_does_not_read() 
         .expect("the audit's files are all here");
     assert_eq!(std::fs::read_to_string(work.join("docs/gates.toml")).unwrap(), "v2\n");
     assert!(
-        !work.join("pics/a.png").exists() && !work.join("big.txt").exists(),
+        !work.join("pics/a.png").try_exists().unwrap() && !work.join("big.txt").try_exists().unwrap(),
         "only the files the audit reads are taken"
     );
 }

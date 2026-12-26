@@ -97,7 +97,7 @@ fn a_landed_train_drops_its_locked_worktrees_and_their_recorded_build_folders_an
         build_dir(&fx, &train, "tools"),
     );
     let bother = build_dir(&fx, &other, "crates");
-    assert!(m1.join(".paddock-owner.toml").exists());
+    assert!(m1.join(".paddock-owner.toml").try_exists().unwrap());
     assert!(
         fx.lock_reason(&m1).is_some() && fx.lock_reason(&train).is_some(),
         "the worktrees are locked before the drop"
@@ -109,10 +109,10 @@ fn a_landed_train_drops_its_locked_worktrees_and_their_recorded_build_folders_an
     want.sort();
     assert_eq!(removed(&r), want, "{}", r.json);
     for gone in [&m1, &m2, &train, &sync, &b1, &b2, &bt] {
-        assert!(!gone.exists(), "{gone:?} must be dropped");
+        assert!(!gone.try_exists().unwrap(), "{gone:?} must be dropped");
     }
     assert!(
-        other.exists() && bother.exists(),
+        other.try_exists().unwrap() && bother.try_exists().unwrap(),
         "a worktree the landing does not name stays, and so does its build folder"
     );
     assert!(fx.lock_reason(&other).is_some(), "its lock too");
@@ -144,10 +144,10 @@ fn a_lock_alone_keeps_a_worktree_in_plain_clean_but_not_in_the_landing_step() {
         plain.json
     );
     assert!(reason(&plain, &m).contains("locked"));
-    assert!(m.exists());
+    assert!(m.try_exists().unwrap());
     let r = landing(&fx, "train", &["m1"], &[]);
     assert!(removed(&r).contains(&p(&m).to_string()), "{}", r.json);
-    assert!(!m.exists());
+    assert!(!m.try_exists().unwrap());
 }
 
 #[test]
@@ -171,9 +171,9 @@ fn dirty_stashed_busy_and_unlanded_worktrees_are_kept_each_with_its_reason() {
     assert!(reason(&r, &busy).contains("current folder"), "{}", reason(&r, &busy));
     assert!(reason(&r, &late).contains("not merged"), "{}", reason(&r, &late));
     for kept in [&dirty, &stashed, &busy, &late] {
-        assert!(kept.exists(), "{kept:?} must stay");
+        assert!(kept.try_exists().unwrap(), "{kept:?} must stay");
     }
-    assert!(dirty.join("wip.txt").exists(), "uncommitted work survives");
+    assert!(dirty.join("wip.txt").try_exists().unwrap(), "uncommitted work survives");
     assert!(fx.lock_reason(&dirty).is_some(), "a kept worktree keeps its lock");
     assert_eq!(removed(&r), vec![p(&train).to_string()], "{}", r.json);
 
@@ -184,7 +184,7 @@ fn dirty_stashed_busy_and_unlanded_worktrees_are_kept_each_with_its_reason() {
     let again = landing(&fx, "train", &["dirty", "stashed", "busy"], &[]);
     assert_eq!(again.code, 0, "{} {}", again.json, again.err);
     assert!(
-        !dirty.exists() && !stashed.exists() && !busy.exists(),
+        !dirty.try_exists().unwrap() && !stashed.try_exists().unwrap() && !busy.try_exists().unwrap(),
         "the checks held only while their signal was there: {}",
         again.json
     );
@@ -201,12 +201,12 @@ fn a_commit_no_remote_has_keeps_the_landed_worktree() {
     let r = landing(&fx, "train", &["m1"], &["--base", "localbase"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert!(reason(&r, &m).contains("1 commit(s) on no remote branch"), "{}", reason(&r, &m));
-    assert!(m.exists() && train.exists());
+    assert!(m.try_exists().unwrap() && train.try_exists().unwrap());
     // Positive control: once a remote has the commits, the same call drops both.
     fx.git(&train, &["push", "-q", "origin", "HEAD:refs/heads/train"]);
     fx.git(&fx.primary, &["fetch", "-q", "origin"]);
     let again = landing(&fx, "train", &["m1"], &["--base", "localbase"]);
-    assert!(!m.exists() && !train.exists(), "{}", again.json);
+    assert!(!m.try_exists().unwrap() && !train.try_exists().unwrap(), "{}", again.json);
 }
 
 #[test]
@@ -218,12 +218,12 @@ fn a_train_not_in_the_base_refuses_everything() {
     let r = landing(&fx, "train", &["m1"], &[]);
     assert_eq!(r.code, 4, "{} {}", r.json, r.err);
     assert!(r.err.contains("not in origin/main"), "{}", r.err);
-    assert!(m.exists() && train.exists());
+    assert!(m.try_exists().unwrap() && train.try_exists().unwrap());
     // A train whose branch is gone (an earlier call dropped it) still lets each member go by its own tip: m1 is not in main, so it stays.
     let none = landing(&fx, "no-such-train", &["m1"], &[]);
     assert_eq!(none.code, 0, "{} {}", none.json, none.err);
     assert!(reason(&none, &m).contains("not merged"), "{}", none.json);
-    assert!(m.exists());
+    assert!(m.try_exists().unwrap());
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn only_the_integrator_that_owns_the_train_or_the_coordinator_runs_the_landing_d
     assert_eq!(fx.claim(&train, "integrator-A").code, 0);
     let other = fx.dev(&["worktree", "clean", "--landed", "train", "--member", "m1", "--agent", "builder-B"]);
     assert_eq!(other.code, 4, "{} {}", other.json, other.err);
-    assert!(m.exists() && train.exists());
+    assert!(m.try_exists().unwrap() && train.try_exists().unwrap());
     let owner = fx.dev(&[
         "worktree",
         "clean",
@@ -246,7 +246,7 @@ fn only_the_integrator_that_owns_the_train_or_the_coordinator_runs_the_landing_d
         "integrator-A",
     ]);
     assert_eq!(owner.code, 0, "{} {}", owner.json, owner.err);
-    assert!(!m.exists() && !train.exists());
+    assert!(!m.try_exists().unwrap() && !train.try_exists().unwrap());
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_dry_run_names_what_would_go_and_changes_nothing() {
     let r = landing(&fx, "train", &["m1"], &["--dry-run"]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(removed(&r).contains(&p(&m).to_string()));
-    assert!(m.exists() && b.exists() && fx.lock_reason(&m).is_some());
+    assert!(m.try_exists().unwrap() && b.try_exists().unwrap() && fx.lock_reason(&m).is_some());
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn build_dir_records_the_folder_for_its_worktree_and_drop_removes_it() {
     fx.git(&w, &["push", "-q", "origin", "HEAD:refs/heads/w1"]);
     let r = fx.dev(&["worktree", "drop", p(&w), "--agent", "a"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(!dir.exists(), "drop removes the recorded folder: {}", r.json);
+    assert!(!dir.try_exists().unwrap(), "drop removes the recorded folder: {}", r.json);
 }
 
 /// Roadmap 1636: the folder of the Windows lint is asked for, not guessed, and a build folder that somebody named by hand goes with the
@@ -377,7 +377,7 @@ fn a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_
     let r = landing(&fx, "train-bh", &["m1", "late"], &[]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert!(reason(&r, &sync).contains("uncommitted"), "a dirty sync worktree stays: {}", r.json);
-    assert!(sync.exists());
+    assert!(sync.try_exists().unwrap());
     assert_eq!(
         branches_left(
             &fx,
@@ -414,10 +414,10 @@ fn a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_
     std::fs::remove_file(sync.join("wip.txt")).unwrap();
     let again = landing(&fx, "train-bh", &["m1", "late"], &[]);
     assert_eq!(again.code, 0, "{} {}", again.json, again.err);
-    assert!(!sync.exists(), "{}", again.json);
+    assert!(!sync.try_exists().unwrap(), "{}", again.json);
     assert!(branches_left(&fx, &["wip/integrator-bh-sync-m2"]).is_empty(), "{}", again.json);
     assert!(
-        late.exists(),
+        late.try_exists().unwrap(),
         "the pulled member's own worktree is not in main and stays: {}",
         again.json
     );

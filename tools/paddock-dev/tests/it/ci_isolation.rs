@@ -102,7 +102,7 @@ fn acquires_uses_releases_and_sweeps_with_the_real_binary() {
         "the job pins this very binary"
     );
     assert!(
-        !h.ci.join("target-old-s3").exists(),
+        !h.ci.join("target-old-s3").try_exists().unwrap(),
         "the sweep removed the idle slot's folder under its lock"
     );
     let st = h.run(&["status"], &[], true);
@@ -113,8 +113,8 @@ fn acquires_uses_releases_and_sweeps_with_the_real_binary() {
     std::fs::create_dir_all(h.ci.join("target-y-s2")).unwrap();
     let rel = h.run(&["release"], &[], true);
     assert!(rel.status.success(), "{}", text(&rel.stderr));
-    assert!(!h.ci.join("target-y-s2").exists());
-    assert!(h.ci.join("target-x-app-s1").exists(), "the kept slot's folder stays");
+    assert!(!h.ci.join("target-y-s2").try_exists().unwrap());
+    assert!(h.ci.join("target-x-app-s1").try_exists().unwrap(), "the kept slot's folder stays");
     assert!(text(&h.run(&["status"], &[], false).stdout).contains("s1 free"));
 }
 
@@ -139,7 +139,10 @@ fn acquire_records_the_slot_under_the_jobs_workflow_job_and_os() {
     std::fs::remove_dir_all(h.ci.join("slots/last")).unwrap();
     let acq = h.run(&["acquire"], &[], false);
     assert!(acq.status.success(), "{}", text(&acq.stderr));
-    assert!(!h.ci.join("slots/last").exists(), "no workflow name: no key, no record");
+    assert!(
+        !h.ci.join("slots/last").try_exists().unwrap(),
+        "no workflow name: no key, no record"
+    );
 }
 
 /// The job folders outside the temp folder of a test stay, whatever variable names them; made-up ones, and the answer says why.
@@ -168,7 +171,9 @@ fn a_test_run_deletes_no_job_folder_outside_the_temp_folder() {
         let out = h.run(&["tmpdir", command], &envs, false);
         let said = text(&out.stderr);
         assert!(
-            socket.join("data").exists() && job.join("data").exists() && root.join("job-1.owner").exists(),
+            socket.join("data").try_exists().unwrap()
+                && job.join("data").try_exists().unwrap()
+                && root.join("job-1.owner").try_exists().unwrap(),
             "{command}: {said}"
         );
         assert_eq!(said.matches("is outside the temp folder").count(), 2, "{command}: {said}");
@@ -199,7 +204,7 @@ fn the_amended_layouts_key_by_source_retire_old_folders_once_and_never_retire_a_
     );
     assert_ne!(pa, pb, "two roots, two folders");
     let (pa, pb) = (pa.trim().to_string(), pb.trim().to_string());
-    assert!(Path::new(&pa).is_dir() && Path::new(&pb).is_dir());
+    assert!(paddock_testkit::path::is_dir(Path::new(&pa)) && paddock_testkit::path::is_dir(Path::new(&pb)));
 
     // owns: yes for this slot's folder, no for another slot's, and for a folder with a source of the wrong shape (no `?*` is needed
     // to be strict here: the answer is by layout).
@@ -227,7 +232,7 @@ fn the_amended_layouts_key_by_source_retire_old_folders_once_and_never_retire_a_
         !said.contains("0123456789-s2"),
         "a current folder inside the kept slots is never taken for a retired one: {said}"
     );
-    assert!(!old_layout.exists() && other.exists() && Path::new(&pa).exists());
+    assert!(!old_layout.try_exists().unwrap() && other.try_exists().unwrap() && Path::new(&pa).try_exists().unwrap());
 }
 
 #[test]
@@ -349,8 +354,8 @@ fn old_layout_folders_with_and_without_a_hyphen_are_retired_and_current_ones_sta
         false,
     );
     assert!(swept.status.success(), "{}", text(&swept.stderr));
-    assert!(!h.ci.join("target-x-s2").exists() && !h.ci.join("target-pitwall-app-s2").exists());
-    assert!(h.ci.join("target-pitwall-app-0123456789-s2").exists());
+    assert!(!h.ci.join("target-x-s2").try_exists().unwrap() && !h.ci.join("target-pitwall-app-s2").try_exists().unwrap());
+    assert!(h.ci.join("target-pitwall-app-0123456789-s2").try_exists().unwrap());
 }
 
 /// Git-bash paths (`/c/...`) on any OS: `PADDOCK_CI_ASSUME_WINDOWS=1` reads `/c/x` as `C:/x`, which here is a folder named `C:` in the

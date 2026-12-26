@@ -717,7 +717,7 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(why.contains("only main's tool starts it"), "{why}");
-        assert!(!d.path().join(LOG_FILE).exists(), "nothing was started");
+        assert!(!d.path().join(LOG_FILE).try_exists().unwrap(), "nothing was started");
     }
 
     /// A checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts nothing while that is

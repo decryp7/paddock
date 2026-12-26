@@ -393,7 +393,7 @@ mod tests {
     fn an_update_that_changes_nothing_writes_nothing() {
         let (_d, s) = store();
         s.update(|_| ()).unwrap();
-        assert!(!s.file().exists());
+        assert!(!s.file().try_exists().unwrap());
     }
 
     #[test]
@@ -500,12 +500,12 @@ mod tests {
     fn no_holder_file_is_left_after_an_update_also_when_the_closure_panics() {
         let (_d, s) = store();
         s.update_as("worktree claim", |_| ()).unwrap();
-        assert!(!s.holder_file().exists(), "removed when the update returned");
+        assert!(!s.holder_file().try_exists().unwrap(), "removed when the update returned");
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = s.update_as("worktree add", |_| -> () { panic!("the closure fails") });
         }));
         assert!(panicked.is_err());
-        assert!(!s.holder_file().exists(), "removed on the way out of a panic too");
+        assert!(!s.holder_file().try_exists().unwrap(), "removed on the way out of a panic too");
         assert!(s.update(|_| ()).is_ok(), "and the lock was released");
     }
 

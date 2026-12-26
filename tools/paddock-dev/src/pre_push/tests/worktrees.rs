@@ -61,7 +61,7 @@ fn a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed() {
             "the commit, not the dirty tree"
         );
     }
-    assert!(!path.exists(), "removed after the run");
+    assert!(!path.try_exists().unwrap(), "removed after the run");
     assert_eq!(
         std::fs::read_to_string(main.join("a.txt")).unwrap(),
         "dirty\n",
@@ -146,9 +146,9 @@ fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept()
         0,
         "a run that may be alive keeps its folder"
     );
-    assert!(path.exists());
+    assert!(path.try_exists().unwrap());
     assert_eq!(super::super::sweep_stale(&main, &trees, BUILDS, &|_, _| false).0, 1);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-"));
 }
 
@@ -286,14 +286,14 @@ fn a_symlink_into_home_a_relative_path_and_a_tilde_are_refused() {
     assert!(refuse_home(std::path::Path::new("~/pre-push"), Some(h)).is_err());
     let outside = d.path().join("disk").join("pre-push");
     assert!(refuse_home(&outside, Some(h)).is_ok());
-    assert!(outside.exists(), "an allowed folder is created");
+    assert!(outside.try_exists().unwrap(), "an allowed folder is created");
     // A refused folder is not created, not even empty.
     let inside = home.join("work/never/pre-push");
     assert!(refuse_home(&inside, Some(h)).is_err());
-    assert!(!home.join("work/never").exists(), "nothing was made inside home");
+    assert!(!home.join("work/never").try_exists().unwrap(), "nothing was made inside home");
     let through_link = link.join("also-never");
     assert!(refuse_home(&through_link, Some(h)).is_err());
-    assert!(!home.join("work/also-never").exists());
+    assert!(!home.join("work/also-never").try_exists().unwrap());
 }
 
 /// User decision 756b: rows that build in one folder run one after the other through the push's own folder lock (held for the
@@ -438,9 +438,9 @@ fn a_push_takes_its_own_build_folder_with_it_and_no_other_runs() {
             assert!(ends_well, "a gate panics");
         }));
         assert_eq!(ended.is_ok(), ends_well);
-        assert!(!folder.exists(), "{ends_well}");
+        assert!(!folder.try_exists().unwrap(), "{ends_well}");
         assert!(
-            other.join("a.txt").exists() && other_builds.join("root/debug").exists(),
+            other.join("a.txt").try_exists().unwrap() && other_builds.join("root/debug").try_exists().unwrap(),
             "{ends_well}"
         );
     }
@@ -475,12 +475,12 @@ fn a_build_folder_stays_when_its_tree_does_or_when_an_answer_is_missing() {
         };
         let got = remove_tree(&main, &tree, builds);
         assert!(got.len() == 1 && got[0].contains(said), "{said}: {got:?}");
-        assert_eq!(tree.exists(), !git_works, "{said}");
-        assert_eq!(folder.exists(), !said.starts_with("removed"), "{said}");
+        assert_eq!(tree.try_exists().unwrap(), !git_works, "{said}");
+        assert_eq!(folder.try_exists().unwrap(), !said.starts_with("removed"), "{said}");
         // The next run finds it, as long as the tree is there.
         if !git_works {
             assert_eq!(remove_tree(&runs.main(), &tree, NEAR).len(), 1);
-            assert!(!tree.exists() && !folder.exists());
+            assert!(!tree.try_exists().unwrap() && !folder.try_exists().unwrap());
             assert!(remove_tree(&runs.main(), &tree, NEAR).is_empty());
         }
     }
@@ -495,7 +495,7 @@ fn the_build_folder_of_a_run_that_crashed_goes_with_the_next_push() {
     std::mem::forget(run); // the process died: no Drop ran
     let (count, said) = sweep_stale(&runs.main(), &runs.trees(), NEAR, &super::super::run_may_be_alive);
     assert!(
-        count == 0 && said.is_empty() && tree.exists() && folder.exists(),
+        count == 0 && said.is_empty() && tree.try_exists().unwrap() && folder.try_exists().unwrap(),
         "it runs: {said:?}"
     );
     // The folder of the tree is gone, its record in git is there: the build folder is still found by its name.
@@ -505,7 +505,7 @@ fn the_build_folder_of_a_run_that_crashed_goes_with_the_next_push() {
         count == 1 && said.len() == 1 && said[0].contains("removed the build folder"),
         "{said:?}"
     );
-    assert!(!folder.exists());
+    assert!(!folder.try_exists().unwrap());
     let me = std::process::id();
     let started = paddock_proc::ProcessId::of(me).unwrap().started().as_micros();
     assert!(super::super::run_may_be_alive(me, started) && !super::super::run_may_be_alive(me, started - 3_600_000_000));
@@ -534,5 +534,5 @@ fn a_pushs_build_folder_goes_the_way_of_every_build_folder() {
     };
     let said = remove_tree(&runs.main(), &tree, used_later);
     assert!(said.len() == 1 && said[0].contains("the second list"), "{said:?}");
-    assert!(folder.join("root/debug").exists());
+    assert!(folder.join("root/debug").try_exists().unwrap());
 }

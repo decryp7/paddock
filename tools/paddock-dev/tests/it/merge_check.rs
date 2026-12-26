@@ -1288,7 +1288,7 @@ fn a_file_the_branch_renamed_and_main_edited_merges_cleanly() {
     r.write("f.txt", &format!("{}{base}", five()));
     r.commit("fix: main edits f");
     r.git(&["merge", "-q", "--no-ff", "-m", "Merge feature", "feature"]);
-    assert!(r.path().join("g.txt").exists());
+    assert!(r.path().join("g.txt").try_exists().unwrap());
     let (code, out) = r.check(&["HEAD"]);
     assert_eq!(code, 0, "{out}");
 }
@@ -2066,7 +2066,7 @@ mod member_gate {
         let t = train(true);
         let (code, out) = t.run(&["HEAD"], "5");
         assert_eq!(code, 0, "{out}");
-        assert!(!t.log().exists(), "the gates ran without --gates");
+        assert!(!t.log().try_exists().unwrap(), "the gates ran without --gates");
         assert!(!out.contains("member gate"), "{out}");
     }
 
@@ -2081,7 +2081,7 @@ mod member_gate {
             out.contains("member gate NOT MEASURED") && out.contains("not the merge result"),
             "{out}"
         );
-        assert!(!t.log().exists(), "a gate ran on a checkout that is not the merge");
+        assert!(!t.log().try_exists().unwrap(), "a gate ran on a checkout that is not the merge");
     }
 
     #[test]
@@ -2117,7 +2117,7 @@ mod member_gate {
             out.contains("member gate not run") && out.contains("before it is merged"),
             "said out loud, not silent: {out}"
         );
-        assert!(!t.log().exists(), "a gate ran without a merge checkout");
+        assert!(!t.log().try_exists().unwrap(), "a gate ran without a merge checkout");
     }
 }
 
@@ -2504,7 +2504,7 @@ fn scratch_files_are_in_a_folder_the_repository_owns() {
     assert_ne!(fa.parent(), a.path().parent());
     let dir = fa.parent().unwrap().to_path_buf();
     drop(a);
-    assert!(!dir.exists(), "removed with its repository");
+    assert!(!dir.try_exists().unwrap(), "removed with its repository");
 }
 
 fn write_reverted(r: &Repo) -> (i32, String, String) {
@@ -2648,18 +2648,18 @@ fn sync_member_lists_the_git_revert_of_the_members_own_merge_and_runs_nothing() 
     );
     assert_eq!(r.git(&["rev-parse", "HEAD"]), head, "nothing committed");
     assert!(
-        r.path().join("scratch.txt").exists() && !r.git(&["status", "--porcelain"]).is_empty(),
+        r.path().join("scratch.txt").try_exists().unwrap() && !r.git(&["status", "--porcelain"]).is_empty(),
         "nothing touched"
     );
     // The control (ER-33): the plain merge of the train deletes the work; the printed command gives it back (git's howto).
     fs::remove_file(r.path().join("scratch.txt")).unwrap();
     r.git(&["merge", "-q", "--no-edit", "main"]);
     assert!(
-        !r.path().join("x.txt").exists(),
+        !r.path().join("x.txt").try_exists().unwrap(),
         "control: the plain merge deletes the member's work"
     );
     r.git(&["revert", "--no-edit", &s]);
-    assert!(r.path().join("x.txt").exists(), "the printed command re-applies it");
+    assert!(r.path().join("x.txt").try_exists().unwrap(), "the printed command re-applies it");
 }
 
 #[test]
@@ -4553,7 +4553,7 @@ mod merge_member {
         assert_ne!(code, 0, "{text}");
         assert_eq!(r.git(&["rev-parse", "HEAD"]), before, "no commit was made");
         let merge_head = r.git(&["rev-parse", "--git-path", "MERGE_HEAD"]);
-        assert!(r.path().join(&merge_head).exists(), "the merge is in progress: {text}");
+        assert!(r.path().join(&merge_head).try_exists().unwrap(), "the merge is in progress: {text}");
         let msg = fs::read_to_string(r.path().join(r.git(&["rev-parse", "--git-path", "MERGE_MSG"]))).unwrap();
         assert!(
             msg.starts_with("Merge feat/x into main") && msg.contains("Paddock-Member: feat/x"),

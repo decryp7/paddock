@@ -468,7 +468,7 @@ mod real {
         );
         assert!(c.contains("env_target=[]"), "{c}");
         assert!(
-            want.is_dir() && want.join(".paddock-dir").exists() || want.is_dir(),
+            paddock_testkit::path::is_dir(&want) && want.join(".paddock-dir").try_exists().unwrap() || paddock_testkit::path::is_dir(&want),
             "kept and recorded"
         );
         assert!(!want.starts_with(&f.repo), "never inside the worktree");
@@ -875,7 +875,7 @@ fn tool_sources() -> Vec<(String, String)> {
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 walk(&path, &format!("{rel}/{name}"), out);
             } else if name.ends_with(".rs") {
                 out.push((format!("{rel}/{name}"), std::fs::read_to_string(&path).unwrap()));

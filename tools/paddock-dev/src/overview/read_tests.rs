@@ -845,7 +845,7 @@ fn the_read_changes_nothing_in_the_repository() {
     fn tree(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let path = e.unwrap().path();
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 tree(&path, out);
             } else {
                 out.insert(path.clone(), std::fs::read(&path).unwrap());

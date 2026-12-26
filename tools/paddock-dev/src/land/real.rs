@@ -1627,7 +1627,7 @@ mod tests {
             said.contains("prune:") && said.contains("crates/target"),
             "what the cut removed is in the report: {said}"
         );
-        assert!(slot_dir.join("saved-during-the-wait.txt").exists());
+        assert!(slot_dir.join("saved-during-the-wait.txt").try_exists().unwrap());
         assert!(p.slot.is_none(), "the lock is let go");
     }
 
@@ -1643,7 +1643,11 @@ mod tests {
             std::fs::write(&p.tool, text).unwrap();
             std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
-            assert_eq!(p.tool.exists(), then == "exit 0", "the second call had its tool or not");
+            assert_eq!(
+                p.tool.try_exists().unwrap(),
+                then == "exit 0",
+                "the second call had its tool or not"
+            );
         }
     }
 
@@ -2472,7 +2476,11 @@ a7\trefs/heads/main
         r.tool = dir.join("stand-in-tool");
         let err = r.prerequisites_ready(&base, &head).unwrap_err();
         assert!(err.contains("could not be read") && err.contains("gen check"), "{err}");
-        assert!(!calls.exists(), "nothing was made: {:?}", std::fs::read_to_string(&calls));
+        assert!(
+            !calls.try_exists().unwrap(),
+            "nothing was made: {:?}",
+            std::fs::read_to_string(&calls)
+        );
     }
 
     /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):
@@ -2506,7 +2514,7 @@ a7\trefs/heads/main
         let mut r = ports_at(dir, logs.path());
         let err = r.tree_tool_ready(&head).unwrap_err();
         assert!(err.contains("named no binary"), "{err}");
-        assert!(!calls.exists(), "no tool was started");
+        assert!(!calls.try_exists().unwrap(), "no tool was started");
         // A wrapper that names the stand-in: made once, then `worktree ready` through it.
         write_exec(&dir.join("dev"), &format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display()));
         let mut r = ports_at(dir, logs.path());
@@ -2581,7 +2589,7 @@ a7\trefs/heads/main
         r.front = Some(front.clone());
         assert_eq!(r.renew_front(&old, &other).unwrap(), Front::Same);
         assert!(matches!(r.renew_front(&other, &rules).unwrap(), Front::NotThere(_)));
-        assert!(!calls.exists());
+        assert!(!calls.try_exists().unwrap());
         // The disk behind the folder is away: not "nothing is installed".
         std::os::unix::fs::symlink(logs.path().join("away"), &front).unwrap();
         for (from, to) in [(&old, &other), (&other, &rules)] {
@@ -2641,8 +2649,11 @@ a7\trefs/heads/main
         let mine = root.path().join("land-new");
         std::fs::create_dir(&mine).unwrap();
         claim_and_prune(&mine);
-        assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
-        assert!(mine.exists());
+        assert!(
+            made.iter().all(|d| d.try_exists().unwrap()),
+            "no folder under 14 days old is removed: {made:?}"
+        );
+        assert!(mine.try_exists().unwrap());
     }
 
     /// A clone with a local bare `origin` (ER-14: never a real service): `main` moved twice after `fix/a` left it, and `fix/a` merged main

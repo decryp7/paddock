@@ -529,7 +529,7 @@ mod tests {
         let mut index = index.expect("a new index is made");
         assert!(notes.iter().any(|n| n.contains("unusable")), "{notes:?}");
         assert!(
-            dir.path().join("i.sqlite.corrupt-42").exists(),
+            dir.path().join("i.sqlite.corrupt-42").try_exists().unwrap(),
             "the damaged file is kept for a look"
         );
         index.sync_folders(&[folder("/a", "live")]).unwrap();
@@ -543,7 +543,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let (index, notes) = Index::open_or_recover(&path, 1);
         assert!(index.is_some(), "{notes:?}");
-        assert!(dir.path().join("i.sqlite.corrupt-1").is_dir());
+        assert!(paddock_testkit::path::is_dir(dir.path().join("i.sqlite.corrupt-1")));
     }
 
     #[test]
@@ -613,8 +613,8 @@ mod tests {
         let (index, notes) = Index::open_or_recover_timeout(&path, 9, Duration::from_millis(50));
         assert!(index.is_none(), "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("left as it is")), "{notes:?}");
-        assert!(path.exists(), "a busy index is not a damaged one");
-        assert!(!dir.path().join("i.sqlite.corrupt-9").exists());
+        assert!(path.try_exists().unwrap(), "a busy index is not a damaged one");
+        assert!(!dir.path().join("i.sqlite.corrupt-9").try_exists().unwrap());
         holder.execute_batch("ROLLBACK").unwrap();
         assert_eq!(Index::open(&path).unwrap().folders().unwrap().len(), 1, "its rows are still there");
     }
@@ -624,7 +624,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
         assert!(Index::open_read_only(&path).is_err());
-        assert!(!path.exists(), "a read-only open never creates the file");
+        assert!(!path.try_exists().unwrap(), "a read-only open never creates the file");
         let mut i = Index::open(&path).unwrap();
         i.record_sizes(
             &[SizeRow {

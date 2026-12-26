@@ -138,8 +138,8 @@ fn clean_removes_the_same_worktrees_as_worktree_sh() {
     }
     let real = fx.dev(&["worktree", "clean", "--base", "main"]);
     assert_eq!(real.code, 0, "{} {}", real.json, real.err);
-    assert!(!made["merged"].exists());
-    assert!(["unmerged", "empty", "dirtymerged"].iter().all(|n| made[n].exists()));
+    assert!(!made["merged"].try_exists().unwrap());
+    assert!(["unmerged", "empty", "dirtymerged"].iter().all(|n| made[n].try_exists().unwrap()));
 }
 
 #[test]

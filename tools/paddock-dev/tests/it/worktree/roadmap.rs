@@ -89,7 +89,7 @@ fn a_worktree_starts_its_entry_and_a_second_one_is_refused_before_anything_is_ma
     let r = plan.add("w2", &[]);
     assert_eq!(r.code, 4, "{} {}", r.json, r.err);
     assert!(r.json.to_string().contains("1 of 1 (1 wanted)"), "{}", r.json);
-    assert!(!plan.fx.path("w2").exists() && !plan.fx.git_ok(&plan.fx.primary, &["rev-parse", "--verify", "-q", "w2"]));
+    assert!(!plan.fx.path("w2").try_exists().unwrap() && !plan.fx.git_ok(&plan.fx.primary, &["rev-parse", "--verify", "-q", "w2"]));
     assert_eq!(plan.dev(&["roadmap", "show", "2"]).code, 2, "no entry was made either");
     // The controls: a review copy takes no place, an urgent one passes, and a free place lets the next one in under its branch's name.
     assert_eq!(plan.add("copy", &["--detach"]).code, 0);
@@ -212,7 +212,7 @@ fn a_broken_roadmap_stops_no_worktree_and_the_limit_holds_by_the_last_good_one()
 fn a_repository_without_a_roadmap_works_as_before() {
     let fx = Fixture::new();
     let p = fx.add("w1");
-    assert!(!fx.primary.join("roadmap").exists() && p.exists());
+    assert!(!fx.primary.join("roadmap").try_exists().unwrap() && p.try_exists().unwrap());
     assert_eq!(
         fx.dev(&["worktree", "add", "w2", "--base", "origin/main", "--owner", "x:y", "--entry", "1"])
             .code,

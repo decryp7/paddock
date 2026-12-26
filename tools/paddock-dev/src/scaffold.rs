@@ -385,7 +385,10 @@ mod tests {
         assert!(std::fs::read_to_string(d.path().join(LIB)).unwrap().contains("pub mod build;"));
         assert!(std::fs::read_to_string(d.path().join(LAYERS)).unwrap().contains("\"build\""));
         assert!(std::fs::read_to_string(d.path().join(TESTS_MAIN)).unwrap().contains("mod build;"));
-        assert!(d.path().join("tools/paddock-dev/src/build.rs").exists() && d.path().join("tools/paddock-dev/tests/it/build.rs").exists());
+        assert!(
+            d.path().join("tools/paddock-dev/src/build.rs").try_exists().unwrap()
+                && d.path().join("tools/paddock-dev/tests/it/build.rs").try_exists().unwrap()
+        );
         let before = std::fs::read_to_string(d.path().join(LIB)).unwrap();
         assert!(new_module(Some(d.path().into()), "build", "host").is_err());
         assert_eq!(std::fs::read_to_string(d.path().join(LIB)).unwrap(), before);

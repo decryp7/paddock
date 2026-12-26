@@ -57,7 +57,7 @@ mod tests {
     fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if paddock_testkit::path::is_dir(&p) {
                 rust_files(&p, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);

@@ -1002,7 +1002,7 @@ Multi-level cache levels              2
         assert!(out.contains("statistics are unavailable"), "{out}");
         let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
         assert!(
-            !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
+            !kept.try_exists().unwrap() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
             "no hits are invented"
         );
     }
@@ -1071,7 +1071,7 @@ Multi-level cache levels              2
         };
         let metrics = d.path().join(METRICS_DIR).join(METRICS_FILE);
         let text = said(std::time::Duration::ZERO);
-        assert!(text.contains("not measured to the end") && !metrics.exists(), "{text}");
+        assert!(text.contains("not measured to the end") && !metrics.try_exists().unwrap(), "{text}");
         said(GROWTH_LIMIT);
         assert!(std::fs::read_to_string(metrics).unwrap().contains("build_folder_mb"));
         assert!(

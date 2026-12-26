@@ -323,6 +323,23 @@ mod tests {
     use super::*;
     use crate::disk::record::{Kind, Record};
 
+    /// The positive control of the ban in this tool's `clippy.toml`: each expectation is unfulfilled, and Clippy fails, when its path is no
+    /// longer banned. And the reason for it: a name with a zero byte can't be looked at, and all four say "no".
+    #[test]
+    fn the_silent_looks_are_what_the_clippy_ban_catches() {
+        let path = Path::new("a\0b");
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let exists = path.exists();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_file = path.is_file();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_dir = path.is_dir();
+        #[expect(clippy::disallowed_methods, reason = "the control of the ban")]
+        let is_symlink = path.is_symlink();
+        assert_eq!([exists, is_file, is_dir, is_symlink], [false; 4]);
+        assert!(path.try_exists().is_err());
+    }
+
     fn recorded(root: &Path, name: &str) -> PathBuf {
         let p = root.join(name);
         std::fs::create_dir_all(&p).unwrap();
@@ -348,7 +365,7 @@ mod tests {
         std::fs::write(p.join("blob"), b"x").unwrap();
         let r = remove_with(&p, &roots(&d), Ok(vec![])).unwrap();
         assert!(!r.proof.linked_worktree && r.proof.repos.is_empty());
-        assert!(!p.exists());
+        assert!(!p.try_exists().unwrap());
     }
 
     /// The path is one that is never there, so nothing could go even without the barrier.
@@ -390,7 +407,7 @@ mod tests {
                 .unwrap_err()
                 .contains("no owner record")
         );
-        assert!(root.join("bare").is_dir());
+        assert!(paddock_testkit::path::is_dir(root.join("bare")));
     }
 
     #[test]
@@ -400,7 +417,7 @@ mod tests {
         assert!(check_with(&outside, &roots(&d), Ok(vec![])).unwrap_err().contains("allowed root"));
         record::write(&root, &Record::new(Kind::Build, "x")).unwrap();
         assert!(check_with(&root, &roots(&d), Ok(vec![])).unwrap_err().contains("allowed root"));
-        assert!(outside.is_dir() && root.is_dir());
+        assert!(paddock_testkit::path::is_dir(&outside) && paddock_testkit::path::is_dir(&root));
     }
 
     #[test]
@@ -452,7 +469,7 @@ mod tests {
         std::os::unix::fs::symlink(d.path().join("other"), root.join("hop")).unwrap();
         let e = check_with(&root.join("hop/inner"), &roots(&d), Ok(vec![])).unwrap_err();
         assert!(e.contains("symlink") || e.contains("allowed root"), "{e}");
-        assert!(real.is_dir() && d.path().join("other/inner").is_dir());
+        assert!(paddock_testkit::path::is_dir(&real) && paddock_testkit::path::is_dir(d.path().join("other/inner")));
     }
 
     #[test]
@@ -463,7 +480,7 @@ mod tests {
         assert!(check_with(&p, &roots(&d), Ok(inside)).unwrap_err().contains("current folder"));
         let e = check_with(&p, &roots(&d), Err("no /proc".into())).unwrap_err();
         assert!(e.contains("process list cannot be read") && e.contains("no /proc"), "{e}");
-        assert!(p.is_dir());
+        assert!(paddock_testkit::path::is_dir(&p));
     }
 
     #[test]
@@ -524,7 +541,7 @@ mod tests {
         fn rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if paddock_testkit::path::is_dir(&p) {
                     rs(&p, out);
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     out.push(p);

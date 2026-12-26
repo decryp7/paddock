@@ -134,7 +134,10 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
     let planned: Vec<&Path> = plan.removed.iter().map(|e| e.path.as_path()).collect();
     assert_eq!(planned.len(), 3, "{planned:?}");
     assert!(plan.bytes() >= 3 * 4096, "{}", plan.bytes());
-    assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
+    assert!(
+        gen_alpha.try_exists().unwrap() && top_alpha.try_exists().unwrap(),
+        "a plan removes nothing"
+    );
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
     assert_eq!(done.removed.len(), 3, "{done:?}");
@@ -146,11 +149,11 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
     );
     assert!(done.bytes() >= 3 * 4096);
     for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
-        assert!(!gone.exists(), "{} should be gone", gone.display());
+        assert!(!gone.try_exists().unwrap(), "{} should be gone", gone.display());
     }
     for kept in [&gen_beta, &alpha_two, &no_record, &worktree_itself] {
         assert!(
-            kept.exists(),
+            kept.try_exists().unwrap(),
             "{} must stay: another worktree's, or no owner record",
             kept.display()
         );
@@ -168,12 +171,12 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     r.link = key(&alpha);
     record::write(&dir, &r).unwrap();
     let busy = evict_with(&dt, &alpha, Ok(vec![dir.clone()]));
-    assert!(busy.removed.is_empty() && dir.exists(), "{busy:?}");
+    assert!(busy.removed.is_empty() && dir.try_exists().unwrap(), "{busy:?}");
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
     assert!(busy.kept[0].1.contains("process"), "{busy:?}");
     let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
     assert!(
-        unknown.removed.is_empty() && dir.exists(),
+        unknown.removed.is_empty() && dir.try_exists().unwrap(),
         "an unreadable process list is not 'unused': {unknown:?}"
     );
 }
@@ -227,8 +230,8 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_
     let other = d.path().join("gen-check/beta-00000000");
     std::fs::create_dir_all(&other).unwrap();
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
-    assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
-    assert!(other.exists(), "another worktree's keyed folder stays");
+    assert!(!keyed.try_exists().unwrap(), "the key-named folder goes: {ev:?}");
+    assert!(other.try_exists().unwrap(), "another worktree's keyed folder stays");
     assert_eq!(ev.removed.len(), 1, "{ev:?}");
 }
 
@@ -254,7 +257,10 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
         assert!(names.contains(&unrecorded) && names.contains(&top), "{ev:?}");
         assert!(ev.kept.iter().all(|(_, why)| why.contains("no owner record")), "{ev:?}");
     }
-    assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
+    assert!(
+        unrecorded.try_exists().unwrap() && top.try_exists().unwrap(),
+        "never removed on a name alone"
+    );
 }
 
 /// What cannot be looked at is listed as kept, with the reason: the folder of everything (a name with a zero byte, for root too), and on Unix
@@ -301,15 +307,15 @@ fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it(
     assert!(a.starts_with(dt.join("tt")), "{a:?}");
     assert_ne!(a, b, "two worktrees never share one");
     assert!(
-        a.is_dir() && matches!(record::read(&a), Ok(Some(_))),
+        paddock_testkit::path::is_dir(&a) && matches!(record::read(&a), Ok(Some(_))),
         "the folder has its owner record"
     );
     std::fs::write(a.join("fixture"), vec![1u8; 4096]).unwrap();
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
     assert!(done.removed.iter().any(|e| e.path == a), "{done:?}");
-    assert!(!a.exists(), "the drop removed the worktree's test temp folder");
-    assert!(b.is_dir(), "a neighbour's folder stays");
+    assert!(!a.try_exists().unwrap(), "the drop removed the worktree's test temp folder");
+    assert!(paddock_testkit::path::is_dir(&b), "a neighbour's folder stays");
 }
 
 /// CI keeps its own `TMPDIR` (the runner's per-job folder): in a job nothing is made and nothing is set.
@@ -325,7 +331,7 @@ fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
         };
         assert_eq!(test_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX), Ok(None), "{var}");
     }
-    assert!(!d.path().join("tt").exists(), "nothing was made");
+    assert!(!d.path().join("tt").try_exists().unwrap(), "nothing was made");
 }
 
 /// A test's own worktree lies in the test temp folder of the worktree that runs the test: it gets no second one.
@@ -355,5 +361,5 @@ fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused()
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
     let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
     assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
-    assert!(!deep.exists(), "a refused folder is not made");
+    assert!(!deep.try_exists().unwrap(), "a refused folder is not made");
 }

@@ -34,7 +34,7 @@ fn differences(id: &str) -> Vec<String> {
         // check skips by path. A file every check reads (some read only `tools/paddock-dev/src`) and flags nothing in gives the Rust run something to have looked at.
         for rel in ["crates/filler/src/filler.rs", "tools/paddock-dev/src/filler.rs"] {
             let filler = dir.path().join(rel);
-            if !filler.exists() {
+            if !filler.try_exists().unwrap() {
                 std::fs::create_dir_all(filler.parent().unwrap()).unwrap();
                 std::fs::write(filler, "fn filler() {}\n").unwrap();
             }

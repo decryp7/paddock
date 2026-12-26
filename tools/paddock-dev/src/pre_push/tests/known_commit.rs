@@ -408,7 +408,7 @@ fn only_a_pass_leaves_a_record() {
     ] {
         assert!(known::write_record(&r, &state(&r), &two, "b", &[], 1, &not_a_pass).is_err());
     }
-    assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
+    assert!(!state(&r).join("records").join(format!("{two}.json")).try_exists().unwrap());
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn a_scratch_push_leaves_no_pass_record() {
     let zero = "0".repeat(40);
     let (_, rep) = rows_run(&format!("refs/heads/x {two} refs/heads/sync/feat/x/abcdef123 {zero}\n"), &r);
     assert!(rep.text.contains("leaves no pass record"), "{}", rep.text);
-    assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
+    assert!(!state(&r).join("records").join(format!("{two}.json")).try_exists().unwrap());
 }
 
 /// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from

@@ -160,7 +160,11 @@ fn tree_a_run_takes_its_build_folder_lock_in_the_state_folder_it_was_given() {
         .flatten()
         .collect();
     assert!(!locks.is_empty(), "the clippy row took no build-folder lock in {}", state.display());
-    assert!(state.join("logs").is_dir(), "no gate logs in {}", state.display());
+    assert!(
+        paddock_testkit::path::is_dir(state.join("logs")),
+        "no gate logs in {}",
+        state.display()
+    );
 }
 
 /// A compile goes through this program's own `run`, which nobody has to install: the row passes and its run log is there, with the command,
@@ -241,8 +245,11 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
         seen.lines().any(|l| l.starts_with("PATH=")),
         "the logged environment is empty or cut: {seen:?}"
     );
-    assert!(!marker.exists(), "the machine's heavy.sh ran (exit {code}): {err}{out}");
-    assert!(!slots.exists(), "a machine-wide slot folder was made (ER-14)");
+    assert!(
+        !marker.try_exists().unwrap(),
+        "the machine's heavy.sh ran (exit {code}): {err}{out}"
+    );
+    assert!(!slots.try_exists().unwrap(), "a machine-wide slot folder was made (ER-14)");
     let unlisted: Vec<&str> = seen
         .lines()
         .filter_map(|l| l.split_once('='))

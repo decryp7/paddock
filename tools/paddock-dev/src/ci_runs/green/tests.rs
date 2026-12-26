@@ -1128,8 +1128,8 @@ fn a_shape_is_a_private_copy_of_its_template_with_the_same_commits() {
     assert_eq!((&a.b, &a.x, &a.y), (&b.b, &b.x, &b.y));
     assert_ne!(a.dir.path(), b.dir.path());
     std::fs::write(a.dir.path().join("only-a.txt"), "a").unwrap();
-    assert!(!b.dir.path().join("only-a.txt").exists());
-    assert!(a.dir.path().join(".git").is_dir() && a.dir.path().join("y.txt").is_file());
+    assert!(!b.dir.path().join("only-a.txt").try_exists().unwrap());
+    assert!(paddock_testkit::path::is_dir(a.dir.path().join(".git")) && paddock_testkit::path::is_file(a.dir.path().join("y.txt")));
     assert_ne!(train_g_shape(true).dir.path().join("flip.txt"), a.dir.path().join("flip.txt"));
     assert_eq!(
         std::fs::read_to_string(train_g_shape(true).dir.path().join("flip.txt")).unwrap(),

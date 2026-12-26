@@ -354,7 +354,10 @@ fn a_refusing_server_is_an_error_and_writes_no_file() {
     let (code, _, err) = dev(&a, &["--reserve", "feat/nope"]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("::error::") && err.contains("no id was taken"), "{err}");
-    assert!(!a.join(RESERVED_DIR).exists(), "no reservation file without a reservation");
+    assert!(
+        !a.join(RESERVED_DIR).try_exists().unwrap(),
+        "no reservation file without a reservation"
+    );
 }
 
 /// The hand-numbered files of branches that never used the server (C130 and C131 on 2026-11-16) still count, with no ref on origin.

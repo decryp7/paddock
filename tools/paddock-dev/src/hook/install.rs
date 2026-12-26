@@ -638,8 +638,11 @@ mod tests {
         let wt = f.root.parent().unwrap().join("wt");
         git(&f, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap()]);
         install(&f.exec, &wt, &f.exe, &Origin::Local).unwrap();
-        assert!(f.root.join(".git/paddock/hooks").join(BIN_NAME).is_file());
-        assert!(!wt.join(".git").is_dir(), "a linked worktree's .git is a file");
+        assert!(paddock_testkit::path::is_file(f.root.join(".git/paddock/hooks").join(BIN_NAME)));
+        assert!(
+            !paddock_testkit::path::is_dir(wt.join(".git")),
+            "a linked worktree's .git is a file"
+        );
     }
 
     #[test]
@@ -660,7 +663,7 @@ mod tests {
             .unwrap();
         install(&f.exec, &wt, &f.exe, &Origin::Local).unwrap();
         assert!(
-            bare.join("paddock/hooks").join(BIN_NAME).is_file(),
+            paddock_testkit::path::is_file(bare.join("paddock/hooks").join(BIN_NAME)),
             "the binary is in the bare repository's folder"
         );
         // installing from inside the bare repository itself works too (no worktree to find)
@@ -675,7 +678,7 @@ mod tests {
         // missing: a warning, no file
         let missing = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
         assert_eq!(missing.data["shim_state"], "missing");
-        assert!(missing.text.contains("warning") && !shim.exists(), "{}", missing.text);
+        assert!(missing.text.contains("warning") && !shim.try_exists().unwrap(), "{}", missing.text);
         // different: a warning, the file is untouched
         std::fs::write(&shim, "a different shim text\n").unwrap();
         let differs = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();

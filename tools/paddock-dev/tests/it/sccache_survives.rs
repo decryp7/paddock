@@ -288,7 +288,10 @@ fn sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configurat
     let vars = tool.sccache_env(&shared.branch);
     assert_eq!(shared.state(), before);
     let own = &vars.iter().find(|(k, _)| k == "RUSTC_WRAPPER").unwrap().1;
-    assert!(Path::new(own).is_file() && *own != shared.wrapper.display().to_string(), "{own}");
+    assert!(
+        paddock_testkit::path::is_file(Path::new(own)) && *own != shared.wrapper.display().to_string(),
+        "{own}"
+    );
 
     // Positive control: the same command does write the configuration when the wrapper it names is gone.
     std::fs::remove_file(&shared.wrapper).unwrap();

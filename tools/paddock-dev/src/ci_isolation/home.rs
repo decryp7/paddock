@@ -323,7 +323,7 @@ mod tests {
         let real = winpath::real_for_tools(&ci).unwrap();
         let ka = source_key(&a, false).unwrap();
         assert_eq!(pa.trim(), format!("{real}/target-x-{ka}-s1"));
-        assert!(Path::new(pa.trim()).is_dir());
+        assert!(paddock_testkit::path::is_dir(Path::new(pa.trim())));
         // A layout without {src} ignores --source.
         let (code, p, _) = go(&c, &["path", "src", "x", "--source", a.to_str().unwrap()]);
         assert_eq!(code, 0);
@@ -350,7 +350,7 @@ mod tests {
         let (code, p, err) = go(&c, &["path", "target", "x", "--source", src.to_str().unwrap()]);
         assert_eq!(code, 0, "{err}");
         assert!(!err.contains("moved"), "{err}");
-        assert!(ci.join("target-x-0123456789").is_dir() && Path::new(p.trim()).is_dir());
+        assert!(paddock_testkit::path::is_dir(ci.join("target-x-0123456789")) && paddock_testkit::path::is_dir(Path::new(p.trim())));
     }
 
     /// A folder that cannot be looked at (a link to itself, for root too) is not a new one: the job stops there, and the old folder stays.
@@ -409,6 +409,6 @@ mod tests {
         // Another kind of kept folder is not a target folder.
         let (code, p, err) = go(&c, &["path", "src", "x"]);
         assert_eq!(code, 0, "{err}");
-        assert!(!Path::new(p.trim()).join("CACHEDIR.TAG").exists());
+        assert!(!Path::new(p.trim()).join("CACHEDIR.TAG").try_exists().unwrap());
     }
 }

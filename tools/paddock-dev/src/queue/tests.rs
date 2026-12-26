@@ -1678,7 +1678,7 @@ fn a_train_full_of_things_that_run_executes_nothing_during_a_tick() {
         .current_dir(&w.repos.author)
         .status()
         .unwrap();
-    assert!(ran.success() && sentinel.exists(), "the sentinel mechanism works");
+    assert!(ran.success() && sentinel.try_exists().unwrap(), "the sentinel mechanism works");
     std::fs::remove_file(&sentinel).unwrap();
     // The whole life of the train on a real clone: build, dispatch, wait, a failed run triaged, the retry, the landing.
     let scratch = tempfile::tempdir().unwrap();
@@ -1692,7 +1692,7 @@ fn a_train_full_of_things_that_run_executes_nothing_during_a_tick() {
     w.green("ci.yml", &train, 7001);
     assert!(matches!(w.tick(), Tick::Landed { .. }));
     assert_eq!(w.repos.origin_ref("refs/heads/main"), train);
-    assert!(!sentinel.exists(), "nothing of the pull request ran in a tick");
+    assert!(!sentinel.try_exists().unwrap(), "nothing of the pull request ran in a tick");
 }
 
 #[test]
@@ -1892,7 +1892,7 @@ fn open_makes_its_own_clone_of_the_given_url_and_resets_a_wrong_origin() {
     let url = w.repos.origin.to_str().unwrap();
     let g = GitTrain::open(url, scratch.path(), None, false, true).unwrap();
     assert!(
-        g.root.join(".git").exists() && g.root != w.repos.queue,
+        g.root.join(".git").try_exists().unwrap() && g.root != w.repos.queue,
         "a clone of its own, not the job's checkout"
     );
     git(&g.root, &["remote", "set-url", "origin", "https://example.invalid/evil.git"]);
@@ -2770,7 +2770,7 @@ fn rustup_proxy_cargo() -> PathBuf {
     let name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
     std::env::split_paths(&path)
         .map(|d| d.join(name))
-        .find(|p| p.is_file())
+        .find(|p| paddock_testkit::path::is_file(p))
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
@@ -2817,7 +2817,7 @@ fn the_planner_runs_cargo_only_in_the_checkout_of_main_never_in_the_merge_clone(
         Err(e) => format!("did not start: {e}"),
     };
     assert!(
-        sentinel.exists(),
+        sentinel.try_exists().unwrap(),
         "cargo check in a pull request's tree executes it (the control)\nproxy: {}\nRUSTUP_TOOLCHAIN in the child: {:?}\nRUSTUP_HOME in the \
          child: {:?}\n{ran}\n{report}",
         proxy.display(),
@@ -2848,7 +2848,7 @@ fn the_planner_runs_cargo_only_in_the_checkout_of_main_never_in_the_merge_clone(
     for d in &ran_in {
         assert_eq!(d, &scratch.path().join("trusted"), "the planner runs in the checkout of main only");
     }
-    assert!(!sentinel.exists(), "cargo never ran a pull request's code");
+    assert!(!sentinel.try_exists().unwrap(), "cargo never ran a pull request's code");
 }
 
 // ---- the run the queue started is held, never searched for (ER-51) ------------------------------------------------------------
