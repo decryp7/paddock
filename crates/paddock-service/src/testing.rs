@@ -34,6 +34,7 @@ pub type Responder = Box<dyn FnMut(&[String], Duration) -> Result<Output, RunErr
 struct Inner {
     files: BTreeMap<PathBuf, String>,
     programs: BTreeSet<PathBuf>,
+    unreadable: BTreeSet<PathBuf>,
     processes: std::collections::BTreeMap<u32, paddock_proc::ProcessId>,
     calls: Vec<Call>,
     now: Duration,
@@ -211,6 +212,12 @@ impl FakeSystem {
         self
     }
 
+    /// `path` can't be looked at: whether it is a program is not known.
+    pub fn unreadable_program(&self, path: impl Into<PathBuf>) -> &Self {
+        self.lock().unreadable.insert(path.into());
+        self
+    }
+
     /// Removes a program (an app moved or deleted).
     pub fn remove_program(&self, path: &Path) -> &Self {
         self.lock().programs.remove(path);
@@ -366,8 +373,9 @@ impl System for FakeSystem {
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
     }
 
-    fn is_program(&mut self, path: &Path) -> bool {
-        self.lock().programs.contains(path)
+    fn is_program(&mut self, path: &Path) -> Option<bool> {
+        let inner = self.lock();
+        (!inner.unreadable.contains(path)).then(|| inner.programs.contains(path))
     }
 
     fn pause(&mut self, how_long: Duration) {
@@ -865,15 +873,18 @@ mod tests {
         f.fail_removes(Some(std::io::ErrorKind::PermissionDenied))
             .put_file("/c", "x");
         assert!(s.remove(Path::new("/c")).is_err());
-        f.put_program("/p");
-        assert!(s.is_program(Path::new("/p")));
-        f.remove_program(Path::new("/p"));
-        assert!(!s.is_program(Path::new("/p")));
-        assert!(s.spawn(Path::new("/p"), &["run".into()]).is_ok());
+        let p = Path::new("p");
+        f.put_program(p);
+        assert_eq!(s.is_program(p), Some(true));
+        f.remove_program(p);
+        assert_eq!(s.is_program(p), Some(false));
+        f.unreadable_program(p);
+        assert_eq!(s.is_program(p), None);
+        assert!(s.spawn(p, &["run".into()]).is_ok());
         f.fail_spawns(Some("no"));
-        assert_eq!(s.spawn(Path::new("/p"), &[]).unwrap_err(), "no");
+        assert_eq!(s.spawn(p, &[]).unwrap_err(), "no");
         assert_eq!(f.commands().len(), 3);
-        assert!(f.calls().contains(&Call::Spawn("/p run".into())));
+        assert!(f.calls().contains(&Call::Spawn("p run".into())));
         f.clear_calls();
         assert!(f.calls().is_empty());
     }

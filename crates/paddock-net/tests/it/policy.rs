@@ -87,12 +87,17 @@ fn schemes_logins_and_addresses_are_checked_before_anything_is_resolved() {
         ("ftp://api.example.org/", "Scheme"),
         ("file:///etc/passwd", "Invalid"),
         ("https://user:pw@api.example.org/", "Invalid"),
+        ("https://user:pw/x@api.example.org/", "Invalid"),
+        ("https://user:a#pw@api.example.org/", "Invalid"),
+        ("https://user:a?pw@api.example.org/", "Invalid"),
         ("not a url", "Invalid"),
         ("https://", "Invalid"),
     ] {
         let e = get(&r, url).unwrap_err();
         assert!(format!("{e:?}").starts_with(want), "{url}: {e:?}");
         assert!(!e.to_string().contains("pw"), "{e}");
+        let request = format!("{:?}", Request::get(url));
+        assert!(!request.contains("pw"), "{request}");
     }
     assert!(r.lookup.asked().is_empty() && r.wire.sends() == 0);
 }

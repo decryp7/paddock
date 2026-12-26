@@ -45,7 +45,7 @@ pub enum Refusal {
     /// An installer of the app already runs (the mutex is held by an administrator's process).
     #[error("another install is running")]
     Busy,
-    /// `$INSTDIR` is not an allowed folder or `updates\` could not be made safe.
+    /// `$INSTDIR` is not an allowed folder.
     #[error("the install folder is not allowed")]
     InstallDir,
     /// The download is not a regular file on this PC's own disk.
@@ -75,11 +75,17 @@ pub enum Refusal {
     /// The installer was started but ended before its `hold-installing` held the lock: it stopped early.
     #[error("the installer stopped before it finished")]
     InstallerEnded,
+    /// `updates\` or this run's folder in it could not be made safe.
+    #[error("the updates folder could not be made safe")]
+    UpdatesFolder,
+    /// The installer lock or the hand-over could not be looked at.
+    #[error("not known whether another install is running")]
+    LockUnknown,
 }
 
 impl Refusal {
     /// Every refusal.
-    pub const ALL: [Refusal; 12] = [
+    pub const ALL: [Refusal; 14] = [
         Refusal::NoKey,
         Refusal::Busy,
         Refusal::InstallDir,
@@ -92,6 +98,8 @@ impl Refusal {
         Refusal::WrongProduct,
         Refusal::Squatted,
         Refusal::InstallerEnded,
+        Refusal::UpdatesFolder,
+        Refusal::LockUnknown,
     ];
 
     /// The exit code (20 and up).
@@ -109,6 +117,8 @@ impl Refusal {
             Refusal::WrongProduct => 29,
             Refusal::Squatted => 30,
             Refusal::InstallerEnded => 31,
+            Refusal::UpdatesFolder => 32,
+            Refusal::LockUnknown => 33,
         }
     }
 
@@ -142,6 +152,12 @@ impl Refusal {
             Refusal::WrongProduct => "The downloaded update is for another app. Download it again.",
             Refusal::Squatted => {
                 "The installer lock could not be made safely. An administrator can restart the PC and try again."
+            }
+            Refusal::UpdatesFolder => {
+                "The updates folder in the install folder could not be made safe. Restart the PC and try again. If that does not help, an administrator can delete that folder."
+            }
+            Refusal::LockUnknown => {
+                "It is not known whether another install of this app is running. Restart the PC and try again."
             }
             Refusal::InstallerEnded => {
                 "The installer stopped before it finished. The reason is in setup.log in the install folder's updates folder."

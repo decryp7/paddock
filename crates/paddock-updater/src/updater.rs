@@ -10,6 +10,7 @@ use crate::record::{FailedInstall, Handoff, RecordStore};
 use crate::signature::{self, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
 use paddock_download::{Downloader, Get, Integrity, Request};
+use paddock_env::{There, there};
 use paddock_jobs::{CancelReason, CancelToken, JobContext, JobError, Phase};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -304,7 +305,9 @@ impl Updater {
             }
         });
         if rec.failed_install.is_some() {
-            let _ = records.update(|r| r.failed_install = None);
+            records.note("the failed install is shown again at the next start", |r| {
+                r.failed_install = None
+            });
         }
         // A hand-off record naming a version that is not newer than this one is done with: the new version clears it. One
         // naming a newer version is settled by `settle_handoff` (the installer may still be running).
@@ -313,7 +316,9 @@ impl Updater {
             (current.as_ref().is_some_and(|c| v > *c)).then(|| h.version.clone())
         });
         if rec.handoff.is_some() && pending.is_none() {
-            let _ = records.update(|r| r.handoff = None);
+            records.note("the next start looks at the finished hand-off again", |r| {
+                r.handoff = None
+            });
         }
         let phase = match (available, failed, pending) {
             (false, _, _) => UpdatePhase::Unavailable,
@@ -409,6 +414,7 @@ impl Updater {
         let endpoint_host = self
             .channel(&inner.prefs.channel)
             .filter(|_| available)
+            // conformance: dropped-error — only shown as "asks <host>"; a check of this channel fails with the reason
             .and_then(|c| paddock_download::host_of(&c.endpoint).ok());
         UpdateStatus {
             current_version: self.config.current_version.clone(),
@@ -464,7 +470,14 @@ impl Updater {
             if inner.generation != ticket.0 {
                 return None;
             }
-            inner.phase = inner.phase.next(event).ok()?;
+            match inner.phase.next(event) {
+                Ok(next) => inner.phase = next,
+                Err(e) => {
+                    // The ticket is current, so its result should fit; the phase stays, and a new check starts from there.
+                    log::warn!(Why = e.to_string().as_str(); "update: a result came in a phase that cannot take it");
+                    return None;
+                }
+            }
             then(&mut inner);
             self.status_of(&inner)
         };
@@ -571,7 +584,9 @@ impl Updater {
             inner.last_checked = Some(now);
         });
         if applied.is_some() {
-            let _ = self.records.update(|r| r.last_checked = Some(now));
+            self.records.note("the next start checks again", |r| {
+                r.last_checked = Some(now)
+            });
         }
         outcome
     }
@@ -612,7 +627,8 @@ impl Updater {
         std::thread::Builder::new()
             .name("paddock-update-check".into())
             .spawn(move || {
-                let _ = tx.send(get_manifest(transport.as_ref(), &url));
+                // It fails only when the check was cancelled, and then nobody waits for the answer.
+                paddock_env::nobody_waits(tx.send(get_manifest(transport.as_ref(), &url)));
             })
             .map_err(|e| {
                 Fetch::Failed(UpdateError::Unreachable {
@@ -892,13 +908,21 @@ impl Updater {
         let relaunch = on_exit == OnExit::InstallAndRelaunch;
         let result = (|| {
             let installer = self.installer.as_ref().ok_or_else(no_installer)?;
-            let (Some(file), Some(manifest), Some(platform)) =
-                (file.filter(|f| f.is_file()), manifest, platform)
-            else {
-                return Err(UpdateError::InstallFailed {
-                    detail: "the verified download is no longer there".into(),
-                });
+            let gone = || UpdateError::InstallFailed {
+                detail: "the verified download is no longer there".into(),
             };
+            let (Some(file), Some(manifest), Some(platform)) = (file, manifest, platform) else {
+                return Err(gone());
+            };
+            match there(file.metadata()) {
+                There::Yes(meta) if meta.is_file() => {}
+                There::Yes(_) | There::No => return Err(gone()),
+                There::NotKnown(why) => {
+                    return Err(UpdateError::InstallFailed {
+                        detail: format!("the verified download cannot be read: {why}"),
+                    });
+                }
+            }
             // The staged file sat on disk since the download: check it against the family key again, before the services
             // are stopped, so a file changed in between is never installed (the installer's own check is not relied on).
             self.reverify_staged(&file, &platform, &version)?;
@@ -910,16 +934,17 @@ impl Updater {
                     })?;
             }
             if matches!(self.lock().phase, UpdatePhase::Ready { .. }) {
-                let _ = self.apply(Event::Install, |_| {});
+                self.show_at_exit(Event::Install);
             }
             // A per-machine hand-off is written first: if the app is gone before it can see the outcome, the next start knows
             // an installer may be running or may have stopped (ADR 0053 section 4.1 step 2).
             let handoff = self.config.scope == InstallScope::PerMachine;
             if handoff {
                 let version = version.clone();
-                let _ = self
-                    .records
-                    .update(|r| r.handoff = Some(Handoff { version }));
+                self.records.note(
+                    "if this app ends now, the next start does not know that an installer was started",
+                    |r| r.handoff = Some(Handoff { version }),
+                );
             }
             let result = installer.install(
                 &Package {
@@ -933,7 +958,10 @@ impl Updater {
             );
             if handoff && result.is_err() {
                 // Refused or never started: no installer is running, so there is nothing to settle at the next start.
-                let _ = self.records.update(|r| r.handoff = None);
+                self.records
+                    .note("the next start says that an installer is running", |r| {
+                        r.handoff = None
+                    });
             }
             result
         })();
@@ -945,16 +973,26 @@ impl Updater {
                     && self.config.scope != InstallScope::PerMachine,
             },
             Err(e) => {
-                let _ = self
-                    .records
-                    .update(|r| r.failed_install = Some(FailedInstall::of(&version, &e)));
+                log::error!(Why = e.to_string().as_str(), Version = version.as_str(); "update.install failed");
+                self.records
+                    .note("the next start does not show this failure", |r| {
+                        r.failed_install = Some(FailedInstall::of(&version, &e))
+                    });
                 if !matches!(self.lock().phase, UpdatePhase::Installing { .. }) {
-                    let _ = self.apply(Event::Install, |_| {});
+                    self.show_at_exit(Event::Install);
                 }
-                let _ = self.apply(Event::InstallFailed(e), |_| {});
+                self.show_at_exit(Event::InstallFailed(e));
                 // Start the old version again so the user sees what happened.
                 ExitAction::Failed { relaunch }
             }
+        }
+    }
+
+    /// Shows `event` while the app quits. A phase that does not take it (a click in the last moment changed it) changes nothing
+    /// about the install, whose outcome is recorded and returned; only the window that is closing shows the older phase.
+    fn show_at_exit(&self, event: Event) {
+        if let Err(e) = self.apply(event, |_| {}) {
+            log::warn!(Why = e.to_string().as_str(); "update.install: the last step could not be shown");
         }
     }
 
@@ -986,7 +1024,7 @@ impl Updater {
             }
             Err(e) => {
                 let why = e.to_string();
-                log::warn!(Why = why.chars().take(300).collect::<String>().as_str(), Version = version; "update.install staged file failed its signature check; deleted, the next check downloads it again");
+                log::warn!(Why = why.chars().take(300).collect::<String>().as_str(), Version = version; "update.install staged file failed its signature check and is not installed; the next check downloads it again");
                 remove(file);
                 self.lock().ready = None;
                 Err(e)
@@ -1015,7 +1053,8 @@ impl Updater {
         let error = UpdateError::NotInstalled {
             reason: crate::install::installer_stopped(self.config.install_dir.as_deref()),
         };
-        let _ = self.records.update(|r| r.handoff = None);
+        self.records
+            .note("the next start shows this again", |r| r.handoff = None);
         self.apply(Event::InstallerEnded(error), |_| {}).is_ok()
     }
 
@@ -1037,9 +1076,10 @@ impl Updater {
         }
         match hooks.on_version_change(previous.as_deref(), &current) {
             Ok(()) => {
-                let _ = self
-                    .records
-                    .update(|r| r.services_version = Some(current.clone()));
+                self.records
+                    .note("the next start registers the services once more", |r| {
+                        r.services_version = Some(current.clone())
+                    });
                 ServicesOutcome::Registered { previous }
             }
             Err(e) => ServicesOutcome::Failed(e),
@@ -1089,8 +1129,12 @@ fn get_manifest(
     manifest::parse(&text).map_err(|detail| UpdateError::InvalidManifest { detail })
 }
 
+/// Deletes a package that is not wanted any more. One that stays costs space and nothing else: the next download replaces it,
+/// and no package is installed without a check of its signature right before.
 fn remove(p: &Path) {
-    let _ = std::fs::remove_file(p);
+    if let There::NotKnown(e) = there(std::fs::remove_file(p)) {
+        log::warn!(Why = e.to_string().as_str(); "update.package could not be deleted; the next download replaces it");
+    }
 }
 
 #[cfg(test)]

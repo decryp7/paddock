@@ -188,12 +188,12 @@ impl About {
     pub fn whats_new_on_start(&self) -> WhatsNewDecision {
         let has_notes = notes::release_for(&self.changelog, &self.info.version).is_some();
         let version = self.info.version.clone();
-        let (decision, _) = self.records.update(|r| {
-            let d = notes::decide(r.whats_new_seen.as_deref(), &version, has_notes);
-            r.whats_new_seen = Some(version.clone());
-            d
-        });
-        decision
+        self.records
+            .note("the release notes are shown again at the next start", |r| {
+                let d = notes::decide(r.whats_new_seen.as_deref(), &version, has_notes);
+                r.whats_new_seen = Some(version.clone());
+                d
+            })
     }
 }
 

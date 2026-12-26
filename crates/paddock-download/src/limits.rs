@@ -35,11 +35,13 @@ impl DownloadError {
             DownloadError::TooLarge { size, limit } => {
                 LimitExceeded::new(SIZE.id, Quantity::Bytes(limit), Scope::File)
                     .reaching(Quantity::Bytes(size))
+                    // conformance: dropped-error — it refuses another unit than the limit's, and both are bytes here
                     .ok()
             }
             DownloadError::ReplyTooLarge { size, limit } => {
                 LimitExceeded::new(FETCH_SIZE.id, Quantity::Bytes(limit), Scope::Query)
                     .reaching(Quantity::Bytes(size))
+                    // conformance: dropped-error — it refuses another unit than the limit's, and both are bytes here
                     .ok()
             }
             _ => None,

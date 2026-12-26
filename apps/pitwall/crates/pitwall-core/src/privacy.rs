@@ -59,7 +59,7 @@ pub struct DownloadUrl {
 impl DownloadUrl {
     /// Checks a URL against the allow-list.
     pub fn parse(url: &str) -> Result<DownloadUrl, EgressError> {
-        let refuse = || EgressError::NotAllowed(shorten(url));
+        let refuse = || EgressError::NotAllowed(paddock_env::shown_address(url));
         let rest = url.strip_prefix("https://").ok_or_else(refuse)?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         if authority.contains('@') || authority.is_empty() || url.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
@@ -107,15 +107,6 @@ impl From<DownloadUrl> for String {
 impl fmt::Display for DownloadUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.url)
-    }
-}
-
-fn shorten(s: &str) -> String {
-    let t: String = s.chars().take(120).collect();
-    if t.len() < s.len() {
-        format!("{t}…")
-    } else {
-        t
     }
 }
 

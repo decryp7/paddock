@@ -17,6 +17,8 @@ pub enum Exit {
     Usage,
     /// An unexpected I/O or system failure (the log says which).
     Failed,
+    /// `check-dir`, `clean-staging`: the install folder is allowed, but `updates\` in it could not be made safe.
+    UpdatesUnsafe,
     /// `stop-all`: a listed program still runs (ADR section 3, exit 11).
     StillRunning,
     /// `check-version`: the installed `paddock-setup.exe` has another version than expected (only reported).
@@ -35,6 +37,7 @@ impl Exit {
             Exit::BadDir => 3,
             Exit::Usage => 4,
             Exit::Failed => 5,
+            Exit::UpdatesUnsafe => 6,
             Exit::StillRunning => 11,
             Exit::VersionMismatch => 12,
             Exit::Refused(r) => r.code(),
@@ -50,6 +53,7 @@ impl Exit {
             Exit::BadDir,
             Exit::Usage,
             Exit::Failed,
+            Exit::UpdatesUnsafe,
             Exit::StillRunning,
             Exit::VersionMismatch,
         ]
@@ -67,6 +71,9 @@ impl Exit {
             Exit::BadDir => "the install folder is not allowed",
             Exit::Usage => "the setup program was started with wrong arguments",
             Exit::Failed => "the setup program failed; the reason is in setup.log",
+            Exit::UpdatesUnsafe => {
+                "the updates folder in the install folder could not be made safe"
+            }
             Exit::StillRunning => "a program of the app is still running for another user",
             Exit::VersionMismatch => "paddock-setup.exe is not the version being installed",
             Exit::Refused(r) => r.sentence(),
@@ -104,6 +111,7 @@ mod tests {
             Exit::BadDir,
             Exit::Usage,
             Exit::Failed,
+            Exit::UpdatesUnsafe,
             Exit::StillRunning,
             Exit::VersionMismatch,
         ];

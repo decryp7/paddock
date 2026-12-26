@@ -28,34 +28,53 @@ pub use facts::RealDirs;
 use logfs::{FileLog, SystemClock};
 use registry::{Root, View};
 use std::path::PathBuf;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
-type FileSetupLog = SetupLog<FileLog, SystemClock>;
+type FileSetupLog = SetupLog<Option<FileLog>, SystemClock>;
 
-/// The log of a folder that passed `check-dir`: `<canonical folder>\updates\setup.log`.
-fn opened_log(proof: &CheckedDir) -> FileSetupLog {
-    SetupLog::open(
-        proof,
-        FileLog::new(
-            PathBuf::from(proof.path())
-                .join("updates")
-                .join("setup.log"),
-        ),
-        SystemClock,
-    )
+/// An install folder that passed `check-dir`. Everything uses `proof.path()`, the canonical folder that was checked, never the text that
+/// was passed in.
+struct Checked {
+    proof: CheckedDir,
+    log: FileSetupLog,
+    /// Why `updates\` could not be made safe. Nothing is then written to it or deleted in it, and so there is no log.
+    updates_unsafe: Option<String>,
 }
 
-/// `check-dir`, then `updates\` is made, then the log is opened. Everything below uses `proof.path()`, the canonical folder
-/// that was checked, never the text that was passed in.
-fn checked(dir: &str) -> Result<(CheckedDir, FileSetupLog), checkdir::DirRefusal> {
+/// `check-dir`, then `updates\` is made or checked, then the log is opened in it.
+fn checked(dir: &str) -> Result<Checked, checkdir::DirRefusal> {
     let proof = checkdir::check(&RealDirs, dir)?;
-    // Folder trouble does not fail the check; it only means there is no log.
-    let _ = folders::ensure_updates(
-        &PathBuf::from(proof.path())
-            .join("updates")
-            .to_string_lossy(),
-    );
-    let log = opened_log(&proof);
-    Ok((proof, log))
+    let updates = PathBuf::from(proof.path()).join("updates");
+    let updates_unsafe = folders::ensure_updates(&updates.to_string_lossy()).err();
+    let place = updates_unsafe
+        .is_none()
+        .then(|| FileLog::new(updates.join("setup.log")));
+    let log = SetupLog::open(&proof, place, SystemClock);
+    Ok(Checked {
+        proof,
+        log,
+        updates_unsafe,
+    })
+}
+
+/// The folder of a command whose output nobody parses, or its exit code. What is wrong goes to standard error, which the installer
+/// shows in its details. An `updates\` that is not safe stops only what needs it: an uninstall must still end the programs.
+fn folder_of(dir: &str) -> Result<Checked, Exit> {
+    let c = checked(dir).map_err(|why| {
+        eprintln!("paddock-setup: the install folder is not allowed: {why}");
+        Exit::BadDir
+    })?;
+    if let Some(why) = &c.updates_unsafe {
+        eprintln!("paddock-setup: there is no setup.log, the updates folder is not safe: {why}");
+    }
+    Ok(c)
+}
+
+/// The folder of a command that needs it for its log only; a folder that is refused means no log. `check-dir`, which the installer
+/// runs before, is what stops at such a folder and says why.
+fn for_the_log(dir: &str) -> Option<Checked> {
+    // conformance: dropped-error — `check-dir` has said why, and a line here would land in what the installer reads as the answer
+    checked(dir).ok()
 }
 
 fn say(text: &str) {
@@ -90,8 +109,8 @@ pub fn main(argv: &[String]) -> i32 {
 }
 
 /// Ends a command that has a log: the exit code and its meaning go to `setup.log`.
-fn finish(log: &mut FileSetupLog, exit: Exit) -> Exit {
-    log.exit(exit.code(), exit.sentence());
+fn finish(c: &mut Checked, exit: Exit) -> Exit {
+    c.log.exit(exit.code(), exit.sentence());
     exit
 }
 
@@ -105,30 +124,43 @@ fn run(command: Command) -> Exit {
             Exit::Ok
         }
         Command::SameFolder { a, b } => {
-            let name = |p: &str| {
-                handle::open_for_query(p)
-                    .ok()
-                    .and_then(|h| handle::final_path(&h))
+            // `Ok(None)`: there is no such folder, so it is not the same as the other one.
+            let name = |p: &str| match handle::open_for_query(p) {
+                Ok(h) => handle::final_path(&h)
+                    .map(Some)
+                    .ok_or_else(|| "the name of a folder could not be read".to_string()),
+                Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(None),
+                Err(e) => Err(format!("a folder could not be opened (error {e})")),
             };
             let equal = |x: &str, y: &str| wide::compare_ordinal_ignore_case(x, y);
-            let same = samefolder::same_with(name(&a).as_deref(), name(&b).as_deref(), &equal);
-            if let Ok((_proof, mut log)) = checked(&b) {
-                log.line(
-                    "same-folder",
-                    if same {
-                        "the installer runs from the install folder: a reinstall"
-                    } else {
-                        "not the same folder"
-                    },
-                );
+            let (exit, said) = match (name(&a), name(&b)) {
+                (Ok(a), Ok(b)) if samefolder::same_with(a.as_deref(), b.as_deref(), &equal) => (
+                    Exit::Ok,
+                    "the installer runs from the install folder: a reinstall".to_string(),
+                ),
+                (Ok(_), Ok(_)) => (Exit::NotSame, "not the same folder".to_string()),
+                // Neither yes nor no: the installer then compares the two names itself.
+                (Err(why), _) | (_, Err(why)) => (
+                    Exit::Failed,
+                    format!("not known whether it is the same folder: {why}"),
+                ),
+            };
+            match checked(&b) {
+                Ok(mut c) => c.log.line("same-folder", &said),
+                Err(why) => eprintln!("paddock-setup: {said}; there is no log: {why}"),
             }
-            if same { Exit::Ok } else { Exit::NotSame }
+            exit
         }
         Command::CheckDir { dir } => match checked(&dir) {
-            Ok((proof, mut log)) => {
-                log.line("check-dir", "folder accepted");
-                say(&format!("ok {}", proof.path()));
-                finish(&mut log, Exit::Ok)
+            Ok(mut c) => {
+                if let Some(why) = &c.updates_unsafe {
+                    let app = BAKED.product.unwrap_or("the app");
+                    say(&checkdir::updates_message(app, c.proof.path(), why));
+                    return Exit::UpdatesUnsafe;
+                }
+                c.log.line("check-dir", "folder accepted");
+                say(&format!("ok {}", c.proof.path()));
+                finish(&mut c, Exit::Ok)
             }
             Err(refusal) => {
                 // Nothing is written for a refusal: the folder is the thing refused.
@@ -154,10 +186,10 @@ fn run(command: Command) -> Exit {
                 );
                 return Exit::Usage;
             };
-            let mut file_log = dir.as_deref().and_then(|d| checked(d).ok()).map(|(_, l)| l);
+            let mut folder = dir.as_deref().and_then(for_the_log);
             let mut none = NoLog;
-            let log: &mut dyn Sink = match file_log.as_mut() {
-                Some(l) => l,
+            let log: &mut dyn Sink = match folder.as_mut() {
+                Some(c) => &mut c.log,
                 None => &mut none,
             };
             let decision = guard::decide(
@@ -174,41 +206,45 @@ fn run(command: Command) -> Exit {
             // desktop user (its PADDOCK_ABORT does that), a last `RESTART:<path>` line.
             let (exit, lines) = guard::outcome(&decision);
             lines.iter().for_each(|l| say(l));
-            if let Some(l) = file_log.as_mut() {
-                finish(l, exit);
+            match folder.as_mut() {
+                Some(c) => finish(c, exit),
+                None => exit,
             }
-            exit
         }
         Command::StopAll { dir, images } => {
-            let Ok((proof, mut log)) = checked(&dir) else {
-                say("The install folder is not allowed.");
-                return Exit::BadDir;
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => {
+                    say("The install folder is not allowed.");
+                    return exit;
+                }
             };
-            let t = log.begin("stop-all");
+            let t = c.log.begin("stop-all");
             let (exit, still_running) =
-                stop::run(&mut StopAdapter, proof.path(), &images, &mut log);
-            log.end("stop-all", t, exit.sentence());
+                stop::run(&mut StopAdapter, c.proof.path(), &images, &mut c.log);
+            c.log.end("stop-all", t, exit.sentence());
             if exit == Exit::StillRunning {
                 say(&stop::abort_message(
                     BAKED.product.unwrap_or("The app"),
                     &still_running,
                 ));
             }
-            finish(&mut log, exit)
+            finish(&mut c, exit)
         }
         Command::CleanRun { dir, scope } => {
-            let Ok((proof, mut log)) = checked(&dir) else {
-                return Exit::BadDir;
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
             };
             let done = runvalues::clean(
                 &mut RegistryRuns,
                 scope,
-                proof.path(),
+                c.proof.path(),
                 BAKED.product.unwrap_or_default(),
-                &mut log,
+                &mut c.log,
             );
             finish(
-                &mut log,
+                &mut c,
                 if done.failed > 0 {
                     Exit::Failed
                 } else {
@@ -217,59 +253,65 @@ fn run(command: Command) -> Exit {
             )
         }
         Command::CheckVersion { dir, expect } => {
-            let Ok((proof, mut log)) = checked(&dir) else {
-                return Exit::BadDir;
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
             };
             let installed =
-                fileversion::file_version(&PathBuf::from(proof.path()).join("paddock-setup.exe"));
+                fileversion::file_version(&PathBuf::from(c.proof.path()).join("paddock-setup.exe"));
             if let Err(why) = &installed {
-                log.line(
+                c.log.line(
                     "check-version",
                     &format!("the version could not be read: {why}"),
                 );
             }
             let check = crate::versioncheck::compare(installed.as_ref().ok(), &expect);
-            log.line("check-version", &check.sentence());
+            c.log.line("check-version", &check.sentence());
             say(&check.sentence());
             let exit = if check.is_problem() {
                 Exit::VersionMismatch
             } else {
                 Exit::Ok
             };
-            finish(&mut log, exit)
+            finish(&mut c, exit)
         }
         Command::Note { dir, text } => {
             // Through the checked log only: a folder that fails `check-dir` gets no file (the include then has the message and
             // the exit level only).
-            let Ok((_, mut log)) = checked(&dir) else {
-                return Exit::BadDir;
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
             };
-            log.line("refused", &text);
-            finish(&mut log, Exit::Ok)
+            c.log.line("refused", &text);
+            finish(&mut c, Exit::Ok)
         }
         Command::CleanStaging { dir, keep } => {
-            let Ok((proof, mut log)) = checked(&dir) else {
-                return Exit::BadDir;
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
             };
+            if c.updates_unsafe.is_some() {
+                return Exit::UpdatesUnsafe;
+            }
             let mut fs = staging_fs::UpdatesFolder {
-                dir: PathBuf::from(proof.path()).join("updates"),
+                dir: PathBuf::from(c.proof.path()).join("updates"),
             };
             let updates = fs.dir.to_string_lossy().into_owned();
             let kept = keep
                 .as_deref()
                 .and_then(|k| staging::kept_child(&updates, k));
-            let exit = match staging::clean(&mut fs, kept.as_deref(), &mut log) {
+            let exit = match staging::clean(&mut fs, kept.as_deref(), &mut c.log) {
                 Ok(done) if done.failed == 0 => Exit::Ok,
                 Ok(_) => Exit::Failed,
                 Err(why) => {
-                    log.line(
+                    c.log.line(
                         "clean-staging",
                         &format!("the updates folder could not be listed: {why}"),
                     );
                     Exit::Failed
                 }
             };
-            finish(&mut log, exit)
+            finish(&mut c, exit)
         }
         Command::ApplyUpdate {
             file,
@@ -278,10 +320,10 @@ fn run(command: Command) -> Exit {
             size,
         } => apply_update(file, signature, version, size),
         Command::HoldInstalling { dir } => {
-            let mut file_log = dir.as_deref().and_then(|d| checked(d).ok()).map(|(_, l)| l);
+            let mut folder = dir.as_deref().and_then(for_the_log);
             let mut none = NoLog;
-            let log: &mut dyn Sink = match file_log.as_mut() {
-                Some(l) => l,
+            let log: &mut dyn Sink = match folder.as_mut() {
+                Some(c) => &mut c.log,
                 None => &mut none,
             };
             let Some(id) = BAKED.identifier else {
@@ -313,20 +355,32 @@ fn apply_update(
     size: Option<u64>,
 ) -> Exit {
     use crate::apply::Refusal;
-    let Ok(exe) = std::env::current_exe() else {
-        return refused(Refusal::InstallDir);
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(why) => {
+            eprintln!("paddock-setup: the install folder is not known: {why}");
+            return refused(Refusal::InstallDir);
+        }
     };
     let Some(instdir) = exe.parent().map(|p| p.to_string_lossy().into_owned()) else {
         return refused(Refusal::InstallDir);
     };
     // The log exists only after check-dir passed (a refusal returns before any write).
-    let (proof, log) = match checked(&instdir) {
-        Ok(x) => x,
+    let Checked {
+        proof,
+        mut log,
+        updates_unsafe,
+    } = match checked(&instdir) {
+        Ok(c) => c,
         Err(why) => {
             eprintln!("paddock-setup: the install folder is not allowed: {why}");
             return refused(Refusal::InstallDir);
         }
     };
+    if let Some(why) = &updates_unsafe {
+        eprintln!("paddock-setup: the updates folder is not safe: {why}");
+        return refused(Refusal::UpdatesFolder);
+    }
     let layout = crate::apply::Layout::new(proof.path());
     let (Some(main), Some(identifier), Some(product)) =
         (BAKED.main, BAKED.identifier, BAKED.product)
@@ -336,9 +390,16 @@ fn apply_update(
         );
         return refused(Refusal::NoKey);
     };
-    let key = BAKED
-        .update_key
-        .and_then(|k| paddock_updater::signature::UpdateKey::resolve([Some(k)]));
+    let key = match paddock_updater::signature::UpdateKey::resolve([BAKED.update_key]) {
+        Ok(key) => key,
+        Err(why) => {
+            log.line("apply-update", &format!(
+                "the update key of this build is damaged: {why}. Install the new version by hand"
+            ));
+            eprintln!("paddock-setup: the update key of this build is damaged: {why}");
+            return refused(Refusal::NoKey);
+        }
+    };
     let started = SystemClock.unix_ms();
     let request = crate::apply::Request {
         file,
@@ -359,8 +420,12 @@ fn apply_update(
         );
         crate::apply::run(&mut port, &layout, &request, &mut Shared(&cell))
     };
-    let mut log = cell.into_inner();
-    log.line(
+    let mut c = Checked {
+        proof,
+        log: cell.into_inner(),
+        updates_unsafe,
+    };
+    c.log.line(
         "apply-update",
         &format!(
             "finished in {} ms",
@@ -368,9 +433,9 @@ fn apply_update(
         ),
     );
     match result {
-        Ok(()) => finish(&mut log, Exit::Ok),
+        Ok(()) => finish(&mut c, Exit::Ok),
         Err(r) => {
-            finish(&mut log, Exit::Refused(r));
+            finish(&mut c, Exit::Refused(r));
             refused(r)
         }
     }
@@ -385,20 +450,23 @@ fn views() -> [(&'static str, View); 2] {
     [("64", View::Wide), ("32", View::Narrow)]
 }
 
-fn values_of(key: &registry::Key) -> Vec<runvalues::RunValue> {
-    key.string_values()
+/// The `Run` values of a key; none when the key is not there.
+fn values_of(root: Root, path: &str, view: View) -> Result<Vec<runvalues::RunValue>, String> {
+    let Some(key) = registry::look(root, path, view)? else {
+        return Ok(Vec::new());
+    };
+    Ok(key
+        .string_values()?
         .into_iter()
         .map(|(name, command)| runvalues::RunValue { name, command })
-        .collect()
+        .collect())
 }
 
 impl runvalues::RunPort for RegistryRuns {
-    fn machine_values(&mut self) -> Vec<(&'static str, Vec<runvalues::RunValue>)> {
+    fn machine_values(&mut self) -> Vec<(&'static str, Result<Vec<runvalues::RunValue>, String>)> {
         views()
             .into_iter()
-            .filter_map(|(label, view)| {
-                registry::open_read(Root::Machine, RUN_KEY, view).map(|k| (label, values_of(&k)))
-            })
+            .map(|(label, view)| (label, values_of(Root::Machine, RUN_KEY, view)))
             .collect()
     }
     fn delete_machine(&mut self, view: &str, name: &str) -> bool {
@@ -408,15 +476,11 @@ impl runvalues::RunPort for RegistryRuns {
             .and_then(|(_, v)| registry::open_write(Root::Machine, RUN_KEY, v))
             .is_some_and(|k| k.delete_value(name))
     }
-    fn hives(&mut self) -> Vec<String> {
-        registry::open_read(Root::Users, "", View::Wide)
-            .map(|k| k.subkeys())
-            .unwrap_or_default()
+    fn hives(&mut self) -> Result<Vec<String>, String> {
+        registry::user_hives()
     }
-    fn user_values(&mut self, hive: &str) -> Vec<runvalues::RunValue> {
-        registry::open_read(Root::Users, &format!(r"{hive}\{RUN_KEY}"), View::Wide)
-            .map(|k| values_of(&k))
-            .unwrap_or_default()
+    fn user_values(&mut self, hive: &str) -> Result<Vec<runvalues::RunValue>, String> {
+        values_of(Root::Users, &format!(r"{hive}\{RUN_KEY}"), View::Wide)
     }
     fn delete_user(&mut self, hive: &str, name: &str) -> bool {
         registry::open_write(Root::Users, &format!(r"{hive}\{RUN_KEY}"), View::Wide)
@@ -438,33 +502,8 @@ impl stop::StopPort for StopAdapter {
 #[cfg(has_proc_installed)]
 impl stop::StopPort for StopAdapter {
     fn stop_all(&mut self, dir: &str, images: &[String]) -> Result<stop::StopReport, String> {
-        use paddock_proc::installed::{Bounds, Outcome, stop_all_here};
+        use paddock_proc::installed::{Bounds, stop_all_here};
         let report = stop_all_here(std::path::Path::new(dir), images, &Bounds::default());
-        let mut out = stop::StopReport {
-            still_running: report.still_running.clone(),
-            ..stop::StopReport::default()
-        };
-        for error in [&report.restart_manager_error, &report.privilege_error]
-            .into_iter()
-            .flatten()
-        {
-            out.notes.push(error.to_string());
-        }
-        for a in &report.actions {
-            out.processes.push(crate::log::ProcessRecord {
-                image: a.image.clone(),
-                pid: a.id.map(|i| i.pid()),
-                started_ms: a.id.map(|i| i.started().as_micros() / 1000),
-                session: a.session,
-                // S1 stops by handle only (8e3ee63a9): there is no method to report.
-                method: "by-handle".into(),
-                outcome: match &a.outcome {
-                    Outcome::Ended => "ended".into(),
-                    Outcome::Skipped(why) => format!("skipped: {why}"),
-                    Outcome::Failed(why) => format!("failed: {why}"),
-                },
-            });
-        }
-        Ok(out)
+        stop::StopReport::of(&report)
     }
 }

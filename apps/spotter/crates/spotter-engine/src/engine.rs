@@ -372,7 +372,8 @@ impl Engine {
     /// [`Engine::discover_feeds`] with the local-address rule passed in (a page on this computer is for tests only).
     async fn discover_feeds_at(&self, url: &str, allow_local: bool) -> Result<Vec<DiscoveredFeed>> {
         let request = spotter_core::source::HttpRequest::get(url).header("Accept", "text/html, application/xhtml+xml");
-        let parsed = url::Url::parse(url).map_err(|_| EngineError::BadRequest(format!("\"{url}\" is not a web address.")))?;
+        let parsed = url::Url::parse(url)
+            .map_err(|_| EngineError::BadRequest(format!("\"{}\" is not a web address.", paddock_env::shown_address(url))))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(EngineError::BadRequest("Enter an http:// or https:// address.".into()));
         }

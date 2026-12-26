@@ -91,6 +91,7 @@ impl Updates {
         // Taken before the job can run: once spawned it may finish (and change the phase) before this returns.
         let started = self.updater.status();
         let updater = self.updater.clone();
+        // The one error: the pool is closed, because the app is ending.
         if self
             .pool
             .spawn_job(ctx.clone(), move |ctx| updater.run_check(ctx, ticket))
@@ -122,6 +123,7 @@ impl Updates {
         // Taken before the job can run, as in `start_check`.
         let started = self.updater.status();
         let updater = self.updater.clone();
+        // The one error: the pool is closed, because the app is ending.
         if self
             .pool
             .spawn_job(ctx.clone(), move |ctx| updater.run_download(ctx, ticket))
@@ -390,11 +392,25 @@ pub fn install<R: Runtime>(
             .iter()
             .map(Option::as_deref)
             .chain([config_key.as_deref()]),
-    );
-    let config_dir = b.config_dir.or_else(|| app.path().app_config_dir().ok());
+    )
+    .unwrap_or_else(|why| {
+        log::error!("this build has no updates, because its key is damaged: {why}. Install a new build by hand.");
+        None
+    });
+    let config_dir = b.config_dir.or_else(|| {
+        folder(
+            app.path().app_config_dir(),
+            "nothing about updates is remembered in this run",
+        )
+    });
     let cache_dir = b
         .cache_dir
-        .or_else(|| app.path().app_cache_dir().ok())
+        .or_else(|| {
+            folder(
+                app.path().app_cache_dir(),
+                "a download goes to the folder for temporary files",
+            )
+        })
         .unwrap_or_else(std::env::temp_dir)
         .join("updates");
     let downloader = match b
@@ -427,6 +443,10 @@ pub fn install<R: Runtime>(
         downloader,
         records.clone(),
         Box::new(move |s| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it fails when the app is closing, and then no window is left to tell"
+            )]
             let _ = handle.emit(STATUS_EVENT, s);
         }),
     );
@@ -520,14 +540,33 @@ pub fn background(updates: Arc<Updates>, poll: Duration) -> Option<std::thread::
                 continue;
             }
             if updates.updater.auto_check_due() {
-                let _ = updates.start_check();
+                // Refused when a check of the user began in this moment, and then that one answers.
+                if let Err(e) = updates.start_check() {
+                    log::info!(Why = e.to_string().as_str(); "The automatic update check did not start; the next one is asked for again");
+                }
             }
             std::thread::park_timeout(poll);
         }
     });
-    spawned
-        .map_err(|e| log::warn!("Automatic update checks are off: {e}"))
-        .ok()
+    match spawned {
+        Ok(thread) => Some(thread),
+        // The app goes on; "Check now" works without the thread.
+        Err(e) => {
+            log::warn!("Automatic update checks are off: {e}");
+            None
+        }
+    }
+}
+
+/// The folder the system names for this app. Without one the updates go on, and the log says what is `lost`.
+fn folder(found: tauri::Result<PathBuf>, lost: &str) -> Option<PathBuf> {
+    match found {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            log::warn!("The app's folder is not known ({e}): {lost}");
+            None
+        }
+    }
 }
 
 /// Called from `RunEvent::Exit`, last: installs a pending update, and starts the app again when asked. Returns what it did.

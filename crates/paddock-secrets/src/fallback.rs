@@ -5,8 +5,10 @@ use crate::{Name, Secret, Secrets, SecretsError};
 ///
 /// - `get`: the primary; when it has no value or is unavailable, the file.
 /// - `set`: the primary; only when it is *unavailable* (no Secret Service, a locked keychain) the value goes to the file
-///   instead. A value written to the primary removes an older file copy, so the two never disagree.
-/// - `delete`: both.
+///   instead. A value written to the primary removes an older file copy, so the two never disagree; when that copy cannot be
+///   removed the answer is [`SecretsError::OldCopyLeft`], and the new value stays saved.
+/// - `delete`: both. When the credential store could not be asked, the file copy is deleted and the answer is
+///   [`SecretsError::StoreNotAsked`]: the value may still be in the store.
 pub struct WithFileFallback<P, F> {
     primary: P,
     file: F,
@@ -30,11 +32,10 @@ impl<P: Secrets, F: Secrets> Secrets for WithFileFallback<P, F> {
 
     fn set(&self, name: &Name, value: &Secret) -> Result<(), SecretsError> {
         match self.primary.set(name, value) {
-            Ok(()) => {
-                // Best effort: a stale copy would otherwise win after the store becomes unavailable.
-                let _ = self.file.delete(name);
-                Ok(())
-            }
+            Ok(()) => self
+                .file
+                .delete(name)
+                .map_err(|e| SecretsError::OldCopyLeft(e.to_string())),
             Err(SecretsError::Unavailable(_)) => self.file.set(name, value),
             Err(e) => Err(e),
         }
@@ -43,9 +44,13 @@ impl<P: Secrets, F: Secrets> Secrets for WithFileFallback<P, F> {
     fn delete(&self, name: &Name) -> Result<(), SecretsError> {
         let primary = self.primary.delete(name);
         let file = self.file.delete(name);
-        match primary {
-            Err(SecretsError::Unavailable(_)) => file,
-            other => other.and(file),
+        match (primary, file) {
+            (Ok(()), file) => file,
+            (Err(SecretsError::Unavailable(why)), Ok(())) => Err(SecretsError::StoreNotAsked(why)),
+            (Err(e), Ok(())) => Err(e),
+            (Err(e), Err(file)) => Err(SecretsError::Failed(format!(
+                "nothing was deleted: {e}; the copy in the file: {file}"
+            ))),
         }
     }
 }
@@ -106,13 +111,93 @@ mod tests {
     }
 
     #[test]
-    fn delete_removes_both_and_other_errors_are_not_hidden() {
-        let (_d, f) = setup();
+    fn an_older_copy_that_stays_is_told_and_the_new_value_is_saved() {
+        let (d, f) = setup();
         f.primary.set_unavailable(true);
-        f.set(&n(), &s("k")).unwrap();
+        f.set(&n(), &s("old-value")).unwrap();
+        f.primary.set_unavailable(false);
+        // A folder that is not empty stands where the file was: no system deletes it as a file, an administrator included.
+        let file = std::fs::read_dir(d.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+
+        let e = f.set(&n(), &s("new-value")).unwrap_err();
+        assert!(matches!(e, SecretsError::OldCopyLeft(_)), "{e:?}");
+        assert!(e.value_saved());
+        let text = e.to_string();
+        assert!(text.contains("the new value is saved"), "{text}");
+        for hidden in ["old-value", "new-value", "admin key", "server"] {
+            assert!(!text.contains(hidden), "{hidden} is in the text: {text}");
+        }
+        assert_eq!(
+            f.get(&n()).unwrap(),
+            Some(s("new-value")),
+            "the new value stays saved"
+        );
+
+        // The step the text names works once the cause is gone.
+        std::fs::remove_dir_all(&file).unwrap();
+        f.set(&n(), &s("new-value")).unwrap();
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_asked_is_not_known_and_never_done() {
+        let (d, f) = setup();
+        f.set(&n(), &s("in-store")).unwrap();
+        f.primary.set_unavailable(true);
+        f.set(&n(), &s("in-file")).unwrap();
+
+        let e = f.delete(&n()).unwrap_err();
+        assert!(matches!(e, SecretsError::StoreNotAsked(_)), "{e:?}");
+        let text = e.to_string();
+        assert!(
+            text.contains("not known") && text.contains("once more"),
+            "{text}"
+        );
+        for hidden in ["in-store", "in-file", "admin key", "server"] {
+            assert!(!text.contains(hidden), "{hidden} is in the text: {text}");
+        }
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            0,
+            "the copy in the file is deleted"
+        );
+
+        // It was right not to say "done": the value is there again with the store. The step the text names deletes it.
+        f.primary.set_unavailable(false);
+        assert_eq!(f.get(&n()).unwrap(), Some(s("in-store")));
         f.delete(&n()).unwrap();
         assert_eq!(f.get(&n()).unwrap(), None);
-        f.primary.set_unavailable(false);
+    }
+
+    #[test]
+    fn a_delete_that_fails_in_both_places_names_both() {
+        let (d, f) = setup();
+        f.primary.set_unavailable(true);
+        f.set(&n(), &s("k")).unwrap();
+        let file = std::fs::read_dir(d.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let text = f.delete(&n()).unwrap_err().to_string();
+        assert!(
+            text.contains("it is locked") && text.contains("the copy in the file:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn delete_removes_both_and_other_errors_are_not_hidden() {
+        let (_d, f) = setup();
         f.set(&n(), &s("k")).unwrap();
         f.delete(&n()).unwrap();
         assert_eq!(f.get(&n()).unwrap(), None);

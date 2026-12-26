@@ -6,6 +6,7 @@
 use crate::path::Result;
 use paddock_commands::CommandError;
 use paddock_env::winpath::NotPlain;
+use paddock_env::{There, there};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -247,7 +248,22 @@ pub fn find_vscode(
 
 /// VS Code's launcher on this machine, if it is installed (the search of [`find_vscode`] with the real environment and file system).
 pub fn installed_vscode() -> Option<PathBuf> {
-    find_vscode(Os::CURRENT, &|v| std::env::var_os(v), &|p| p.is_file())
+    find_vscode(Os::CURRENT, &|v| std::env::var_os(v), &is_launcher)
+}
+
+/// Whether the editor's launcher is at `candidate`. One that can't be looked at is not used, and the log says so: another place may have it.
+fn is_launcher(candidate: &Path) -> bool {
+    match there(candidate.metadata()) {
+        There::Yes(found) => found.is_file(),
+        There::No => false,
+        There::NotKnown(e) => {
+            log::warn!(
+                "whether the editor is at {} is not known: {e}",
+                candidate.display()
+            );
+            false
+        }
+    }
 }
 
 /// The largest line number accepted for "open at line".
@@ -354,14 +370,20 @@ pub fn spawn_detached(
                         }
                         return;
                     }
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
-                    _ => {
-                        log::warn!("Opener helper timed out; stopping it");
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(POLL);
+                        continue;
                     }
+                    Ok(None) => log::warn!("Opener helper timed out; stopping it"),
+                    Err(e) => log::warn!(
+                        "whether the opener helper has ended can't be asked ({e}); stopping it"
+                    ),
                 }
+                // A helper that can't be stopped is not waited for: that wait might never end.
+                if let Err(e) = child.kill().and_then(|()| child.wait()) {
+                    log::warn!("Opener helper could not be stopped: {e}");
+                }
+                return;
             }
         })
 }

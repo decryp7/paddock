@@ -551,7 +551,7 @@ mod windows_tests {
         }
         // Removing the tree removes the junction and not its target.
         port.remove_tree(&text(&junction)).unwrap();
-        assert!(target.join("prog.exe").exists());
+        assert!(target.join("prog.exe").try_exists().unwrap());
     }
 
     #[test]
@@ -620,7 +620,7 @@ mod windows_tests {
             std::fs::symlink_metadata(&junction).is_ok(),
             "a link is never swept"
         );
-        assert!(outside.join("keep.txt").exists());
+        assert!(outside.join("keep.txt").try_exists().unwrap());
     }
 
     #[test]

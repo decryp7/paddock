@@ -17,6 +17,7 @@
 
 use super::files::FileKind;
 use super::trust::{Node, Style, TrustPort};
+use paddock_env::{There, there};
 use std::io;
 
 #[cfg(unix)]
@@ -65,18 +66,22 @@ fn rename_aside_free(path: &str) -> io::Result<String> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    for n in 0..100 {
-        let aside = format!("{path}.untrusted-{secs}-{n}");
-        if std::fs::symlink_metadata(&aside).is_ok() {
-            continue;
-        }
-        std::fs::rename(path, &aside)?;
-        return Ok(aside);
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no free name to move the folder aside",
-    ))
+    let aside = free_name(path, secs, |p| std::fs::symlink_metadata(p))?;
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// The first name that is known to be free. One that can't be looked at counts as taken: a rename could replace what is there.
+fn free_name<T>(path: &str, secs: u64, look: impl Fn(&str) -> io::Result<T>) -> io::Result<String> {
+    (0..100)
+        .map(|n| format!("{path}.untrusted-{secs}-{n}"))
+        .find(|name| matches!(there(look(name)), There::No))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no name to move the folder aside is known to be free",
+            )
+        })
 }
 
 /// Removes the oldest `<name>.untrusted-<secs>-<n>` entries in `parent` beyond the newest `keep` (see [`rename_aside_free`]),
@@ -199,6 +204,17 @@ pub(super) mod tests {
     use super::*;
     use crate::privileged::trust::Security;
 
+    #[test]
+    fn a_name_that_cannot_be_looked_at_is_not_a_free_one() {
+        let free = free_name("/x", 7, |name| match name {
+            "/x.untrusted-7-0" => Ok(()),
+            "/x.untrusted-7-1" => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        assert_eq!(free.unwrap(), "/x.untrusted-7-2");
+        assert!(free_name("/x", 7, |_| Ok(())).is_err());
+    }
+
     /// The real port, reporting every owner as the trusted one (the tests cannot make root-owned or Administrators-owned
     /// folders): for the tests of the sweep.
     pub(super) struct Trusting(pub RealTrust);
@@ -293,7 +309,7 @@ pub(super) mod tests {
             "Dyno.untrusted-3-0",
         ] {
             assert!(
-                parent.join(kept).exists(),
+                parent.join(kept).try_exists().unwrap(),
                 "{kept} is not the helper's and stays"
             );
         }
@@ -327,7 +343,7 @@ pub(super) mod tests {
             std::fs::symlink_metadata(parent.join("Dyno.untrusted-1-0")).is_ok(),
             "the link stays"
         );
-        assert!(outside.join("keep.txt").exists());
+        assert!(outside.join("keep.txt").try_exists().unwrap());
         // Owned by the user running the test (not root): not the helper's, so not touched.
         if unsafe { libc::getuid() } != 0 {
             std::fs::create_dir(parent.join("Dyno.untrusted-4-0")).unwrap();
@@ -337,7 +353,7 @@ pub(super) mod tests {
                     .unwrap()
                     .is_empty()
             );
-            assert!(parent.join("Dyno.untrusted-4-0").exists());
+            assert!(parent.join("Dyno.untrusted-4-0").try_exists().unwrap());
         }
     }
 }

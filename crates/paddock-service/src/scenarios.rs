@@ -1227,6 +1227,63 @@ fn a_run_value_with_no_program_in_it_stops_no_old_agent() {
 }
 
 #[test]
+fn an_old_agent_that_cannot_be_looked_at_is_asked_to_stop_too() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    sys.answer(
+        "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        Output::ok("    Dyno    REG_SZ    \"C:\\Old\\dyno-agent.exe\" run\r\n"),
+    );
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    // The read-back is the same canned answer: not as written, which is not the point here.
+    assert!(b.register().is_err());
+    let stop = "C:\\Old\\dyno-agent.exe stop";
+    assert!(
+        sys.commands().iter().any(|c| c == stop),
+        "{:?}",
+        sys.commands()
+    );
+}
+
+#[test]
+fn a_program_that_cannot_be_looked_at_is_neither_there_nor_missing() {
+    use crate::backend::Backend;
+    let sys = FakeSystem::new();
+    sys.unreadable_program("/srv/p");
+    let mut unit = systemd(&sys, "/srv/p");
+    sys.put_file(unit_path(), &unit.definition());
+    let i = unit.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let mut file = LaunchdFile::new(
+        pitwall(),
+        501,
+        "/agents/p.plist".into(),
+        Target::exe("/srv/p"),
+        Box::new(sys.clone()),
+    );
+    file.register().unwrap();
+    let i = file.inspect();
+    assert_eq!(
+        (i.program.as_deref(), i.program_exists),
+        (Some("/srv/p"), None)
+    );
+    let sim = launchd(7, Some(7));
+    wire(&sim, &sys);
+    let mut bundled = LaunchdBundled::new(
+        pitwall(),
+        501,
+        Box::new(SimApp(sim, sys.clone())),
+        Box::new(sys.clone()),
+    );
+    bundled.know_copy(Some("/srv/p"), Some("/srv/p"));
+    assert_eq!(bundled.inspect().program_exists, None);
+}
+
+#[test]
 fn run_entry_failure_paths() {
     use crate::backend::{Backend, Registration};
     let sys = FakeSystem::new();
@@ -1295,7 +1352,45 @@ fn run_entry_failure_paths() {
     assert!(b.evict().is_err());
     let i = b.inspect();
     assert_eq!((i.points_here, i.program_exists), (Some(false), Some(true)));
+    // A program that can't be looked at is neither gone nor stopped.
+    sys.unreadable_program("C:\\Old\\dyno-agent.exe");
+    assert!(b.evict().is_err(), "it may still run");
+    assert_eq!(b.inspect().program_exists, None);
     assert!(b.job_gone() && b.capabilities().automatic);
+}
+
+#[test]
+fn a_registry_that_does_not_answer_is_never_read_as_nothing_registered_or_switched_on() {
+    use crate::backend::{Backend, Registration};
+    const APPROVED: &str = "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    let sys = FakeSystem::new();
+    let mut b = WindowsRun::new(dyno(), Target::exe(DYNO_EXE), Box::new(sys.clone()));
+    let not_known = |b: &mut WindowsRun| matches!(b.inspect().registration, Registration::Unavailable(why) if !why.is_empty());
+    // Exit 1 is "not there"; every other refusal is not known.
+    sys.answer("reg query", Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Absent);
+    sys.answer("reg query", Output::code(5));
+    assert!(not_known(&mut b));
+    // Which agent runs is not known: another copy's is not stopped in its place, and the caller hears it.
+    sys.put_program(DYNO_EXE);
+    let e = b.evict().unwrap_err();
+    assert!(e.contains("not known"), "{e}");
+    assert!(!sys.commands().iter().any(|c| c.ends_with("stop")));
+    // The value is there, and whether the user switched it off cannot be read.
+    sys.answer(
+        "reg query",
+        Output::ok(&format!("    Dyno    REG_SZ    {}\r\n", b.definition())),
+    );
+    sys.answer(APPROVED, Output::code(1));
+    assert_eq!(b.inspect().registration, Registration::Registered);
+    sys.answer(APPROVED, Output::code(5));
+    assert!(not_known(&mut b));
+    sys.on(APPROVED, |_, _| Err(RunError::TimedOut("reg".into())));
+    assert!(not_known(&mut b));
+    // The manager passes it on: not known is not "not installed".
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Manager::new("Dyno", Box::new(b), d.path(), "net.x", "1.0.0", || true);
+    assert!(m.installed().unwrap_err().contains("Startup apps"));
 }
 
 #[test]
@@ -1672,7 +1767,7 @@ fn backend_contract_details() {
     );
     assert!(bundled.replace_in_one_step().is_none());
     assert_eq!(bundled.definition(), None);
-    // launchd's disabled list that cannot be read is "not switched off".
+    // launchd's disabled list that cannot be read changes nothing here: SMAppService says itself whether the item is allowed.
     sys.answer("/bin/launchctl print-disabled", Output::code(1));
     assert_eq!(bundled.inspect().registration, Registration::Absent);
     // A plist or unit that cannot be read.
@@ -1700,6 +1795,11 @@ fn backend_contract_details() {
         Output::ok(&format!("\"{LABEL}\" => disabled\n")),
     );
     assert_eq!(file.inspect().registration, Registration::SwitchedOff);
+    // The list of switches cannot be read: the user may have switched it off.
+    sys.answer("/bin/launchctl print-disabled", Output::code(1));
+    assert!(
+        matches!(file.inspect().registration, Registration::Unavailable(w) if w.contains("switched off"))
+    );
     // Through the trait: the file-based definitions.
     let as_dyn: [&dyn Backend; 2] = [&file, &unit];
     assert!(as_dyn.iter().all(|b| b.definition().is_some()));

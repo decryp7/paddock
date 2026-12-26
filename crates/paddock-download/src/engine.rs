@@ -8,12 +8,13 @@
 use crate::config::{Config, MAX_CONNECTIONS};
 use crate::error::DownloadError;
 use crate::hosts::{HostCaps, Permit};
-use crate::request::{Integrity, Request, Sha256Digest};
+use crate::request::{Host, Integrity, Request, Sha256Digest};
 use crate::resume::ResumeState;
 use crate::transport::{
     ByteRange, ContentRange, Get, Header, Response, Transport, is_identity, parse_content_range,
     parse_length, parse_retry_after, validator,
 };
+use paddock_env::{There, there};
 use paddock_jobs::time::Clock;
 use paddock_jobs::{CancelToken, HashingWriter, JobContext, Phase};
 use std::collections::BTreeMap;
@@ -237,9 +238,11 @@ impl Downloader {
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // conformance: dropped-error — asked to refuse early; a disk that is full stops the write with its own error
         let Ok(free) = (self.free_space)(dir) else {
             return Ok(());
         };
+        // Not known counts as nothing written yet: that asks for more room than needed, never for less.
         let written = std::fs::metadata(req.part_path())
             .map_or(0, |m| m.len())
             .min(size);
@@ -259,7 +262,8 @@ impl Downloader {
         let (tx, rx) = std::sync::mpsc::channel();
         let (net, r, c) = (self.net.clone(), req.clone(), ctl.clone());
         spawn(ctl, move || {
-            let _ = tx.send(contained(|| net.probe(&r, &c)));
+            // It fails only when the download was cancelled, and then nobody waits for the answer.
+            paddock_env::nobody_waits(tx.send(contained(|| net.probe(&r, &c))));
         })?;
         loop {
             match rx.recv_timeout(TICK) {
@@ -291,7 +295,12 @@ impl Downloader {
             Integrity::Unpinned => None,
         };
         let mut state = ResumeState::new(req.url(), size, pinned, validator.clone());
-        let part_len = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let part_len = match there(part.metadata()) {
+            There::Yes(found) => found.len(),
+            There::No => 0,
+            // It is not thrown away because it can't be looked at for a moment.
+            There::NotKnown(why) => return Err(DownloadError::Io(why)),
+        };
         let have = ResumeState::load(&resume_path)
             .filter(|s| s.matches(&state) && s.hashed <= part_len)
             .map_or(0, |s| s.hashed);
@@ -351,14 +360,14 @@ impl Downloader {
                 state.hashed = size;
                 let out = self.finalize(ctx, req, ctl, done, have, peak, true);
                 if out.as_ref().is_err_and(DownloadError::keeps_partial) {
-                    let _ = state.save(&resume_path);
+                    not_kept(state.save(&resume_path));
                 }
                 out
             }
             Err(e) => {
                 ctl.stop();
                 if e.keeps_partial() {
-                    let _ = save_progress(&resume_path, &mut state, ctl);
+                    not_kept(save_progress(&resume_path, &mut state, ctl));
                 } else {
                     remove(&part);
                     remove(&resume_path);
@@ -389,7 +398,7 @@ impl Downloader {
             transport: self.net.transport.clone(),
             hosts: self.net.hosts.clone(),
             url: req.url().to_string(),
-            host: req.host().to_string(),
+            host: req.named_host().clone(),
             headers: req.headers().to_vec(),
             config: self.net.config.clone(),
             counter: ctx.clone(),
@@ -423,6 +432,7 @@ impl Downloader {
     ) -> Result<Finished, DownloadError> {
         let mut saved = ctl.clock.monotonic();
         let mut watch = Watch::new(ctl);
+        let mut told = false;
         loop {
             if let Some(done) = lock(&ctl.outcome).take() {
                 return Ok(done);
@@ -444,7 +454,12 @@ impl Downloader {
                 });
             }
             if ctl.clock.monotonic().saturating_sub(saved) >= self.net.config.save_every {
-                let _ = tick();
+                // Tried again at the next turn; the log needs it once.
+                if let Err(e) = tick()
+                    && !std::mem::replace(&mut told, true)
+                {
+                    not_kept(Err(e));
+                }
                 saved = ctl.clock.monotonic();
             }
             ctl.wait(TICK);
@@ -510,16 +525,16 @@ impl Downloader {
 }
 
 impl Net {
-    fn permit(&self, host: &str, ctl: &Ctl) -> Result<Permit, DownloadError> {
+    fn permit(&self, host: &Host, ctl: &Ctl) -> Result<Permit, DownloadError> {
         self.hosts
-            .acquire(host, &|| ctl.halted(), &|| ctl.touch())
+            .acquire(&host.key, &|| ctl.halted(), &|| ctl.touch())
             .ok_or_else(|| ctl.halt_error())
     }
 
     /// The first request, `Range: bytes=0-0`: tells whether the host serves ranges, the size and the validator. A host that
     /// ignores the range answers 200 with the whole file, which is then streamed as it is.
     fn probe(&self, req: &Request, ctl: &Arc<Ctl>) -> Result<Probe, DownloadError> {
-        let host = req.host();
+        let host = req.named_host();
         let mut retry = Retry::default();
         loop {
             let permit = self.permit(host, ctl)?;
@@ -693,6 +708,10 @@ impl Ctl {
     fn leave_out(&self, gap: Duration) {
         let now = self.now_ms();
         let gap = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the closure always gives a value, so the update cannot be refused"
+        )]
         let _ = self
             .last
             .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
@@ -720,6 +739,10 @@ impl Ctl {
 
     fn wait(&self, d: Duration) {
         let g = lock(&self.signal.0);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+        )]
         let _ = self.signal.1.wait_timeout(g, d);
     }
 
@@ -817,7 +840,7 @@ impl Retry {
         &mut self,
         config: &Config,
         ctl: &Ctl,
-        host: &str,
+        host: &Host,
         detail: &str,
     ) -> Result<(), DownloadError> {
         self.failures += 1;
@@ -835,16 +858,16 @@ impl Retry {
         &mut self,
         config: &Config,
         hosts: &HostCaps,
-        host: &str,
+        host: &Host,
         resp: &Response,
     ) -> Result<(), DownloadError> {
         self.throttles += 1;
         if self.throttles > config.max_throttles {
             return Err(DownloadError::Throttled {
-                host: host.to_string(),
+                host: host.shown.clone(),
             });
         }
-        hosts.back_off(host, throttle_wait(config, resp));
+        hosts.back_off(&host.key, throttle_wait(config, resp));
         Ok(())
     }
 }
@@ -862,23 +885,23 @@ fn is_transient_status(s: u16) -> bool {
     s == 408 || (500..=599).contains(&s)
 }
 
-fn http(host: &str, status: u16) -> DownloadError {
+fn http(host: &Host, status: u16) -> DownloadError {
     DownloadError::Http {
-        host: host.to_string(),
+        host: host.shown.clone(),
         status,
     }
 }
 
-fn network(host: &str, detail: String) -> DownloadError {
+fn network(host: &Host, detail: String) -> DownloadError {
     DownloadError::Network {
-        host: host.to_string(),
+        host: host.shown.clone(),
         detail,
     }
 }
 
-fn encoded(host: &str, resp: &Response) -> DownloadError {
+fn encoded(host: &Host, resp: &Response) -> DownloadError {
     DownloadError::Protocol {
-        host: host.to_string(),
+        host: host.shown.clone(),
         detail: format!(
             "the host compresses the file (Content-Encoding: {})",
             resp.headers.content_encoding.as_deref().unwrap_or("")
@@ -894,8 +917,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Deletes a partial file or its saved state. One that stays costs space and nothing else: a new download writes over it, and a
+/// saved state goes on only from bytes that are read and hashed again.
 fn remove(p: &Path) {
-    let _ = std::fs::remove_file(p);
+    if let There::NotKnown(e) = there(std::fs::remove_file(p)) {
+        log::warn!("download: a file that is not needed any more could not be deleted: {e}");
+    }
+}
+
+/// Logs that the place of a stopped download could not be saved. The bytes are there, so this costs a later try some time: it
+/// goes on from the place saved before, or starts over.
+fn not_kept(saved: io::Result<()>) {
+    if let Err(e) = saved {
+        log::warn!("download: its progress could not be saved: {e}");
+    }
 }
 
 fn save_progress(path: &Path, state: &mut ResumeState, ctl: &Ctl) -> io::Result<()> {
@@ -907,9 +942,11 @@ fn save_progress(path: &Path, state: &mut ResumeState, ctl: &Ctl) -> io::Result<
 fn sync_dir(dest: &Path) {
     #[cfg(unix)]
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty())
-        && let Ok(d) = File::open(dir)
+        && let Err(e) = File::open(dir).and_then(|d| d.sync_all())
     {
-        let _ = d.sync_all();
+        // The file is whole and in its place. Only after a power cut in the next moments its name may be gone, and then it is
+        // downloaded again.
+        log::debug!("download: the folder could not be written through to the disk: {e}");
     }
     #[cfg(not(unix))]
     let _ = dest;
@@ -1059,7 +1096,7 @@ struct Segments {
     transport: Arc<dyn Transport>,
     hosts: Arc<HostCaps>,
     url: String,
-    host: String,
+    host: Host,
     headers: Vec<Header>,
     validator: Option<String>,
     config: Config,
@@ -1100,13 +1137,13 @@ impl Segments {
             board.pending.insert(at, next);
             at = next;
         }
-        *lock(&ctl.host) = req.host().to_string();
+        *lock(&ctl.host) = req.named_host().shown.clone();
         Segments {
             ctl,
             transport: d.transport.clone(),
             hosts: d.hosts.clone(),
             url: req.url().to_string(),
-            host: req.host().to_string(),
+            host: req.named_host().clone(),
             headers: req.headers().to_vec(),
             validator,
             config: d.config.clone(),
@@ -1145,6 +1182,10 @@ impl Segments {
                 if b.pending.is_empty() && b.running.is_empty() {
                     break;
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+                )]
                 let _ = self.moved.wait_timeout(b, TICK * 2);
                 continue;
             }
@@ -1152,6 +1193,10 @@ impl Segments {
                 Next::Task(t) => self.run_task(id, &t),
                 Next::Wait => {
                     let b = lock(&self.board);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "every caller looks again after the wait, and `lock` takes a poisoned lock as it is"
+                    )]
                     let _ = self.moved.wait_timeout(b, TICK);
                 }
                 Next::Done => break,
@@ -1243,6 +1288,10 @@ impl Segments {
         // One step down per throttled answer; when another connection stepped down at the same moment, that step counts.
         let l = self.limit.load(Ordering::Acquire);
         if l > 1 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it is refused when another connection stepped down in this moment, and that step counts"
+            )]
             let _ = self
                 .limit
                 .compare_exchange(l, l - 1, Ordering::AcqRel, Ordering::Acquire);
@@ -1254,8 +1303,10 @@ impl Segments {
         loop {
             let (pos, end) = t.span();
             let halt = || self.ctl.halted();
-            let permit =
-                (pos < end).then(|| self.hosts.acquire(&self.host, &halt, &|| self.ctl.touch()));
+            let permit = (pos < end).then(|| {
+                self.hosts
+                    .acquire(&self.host.key, &halt, &|| self.ctl.touch())
+            });
             let Some(permit) = permit.flatten() else {
                 return self.finish_task(t);
             };
@@ -1283,13 +1334,13 @@ impl Segments {
                 Attempt::Halted => return,
                 Attempt::Fatal(e) => return self.ctl.fail(e),
                 Attempt::Throttled(wait) => {
-                    self.hosts.back_off(&self.host, wait);
+                    self.hosts.back_off(&self.host.key, wait);
                     if self.limit.load(Ordering::Acquire) <= 1
                         && self.throttles.fetch_add(1, Ordering::AcqRel) + 1
                             > self.config.max_throttles
                     {
                         return self.ctl.fail(DownloadError::Throttled {
-                            host: self.host.clone(),
+                            host: self.host.shown.clone(),
                         });
                     }
                     self.lower_limit();
@@ -1325,7 +1376,7 @@ impl Segments {
             429 | 503 => return Ok(Attempt::Throttled(throttle_wait(&self.config, &resp))),
             200 | 416 => {
                 return Err(DownloadError::Changed {
-                    host: self.host.clone(),
+                    host: self.host.shown.clone(),
                     detail: format!("a range request was answered HTTP {}", resp.status),
                 });
             }
@@ -1343,7 +1394,7 @@ impl Segments {
         if !matches!(range, Some(ContentRange::Bytes { start, total, .. }) if start == pos && total.is_none_or(|n| n == self.size))
         {
             return Err(DownloadError::Protocol {
-                host: self.host.clone(),
+                host: self.host.shown.clone(),
                 detail: format!(
                     "asked for bytes from {pos}, the host answered {:?}",
                     resp.headers.content_range
@@ -1429,7 +1480,7 @@ struct Stream {
     transport: Arc<dyn Transport>,
     hosts: Arc<HostCaps>,
     url: String,
-    host: String,
+    host: Host,
     headers: Vec<Header>,
     config: Config,
     counter: JobContext,
@@ -1440,7 +1491,7 @@ struct Stream {
 
 impl Stream {
     fn run(self, file: File, first: Option<(Response, Permit)>) {
-        *lock(&self.ctl.host) = self.host.clone();
+        *lock(&self.ctl.host) = self.host.shown.clone();
         self.ctl.touch();
         match self.transfer(file, first) {
             Ok(Some(done)) => self.ctl.finish(done),
@@ -1495,7 +1546,7 @@ impl Stream {
     fn request(&self, retry: &mut Retry) -> Result<Option<(Response, Permit)>, DownloadError> {
         let permit = self
             .hosts
-            .acquire(&self.host, &|| self.ctl.halted(), &|| self.ctl.touch())
+            .acquire(&self.host.key, &|| self.ctl.halted(), &|| self.ctl.touch())
             .ok_or_else(|| self.ctl.halt_error())?;
         let get = Get {
             url: &self.url,
@@ -1552,7 +1603,7 @@ impl Stream {
             || (self.size.is_some() && length.is_some() && length != self.size)
         {
             return Err(StreamError::Fatal(DownloadError::Changed {
-                host: self.host.clone(),
+                host: self.host.shown.clone(),
                 detail: "the host describes another file after reconnecting".into(),
             }));
         }

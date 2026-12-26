@@ -57,6 +57,7 @@ fn documented_codes_never_change() {
         (Exit::BadDir, 3),
         (Exit::Usage, 4),
         (Exit::Failed, 5),
+        (Exit::UpdatesUnsafe, 6),
         (Exit::StillRunning, 11),
         (Exit::Refused(Refusal::NoKey), 20),
         (Exit::Refused(Refusal::Busy), 21),
@@ -69,6 +70,9 @@ fn documented_codes_never_change() {
         (Exit::Refused(Refusal::StartFailed), 28),
         (Exit::Refused(Refusal::WrongProduct), 29),
         (Exit::Refused(Refusal::Squatted), 30),
+        (Exit::Refused(Refusal::InstallerEnded), 31),
+        (Exit::Refused(Refusal::UpdatesFolder), 32),
+        (Exit::Refused(Refusal::LockUnknown), 33),
     ];
     for (exit, code) in table {
         assert_eq!(exit.code(), code, "{exit:?}");
@@ -95,4 +99,116 @@ fn never_panics() {
     for i in inputs {
         let _ = parse(&i);
     }
+}
+
+/// The lines of a macro of the installer include, without comments and indentation.
+fn include_macro(name: &str) -> Vec<String> {
+    let include = include_str!("../../nsis/paddock-per-machine.nsh");
+    let mut lines = include
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| l.split_whitespace().take(2).ne(["!macro", name]));
+    assert!(lines.next().is_some(), "the include has no macro {name}");
+    lines
+        .take_while(|l| *l != "!macroend")
+        .filter(|l| !l.is_empty() && !l.starts_with(';'))
+        .map(String::from)
+        .collect()
+}
+
+fn position(lines: &[String], start: &str) -> usize {
+    lines
+        .iter()
+        .position(|l| l.starts_with(start))
+        .unwrap_or_else(|| panic!("no line `{start}` in {lines:#?}"))
+}
+
+// These read the include's text; `nsis/test/run-harness.ps1` runs it, in the Windows test VM only.
+
+#[test]
+fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service() {
+    let lines = include_macro("PADDOCK_DIR_ACCEPTED");
+    let at = position(&lines, "${If} $0 == 6");
+    assert_eq!(lines[at + 1..], ["StrCpy $0 0", "${EndIf}"]);
+}
+
+/// An install, unlike an uninstall, stops when its updates folder could not be made safe.
+#[test]
+fn an_unsafe_updates_folder_stops_an_install() {
+    let lines = include_macro("PADDOCK_CHECK_DIR");
+    let at = position(&lines, "${If} $0 == 6");
+    assert!(
+        lines[at + 1].starts_with("!insertmacro PADDOCK_ABORT")
+            && lines[at + 1].contains("could not be made safe"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("PADDOCK_DIR_ACCEPTED") || *l == "StrCpy $0 0"),
+        "nothing turns the answer into a yes: {lines:#?}"
+    );
+}
+
+/// "Run this installer again" helps nobody who uninstalls.
+#[test]
+fn a_program_that_still_runs_is_told_with_the_step_that_fits() {
+    let lines = include_macro("PADDOCK_STOP_ALL");
+    let at = position(&lines, "${ElseIf} $0 == 11");
+    assert_eq!(
+        lines[at + 1..at + 7],
+        [
+            r#"StrCpy $3 "run this installer again""#,
+            "!ifdef __UNINSTALL__",
+            "${If} $UpdateMode <> 1",
+            r#"StrCpy $3 "uninstall ${PRODUCTNAME} again""#,
+            "${EndIf}",
+            "!endif"
+        ]
+    );
+    assert!(lines[at + 7].contains("then $3."), "{}", lines[at + 7]);
+}
+
+#[test]
+fn a_folder_compare_without_an_answer_is_made_by_the_include_itself() {
+    let lines = include_macro("PADDOCK_REINSTALL_AS_UPDATE");
+    let at = position(&lines, "${If} $0 != 0");
+    assert_eq!(
+        lines[at..at + 4],
+        [
+            "${If} $0 != 0",
+            "${AndIf} $0 != 1",
+            "${If} $EXEDIR == $INSTDIR",
+            "StrCpy $UpdateMode 1"
+        ]
+    );
+}
+
+#[test]
+fn a_real_uninstall_goes_on_when_nobody_can_say_what_runs_and_an_update_stops() {
+    let mut lines = include_macro("PADDOCK_STOP_ALL");
+    lines.drain(..position(&lines, "${ElseIf} $0 != 0"));
+    let from = position(&lines, "!ifdef __UNINSTALL__");
+    let real = position(&lines, "${If} $UpdateMode <> 1");
+    let stops: Vec<usize> = (0..lines.len())
+        .filter(|i| lines[*i] == "!insertmacro _PADDOCK_STOP_UNKNOWN")
+        .collect();
+    let [in_place, installer] = stops[..] else {
+        panic!("{lines:#?}")
+    };
+    let otherwise = from + position(&lines[from..], "${Else}");
+    assert!(from < real && real < otherwise && otherwise < in_place);
+    assert!(in_place < position(&lines, "!else") && position(&lines, "!else") < installer);
+    // The branch of a real uninstall asks Restart Manager and never ends the uninstaller.
+    let branch = lines[real..otherwise].join("\n");
+    assert!(branch.contains("_PADDOCK_STOP_FALLBACK"), "{branch}");
+    assert!(
+        !branch.contains("ABORT") && !branch.contains("Quit"),
+        "{branch}"
+    );
+    assert!(
+        include_macro("_PADDOCK_STOP_UNKNOWN")
+            .join("\n")
+            .contains("PADDOCK_ABORT")
+    );
 }

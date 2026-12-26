@@ -12,6 +12,7 @@
 //! the shared crate's, tested there over fakes); this file only wires it to Dyno's names. Nothing in the tests touches a
 //! real launch agent, unit or registry key.
 
+use crate::link::ServiceState;
 use std::path::PathBuf;
 
 /// Whether the agent answers now, asked from another thread.
@@ -20,29 +21,46 @@ pub type AnswerFn = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 /// The agent as a per-user background service. Registering and removing it are the shared
 /// [`paddock_service::login::LoginService`].
 pub trait AgentService: paddock_service::login::LoginService + Send {
-    /// Whether it is registered.
-    fn installed(&mut self) -> bool;
-    /// Whether the OS starts the agent now and restarts it when it exits (launchd, systemd), so the app must hand over
-    /// to it instead of running its own; a Windows `Run` entry only starts it at the next logon.
-    fn supervises(&mut self) -> bool {
-        false
+    /// What the OS says about it now ([`ServiceState`]); the default is an OS where no service runs the agent.
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether a service runs the agent is not known; the text says why.
+    fn state(&mut self) -> Result<ServiceState, String> {
+        Ok(ServiceState::default())
     }
     /// Registers it again when the OS cannot start what is registered, and on macOS once after every version change
     /// (an update). `agent_answers` asks whether the agent answers now. Returns whether it registered again.
     fn repair(&mut self, agent_answers: AnswerFn) -> Result<bool, String>;
-    /// Whether a registration this app made is being waited for, or is about to be made (ADR 0056): the link neither starts an
-    /// agent of its own nor retires one while this is true. False where nothing waits and in every state with no way forward.
-    fn pending(&mut self) -> bool {
-        false
-    }
     /// The service job a stop can name (launchd job, systemd user unit), when the OS supervises the agent now; `None` where
     /// there is none to stop (Windows, or nothing supervises). Quit and stop measuring stops it without removing the registration.
-    fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-        None
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether it supervises the agent is not known; the text says why and what to do.
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        Ok(None)
     }
     /// Starts the service again after it was stopped on request (the next start). Returns whether it started something.
     fn resume(&mut self) -> Result<bool, String> {
         Ok(false)
+    }
+}
+
+/// What the shared service manager says, in the link's words. A manager that is asked three times answers from three looks: one that
+/// fails after the first reads as "does not supervise", as it does for the manager itself.
+#[cfg(any(unix, test))]
+fn state_of(manager: &mut paddock_service::Manager) -> Result<ServiceState, String> {
+    Ok(ServiceState {
+        installed: manager.installed()?,
+        supervises: manager.supervises(),
+        pending: manager.pending(),
+    })
+}
+
+/// Tells the link whether a service is installed now. When that is not known, the link keeps what it knew, and the log says so.
+pub fn tell_link(link: &crate::link::AgentLink, service: &mut dyn AgentService) {
+    match service.state() {
+        Ok(state) => link.set_service_installed(state.installed),
+        Err(why) => log::warn!("It is not known whether the agent service is installed ({why}); Dyno goes on with what it knew before"),
     }
 }
 
@@ -382,7 +400,7 @@ pub fn run_first_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, link: &crate:
         autostart.as_mut(),
     ) {
         Ok(FirstRun::Applied) => {
-            link.set_service_installed(service.installed());
+            tell_link(link, service.as_mut());
             if handover {
                 link.refresh_service();
             }
@@ -488,13 +506,8 @@ impl paddock_service::login::LoginService for LinuxService {
 
 #[cfg(any(target_os = "linux", test))]
 impl AgentService for LinuxService {
-    fn installed(&mut self) -> bool {
-        self.quiet().is_ok_and(|mut m| m.installed())
-    }
-
-    /// Registered, not disabled by the user and systemd runs the unit or is about to restart it.
-    fn supervises(&mut self) -> bool {
-        self.quiet().is_ok_and(|mut m| m.supervises())
+    fn state(&mut self) -> Result<ServiceState, String> {
+        state_of(&mut self.quiet()?)
     }
 
     /// After an update (or a moved program) the unit is written again once; what the user disabled is left alone and nothing is
@@ -505,14 +518,9 @@ impl AgentService for LinuxService {
         dyno_agent::service::linux::ensure(&mut manager, true, self.cancel.flag())
     }
 
-    /// Whether a registration this app made is being waited for (the link neither starts nor retires an agent meanwhile).
-    fn pending(&mut self) -> bool {
-        self.quiet().is_ok_and(|mut m| m.pending())
-    }
-
     /// The user unit, while systemd runs it (the registration is not touched by the stop).
-    fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-        self.quiet().ok()?.stop_mechanism()
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        self.quiet()?.stop_mechanism().map_err(|e| e.0)
     }
 
     /// After a stop on request: the shared resume starts the unit again unless the user switched it off meanwhile.
@@ -557,10 +565,6 @@ impl paddock_service::login::LoginService for CliService {
 
 #[cfg(windows)]
 impl AgentService for CliService {
-    fn installed(&mut self) -> bool {
-        false
-    }
-
     fn repair(&mut self, _agent_answers: AnswerFn) -> Result<bool, String> {
         let mut s = self.service()?;
         if s.app_is_logon_entry() {
@@ -785,18 +789,10 @@ mod mac {
     }
 
     impl AgentService for SmService {
-        fn installed(&mut self) -> bool {
-            quiet_manager().is_ok_and(|mut m| m.installed())
-        }
-
-        fn pending(&mut self) -> bool {
-            quiet_manager().is_ok_and(|mut m| m.pending())
-        }
-
-        /// Enabled, not switched off in Login Items and loaded in launchd: it runs the job (`RunAtLoad`, `KeepAlive`).
+        /// It supervises when it is enabled, not switched off in Login Items and loaded in launchd (`RunAtLoad`, `KeepAlive`).
         /// Waiting for approval, switched off or dropped by launchd, it runs nothing.
-        fn supervises(&mut self) -> bool {
-            quiet_manager().is_ok_and(|mut m| m.supervises())
+        fn state(&mut self) -> Result<super::ServiceState, String> {
+            super::state_of(&mut quiet_manager()?)
         }
 
         /// After an update launchd refuses the registered agent (its stored launch constraint is the previous build's
@@ -820,8 +816,8 @@ mod mac {
         /// The launchd job `gui/<uid>/net.decryptology.dyno.agent`, while launchd holds it. The `SMAppService` registration is
         /// not touched: `launchctl bootout` takes the job out of launchd (so `KeepAlive` cannot restart it) and the registration
         /// loads it again at the next login.
-        fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-            quiet_manager().ok()?.stop_mechanism()
+        fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+            quiet_manager()?.stop_mechanism().map_err(|e| e.0)
         }
 
         /// After a stop on request launchd holds no job and `RunAtLoad` fires only when a job is loaded: the shared resume decides and
@@ -878,21 +874,43 @@ pub fn platform_service(_cancel: crate::service_ops::OpCancel) -> Box<dyn AgentS
     Box::new(CliService)
 }
 
-/// Whether the app is waiting for a registration it made (see [`AgentService::pending`]).
-pub fn service_pending() -> bool {
-    platform_service(crate::service_ops::OpCancel::default()).pending()
+/// What the OS says about the agent service now.
+///
+/// # Errors
+/// The OS could not be asked, and why.
+pub fn service_state() -> Result<ServiceState, String> {
+    platform_service(crate::service_ops::OpCancel::default()).state()
 }
 
-/// The probe the agent link asks before it starts an agent of its own (see [`crate::link::ServiceState`]).
+/// The probe the agent link asks before it starts an agent of its own (see [`ServiceState`]). A service that cannot be asked about is not
+/// known; the log says why, once per cause.
 pub fn service_probe() -> crate::link::ServiceProbe {
-    std::sync::Arc::new(|| {
-        let mut service = platform_service(crate::service_ops::OpCancel::default());
-        crate::link::ServiceState {
-            installed: service.installed(),
-            supervises: service.supervises(),
-            pending: service.pending(),
+    probe_of(service_state)
+}
+
+fn probe_of(state: impl Fn() -> Result<ServiceState, String> + Send + Sync + 'static) -> crate::link::ServiceProbe {
+    let failure = std::sync::Mutex::new(paddock_env::RepeatedFailure::default());
+    std::sync::Arc::new(move || known_or_said(state(), &mut failure.lock().unwrap_or_else(|e| e.into_inner())))
+}
+
+fn known_or_said(
+    state: Result<ServiceState, String>,
+    failure: &mut paddock_env::RepeatedFailure,
+) -> Result<ServiceState, crate::link::ServiceNotKnown> {
+    match state {
+        Ok(state) => {
+            failure.over();
+            Ok(state)
         }
-    })
+        Err(why) => {
+            if failure.note(&why) {
+                log::warn!(
+                    "It is not known whether a service runs the agent ({why}); Dyno goes on with what it knew before and asks again"
+                );
+            }
+            Err(crate::link::ServiceNotKnown)
+        }
+    }
 }
 
 /// The app's own login item ([`APP_ITEM`]): `SMAppService.mainApp` on macOS, the per-user `Run` value on Windows (never
@@ -908,6 +926,19 @@ pub fn platform_autostart<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Box<
 #[cfg(test)]
 mod tests {
     use crate::service_ops::ServiceOps;
+
+    #[test]
+    fn a_service_that_cannot_be_asked_about_is_not_known_and_an_answer_comes_through() {
+        let runs = ServiceState {
+            supervises: true,
+            ..ServiceState::default()
+        };
+        let answers = Mutex::new(vec![Ok(runs), Err("no answer".to_string()), Ok(runs)]);
+        let probe = probe_of(move || answers.lock().unwrap().pop().unwrap());
+        assert_eq!(probe(), Ok(runs));
+        assert_eq!(probe(), Err(crate::link::ServiceNotKnown));
+        assert_eq!(probe(), Ok(runs), "a failure is not remembered");
+    }
 
     /// The app's job registry with a sink that keeps every snapshot, as the Jobs view would see them.
     fn jobs_rig() -> (Arc<paddock_jobs::JobRegistry>, std::sync::mpsc::Receiver<paddock_jobs::JobSnapshot>) {
@@ -1252,14 +1283,26 @@ mod tests {
         fn the_settings_switch_registers_and_removes_the_unit() {
             let rig = Rig::new();
             let mut s = rig.service();
-            assert!(!s.installed());
+            assert_eq!(s.state(), Ok(ServiceState::default()));
             s.install().unwrap();
             assert!(rig.sys.file(&rig.unit).is_some() && rig.ctl.enabled());
             assert_eq!(rig.ctl.active(), Active::Active);
-            assert!(s.installed() && s.supervises());
+            let on = s.state().unwrap();
+            assert!(on.installed && on.supervises);
             s.uninstall().unwrap();
             assert!(rig.sys.file(&rig.unit).is_none() && !rig.ctl.enabled());
-            assert!(!s.installed() && !s.supervises());
+            assert_eq!(s.state(), Ok(ServiceState::default()));
+        }
+
+        #[test]
+        fn a_manager_that_cannot_be_made_or_asked_is_not_known_and_never_no_service() {
+            let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::default());
+            assert_eq!(unmade.state(), Err("no agent program".into()));
+            let rig = Rig::new();
+            let mut s = rig.service();
+            s.install().unwrap();
+            rig.sys.fail_reads(Some(std::io::ErrorKind::PermissionDenied));
+            assert!(s.state().unwrap_err().contains("cannot be read"));
         }
 
         #[test]
@@ -1268,7 +1311,7 @@ mod tests {
             let rig = Rig::new();
             let mut s = rig.service();
             s.install().unwrap();
-            assert!(!s.pending(), "the unit is up: nothing to wait for");
+            assert!(!s.state().unwrap().pending, "the unit is up: nothing to wait for");
             rig.ctl.user_stops();
             let record = RecordFile::new(rig.data.path(), dyno_agent::service::LABEL);
             let awaiting = |attempts| Recorded {
@@ -1281,12 +1324,12 @@ mod tests {
             };
             record.store(&awaiting(1)).unwrap();
             assert!(
-                s.pending(),
+                s.state().unwrap().pending,
                 "registered and not up yet: the link neither starts nor retires an agent"
             );
             record.store(&awaiting(paddock_service::plan::MAX_ATTEMPTS)).unwrap();
             assert!(
-                !s.pending(),
+                !s.state().unwrap().pending,
                 "the attempts are used up: nothing is coming, so the app starts its own agent"
             );
         }
@@ -1305,16 +1348,19 @@ mod tests {
             rig.ctl.user_disables();
             rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
             assert_eq!(s.repair(answers), Ok(false), "the user's disable is theirs");
-            assert!(!s.supervises(), "a disabled unit supervises nothing: the app starts its own agent");
+            assert!(
+                !s.state().unwrap().supervises,
+                "a disabled unit supervises nothing: the app starts its own agent"
+            );
         }
 
         #[test]
         fn quit_and_stop_names_the_unit_and_the_next_start_resumes_it_unless_the_user_disabled_it() {
             let rig = Rig::new();
             let mut s = rig.service();
-            assert!(s.stop_mechanism().is_none(), "nothing runs, nothing to stop");
+            assert_eq!(s.stop_mechanism(), Ok(None), "nothing runs, nothing to stop");
             s.install().unwrap();
-            let how = s.stop_mechanism().expect("the running unit");
+            let how = s.stop_mechanism().unwrap().expect("the running unit");
             assert_eq!(
                 how,
                 paddock_service::stop::StopMechanism::SystemdUser {
@@ -1362,9 +1408,6 @@ mod tests {
     }
 
     impl AgentService for FakeService {
-        fn installed(&mut self) -> bool {
-            false
-        }
         fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
             Ok(false)
         }
@@ -1376,7 +1419,7 @@ mod tests {
             calls: Calls::default().0,
             fail: false,
         };
-        assert!(!s.pending(), "the default: nothing is awaited, so the link starts its own agent");
+        assert_eq!(s.state(), Ok(ServiceState::default()), "the default: the link starts its own agent");
     }
 
     struct FakeAutostart {
@@ -1694,9 +1737,6 @@ mod tests {
     }
 
     impl AgentService for StaleService {
-        fn installed(&mut self) -> bool {
-            false
-        }
         fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
             self.calls.lock().unwrap().push("repair".into());
             Ok(std::mem::take(&mut self.stale))
@@ -1849,9 +1889,6 @@ mod tests {
     }
 
     impl AgentService for CancelsAfterInstall {
-        fn installed(&mut self) -> bool {
-            false
-        }
         fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
             Ok(false)
         }

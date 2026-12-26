@@ -5,8 +5,9 @@
 //! every sequence of them to a bounded depth and checks the invariants that apply to a systemd unit. The OS is a struct
 //! with a virtual clock, so there is no randomness, no sleeping and no real systemd (ER-14).
 
-use paddock_service::backend::{Systemd, Target};
+use paddock_service::backend::{Backend, Systemd, Target};
 use paddock_service::fake_systemd::{Active, FakeSystemd};
+use paddock_service::port::{Output, RunError};
 use paddock_service::record::RecordFile;
 use paddock_service::stop::{StopTimings, Stopped};
 use paddock_service::testing::FakeSystem;
@@ -196,6 +197,7 @@ fn quit_and_stop_names_the_user_unit_and_a_resume_starts_it_again_without_touchi
     let mut m = rig.manager(V1);
     let how = m
         .stop_mechanism()
+        .unwrap()
         .expect("an active user unit can be stopped by name");
     let mut sys = rig.sys.clone();
     assert_eq!(
@@ -213,7 +215,85 @@ fn quit_and_stop_names_the_user_unit_and_a_resume_starts_it_again_without_touchi
 fn a_stop_names_nothing_while_the_unit_runs_nothing() {
     let rig = Rig::new().installed();
     rig.ctl.user_stops();
-    assert_eq!(rig.manager(V1).stop_mechanism(), None);
+    assert_eq!(rig.manager(V1).stop_mechanism(), Ok(None));
+}
+
+#[test]
+fn a_unit_that_systemd_cannot_be_asked_about_is_never_nothing_to_stop() {
+    let rig = Rig::new().installed();
+    rig.sys.on("systemctl --user is-active", |_, _| {
+        Err(RunError::TimedOut("systemctl".into()))
+    });
+    let e = rig.manager(V1).stop_mechanism().unwrap_err();
+    assert!(
+        e.0.contains("did not finish in time") && e.0.contains(UNIT),
+        "why, and what to do: {e}"
+    );
+    // A word that is no state says as little.
+    rig.sys.answer("systemctl --user is-active", Output::ok(""));
+    assert!(rig.manager(V1).stop_mechanism().is_err());
+    // Without a unit file nothing was registered: a desktop without systemd has nothing to stop.
+    let none = Rig::new();
+    none.sys.on("systemctl --user is-active", |_, _| {
+        Err(RunError::NotStarted("no such program".into()))
+    });
+    assert_eq!(none.manager(V1).stop_mechanism(), Ok(None));
+    // A unit file that cannot be looked at is not "none".
+    none.sys
+        .fail_reads(Some(std::io::ErrorKind::PermissionDenied));
+    assert!(none.manager(V1).stop_mechanism().is_err());
+}
+
+/// The switch is the user's. While it cannot be read, a stale unit is not replaced, for that would switch it on again.
+#[test]
+fn a_switch_that_cannot_be_read_is_never_taken_for_on() {
+    for answer in [
+        Err(RunError::TimedOut("systemctl".into())),
+        Ok(Output {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "Failed to get unit file state: Connection reset by peer\n".into(),
+        }),
+    ] {
+        let rig = Rig::new().installed();
+        rig.sys.put_file(
+            &rig.unit_path,
+            "[Service]\nExecStart=/old/model-agent run\n",
+        );
+        rig.ctl.user_disables();
+        let why = answer.clone();
+        rig.sys
+            .on("systemctl --user is-enabled", move |_, _| why.clone());
+        let mark = rig.mark();
+        rig.manager(V2).on_start(&never());
+        assert_eq!(rig.changes_since(mark), Vec::<String>::new(), "{answer:?}");
+        assert!(!rig.ctl.enabled());
+    }
+}
+
+/// What ran before may still run its old program, and nobody can tell: the new one is started all the same.
+#[test]
+fn a_replaced_unit_that_could_not_be_read_is_restarted() {
+    let rig = Rig::new();
+    let mut backend = Systemd::new(
+        spec(),
+        rig.unit_path.clone(),
+        Target::exe(rig.exe.clone()),
+        Box::new(rig.sys.clone()),
+    );
+    // The read-back after it fails too, which is an error of its own.
+    let restarts = || {
+        rig.sys
+            .commands()
+            .iter()
+            .filter(|c| c.contains(" restart "))
+            .count()
+    };
+    backend.register().unwrap();
+    assert_eq!(restarts(), 0, "nothing was there, so nothing is restarted");
+    rig.sys.fail_reads(Some(std::io::ErrorKind::InvalidData));
+    assert!(backend.register().is_err());
+    assert_eq!(restarts(), 1);
 }
 
 #[test]
@@ -249,7 +329,7 @@ fn a_restart_loop_is_systemds_and_is_neither_registered_over_nor_hidden() {
     assert_eq!(m.on_start(&never()), Started::Left(Hold::Healthy));
     assert_eq!(rig.changes_since(mark), Vec::<String>::new());
     assert!(
-        m.installed(),
+        m.installed().unwrap(),
         "a failed unit is still the user's registration"
     );
 }
@@ -508,7 +588,7 @@ fn step(w: &mut Walk, e: Do) {
         }
         Do::Stop => {
             let mut sys = w.rig.sys.clone();
-            if let Some(how) = w.rig.manager(w.version).stop_mechanism() {
+            if let Ok(Some(how)) = w.rig.manager(w.version).stop_mechanism() {
                 let _ = paddock_service::stop::stop(&mut sys, &how, StopTimings::default());
             }
         }

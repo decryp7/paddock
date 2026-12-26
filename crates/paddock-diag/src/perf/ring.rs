@@ -220,12 +220,12 @@ impl Ring {
     }
 
     /// The ring file's bytes.
-    pub fn to_bytes(&self, now_ms: u64) -> Vec<u8> {
+    pub fn to_bytes(&self, now_ms: u64) -> serde_json::Result<Vec<u8>> {
         let file = RingFile {
             schema: SCHEMA,
             entries: self.snapshot(now_ms),
         };
-        serde_json::to_vec(&file).unwrap_or_default()
+        serde_json::to_vec(&file)
     }
 
     /// Reads a ring file: names re-cleaned, expired and surplus entries dropped, future times clamped.
@@ -438,7 +438,7 @@ mod tests {
         let mut ring = Ring::new();
         ring.insert(slow("a", 100, 5), NOW);
         ring.insert(slow("b", 300, 7), NOW);
-        let back = Ring::parse(&ring.to_bytes(NOW), NOW).unwrap();
+        let back = Ring::parse(&ring.to_bytes(NOW).unwrap(), NOW).unwrap();
         assert_eq!(back.snapshot(NOW), ring.snapshot(NOW));
     }
 

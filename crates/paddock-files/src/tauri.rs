@@ -96,7 +96,7 @@ impl WindowGrants {
     /// An existing file the user chose, to read.
     pub fn read_file(&self, raw: &str, extensions: &[&str]) -> Result<GrantedPath, CommandError> {
         let g = self.read(raw, extensions)?;
-        if !g.path().is_file() {
+        if !crate::path::metadata(g.path())?.is_file() {
             return Err(CommandError::invalid(format!(
                 "{} is not a file",
                 g.path().display()
@@ -108,7 +108,7 @@ impl WindowGrants {
     /// An existing folder the user chose, to read.
     pub fn read_dir(&self, raw: &str) -> Result<GrantedPath, CommandError> {
         let g = self.read(raw, &[])?;
-        if !g.path().is_dir() {
+        if !crate::path::metadata(g.path())?.is_dir() {
             return Err(CommandError::invalid(format!(
                 "{} is not a folder",
                 g.path().display()
@@ -175,7 +175,10 @@ pub fn opened<R: Runtime>(
 }
 
 fn announce<R: Runtime>(app: &AppHandle<R>, files: &Files) {
-    // A failed emit means the app is closing; nothing is left to tell.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it fails only while the app closes: no window is left to tell"
+    )]
     let _ = app.emit(RECENT_EVENT, files.recents().list());
 }
 
@@ -203,6 +206,10 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
                 let payload = DroppedFiles {
                     paths: granted.iter().map(GrantedPath::text).collect(),
                 };
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it fails only while the app closes: no window is left to tell"
+                )]
                 let _ = window.emit_to(window.label(), DROPPED_EVENT, payload);
             }
         }

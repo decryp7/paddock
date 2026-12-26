@@ -155,7 +155,10 @@ impl Ratchet {
         let mut dir: PathBuf = Path::new(manifest_dir).to_path_buf();
         loop {
             let candidate = dir.join(FILE);
-            if candidate.is_file() {
+            if candidate
+                .try_exists()
+                .map_err(|e| format!("{}: {e}", candidate.display()))?
+            {
                 let text = std::fs::read_to_string(&candidate)
                     .map_err(|e| format!("{}: {e}", candidate.display()))?;
                 return Ratchet::parse(&text).map_err(|e| format!("{}: {e}", candidate.display()));

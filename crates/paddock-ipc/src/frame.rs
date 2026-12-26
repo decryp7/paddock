@@ -260,8 +260,10 @@ pub struct FrameHead {
     pub id: Option<u64>,
 }
 
-/// Reads the kind and call id from the start of a frame body without decoding the rest.
+/// Reads the kind and call id from the start of a frame body without decoding the rest; `None` for a body that does not start
+/// like a frame.
 pub fn peek_head(body: &[u8]) -> Option<FrameHead> {
+    // conformance: dropped-error — the bytes are no frame, which is what `None` says
     let (variant, rest) = postcard::take_from_bytes::<u32>(body).ok()?;
     let kind = match variant {
         2 => FrameKind::Call,
@@ -274,6 +276,7 @@ pub fn peek_head(body: &[u8]) -> Option<FrameHead> {
     };
     let id = match kind {
         FrameKind::Call | FrameKind::Reply | FrameKind::Item | FrameKind::Fail => {
+            // conformance: dropped-error — as above
             Some(postcard::take_from_bytes::<u64>(rest).ok()?.0)
         }
         FrameKind::Push | FrameKind::Other => None,
@@ -384,13 +387,16 @@ pub fn decode(buf: &[u8], limit: FrameLimit) -> Result<Option<(Frame, usize)>, F
 /// The frame version and the protocol version at the start of a [`Frame::Hello`] body, read without decoding the rest
 /// (a peer of another version may lay the rest out differently). `None` when the body does not start like a `Hello`.
 pub fn handshake_versions(body: &[u8]) -> Option<(u16, Option<ProtocolVersion>)> {
+    // conformance: dropped-error — the bytes are no hello, which is what `None` says; the caller refuses them
     let (variant, rest) = postcard::take_from_bytes::<u32>(body).ok()?;
     if variant != 0 {
         return None;
     }
+    // conformance: dropped-error — as above
     let (version, rest) = postcard::take_from_bytes::<u16>(rest).ok()?;
     let protocol = if version >= 2 {
         postcard::take_from_bytes::<ProtocolVersion>(rest)
+            // conformance: dropped-error — the whole hello is decoded after this, and refused there when this part is damaged
             .ok()
             .map(|(p, _)| p)
     } else {

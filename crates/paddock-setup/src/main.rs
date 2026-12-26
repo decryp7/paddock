@@ -7,6 +7,7 @@
 //! inherited and kept. Run by hand from a terminal it attaches to that terminal's console (see `paddock_proc::console`); started
 //! by a program without redirection it prints nothing, and `setup.log` is the record. The release gate
 //! (conformance/release/check-per-machine-installer.mjs) checks the subsystem of the staged program.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {

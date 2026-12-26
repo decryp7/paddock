@@ -107,7 +107,9 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
         "the latest activity rides on the crash"
     );
 
-    let m = CrashMarker::read(&marker).expect("the marker was written");
+    let m = CrashMarker::read(&marker)
+        .unwrap()
+        .expect("the marker was written");
     assert_eq!((m.thread.as_str(), m.process.as_str()), ("worker-7", "app"));
     assert!(
         m.log_file

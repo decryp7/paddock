@@ -22,7 +22,7 @@
 
 use crate::safe_mode::Mode;
 use crate::session::{Autosaver, SessionError, SessionInfo, SessionStore};
-use paddock_env::{There, VersionedFile, there, warned};
+use paddock_env::{There, VersionedFile, known, there, warned};
 use paddock_log::CrashMarker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -455,7 +455,13 @@ impl Lifecycle {
         // been a separate instance's, whose folder is about to be removed.
         let main = scope == InstanceScope::Main;
         let crash = main
-            .then(|| CrashMarker::read(&crash_marker))
+            .then(|| {
+                known(
+                    "How the last run crashed is not known",
+                    CrashMarker::read(&crash_marker),
+                )
+            })
+            .flatten()
             .flatten()
             .map(|m| CrashInfo {
                 in_safe_mode: read_marker(&marker_file(&instance_dir(start.data_dir, m.pid))).1,

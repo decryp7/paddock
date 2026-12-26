@@ -40,15 +40,21 @@ impl UpdateKey {
             .map_err(|e| format!("the update public key is not a minisign public key ({e})"))
     }
 
-    /// The build's key from the first non-empty of `candidates` (the build-time one, then the configured one). `None` when
-    /// there is none or it is not a valid key: then updates are not available in this build.
-    pub fn resolve<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> Option<UpdateKey> {
-        let text = candidates
+    /// The build's key from the first non-empty of `candidates` (the build-time one, then the configured one). `None` when there is none:
+    /// this build has no updates.
+    ///
+    /// # Errors
+    /// The key is damaged, and why. No other candidate is tried, and this build has no updates either.
+    pub fn resolve<'a>(
+        candidates: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<Option<UpdateKey>, String> {
+        candidates
             .into_iter()
             .flatten()
             .map(str::trim)
-            .find(|k| !k.is_empty())?;
-        UpdateKey::parse(text).ok()
+            .find(|k| !k.is_empty())
+            .map(UpdateKey::parse)
+            .transpose()
     }
 }
 
@@ -170,8 +176,10 @@ impl VerifyError {
 /// [`verify_file`] has passed** for that signature: the global signature it checks covers the comment. A caller that binds an
 /// update to a product through the signed `file:` field (paddock-setup's `apply-update`) reads it after the check.
 pub fn trusted_comment(signature: &str) -> Option<String> {
+    // conformance: dropped-error — after the check has passed it can be read; for any other text the caller refuses on `None`
     let text = decode_text(signature, "the signature").ok()?;
     Signature::decode(&text)
+        // conformance: dropped-error — as above
         .ok()
         .map(|s| s.trusted_comment().to_string())
 }

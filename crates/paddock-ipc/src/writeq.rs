@@ -146,6 +146,10 @@ impl WriteQueue {
             .into_iter()
             .flatten()
             .min();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "its two answers, woken and time passed, lead to the same step: look again"
+            )]
             let _ = self.clock.wait(left.unwrap_or(Duration::MAX), &token);
             // A waiter that timed out is still listed (the writer only drops the ones it woke): take it out.
             lock(&self.state).waiters.retain(|(w, _)| *w != id);

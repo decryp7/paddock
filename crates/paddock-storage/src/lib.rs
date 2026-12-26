@@ -28,7 +28,7 @@
 //!   in place and why. Never outside the app's own folders ([`Storage::within`]), never by itself.
 //! - [`Run`]: progress and Cancel, so both run as jobs (rule 11); `tauri` (feature) is the adapter with the commands and the
 //!   `paddock://storage` event.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // `CommandError` is the family's wire envelope (X28); it is returned only on the refusal path, never in a loop.
 #![allow(clippy::result_large_err)]
 
@@ -42,9 +42,7 @@ mod storage;
 pub mod tree;
 pub mod walk;
 
-pub use category::{
-    Category, How, Item, MAX_ID_LEN, MAX_ITEMS, Source, entries, from_this_run, valid_id,
-};
+pub use category::{Category, How, Item, MAX_ID_LEN, MAX_ITEMS, Source, from_this_run, valid_id};
 pub use error::StorageError;
 pub use model::{
     CategoryClearResult, ClearChoice, ClearRequest, ItemView, Kind, SizeNode, Skipped,

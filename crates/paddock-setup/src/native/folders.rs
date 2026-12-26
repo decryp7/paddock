@@ -25,21 +25,20 @@ pub fn create_new(path: &str, sddl: &str) -> Result<(), String> {
 }
 
 /// Makes or checks `$INSTDIR\updates`; a wrong owner, a reparse point or a non-folder is renamed aside (a link is renamed,
-/// never followed) and a new one made. Returns the action taken.
+/// never followed) and a new one made. A folder that cannot be looked at is left alone (`Err`). Returns the action taken.
 pub fn ensure_updates(path: &str) -> Result<UpdatesAction, String> {
-    let action = plan_updates_dir(&inspect_updates(path));
+    let action = plan_updates_dir(inspect_updates(path)?.as_ref());
     match action {
         UpdatesAction::Use => {}
         UpdatesAction::Create => create_new(path, UPDATES_SDDL)?,
         UpdatesAction::RenameAsideAndCreate => {
             let parent = Path::new(path).parent().ok_or("the folder has no parent")?;
-            let taken: Vec<String> = std::fs::read_dir(parent)
-                .map(|d| {
-                    d.filter_map(|e| e.ok())
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .collect()
+            let taken = std::fs::read_dir(parent)
+                .and_then(|d| {
+                    d.map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+                        .collect::<std::io::Result<Vec<String>>>()
                 })
-                .unwrap_or_default();
+                .map_err(|e| format!("the install folder could not be listed ({e})"))?;
             let aside = parent.join(aside_name(&taken));
             std::fs::rename(path, &aside)
                 .map_err(|e| format!("the folder could not be renamed aside ({e})"))?;

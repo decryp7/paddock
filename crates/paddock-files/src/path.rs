@@ -2,6 +2,7 @@
 //! system, no state.
 
 use paddock_commands::CommandError;
+use paddock_env::{There, there};
 use std::path::{Component, Path, PathBuf};
 
 /// The result of every validator: the canonical path or why not, in words for the user.
@@ -33,14 +34,22 @@ pub fn parse(raw: &str) -> Result<&Path> {
 
 /// An existing file or folder, canonicalised (links and `..` resolved).
 pub fn canonical(path: &Path) -> Result<PathBuf> {
-    paddock_env::winpath::real(path).map_err(|e| {
-        let message = format!("cannot open {}: {e}", path.display());
-        if e.kind() == std::io::ErrorKind::NotFound {
-            CommandError::not_found(message)
-        } else {
-            CommandError::io(message)
-        }
-    })
+    paddock_env::winpath::real(path).map_err(|e| cannot_open(path, &e))
+}
+
+/// Why `path` could not be looked at, in words for the user: only "nothing has this name" is "not found".
+fn cannot_open(path: &Path, e: &std::io::Error) -> CommandError {
+    let message = format!("cannot open {}: {e}", path.display());
+    if e.kind() == std::io::ErrorKind::NotFound {
+        CommandError::not_found(message)
+    } else {
+        CommandError::io(message)
+    }
+}
+
+/// What `path` is (links followed), or why it could not be looked at.
+pub(crate) fn metadata(path: &Path) -> Result<std::fs::Metadata> {
+    path.metadata().map_err(|e| cannot_open(path, &e))
 }
 
 /// Where a file will be written: its folder canonicalised (it must exist) joined with its name, which must not name a
@@ -54,22 +63,33 @@ pub fn output_target(path: &Path) -> Result<PathBuf> {
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .ok_or_else(|| CommandError::invalid("choose a folder"))?;
-    let dir = paddock_env::winpath::real(parent).map_err(|_| {
-        CommandError::not_found(format!("the folder {} does not exist", parent.display()))
+    let dir = paddock_env::winpath::real(parent).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CommandError::not_found(format!("the folder {} does not exist", parent.display()))
+        } else {
+            cannot_open(parent, &e)
+        }
     })?;
     let target = dir.join(name);
-    if target.is_dir() {
-        return Err(CommandError::invalid(format!(
+    match there(target.metadata()) {
+        There::Yes(found) if found.is_dir() => Err(CommandError::invalid(format!(
             "{} is a folder",
             target.display()
-        )));
+        ))),
+        There::Yes(_) | There::No => Ok(target),
+        There::NotKnown(e) => Err(cannot_open(&target, &e)),
     }
-    Ok(target)
+}
+
+/// Whether `path` is known to be a folder. What can't be looked at counts as a file: that is the stricter way for the checks a file goes
+/// through (its extension, whether it runs a program), and only a picture in the recent lists.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    matches!(there(path.metadata()), There::Yes(found) if found.is_dir())
 }
 
 /// Checks the extension of a file (a folder always passes). `extensions` are lower case without the dot; empty means any.
 pub fn has_extension(path: &Path, extensions: &[&str]) -> Result<()> {
-    if extensions.is_empty() || path.is_dir() {
+    if extensions.is_empty() || is_folder(path) {
         return Ok(());
     }
     let ext = path
@@ -125,7 +145,7 @@ pub fn confined(root: &Path, item: &Path) -> std::result::Result<PathBuf, String
     let (Some(name), Some(parent)) = (item.file_name(), item.parent()) else {
         return Err(outside());
     };
-    let parent = canonical(parent).map_err(|_| outside())?;
+    let parent = canonical(parent).map_err(|e| e.message)?;
     if !parent.starts_with(root) {
         return Err(outside());
     }
@@ -308,5 +328,24 @@ mod tests {
     fn file_name_falls_back() {
         assert_eq!(file_name(Path::new("/a/b.txt")), "b.txt");
         assert_eq!(file_name(Path::new("/")), "the file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_that_fails_is_told_with_its_cause_and_never_as_missing() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        // Both looks fail for an administrator too: a link to itself, and a file in the place of a folder.
+        let itself = root.join("itself.zip");
+        std::os::unix::fs::symlink(&itself, &itself).unwrap();
+        std::fs::write(root.join("f"), "x").unwrap();
+
+        assert_eq!(output_target(&itself).unwrap_err().code, ErrorCode::Io);
+        assert_eq!(metadata(&itself).unwrap_err().code, ErrorCode::Io);
+        let e = output_target(&root.join("f/sub/x.zip")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Io, "{}", e.message);
+        assert!(!e.message.contains("does not exist"), "{}", e.message);
+        let e = confined(&root, &root.join("f/sub/x")).unwrap_err();
+        assert!(e.contains("cannot open"), "{e}");
     }
 }

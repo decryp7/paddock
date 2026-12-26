@@ -804,7 +804,7 @@ impl FakeServiceManager {
 
     fn probe(self: &Arc<Self>) -> ServiceProbe {
         let me = self.clone();
-        Arc::new(move || *lock(&me.state))
+        Arc::new(move || Ok(*lock(&me.state)))
     }
 
     fn set(&self, installed: bool, supervises: bool) {
@@ -1456,7 +1456,7 @@ fn a_quit_is_taken_at_once_while_the_service_probe_never_answers() {
     r.link.set_service_probe(Arc::new(move || {
         let open = lock(&g.0);
         drop(g.1.wait_while(open, |o| !*o).unwrap_or_else(|e| e.into_inner()));
-        ServiceState::default()
+        Ok(ServiceState::default())
     }));
     let handle = r.link.spawn().unwrap();
     assert!(r.link.transitions().wait_steps(10, HANG_GUARD), "the owner stopped stepping");
@@ -1546,7 +1546,7 @@ fn the_first_look_does_not_ask_the_login_service_when_an_agent_is_there_to_conne
     r.link.set_service_probe(Arc::new(move || {
         let looks = link.transitions().current().looks;
         let _ = seen.compare_exchange(u64::MAX, looks, Ordering::SeqCst, Ordering::SeqCst);
-        ServiceState::default()
+        Ok(ServiceState::default())
     }));
     let handle = r.link.spawn().unwrap();
     // Let the link look a few times (the first look decides to connect, the connect fails, the waits that follow look again).

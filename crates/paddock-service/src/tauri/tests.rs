@@ -129,6 +129,15 @@ fn status_install_and_the_event_reach_every_window_and_health() {
     state.shutdown();
 }
 
+/// A look that broke off says so; "no background service" would be another answer.
+#[test]
+fn a_status_look_that_breaks_off_is_an_error_and_not_no_service() {
+    let r = rig(None);
+    r.sys.on("reg query", |_, _| panic!("the look breaks off"));
+    let e = invoke(&r.window, "service_status").unwrap_err();
+    assert_eq!(e["code"], "failed", "{e}");
+}
+
 fn rig_manager() -> Manager {
     let sys = FakeSystem::new();
     let spec = ServiceSpec::builder("net.a.b", "A", "a").build().unwrap();

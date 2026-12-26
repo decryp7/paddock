@@ -371,13 +371,12 @@ impl Authenticator {
             self.refuse(stream, codes::VERSION, &m, sent);
             return Err(IpcError::Version(m));
         }
-        let Ok(Frame::Hello {
-            token,
-            pid: claimed,
-            ..
-        }) = frame::decode_body(&body)
-        else {
-            return Err(IpcError::Protocol("the hello is not valid".into()));
+        let (token, claimed) = match frame::decode_body(&body) {
+            Ok(Frame::Hello { token, pid, .. }) => (token, pid),
+            Ok(_) => return Err(IpcError::Protocol("the hello is not valid".into())),
+            Err(e) => {
+                return Err(IpcError::Protocol(format!("the hello is not valid: {e}")));
+            }
         };
         if !self.token.matches(&token) {
             self.refuse(stream, codes::AUTH, "wrong token", sent);

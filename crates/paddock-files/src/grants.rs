@@ -8,8 +8,8 @@
 //! and expire after [`GRANT_TTL`] (a window's project file does not). Paths are compared canonically: `..`, `.` and links
 //! resolve before the check, so no spelling reaches another file. A read grant on a folder covers what is inside it.
 
-use crate::path::{Result, canonical, file_name, has_extension, output_target, parse};
-use paddock_commands::CommandError;
+use crate::path::{Result, canonical, file_name, has_extension, metadata, output_target, parse};
+use paddock_commands::{CommandError, ErrorCode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -125,7 +125,7 @@ impl PathGrants {
         let (canonical, tree) = match access {
             Access::Read => {
                 let c = canonical(path)?;
-                let tree = c.is_dir();
+                let tree = metadata(&c)?.is_dir();
                 (c, tree)
             }
             Access::Write => (output_target(path)?, false),
@@ -165,7 +165,21 @@ impl PathGrants {
     ) -> Vec<GrantedPath> {
         paths
             .iter()
-            .filter_map(|p| self.grant(window, p.as_ref(), Access::Read, source).ok())
+            .filter_map(
+                |p| match self.grant(window, p.as_ref(), Access::Read, source) {
+                    Ok(granted) => Some(granted),
+                    // An argument that names no file (a flag) is normal on a command line.
+                    Err(e)
+                        if source == GrantSource::CommandLine && e.code == ErrorCode::NotFound =>
+                    {
+                        None
+                    }
+                    Err(e) => {
+                        log::warn!("a path could not be granted: {}", e.message);
+                        None
+                    }
+                },
+            )
             .collect()
     }
 
@@ -233,7 +247,6 @@ impl PathGrants {
 mod tests {
     use super::*;
     use crate::path::MAX_PATH_LEN;
-    use paddock_commands::ErrorCode;
 
     fn s(p: &Path) -> String {
         p.to_string_lossy().into_owned()

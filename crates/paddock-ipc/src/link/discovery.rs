@@ -13,6 +13,7 @@
 
 use crate::frame::ProtocolVersion;
 use crate::token::Token;
+use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -44,7 +45,8 @@ pub enum Found {
     Nothing,
     /// A file whose process is not running any more.
     Stale(Discovery),
-    /// A file that others could have written or read (not owner-only, or not ours); never used.
+    /// A file that others could have written or read (not owner-only, or not ours), or that cannot be read; never used, and no
+    /// second companion is started beside it. The text says which.
     Untrusted(String),
     /// A file whose process runs.
     Live(Discovery),
@@ -115,8 +117,15 @@ fn running_from(p: paddock_proc::Presence) -> bool {
 /// Reads the discovery file at `path`, with `is_alive` deciding whether its process runs ([`is_running`] in apps; tests
 /// inject one).
 pub fn read(path: &Path, is_alive: impl Fn(&Discovery) -> bool) -> Found {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Found::Nothing;
+    let not_known = |e: std::io::Error| {
+        Found::Untrusted(format!(
+            "the discovery file cannot be read ({e}), so it is not known whether one runs"
+        ))
+    };
+    let meta = match there(path.metadata()) {
+        There::Yes(meta) => meta,
+        There::No => return Found::Nothing,
+        There::NotKnown(e) => return not_known(e),
     };
     if let Err(why) = private(path, &meta) {
         return Found::Untrusted(why);
@@ -124,10 +133,13 @@ pub fn read(path: &Path, is_alive: impl Fn(&Discovery) -> bool) -> Found {
     if meta.len() > MAX_DISCOVERY {
         return Found::Nothing;
     }
-    let Ok(d) = std::fs::read(path)
-        .map_err(|_| ())
-        .and_then(|b| serde_json::from_slice::<Discovery>(&b).map_err(|_| ()))
-    else {
+    let bytes = match there(std::fs::read(path)) {
+        There::Yes(bytes) => bytes,
+        There::No => return Found::Nothing,
+        There::NotKnown(e) => return not_known(e),
+    };
+    // conformance: dropped-error — a damaged file names no process, and the companion that starts writes its own over it
+    let Ok(d) = serde_json::from_slice::<Discovery>(&bytes) else {
         return Found::Nothing;
     };
     if is_alive(&d) {

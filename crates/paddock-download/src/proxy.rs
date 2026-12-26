@@ -441,6 +441,16 @@ pub struct ProxyRules {
     no_proxy: NoProxy,
 }
 
+/// A variable of the process. One that is no text keeps a mark in place of what cannot be read: a proxy written like that is not
+/// reached and the download says so; it is never taken for "no proxy", which would go direct.
+fn env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| shown(&v))
+}
+
+fn shown(value: &std::ffi::OsStr) -> String {
+    value.to_string_lossy().into_owned()
+}
+
 impl ProxyRules {
     /// No proxy at all.
     pub fn none() -> Self {
@@ -524,13 +534,13 @@ impl ProxyRules {
 
     /// [`from_env_with`](Self::from_env_with) over the process environment.
     pub fn from_env() -> Result<Self, DownloadError> {
-        Self::from_env_with(&|n| std::env::var(n).ok())
+        Self::from_env_with(&env)
     }
 
     /// The environment first, then (when it names no proxy) the operating system's settings; loopback always goes direct. This
     /// is what `ProxyMode::System` uses.
     pub fn detect() -> Result<Self, DownloadError> {
-        Self::detect_with(&|n| std::env::var(n).ok(), &crate::proxy_os::system_rules)
+        Self::detect_with(&env, &crate::proxy_os::system_rules)
     }
 
     /// [`detect`](Self::detect) with the environment and the system's answer injected.
@@ -688,6 +698,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(NoProxy::parse(&many).0.len(), MAX_NO_PROXY_ENTRIES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_that_is_no_text_is_not_taken_for_none() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = shown(std::ffi::OsStr::from_bytes(b"http://pro\xffxy:8080"));
+        let r = ProxyRules::from_env_with(&env(&[("https_proxy", &odd)])).unwrap();
+        assert!(!r.is_empty(), "the download would go direct");
     }
 
     #[test]

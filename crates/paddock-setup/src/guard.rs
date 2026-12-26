@@ -29,19 +29,20 @@ pub struct UninstallEntry {
 /// What the guard can look at (the registry, tokens and files in the program).
 pub trait InstallFacts {
     /// `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\<product>` exists.
-    fn machine_key_exists(&self) -> bool;
+    fn machine_key_exists(&self) -> Result<bool, String>;
     /// SID of the account running the installer.
     fn installer_account(&self) -> Option<String>;
-    /// SID of the desktop user (owner of the shell process of the installer's session).
-    fn desktop_user(&self) -> Option<String>;
+    /// SID of the desktop user (owner of the shell process of the installer's session), `None` when no shell runs there. An error never
+    /// stops the install.
+    fn desktop_user(&self) -> Result<Option<String>, String>;
     /// The names of the subkeys of `HKU`.
-    fn hku_subkeys(&self) -> Vec<String>;
-    /// The uninstall key under `HKU\<sid>`.
-    fn uninstall_key(&self, sid: &str) -> Option<UninstallEntry>;
-    /// The account's Local AppData folder, from its hive (see [`expand_local_app_data`]).
-    fn local_app_data(&self, sid: &str) -> Option<String>;
+    fn hku_subkeys(&self) -> Result<Vec<String>, String>;
+    /// The uninstall key under `HKU\<sid>`, `None` when there is none.
+    fn uninstall_key(&self, sid: &str) -> Result<Option<UninstallEntry>, String>;
+    /// The account's Local AppData folder, from its hive (see [`expand_local_app_data`]); `None` when it names none.
+    fn local_app_data(&self, sid: &str) -> Result<Option<String>, String>;
     /// Whether the file exists.
-    fn file_exists(&self, path: &str) -> bool;
+    fn file_exists(&self, path: &str) -> Result<bool, String>;
     /// The account's display name, for the message only (never logged).
     fn account_name(&self, sid: &str) -> Option<String>;
 }
@@ -60,6 +61,9 @@ pub enum Decision {
         /// The per-user program to start again as the desktop user (`/UPDATE /R`, the desktop user's own hit, file present).
         restart: Option<String>,
     },
+    /// It is not known whether this is a fresh install, or whether the installer's own account has a per-user copy (the log says why): the
+    /// install does not go on.
+    NotKnown,
 }
 
 /// The hives to scan: every name except `_Classes` hives and the well-known SIDs, in order, without duplicates.
@@ -110,6 +114,14 @@ fn yes(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
+/// `yes`, `no`, or why it is not known.
+fn answer(known: &Result<bool, String>) -> String {
+    match known {
+        Ok(b) => yes(*b).to_string(),
+        Err(why) => format!("not known ({why})"),
+    }
+}
+
 /// One account of an [`InstallFacts`] as an [`AccountProbe`].
 struct SidProbe<'a> {
     facts: &'a dyn InstallFacts,
@@ -117,13 +129,13 @@ struct SidProbe<'a> {
 }
 
 impl AccountProbe for SidProbe<'_> {
-    fn uninstall_key(&self) -> Option<UninstallEntry> {
+    fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
         self.facts.uninstall_key(self.sid)
     }
-    fn local_app_data(&self) -> Option<String> {
+    fn local_app_data(&self) -> Result<Option<String>, String> {
         self.facts.local_app_data(self.sid)
     }
-    fn file_exists(&self, path: &str) -> bool {
+    fn file_exists(&self, path: &str) -> Result<bool, String> {
         self.facts.file_exists(path)
     }
 }
@@ -137,13 +149,55 @@ pub fn decide(
     restart: bool,
     log: &mut dyn Sink,
 ) -> Decision {
-    if facts.machine_key_exists() {
+    let not_known = |log: &mut dyn Sink, what: &str| {
+        log.line(
+            "guard",
+            &format!("not known whether a per-user copy blocks the install: {what}"),
+        );
+        Decision::NotKnown
+    };
+    let machine = match facts.machine_key_exists() {
+        Ok(there) => there,
+        Err(why) => return not_known(log, &why),
+    };
+    if machine {
         log.line("guard", "not a fresh install (the per-machine uninstall key exists); the per-user guard does not run");
         return Decision::NotFresh;
     }
     let installer = facts.installer_account();
-    let desktop = facts.desktop_user();
-    let mut sids = scan_accounts(&facts.hku_subkeys());
+    let desktop = match facts.desktop_user() {
+        Ok(Some(desktop)) => Some(desktop),
+        // Never a reason to stop: reading another user's shell needs a right the installer may not have, and this guard only keeps a second
+        // copy out.
+        Err(why) => {
+            log.line(
+                "guard",
+                &format!("the desktop user is not known, so an older copy of that user is not noticed: {why}"),
+            );
+            None
+        }
+        Ok(None) => {
+            log.line(
+                "guard",
+                "no desktop user (no shell runs in this session); the installer's account is looked at",
+            );
+            None
+        }
+    };
+    if installer.is_none() {
+        return not_known(log, "the account of the installer could not be read");
+    }
+    // The other accounts never block: without the list only the two that do are looked at.
+    let mut sids = match facts.hku_subkeys() {
+        Ok(names) => scan_accounts(&names),
+        Err(why) => {
+            log.line(
+                "guard",
+                &format!("the other accounts are not looked at: {why}"),
+            );
+            Vec::new()
+        }
+    };
     for own in [&installer, &desktop].into_iter().flatten() {
         if !sids.iter().any(|s| s.eq_ignore_ascii_case(own)) {
             sids.push(own.clone());
@@ -157,8 +211,25 @@ pub fn decide(
         (None, None);
     for sid in &sids {
         let probe = SidProbe { facts, sid };
-        let found = per_user_copy(&probe, product, main);
         let (i, d) = (is(&installer, sid), is(&desktop, sid));
+        let found = match per_user_copy(&probe, product, main) {
+            Ok(found) => found,
+            Err(why) if i => return not_known(log, &why),
+            Err(why) => {
+                let whose = if d {
+                    "the desktop user's"
+                } else {
+                    "another account's"
+                };
+                log.line(
+                    "guard",
+                    &format!(
+                        "{whose} hive is skipped, so an older copy there is not noticed: {why}"
+                    ),
+                );
+                continue;
+            }
+        };
         if let PerUserCopy::Present { key, file, .. } = &found {
             let role = match (i, d) {
                 (true, true) => "installer+desktop",
@@ -172,7 +243,7 @@ pub fn decide(
                 &format!(
                     "hit role={role} key={} file={}{}",
                     yes(*key),
-                    yes(*file),
+                    answer(file),
                     if blocks {
                         " (blocks)"
                     } else {
@@ -205,7 +276,16 @@ pub fn decide(
     let restart_target = match (&desktop_hit, asked) {
         (Some(PerUserCopy::Present { dir: Some(dir), .. }), true) => {
             let program = format!(r"{dir}\{main}");
-            facts.file_exists(&program).then_some(program)
+            match facts.file_exists(&program) {
+                Ok(there) => there.then_some(program),
+                Err(why) => {
+                    log.line(
+                        "guard",
+                        &format!("not known whether the older copy can be started again: {why}"),
+                    );
+                    None
+                }
+            }
         }
         _ => None,
     };
@@ -238,6 +318,7 @@ pub fn blocked_output(message: &str, restart: Option<&str>) -> Vec<String> {
 pub fn outcome(decision: &Decision) -> (Exit, Vec<String>) {
     match decision {
         Decision::NotFresh | Decision::Proceed => (Exit::Ok, Vec::new()),
+        Decision::NotKnown => (Exit::Failed, Vec::new()),
         Decision::Blocked { message, restart } => {
             (Exit::Blocked, blocked_output(message, restart.as_deref()))
         }
@@ -246,12 +327,12 @@ pub fn outcome(decision: &Decision) -> (Exit, Vec<String>) {
 
 /// One account, for the app's own start-up probe.
 pub trait AccountProbe {
-    /// The uninstall key in this account's `HKCU`.
-    fn uninstall_key(&self) -> Option<UninstallEntry>;
-    /// This account's Local AppData.
-    fn local_app_data(&self) -> Option<String>;
+    /// The uninstall key in this account's `HKCU`, `None` when there is none.
+    fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String>;
+    /// This account's Local AppData, `None` when it names none.
+    fn local_app_data(&self) -> Result<Option<String>, String>;
     /// Whether the file exists.
-    fn file_exists(&self, path: &str) -> bool;
+    fn file_exists(&self, path: &str) -> Result<bool, String>;
 }
 
 /// A leftover per-user copy in one account.
@@ -259,40 +340,48 @@ pub trait AccountProbe {
 pub enum PerUserCopy {
     /// Neither the key nor the file.
     None,
-    /// The key and/or the program file is there.
+    /// The key and/or the program file is there, or it is not known whether the file is.
     Present {
         /// The uninstall key exists.
         key: bool,
-        /// `<Local AppData>\<product>\<main>` exists.
-        file: bool,
+        /// `<Local AppData>\<product>\<main>` exists; `Err` says why that is not known.
+        file: Result<bool, String>,
         /// The folder of the old copy, when known (from the file's place or the uninstall string).
         dir: Option<String>,
     },
 }
 
-/// The probe of section 6.2 (the same one the guard uses per account).
-pub fn per_user_copy(probe: &dyn AccountProbe, product: &str, main: &str) -> PerUserCopy {
-    let entry = probe.uninstall_key();
+/// The probe of section 6.2 (the same one the guard uses per account). `Err` says why the uninstall key could not be looked at.
+pub fn per_user_copy(
+    probe: &dyn AccountProbe,
+    product: &str,
+    main: &str,
+) -> Result<PerUserCopy, String> {
+    let entry = probe.uninstall_key()?;
     // Everything below is read from a user's hive, which that user controls: only a plain local drive-letter path is ever
     // probed (a share or device path would make the elevated installer talk to a server of the user's choosing).
-    let file_dir = probe
-        .local_app_data()
-        .filter(|l| LocalPath::parse(l).is_ok())
-        .map(|l| format!(r"{}\{product}", l.trim_end_matches('\\')))
-        .filter(|d| LocalPath::parse(&format!(r"{d}\{main}")).is_ok());
-    let file = file_dir
-        .as_ref()
-        .is_some_and(|d| probe.file_exists(&format!(r"{d}\{main}")));
+    let file_dir = probe.local_app_data().map(|local| {
+        local
+            .filter(|l| LocalPath::parse(l).is_ok())
+            .map(|l| format!(r"{}\{product}", l.trim_end_matches('\\')))
+            .filter(|d| LocalPath::parse(&format!(r"{d}\{main}")).is_ok())
+    });
+    let file = match &file_dir {
+        Ok(Some(d)) => probe.file_exists(&format!(r"{d}\{main}")),
+        Ok(None) => Ok(false),
+        Err(why) => Err(why.clone()),
+    };
     let key = entry.is_some();
-    if !key && !file {
-        return PerUserCopy::None;
+    if !key && file == Ok(false) {
+        return Ok(PerUserCopy::None);
     }
     let dir = entry
         .and_then(|e| e.uninstall_string)
         .and_then(|s| install_dir_of(&s))
         .filter(|d| LocalPath::parse(d).is_ok())
-        .or(file.then_some(file_dir).flatten());
-    PerUserCopy::Present { key, file, dir }
+        // conformance: dropped-error — `file` carries this error already, and it is asked for here only when the file is there
+        .or_else(|| file_dir.ok().flatten().filter(|_| file == Ok(true)));
+    Ok(PerUserCopy::Present { key, file, dir })
 }
 
 #[cfg(test)]
@@ -313,28 +402,44 @@ mod tests {
         keys: BTreeMap<String, UninstallEntry>,
         lad: BTreeMap<String, String>,
         files: BTreeSet<String>,
+        /// What cannot be read: `machine`, `desktop`, `hives`, `folders`, `files` or an account's SID.
+        unreadable: BTreeSet<&'static str>,
+    }
+    impl Fake {
+        fn readable(&self, what: &str) -> Result<(), String> {
+            if self.unreadable.contains(what) {
+                return Err("error 5".into());
+            }
+            Ok(())
+        }
     }
     impl InstallFacts for Fake {
-        fn machine_key_exists(&self) -> bool {
-            self.machine
+        fn machine_key_exists(&self) -> Result<bool, String> {
+            self.readable("machine")?;
+            Ok(self.machine)
         }
         fn installer_account(&self) -> Option<String> {
             self.installer.clone()
         }
-        fn desktop_user(&self) -> Option<String> {
-            self.desktop.clone()
+        fn desktop_user(&self) -> Result<Option<String>, String> {
+            self.readable("desktop")?;
+            Ok(self.desktop.clone())
         }
-        fn hku_subkeys(&self) -> Vec<String> {
-            self.hives.clone()
+        fn hku_subkeys(&self) -> Result<Vec<String>, String> {
+            self.readable("hives")?;
+            Ok(self.hives.clone())
         }
-        fn uninstall_key(&self, sid: &str) -> Option<UninstallEntry> {
-            self.keys.get(sid).cloned()
+        fn uninstall_key(&self, sid: &str) -> Result<Option<UninstallEntry>, String> {
+            self.readable(sid)?;
+            Ok(self.keys.get(sid).cloned())
         }
-        fn local_app_data(&self, sid: &str) -> Option<String> {
-            self.lad.get(sid).cloned()
+        fn local_app_data(&self, sid: &str) -> Result<Option<String>, String> {
+            self.readable("folders")?;
+            Ok(self.lad.get(sid).cloned())
         }
-        fn file_exists(&self, path: &str) -> bool {
-            self.files.contains(path)
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
+            self.readable("files")?;
+            Ok(self.files.contains(path))
         }
         fn account_name(&self, sid: &str) -> Option<String> {
             Some(format!("name-of-{}", sid.rsplit('-').next().unwrap()))
@@ -446,6 +551,79 @@ mod tests {
         let (d, log) = run(&f, false, false);
         assert_eq!(d, Decision::NotFresh);
         assert!(log.iter().any(|l| l.contains("not a fresh install")));
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_read_never_lets_the_install_go_on() {
+        for what in ["machine", INSTALLER] {
+            let mut f = base();
+            f.unreadable.insert(what);
+            let (d, log) = run(&f, false, false);
+            assert_eq!(d, Decision::NotKnown, "{what}");
+            assert_eq!(outcome(&d), (Exit::Failed, Vec::new()), "{what}");
+            assert!(log.iter().any(|l| l.contains("error 5")), "{what}: {log:?}");
+        }
+        let mut f = base();
+        f.installer = None;
+        assert_eq!(run(&f, false, false).0, Decision::NotKnown);
+    }
+
+    /// A standard user installs with an administrator's password: the shell belongs to another account, and Windows may not let the
+    /// installer read whose it is. That used to refuse every install, and no restart helped.
+    #[test]
+    fn a_desktop_user_that_cannot_be_read_never_stops_the_install() {
+        for what in ["desktop", DESKTOP] {
+            let mut f = base();
+            f.unreadable.insert(what);
+            f.keys
+                .insert(DESKTOP.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
+            let (d, log) = run(&f, false, false);
+            assert_eq!(outcome(&d), (Exit::Ok, Vec::new()), "{what}: {log:?}");
+            assert!(
+                log.iter()
+                    .any(|l| l.contains("not noticed") && l.contains("error 5")),
+                "{what}: {log:?}"
+            );
+            assert!(
+                !log.iter().any(|l| l.contains("no desktop user")),
+                "{log:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_never_blocks_does_not_block_when_it_cannot_be_read_and_the_log_says_so() {
+        for what in ["hives", "folders", "files", "desktop", DESKTOP, OTHER] {
+            let mut f = base();
+            f.unreadable.insert(what);
+            let (d, log) = run(&f, false, false);
+            assert_eq!(d, Decision::Proceed, "{what}");
+            assert!(log.iter().any(|l| l.contains("error 5")), "{what}: {log:?}");
+            // The installer's own account is still looked at.
+            f.keys
+                .insert(INSTALLER.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
+            assert!(matches!(run(&f, false, false).0, Decision::Blocked { .. }));
+        }
+    }
+
+    #[test]
+    fn an_older_copy_that_may_be_gone_is_not_named_for_a_restart() {
+        let mut f = base();
+        let dir = r"C:\Users\desk\AppData\Local\Dyno";
+        f.keys.insert(DESKTOP.into(), entry(dir));
+        f.files.insert(format!(r"{dir}\dyno.exe"));
+        f.unreadable.insert("files");
+        let (d, log) = run(&f, true, true);
+        let Decision::Blocked { message, restart } = d else {
+            panic!("{d:?}")
+        };
+        assert_eq!(restart, None);
+        assert!(message.ends_with("Then start Dyno again."), "{message}");
+        assert!(
+            log.iter()
+                .any(|l| l.contains("started again") && l.contains("error 5")),
+            "{log:?}"
+        );
     }
 
     #[test]
@@ -694,15 +872,15 @@ mod tests {
         probed: std::cell::RefCell<Vec<String>>,
     }
     impl AccountProbe for Recording {
-        fn uninstall_key(&self) -> Option<UninstallEntry> {
-            self.key.clone()
+        fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
+            Ok(self.key.clone())
         }
-        fn local_app_data(&self) -> Option<String> {
-            self.lad.clone()
+        fn local_app_data(&self) -> Result<Option<String>, String> {
+            Ok(self.lad.clone())
         }
-        fn file_exists(&self, path: &str) -> bool {
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
             self.probed.borrow_mut().push(path.to_string());
-            true
+            Ok(true)
         }
     }
 
@@ -723,7 +901,7 @@ mod tests {
             };
             assert_eq!(
                 per_user_copy(&p, "Dyno", "dyno.exe"),
-                PerUserCopy::None,
+                Ok(PerUserCopy::None),
                 "{lad}"
             );
             assert!(
@@ -739,7 +917,7 @@ mod tests {
         };
         assert!(matches!(
             per_user_copy(&ok, "Dyno", "dyno.exe"),
-            PerUserCopy::Present { file: true, .. }
+            Ok(PerUserCopy::Present { file: Ok(true), .. })
         ));
         assert_eq!(
             *ok.probed.borrow(),
@@ -758,11 +936,11 @@ mod tests {
         };
         assert_eq!(
             per_user_copy(&p, "Dyno", "dyno.exe"),
-            PerUserCopy::Present {
+            Ok(PerUserCopy::Present {
                 key: true,
-                file: false,
+                file: Ok(false),
                 dir: None
-            }
+            })
         );
         assert!(p.probed.borrow().is_empty());
     }
@@ -773,14 +951,14 @@ mod tests {
         files: Vec<String>,
     }
     impl AccountProbe for Probe {
-        fn uninstall_key(&self) -> Option<UninstallEntry> {
-            self.key.clone()
+        fn uninstall_key(&self) -> Result<Option<UninstallEntry>, String> {
+            Ok(self.key.clone())
         }
-        fn local_app_data(&self) -> Option<String> {
-            self.lad.clone()
+        fn local_app_data(&self) -> Result<Option<String>, String> {
+            Ok(self.lad.clone())
         }
-        fn file_exists(&self, path: &str) -> bool {
-            self.files.iter().any(|f| f == path)
+        fn file_exists(&self, path: &str) -> Result<bool, String> {
+            Ok(self.files.iter().any(|f| f == path))
         }
     }
 
@@ -791,7 +969,10 @@ mod tests {
             lad: Some(r"C:\L".into()),
             files: vec![],
         };
-        assert_eq!(per_user_copy(&none, "Dyno", "dyno.exe"), PerUserCopy::None);
+        assert_eq!(
+            per_user_copy(&none, "Dyno", "dyno.exe"),
+            Ok(PerUserCopy::None)
+        );
         let both = Probe {
             key: Some(entry(r"C:\L\Dyno")),
             lad: Some(r"C:\L".into()),
@@ -799,11 +980,11 @@ mod tests {
         };
         assert_eq!(
             per_user_copy(&both, "Dyno", "dyno.exe"),
-            PerUserCopy::Present {
+            Ok(PerUserCopy::Present {
                 key: true,
-                file: true,
+                file: Ok(true),
                 dir: Some(r"C:\L\Dyno".into())
-            }
+            })
         );
         let file_only = Probe {
             key: None,
@@ -812,11 +993,11 @@ mod tests {
         };
         assert_eq!(
             per_user_copy(&file_only, "Dyno", "dyno.exe"),
-            PerUserCopy::Present {
+            Ok(PerUserCopy::Present {
                 key: false,
-                file: true,
+                file: Ok(true),
                 dir: Some(r"C:\L\Dyno".into())
-            }
+            })
         );
         let key_only = Probe {
             key: Some(entry(r"C:\Other\Dyno")),
@@ -825,11 +1006,11 @@ mod tests {
         };
         assert_eq!(
             per_user_copy(&key_only, "Dyno", "dyno.exe"),
-            PerUserCopy::Present {
+            Ok(PerUserCopy::Present {
                 key: true,
-                file: false,
+                file: Ok(false),
                 dir: Some(r"C:\Other\Dyno".into())
-            }
+            })
         );
     }
 }

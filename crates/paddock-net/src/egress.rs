@@ -6,6 +6,7 @@ use crate::reach::{self, LanAccess, PublicAccess, Reach, Refusal};
 use crate::request::{Method, Request, Response, header_of};
 use crate::wire::{Lookup, Wire, WireRequest};
 use paddock_download::{Get, Header, Headers, TransportError, TransportErrorKind};
+use paddock_env::shown_address;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::Clock;
 use std::collections::HashMap;
@@ -137,7 +138,10 @@ impl Egress {
             )));
         }
         let mut url = Url::parse(&request.url).map_err(|_| {
-            NetError::Invalid(format!("{} is not a valid address.", shown(&request.url)))
+            NetError::Invalid(format!(
+                "{} is not a valid address.",
+                shown_address(&request.url)
+            ))
         })?;
         let mut method = request.method;
         let mut body = request.body.clone();
@@ -176,7 +180,7 @@ impl Egress {
             else {
                 return Ok(Streaming {
                     status: reply.status,
-                    url: shown(url.as_str()),
+                    url: without_query(&url),
                     headers: reply.headers,
                     body: reply.body,
                     redirects: hop,
@@ -213,7 +217,7 @@ impl Egress {
 
     /// The checks before a hop: scheme, login, allow-list, and the reach of every address. Returns the reach the farthest address needs.
     fn check(&self, url: &Url, limit: Reach, request: &Request) -> Result<Reach, NetError> {
-        let shown_url = shown(url.as_str());
+        let shown_url = shown_address(url.as_str());
         let host = url
             .host()
             .ok_or_else(|| NetError::Invalid(format!("{shown_url} has no host name.")))?;
@@ -271,10 +275,11 @@ impl Egress {
         match host {
             Host::Ipv4(ip) => Ok(vec![ip.into()]),
             Host::Ipv6(ip) => Ok(vec![ip.into()]),
-            Host::Domain(d) => self
-                .lookup
-                .lookup(d.as_ref(), port)
-                .map_err(|_| NetError::Connect(name.to_string())),
+            Host::Domain(d) => paddock_env::known(
+                &format!("the address of {name} could not be looked up"),
+                self.lookup.lookup(d.as_ref(), port),
+            )
+            .ok_or_else(|| NetError::Connect(name.to_string())),
         }
     }
 
@@ -311,7 +316,9 @@ impl Egress {
         } else {
             name.clone()
         })
-        .map_err(|_| NetError::Invalid(format!("{} is not a valid host name.", shown(host))))?;
+        .map_err(|_| {
+            NetError::Invalid(format!("{} is not a valid host name.", shown_address(host)))
+        })?;
         if !self.policy.host_allowed(&name) {
             return Err(NetError::NotAllowed(name));
         }
@@ -445,6 +452,7 @@ fn read_capped(
             if e.kind() == std::io::ErrorKind::TimedOut {
                 NetError::Timeout(host.to_string())
             } else {
+                paddock_env::warned(&format!("the answer of {host} broke off"), Err(e));
                 NetError::Connect(host.to_string())
             }
         })?;
@@ -454,24 +462,12 @@ fn read_capped(
     Ok(out)
 }
 
-/// The address without query, fragment or login, for messages.
-pub(crate) fn shown(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(mut u) => {
-            u.set_query(None);
-            u.set_fragment(None);
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.to_string()
-        }
-        Err(_) => url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect(),
-    }
+/// The address that answered: [`Egress::check`] let no login through.
+fn without_query(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 fn host_label(url: &str) -> String {

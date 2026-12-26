@@ -15,6 +15,7 @@
 //! - [`Egress::download_transport`]: the same policy as a `paddock_download::Transport`.
 //!
 //! Requests block; run them in a job (rule 10). Conditional requests: [`Request::if_none_match`], [`Response::not_modified`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod egress;
 mod error;

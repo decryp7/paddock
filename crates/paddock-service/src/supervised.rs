@@ -29,7 +29,7 @@ pub fn supervised_path(var: &str) -> Option<String> {
     path_for(
         !cfg!(windows) && is_supervised(var),
         paddock_proc::login_path,
-        &std::env::var("PATH").unwrap_or_default(),
+        &paddock_env::var("PATH").unwrap_or_default(),
     )
 }
 

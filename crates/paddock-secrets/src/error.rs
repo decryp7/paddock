@@ -13,12 +13,26 @@ pub enum SecretsError {
     Failed(String),
     /// The fallback file is readable by others; it is refused until fixed.
     InsecureFile(String),
+    /// **The new value is saved**; an older copy of it in the fallback file could not be deleted, and why. That copy answers as
+    /// soon as the credential store is not available, so the user has to know.
+    OldCopyLeft(String),
+    /// **The copy in the fallback file is deleted**; the credential store could not be asked, and why, so whether the value is still
+    /// there is not known. The same answer comes on a computer that has no credential store: the system's libraries report both alike
+    /// (keyring says `NoDefaultStore` whenever the store could not be started). The caller decides: an app that knows its value was
+    /// only ever in the file may go on; every other one shows it.
+    StoreNotAsked(String),
 }
 
 impl SecretsError {
     /// The text every app used to write by hand.
     pub fn unavailable(detail: impl fmt::Display) -> SecretsError {
         SecretsError::Unavailable(format!("the credential store is not available: {detail}"))
+    }
+
+    /// Whether a `set` that answered this error has saved the new value all the same (an older copy is left): a caller doesn't say "not
+    /// saved" then, and goes on with the new value.
+    pub fn value_saved(&self) -> bool {
+        matches!(self, SecretsError::OldCopyLeft(_))
     }
 }
 
@@ -32,6 +46,16 @@ impl fmt::Display for SecretsError {
             SecretsError::InsecureFile(p) => write!(
                 f,
                 "{p} can be read by other users; set its mode to 0600 and try again"
+            ),
+            SecretsError::OldCopyLeft(why) => write!(
+                f,
+                "the new value is saved, but an older copy of it in a file could not be deleted ({why}). The older copy may be \
+                 used when the credential store is not available. Save the value once more: that tries again to delete it."
+            ),
+            SecretsError::StoreNotAsked(why) => write!(
+                f,
+                "the copy in the file is deleted, but whether the value is still in the credential store is not known ({why}). Delete \
+                 it once more when the credential store is available. On a computer without one there is nothing more to do."
             ),
         }
     }

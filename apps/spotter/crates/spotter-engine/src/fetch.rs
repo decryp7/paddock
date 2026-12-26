@@ -165,7 +165,7 @@ impl PoliteFetcher {
 
     /// GETs `req`, following up to `max_redirects` redirects.
     pub async fn get(&self, req: &HttpRequest, opts: &FetchOptions) -> Result<Fetched, SourceError> {
-        let shown = req.display_url().to_string();
+        let shown = req.display_url();
         let mut headers = header_map(req)?;
         if let Some(c) = &opts.conditional {
             add_validators(&mut headers, c);

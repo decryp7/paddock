@@ -122,7 +122,7 @@ impl UpdatePort for Real<'_> {
         made.map_err(|e| {
             self.log
                 .line("apply-update", &format!("folder not usable: {e}"));
-            Refusal::InstallDir
+            Refusal::UpdatesFolder
         })
     }
 
@@ -133,8 +133,25 @@ impl UpdatePort for Real<'_> {
         let (lock, _existed) = mutex::create_lock(&ns, &self.identifier)
             .map_err(|e| squat(&mut self.log, "installer lock", e))?;
         let tried = mutex::wait(&lock, Some(std::time::Duration::ZERO));
+        if tried == handoff::WaitOutcome::Failed {
+            let e = handle::last_error();
+            self.log.line(
+                "apply-update",
+                &format!("not known whether the lock is held (error {e})"),
+            );
+        }
         // Admission looks only at objects inside the private namespace, which no standard user can hold or make.
-        let verdict = handoff::admit(tried, mutex::handoff_pending(&ns, &self.identifier));
+        let pending = match mutex::handoff_pending(&ns, &self.identifier) {
+            Ok(pending) => Some(pending),
+            Err(e) => {
+                self.log.line(
+                    "apply-update",
+                    &format!("not known whether another install is starting (error {e})"),
+                );
+                None
+            }
+        };
+        let verdict = handoff::admit(tried, pending);
         if verdict != Admit::Go
             && matches!(
                 tried,
@@ -148,9 +165,7 @@ impl UpdatePort for Real<'_> {
         match verdict {
             Admit::Go => {}
             Admit::Busy => return Err(Refusal::Busy),
-            Admit::Failed => {
-                return Err(io(&mut self.log, "wait for the lock", handle::last_error()));
-            }
+            Admit::Failed => return Err(Refusal::LockUnknown),
         }
         self.lock_owned = true;
         let handoff_event = mutex::create_handoff(&ns, &self.identifier)
@@ -332,8 +347,14 @@ impl UpdatePort for Real<'_> {
         });
         drop(out);
         drop(src);
-        if result.is_err() {
-            let _ = std::fs::remove_file(dest);
+        if result.is_err()
+            && let Err(e) = std::fs::remove_file(dest)
+        {
+            // It is never started: only a copy that was written whole and verified is. The next run's clean-up takes it.
+            self.log.line(
+                "apply-update",
+                &format!("the unfinished copy of the update could not be deleted: {e}"),
+            );
         }
         result
     }
@@ -501,8 +522,11 @@ impl UpdatePort for Real<'_> {
             self.lock_owned = false;
         }
         // An install that never started (a refusal) or ended early is over: tell anyone waiting on the signal.
-        if let Some(signal) = self.signal.take() {
-            mutex::set(&signal);
+        if let Some(Err(e)) = self.signal.take().as_ref().map(mutex::set) {
+            self.log.line(
+                "apply-update",
+                &format!("the app could not be told that the install is over (error {e})"),
+            );
         }
         self.handoff = None;
         self.lock = None;

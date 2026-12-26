@@ -55,7 +55,30 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
     assert!(r.part_path().ends_with("f.bin.part") && r.resume_path().ends_with("f.bin.part.json"));
     assert_eq!(host_of("http://h?q").unwrap(), "h");
     assert_eq!(host_of("http://h#x").unwrap(), "h");
+    // An `@` or a `:` after the host is part of the path or the query, whatever it looks like.
+    for (url, host) in [
+        ("https://nas:8443/pkg@1.2/x", "nas:8443"),
+        ("http://localhost:3000/@scope/pkg/x.tgz", "localhost:3000"),
+        ("http://[::1]:80/x@y", "[::1]:80"),
+        ("https://nas/pkg@1.zip", "nas"),
+        ("https://h.example:443/x?mail=a@b", "h.example:443"),
+        (
+            "https://bucket.example/f.zip?X-Credential=k%3A1%40eu&X-Signature=a%2Fb",
+            "bucket.example",
+        ),
+        ("https://user:p%40ss@h.example:8443/x", "h.example:8443"),
+        ("https://user@a:p@h.example/x", "h.example"),
+        ("https://h.example:/x", "h.example"),
+        ("https://80:80@h80:80/x", "h80:80"),
+        ("http://8:8080/f", "8:8080"),
+        ("http://1:1/f", "1:1"),
+        ("http://bob:1@1:1/f", "1:1"),
+    ] {
+        assert_eq!(host_of(url).unwrap(), host, "{url}");
+    }
     for bad in [
+        "http://h:99999/f",
+        "http://h:80x/f",
         "ftp://h/f",
         "http://",
         "http:///f",
@@ -67,6 +90,19 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
         let e = host_of(bad).unwrap_err();
         assert!(matches!(e, DownloadError::InvalidRequest(_)), "{bad}");
     }
+    for login in [
+        "https://bob:sec/ret@h/f",
+        "https://bob:sec#ret@h/f",
+        "bob:sec@h/f",
+        "ftp://bob:sec@h/f",
+    ] {
+        let e = host_of(login).unwrap_err().to_string();
+        assert!(
+            !e.contains("bob") && !e.contains("sec") && !e.contains("ret"),
+            "{e}"
+        );
+    }
+    assert!(!format!("{r:?}").contains("pw"), "{r:?}");
     let long = format!("http://h/{}", "a".repeat(MAX_URL_LEN));
     assert!(host_of(&long).unwrap_err().to_string().contains("too long"));
     let e = host_of(&format!("ftp://h/{}?secret=1", "b".repeat(200)))
@@ -642,7 +678,7 @@ fn a_stream_that_keeps_failing_or_reconnects_badly_gives_up() {
             actual: 5
         })
     ));
-    assert!(!req.part_path().exists());
+    assert!(!req.part_path().try_exists().unwrap());
 }
 
 #[test]
@@ -1079,7 +1115,7 @@ fn a_pinned_size_that_does_not_fit_the_disk_is_refused_before_connecting() {
         other => panic!("{other:?}"),
     }
     assert_eq!(t.calls.load(Ordering::SeqCst), 0);
-    assert!(!req.part_path().exists());
+    assert!(!req.part_path().try_exists().unwrap());
 }
 
 #[test]
@@ -1104,7 +1140,7 @@ fn the_announced_size_is_checked_once_known_and_a_kept_prefix_counts_as_written(
         tight.download(&ctx, &req),
         Err(DownloadError::NotEnoughSpace { needed, free, .. }) if needed == 200 * 1024 && free == 100 * 1024
     ));
-    assert!(!req.dest().exists());
+    assert!(!req.dest().try_exists().unwrap());
     // A partial file of 150 KiB leaves 50 KiB to write, which fits (without its resume state it is then fetched again).
     std::fs::write(req.part_path(), vec![0u8; 150 * 1024]).unwrap();
     let (ctx, _) = job();
@@ -1152,6 +1188,27 @@ fn the_platform_free_space_is_read_and_sizes_read_well() {
             .unwrap(),
             format!("the download needs {text}")
         );
+    }
+}
+
+/// Where it is not clear where the login ends, a message names no part of the address.
+#[test]
+fn a_message_names_no_host_that_may_be_a_login() {
+    let url = "https://bob:12/ret@h.example.test/f";
+    let script = Arc::new(Script::new(|_, _| {
+        Err(TransportError::new(TransportErrorKind::Tls, "refused"))
+    }));
+    let d = Downloader::new(script);
+    let dir = tempfile::tempdir().unwrap();
+    let req = Request::new(url, dir.path().join("f"), Integrity::Unpinned).unwrap();
+    let (ctx, _) = job();
+    for e in [
+        d.get_bytes(url, &Fetch::new()).unwrap_err(),
+        d.download(&ctx, &req).unwrap_err(),
+    ] {
+        let text = format!("{e} {e:?}");
+        assert!(text.contains("the server"), "{text}");
+        assert!(!text.contains("bob") && !text.contains("12"), "{text}");
     }
 }
 

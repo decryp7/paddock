@@ -64,7 +64,7 @@ impl fmt::Debug for Request {
             f,
             "Request({} {}, headers {names:?}, {} body bytes)",
             self.method.as_str(),
-            crate::egress::shown(&self.url),
+            paddock_env::shown_address(&self.url),
             self.body.len()
         )
     }

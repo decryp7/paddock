@@ -57,6 +57,10 @@ impl<R: Runtime> Emit<R> {
 
 impl<R: Runtime> ChangeSink for Emit<R> {
     fn changed(&self, change: &SettingsChanged) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails only while the app closes, and a window that missed it reads settings_overview"
+        )]
         let _ = self.0.emit(EVENT, change);
     }
 }

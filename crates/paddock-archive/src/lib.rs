@@ -15,6 +15,7 @@
 //!
 //! Formats are recognised from the content ([`Format::sniff`]). Zstd is not supported (no app needs it yet). The readers
 //! never panic on any input (a fuzz target lives in `fuzz/`).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod control;
 mod error;

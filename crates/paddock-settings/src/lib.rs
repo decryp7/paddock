@@ -35,6 +35,7 @@
 //! assert!(settings.set("pw.models", &json!({ "parallel": 2 })).unwrap().applied);
 //! assert_eq!(settings.values("pw.models").unwrap().int("parallel"), Some(2));
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod file;
 pub mod format;

@@ -88,9 +88,9 @@ impl Drop for Site {
                 .args(["/c", "rmdir", "/s", "/q"])
                 .arg(&self.0)
                 .output();
-            !self.0.exists()
+            !self.0.try_exists().unwrap()
         });
-        if self.0.exists() {
+        if self.0.try_exists().unwrap() {
             eprintln!("could not remove the test folder {}", self.0.display());
         }
     }
@@ -330,7 +330,7 @@ fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
         &["check-dir", "--dir", &site.0.to_string_lossy()],
     );
     assert_eq!((code, out.starts_with("ok ")), (0, true), "{out}");
-    assert!(site.updates().is_dir());
+    assert!(paddock_testkit::path::is_dir(site.updates()));
     let log = site.log();
     assert!(log.contains("phase=check-dir folder accepted"), "{log}");
     assert!(
@@ -431,10 +431,12 @@ fn a_hostile_updates_folder_is_renamed_aside() {
     );
     assert_eq!(code, 0);
     assert!(
-        site.0.join("updates.refused-1").exists(),
+        site.0.join("updates.refused-1").try_exists().unwrap(),
         "the junction was renamed aside"
     );
-    assert!(site.updates().is_dir() && site.log().contains("folder accepted"));
+    assert!(
+        paddock_testkit::path::is_dir(site.updates()) && site.log().contains("folder accepted")
+    );
     assert_eq!(
         std::fs::read_dir(&target).unwrap().count(),
         0,
@@ -640,6 +642,51 @@ fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
         "{}",
         site.log()
     );
+}
+
+/// Something in the place of `updates\` that the program can neither use nor move away: a file that this test holds open.
+fn updates_that_cannot_be_made_safe(site: &Site) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(site.updates())
+        .expect("hold the name")
+}
+
+#[test]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
+fn an_updates_folder_that_cannot_be_made_safe_stops_the_install_with_a_way_out() {
+    let site = Site::new("unsafe-check");
+    let held = updates_that_cannot_be_made_safe(&site);
+    let dir = site.0.to_string_lossy().into_owned();
+    let program = exe("PADDOCK_SETUP_EXE");
+    let (code, out) = run(&program, &["check-dir", "--dir", &dir]);
+    assert_eq!(code, 6, "{out}");
+    assert!(out.contains("could not be made safe"), "{out}");
+    assert!(out.contains("Restart Windows"), "the way out: {out}");
+    // Nothing is cleaned in it either. What does not need the folder still works, so that an uninstall can finish.
+    assert_eq!(run(&program, &["clean-staging", "--dir", &dir]).0, 6);
+    let clean_run = ["clean-run", "--dir", &dir, "--scope", "machine"];
+    assert_eq!(run(&program, &clean_run).0, 0);
+    // With the cause gone the same call passes.
+    drop(held);
+    let (code, out) = run(&program, &["check-dir", "--dir", &dir]);
+    assert_eq!(code, 0, "{out}");
+    assert!(site.log().contains("folder accepted"), "{}", site.log());
+}
+
+#[test]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
+fn an_updates_folder_that_cannot_be_made_safe_refuses_the_update() {
+    let site = Site::with_exe("unsafe-update", "PADDOCK_SETUP_EXE");
+    let _held = updates_that_cannot_be_made_safe(&site);
+    let (dir, file) = write_download("unsafe-update-download");
+    let (code, out) = apply(&site, &file, &sig_text(UPDATE_SIG), "9.9.9");
+    assert_eq!(code, 32, "{out}");
+    assert!(out.contains("Restart the PC"), "the way out: {out}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -898,7 +945,7 @@ fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
     );
     assert_eq!(c, 4);
     assert!(
-        !site.updates().exists(),
+        !site.updates().try_exists().unwrap(),
         "usage errors happen before any folder is made"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -1013,7 +1060,7 @@ fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
 fn a_hostile_programdata_paddock_folder_is_never_touched() {
     let site = Site::with_exe("programdata", "PADDOCK_SETUP_EXE");
     let pd = PathBuf::from(std::env::var("ProgramData").expect("ProgramData")).join("Paddock");
-    let existed = pd.exists();
+    let existed = pd.try_exists().unwrap();
     std::fs::create_dir_all(&pd).unwrap();
     let before: Vec<_> = std::fs::read_dir(&pd)
         .unwrap()
@@ -1136,13 +1183,15 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| paddock_testkit::path::is_dir(p))
         .collect();
     assert_eq!(runs.len(), 1, "one run folder: {runs:?}");
     let run_dir = &runs[0];
     let record = run_dir.join("tmp").join("fake-installer.txt");
     // A wait on the file the child writes, not a fixed sleep: it ends when the file exists (bounded).
-    let _ = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || record.exists());
+    let _ = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+        record.try_exists().unwrap()
+    });
     let text = std::fs::read_to_string(&record)
         .unwrap_or_else(|e| panic!("the installer did not run: {e}\n{}", site.log()));
     let tmp = run_dir.join("tmp").to_string_lossy().to_lowercase();
@@ -1276,7 +1325,7 @@ fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
             &busy.to_string_lossy(),
         ],
     );
-    let (busy_left, idle_left) = (busy.exists(), idle.exists());
+    let (busy_left, idle_left) = (busy.try_exists().unwrap(), idle.try_exists().unwrap());
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(
@@ -1310,7 +1359,7 @@ fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
     assert!(
         !short.is_empty()
             && !short.eq_ignore_ascii_case(&site.0.to_string_lossy())
-            && Path::new(&short).exists(),
+            && Path::new(&short).try_exists().unwrap(),
         "8.3 names must be on for the volume of the test folder: {short:?}"
     );
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["check-dir", "--dir", &short]);
@@ -1342,7 +1391,10 @@ fn check_dir_refuses_a_folder_that_users_can_change() {
     );
     assert_eq!(code, 3, "{out}");
     assert!(out.contains("not protected"), "{out}");
-    assert!(!site.updates().exists(), "a refusal writes nothing");
+    assert!(
+        !site.updates().try_exists().unwrap(),
+        "a refusal writes nothing"
+    );
 }
 
 #[test]
@@ -1584,12 +1636,9 @@ fn a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run() 
         first,
         "the first run's folder is untouched, and the refused run left none"
     );
-    assert!(
-        site.updates()
-            .join(&first[0])
-            .join("update-9.9.9.exe")
-            .is_file()
-    );
+    assert!(paddock_testkit::path::is_file(
+        site.updates().join(&first[0]).join("update-9.9.9.exe")
+    ));
     // The first installer ends (its parent, the fake, exits): the lock and the signal go with it, then an update goes through.
     let mut third = (busy, String::new());
     let _ = paddock_testkit::retry_within(paddock_testkit::HANG_GUARD, RETRY_EVERY, || {

@@ -6,7 +6,7 @@
 //!   launchd no longer holds. The read-back is `launchctl print`: launchd must no longer know the job.
 //! - systemd (user): `systemctl --user stop <unit>`, never `disable`. The read-back is `is-active`.
 
-use crate::launchctl::{bootout, job_report};
+use crate::launchctl::{ask_job, bootout};
 use crate::paths::SYSTEMCTL;
 use crate::port::System;
 use std::time::Duration;
@@ -65,17 +65,26 @@ impl std::fmt::Display for StopError {
 
 impl std::error::Error for StopError {}
 
-/// What the OS says about the job now: `Some(true)` it holds it, `Some(false)` it does not, `None` it could not be asked or
-/// said something unexpected (unknown is never "gone").
-fn held(sys: &mut dyn System, m: &StopMechanism) -> Option<bool> {
+/// The error of a caller that could not find out whether there is a job to stop.
+pub(crate) fn not_known(m: &StopMechanism, why: &str) -> StopError {
+    StopError(format!(
+        "It could not be found out whether the agent runs ({why}). {}",
+        next_step(m)
+    ))
+}
+
+/// Whether the OS holds the job now; an error when it could not be asked or said something unexpected (unknown is never "gone").
+fn held(sys: &mut dyn System, m: &StopMechanism) -> Result<bool, String> {
     match m {
-        StopMechanism::Launchd { target } => job_report(sys, target).map(|j| j.found),
+        StopMechanism::Launchd { target } => ask_job(sys, target).map(|j| j.found),
         StopMechanism::SystemdUser { unit } => {
-            let out = sys.run(SYSTEMCTL, &["--user", "is-active", unit]).ok()?;
+            let out = sys
+                .run(SYSTEMCTL, &["--user", "is-active", unit])
+                .map_err(|e| format!("systemctl is-active {e}"))?;
             match out.stdout.trim() {
-                "active" | "activating" | "deactivating" | "reloading" => Some(true),
-                "inactive" | "failed" => Some(false),
-                _ => None,
+                "active" | "activating" | "deactivating" | "reloading" => Ok(true),
+                "inactive" | "failed" => Ok(false),
+                _ => Err(format!("systemctl is-active: {}", out.reason())),
             }
         }
     }
@@ -90,7 +99,7 @@ pub fn stop(
     m: &StopMechanism,
     timings: StopTimings,
 ) -> Result<Stopped, StopError> {
-    if held(sys, m) == Some(false) {
+    if held(sys, m) == Ok(false) {
         return Ok(Stopped::AlreadyStopped);
     }
     // A command that failed or timed out may still have done its work (launchd's exit grace is longer than a command's
@@ -107,13 +116,20 @@ pub fn stop(
     };
     let mut waited = Duration::ZERO;
     loop {
-        if held(sys, m) == Some(false) {
+        let look = held(sys, m);
+        if look == Ok(false) {
             return Ok(Stopped::Stopped);
         }
         if waited >= timings.gone_wait {
             let cause = issued.err().map(|e| format!(" ({e})")).unwrap_or_default();
+            let seen = match look {
+                Err(why) => format!(
+                    "The operating system did not say whether the agent is gone ({why}) after"
+                ),
+                Ok(_) => "The operating system still reports the agent after".to_string(),
+            };
             return Err(StopError(format!(
-                "The operating system still reports the agent after {} s{cause}. {}",
+                "{seen} {} s{cause}. {}",
                 waited.as_secs(),
                 next_step(m)
             )));
@@ -229,7 +245,12 @@ mod tests {
         sys.on("/bin/launchctl print", |_, _| {
             Err(RunError::TimedOut("launchctl".into()))
         });
-        assert!(stop(&mut sys.clone(), &launchd(), FAST).is_err());
+        let e = stop(&mut sys.clone(), &launchd(), FAST).unwrap_err();
+        assert!(
+            e.0.contains("did not say whether the agent is gone (launchctl print")
+                && !e.0.contains("still reports"),
+            "it says what is known, and why not more: {e}"
+        );
     }
 
     #[test]

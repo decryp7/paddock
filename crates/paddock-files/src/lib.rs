@@ -27,7 +27,7 @@
 //!   OS, nothing that runs on open is opened, only http, https and mailto addresses are.
 //! - [`Files`] joins them, and `tauri` (feature) is the adapter the shell plugin installs: the commands below, the
 //!   [`WindowGrants`](tauri::WindowGrants) command argument for the app's own commands, and the drag-and-drop grants.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // `CommandError` is the family's wire envelope (X28); it is returned only on the refusal path, never in a loop.
 #![allow(clippy::result_large_err)]
 

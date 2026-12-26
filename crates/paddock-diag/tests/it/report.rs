@@ -714,7 +714,8 @@ fn every_crash_marker_is_reported_once_and_cleared_when_saved() {
         s.reported(&cx);
     }
     assert!(
-        !d.data().join("crash-app.json").exists() && !d.data().join("crash-agent.json").exists()
+        !d.data().join("crash-app.json").try_exists().unwrap()
+            && !d.data().join("crash-agent.json").try_exists().unwrap()
     );
     let again = Collected::collect(&app_info(), &d, &sections, &redactor(), now());
     assert!(
@@ -725,6 +726,70 @@ fn every_crash_marker_is_reported_once_and_cleared_when_saved() {
             .iter()
             .any(|f| f.name.starts_with("crash"))
     );
+}
+
+/// A marker that could not be read is not in the report, so saving the report does not clear it: it used to be called damaged and removed,
+/// and the crash was lost.
+#[test]
+fn a_crash_marker_that_cannot_be_read_is_noted_and_kept() {
+    let (_root, d) = machine();
+    let marker = d.data().join("crash-agent.json");
+    std::fs::create_dir(&marker).unwrap(); // can't be read as a file, for an administrator either
+    let sections = builtin::all();
+    let c = Collected::collect(&app_info(), &d, &sections, &redactor(), now());
+    assert!(
+        c.notes()
+            .iter()
+            .any(|n| n.contains("marker of agent cannot be read")),
+        "{:?}",
+        c.notes()
+    );
+    // It can be read again by the time the report is saved.
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::write(&marker, "the crash nobody has read").unwrap();
+    let cx = Context {
+        app: &app_info(),
+        dirs: &d,
+        now: now(),
+    };
+    for s in &sections {
+        s.reported(&cx);
+    }
+    assert!(marker.try_exists().unwrap(), "the marker is still there");
+    assert!(!d.data().join("crash-app.json").try_exists().unwrap());
+}
+
+/// A data folder that can't be listed is not "no crash".
+#[test]
+fn a_data_folder_that_cannot_be_listed_is_noted() {
+    let root = tempfile::tempdir().unwrap();
+    let d = dirs(root.path());
+    std::fs::create_dir_all(d.data().parent().unwrap()).unwrap();
+    std::fs::write(d.data(), "a file where the folder should be").unwrap();
+    let c = Collected::collect(&app_info(), &d, &builtin::all(), &redactor(), now());
+    assert!(
+        c.notes()
+            .iter()
+            .any(|n| n.contains("a crash may be missing")),
+        "{:?}",
+        c.notes()
+    );
+}
+
+/// What stands in the way of saving is told apart from a folder that isn't there.
+#[cfg(unix)]
+#[test]
+fn a_destination_that_cannot_be_looked_at_is_not_called_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let looping = root.path().join("loop.zip");
+    std::os::unix::fs::symlink(&looping, &looping).unwrap();
+    for path in [looping.clone(), looping.join("r.zip")] {
+        let why = paddock_diag::validate_destination(&path).unwrap_err();
+        assert!(
+            matches!(why, paddock_diag::DiagError::Io { .. }),
+            "{path:?}: {why}"
+        );
+    }
 }
 
 /// A log folder that cannot be listed must not say "There are no log files yet".

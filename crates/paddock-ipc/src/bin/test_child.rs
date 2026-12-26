@@ -203,8 +203,13 @@ fn main() {
             let gate = std::path::PathBuf::from(arg(2));
             // clock: data — a bound on a child whose test was killed, not a verdict
             let end = std::time::Instant::now() + std::time::Duration::from_secs(600);
-            while !gate.exists() {
-                if std::time::Instant::now() > end || !gate.parent().is_some_and(|d| d.exists()) {
+            while !gate.try_exists().expect("the gate can be looked for") {
+                if std::time::Instant::now() > end
+                    || !gate.parent().is_some_and(|d| {
+                        d.try_exists()
+                            .expect("the folder of the gate can be looked for")
+                    })
+                {
                     std::process::exit(2);
                 }
                 let mut x = 0u64;

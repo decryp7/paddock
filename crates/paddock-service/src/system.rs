@@ -10,6 +10,7 @@
 )]
 
 use crate::port::{Output, RunError, System};
+use paddock_env::{RepeatedFailure, There, there};
 use paddock_proc::{Limits, Outcome};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,15 +25,18 @@ pub const MAX_HELPER_OUTPUT: usize = 256 * 1024;
 pub const MAX_FILE: u64 = 1024 * 1024;
 
 /// The OS itself.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RealSystem {
     timeout: Duration,
+    /// Why the last program could not be looked at.
+    unread: RepeatedFailure,
 }
 
 impl Default for RealSystem {
     fn default() -> Self {
         Self {
             timeout: HELPER_TIMEOUT,
+            unread: RepeatedFailure::default(),
         }
     }
 }
@@ -113,8 +117,23 @@ impl System for RealSystem {
         std::fs::remove_file(path)
     }
 
-    fn is_program(&mut self, path: &Path) -> bool {
-        path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+    fn is_program(&mut self, path: &Path) -> Option<bool> {
+        let found = match there(path.metadata()) {
+            There::Yes(m) => m.is_file() && m.len() > 0,
+            There::No => false,
+            There::NotKnown(why) => {
+                let why = format!(
+                    "whether {} is a program is not known: {why}",
+                    path.display()
+                );
+                if self.unread.note(&why) {
+                    log::warn!("{why}");
+                }
+                return None;
+            }
+        };
+        self.unread.over();
+        Some(found)
     }
 
     fn pause(&mut self, how_long: Duration) {
@@ -278,19 +297,31 @@ mod tests {
         s.write(&f, "one").unwrap();
         s.write(&f, "two").unwrap();
         assert_eq!(s.read(&f).unwrap(), "two");
-        assert!(s.is_program(&f));
+        assert_eq!(s.is_program(&f), Some(true));
         s.remove(&f).unwrap();
         assert_eq!(
             s.remove(&f).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
-        assert!(!s.is_program(&f));
+        assert_eq!(s.is_program(&f), Some(false));
         std::fs::write(&f, "").unwrap();
-        assert!(
-            !s.is_program(&f),
+        assert_eq!(
+            s.is_program(&f),
+            Some(false),
             "an empty build placeholder is no program"
         );
-        assert!(!s.is_program(d.path()), "a folder is no program");
+        assert_eq!(
+            s.is_program(d.path()),
+            Some(false),
+            "a folder is no program"
+        );
+        #[cfg(unix)]
+        {
+            // A link to itself: the look fails for an administrator too.
+            let round = d.path().join("round");
+            std::os::unix::fs::symlink(&round, &round).unwrap();
+            assert_eq!(s.is_program(&round), None);
+        }
         s.pause(Duration::ZERO);
         assert!(s.spawn(&d.path().join("missing-program"), &[]).is_err());
     }

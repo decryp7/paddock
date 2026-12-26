@@ -36,6 +36,10 @@ impl log::Log for TracingBridge {
         let _reset = Reset;
         let kv = crate::clef::key_values(record.key_values());
         if kv.is_empty() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it always answers Ok; a record nobody listens to is no error"
+            )]
             let _ = tracing_log::format_trace(record);
             return;
         }

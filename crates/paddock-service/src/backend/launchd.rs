@@ -15,13 +15,13 @@ use super::{
     Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
     as_written, with_failure,
 };
-use crate::launchctl::{bootout, job_report};
+use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
 use crate::paths::{LAUNCHCTL, launchd_domain, launchd_target};
 use crate::port::{AppService, AppServiceStatus, RegisterError, System};
 use crate::render::{LaunchdProgram, launchd_plist};
 use crate::spec::ServiceSpec;
-use crate::stop::StopMechanism;
+use crate::stop::{StopError, StopMechanism, not_known};
 use paddock_proc::RunState;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -91,16 +91,14 @@ fn disabled_mark(sys: &mut dyn System, domain: &str, label: &str) -> DisabledMar
     }
 }
 
-/// Whether launchd's override database marks the label disabled (`None`: not listed or not readable).
-fn disabled(sys: &mut dyn System, domain: &str, label: &str) -> Option<bool> {
-    disabled_mark(sys, domain, label).as_option()
-}
-
-/// The launchd job a stop names, while launchd holds it.
-fn stop_of(sys: &mut dyn System, target: String) -> Option<StopMechanism> {
-    job_report(sys, &target)
-        .is_some_and(|r| r.found)
-        .then_some(StopMechanism::Launchd { target })
+/// The launchd job a stop names, while launchd holds it; an error when launchd could not be asked.
+fn stop_of(sys: &mut dyn System, target: String) -> Result<Option<StopMechanism>, StopError> {
+    let asked = ask_job(sys, &target);
+    let how = StopMechanism::Launchd { target };
+    match asked {
+        Ok(report) => Ok(report.found.then_some(how)),
+        Err(why) => Err(not_known(&how, &why)),
+    }
 }
 
 /// The process launchd runs for the job (`pid =` of `launchctl print`), by identity; `None` when none runs or it cannot be read.
@@ -164,7 +162,7 @@ impl LaunchdBundled {
         };
         let exists = self.sys.is_program(std::path::Path::new(&registered));
         let here = self.own.as_ref().map(|own| *own == registered);
-        (Some(registered), Some(exists), here)
+        (Some(registered), exists, here)
     }
 
     fn target(&self) -> String {
@@ -271,7 +269,7 @@ impl Backend for LaunchdBundled {
         held(self.sys.as_mut(), &target)
     }
 
-    fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         let target = self.target();
         stop_of(self.sys.as_mut(), target)
     }
@@ -375,11 +373,26 @@ impl Backend for LaunchdFile {
             }
         };
         let domain = launchd_domain(self.spec.kind(), self.uid);
-        let off = disabled(self.sys.as_mut(), &domain, self.spec.label()) == Some(true);
+        let off = match disabled_mark(self.sys.as_mut(), &domain, self.spec.label()) {
+            DisabledMark::Disabled => true,
+            DisabledMark::Enabled | DisabledMark::NotListed => false,
+            DisabledMark::Unreadable => {
+                return Inspection {
+                    registration: Registration::Unavailable(format!(
+                        "launchctl does not say whether {} is switched off. Try again.",
+                        self.spec.name()
+                    )),
+                    job,
+                    last_exit,
+                    restarts,
+                    ..Inspection::absent()
+                };
+            }
+        };
         let program = plist_program(&text);
         let program_exists = program
             .as_ref()
-            .map(|p| self.sys.is_program(std::path::Path::new(p)));
+            .and_then(|p| self.sys.is_program(std::path::Path::new(p)));
         Inspection {
             registration: if off {
                 Registration::SwitchedOff
@@ -482,7 +495,7 @@ impl Backend for LaunchdFile {
         held(self.sys.as_mut(), &target)
     }
 
-    fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         let target = self.launchd_target();
         stop_of(self.sys.as_mut(), target)
     }

@@ -19,7 +19,13 @@ impl<R: Runtime> NativePicker<R> {
 fn paths(chosen: impl IntoIterator<Item = FilePath>) -> Vec<PathBuf> {
     chosen
         .into_iter()
-        .filter_map(|p| p.into_path().ok())
+        .filter_map(|p| match p.into_path() {
+            Ok(path) => Some(path),
+            Err(e) => {
+                log::warn!("something that was chosen is not a file on this computer: {e}");
+                None
+            }
+        })
         .collect()
 }
 

@@ -3,6 +3,8 @@
 //! systemd (`Restart=always`) or the Windows service wrapper starts the new program. A process started by hand is
 //! left alone (nobody would start it again). From Pitcrew's `self_update.rs` and Pitwall's `service/watch.rs`.
 
+use paddock_env::RepeatedFailure;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, UNIX_EPOCH};
@@ -19,19 +21,37 @@ pub struct BinaryStamp {
     pub modified_ms: u128,
 }
 
-/// The fingerprint of `path` (`None` while it cannot be read, e.g. while an installer replaces it).
-pub fn stamp(path: &Path) -> Option<BinaryStamp> {
-    let m = std::fs::metadata(path).ok()?;
+/// The fingerprint of `path`.
+///
+/// # Errors
+/// It cannot be read now, for example while an installer replaces it.
+pub fn stamp(path: &Path) -> std::io::Result<BinaryStamp> {
+    let m = std::fs::metadata(path)?;
     let modified_ms = m
-        .modified()
-        .ok()?
+        .modified()?
         .duration_since(UNIX_EPOCH)
-        .ok()?
+        .map_err(std::io::Error::other)?
         .as_millis();
-    Some(BinaryStamp {
+    Ok(BinaryStamp {
         len: m.len(),
         modified_ms,
     })
+}
+
+/// The fingerprint, or `None` while it cannot be read: the next look asks again, and the log says why, once per cause.
+fn look(path: &Path, failure: &mut RepeatedFailure) -> Option<BinaryStamp> {
+    match stamp(path) {
+        Ok(stamp) => {
+            failure.over();
+            Some(stamp)
+        }
+        Err(e) => {
+            if failure.note(&e) {
+                log::warn!(program:% = path.display(), error:% = e; "the program file could not be looked at; it is looked at again later");
+            }
+            None
+        }
+    }
 }
 
 /// What to do about the executable.
@@ -77,8 +97,9 @@ pub struct WatchStop(Sender<()>, std::thread::JoinHandle<()>);
 impl WatchStop {
     /// Stops the watch and waits for its thread (it wakes at once).
     pub fn stop(self) {
-        let _ = self.0.send(());
-        let _ = self.1.join();
+        // It fails only when the thread has ended by itself, which is what the stop wants.
+        paddock_env::nobody_waits(self.0.send(()));
+        paddock_proc::cleanup::join_warn("the watch of the program file", self.1);
     }
 }
 
@@ -103,17 +124,20 @@ pub struct ExeWatch {
     started: Option<BinaryStamp>,
     supervised: bool,
     every: Duration,
+    failure: RefCell<RepeatedFailure>,
 }
 
 impl ExeWatch {
     /// Watches `exe` (stamped now); `supervised` from [`is_supervised`].
     pub fn new(exe: PathBuf, supervised: bool) -> Self {
-        let started = stamp(&exe);
+        let mut failure = RepeatedFailure::default();
+        let started = look(&exe, &mut failure);
         Self {
             exe,
             started,
             supervised,
             every: CHECK_EVERY,
+            failure: RefCell::new(failure),
         }
     }
 
@@ -126,22 +150,30 @@ impl ExeWatch {
 
     /// One look.
     pub fn check(&self, busy: impl FnOnce() -> bool) -> RestartDecision {
-        decide(self.started, stamp(&self.exe), self.supervised, busy)
+        decide(self.started, self.look(), self.supervised, busy)
+    }
+
+    fn look(&self) -> Option<BinaryStamp> {
+        look(&self.exe, &mut self.failure.borrow_mut())
     }
 
     /// Looks every period until the program changed while idle, then calls `on_restart` (which exits the process, after
-    /// removing its discovery file) and returns. Returns at once when not supervised or the file was unreadable at
-    /// start; returns when the ticker says stop.
+    /// removing its discovery file) and returns. Returns at once when not supervised; returns when the ticker says stop. A
+    /// file that was unreadable at start is compared with what the first look that works sees.
     pub fn run(
-        self,
+        mut self,
         ticker: &mut dyn Ticker,
         busy: &mut dyn FnMut() -> bool,
         on_restart: impl FnOnce(),
     ) {
-        if !self.supervised || self.started.is_none() {
+        if !self.supervised {
             return;
         }
         while ticker.wait(self.every) {
+            if self.started.is_none() {
+                self.started = self.look();
+                continue;
+            }
             if self.check(&mut *busy) == RestartDecision::Restart {
                 on_restart();
                 return;
@@ -248,16 +280,48 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupervised_or_unreadable_program_is_never_watched_and_a_stop_ends_the_watch() {
+    fn a_program_that_was_unreadable_at_start_is_watched_from_the_first_look_that_works() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("agent");
+        let w = ExeWatch::new(exe.clone(), true);
+        let mut ticker = Ticks(10, 0, move |tick| match tick {
+            2 => std::fs::write(&exe, b"v1").unwrap(),
+            4 => std::fs::write(&exe, b"version 2").unwrap(),
+            _ => {}
+        });
+        let mut restarted = 0;
+        w.run(&mut ticker, &mut || false, || restarted += 1);
+        assert_eq!((restarted, ticker.1), (1, 5));
+    }
+
+    #[test]
+    fn a_program_that_stays_unreadable_is_said_once_and_again_after_a_look_that_worked() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("agent");
+        let w = ExeWatch::new(exe.clone(), true);
+        // The start has said it: the same cause at the next looks is not new.
+        let gone = stamp(&exe).unwrap_err();
+        assert!(!w.failure.borrow_mut().note(&gone));
+        for _ in 0..3 {
+            assert_eq!(w.check(|| false), RestartDecision::Stay);
+            assert!(!w.failure.borrow_mut().note(&gone));
+        }
+        std::fs::write(&exe, b"v1").unwrap();
+        w.check(|| false);
+        assert!(
+            w.failure.borrow_mut().note(&gone),
+            "after a look that worked"
+        );
+    }
+
+    #[test]
+    fn an_unsupervised_program_is_never_watched_and_a_stop_ends_the_watch() {
         let d = tempfile::tempdir().unwrap();
         let exe = d.path().join("agent");
         std::fs::write(&exe, b"v1").unwrap();
         let mut ticker = Ticks(3, 0, |_| {});
         ExeWatch::new(exe.clone(), false).run(&mut ticker, &mut || false, || panic!("no restart"));
         assert_eq!(ticker.1, 0, "returns at once");
-        ExeWatch::new(d.path().join("missing"), true)
-            .run(&mut ticker, &mut || false, || panic!("no restart"));
-        assert_eq!(ticker.1, 0);
         ExeWatch::new(exe.clone(), true).run(&mut ticker, &mut || false, || panic!("unchanged"));
         assert_eq!(ticker.1, 4, "ran until the ticker stopped");
         // The real thread: stopped before its first look, joined, no restart.

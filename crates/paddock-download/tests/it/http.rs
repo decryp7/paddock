@@ -86,7 +86,7 @@ fn a_range_host_is_downloaded_in_segments_hashed_in_order_and_renamed_into_place
         "used {} connections",
         got.connections
     );
-    assert!(!req.part_path().exists() && !req.resume_path().exists());
+    assert!(!req.part_path().try_exists().unwrap() && !req.resume_path().try_exists().unwrap());
     assert_eq!(
         rec.phases(),
         [phases::CONNECT, phases::DOWNLOAD, phases::VERIFY]
@@ -173,7 +173,7 @@ fn a_host_without_ranges_is_streamed_once_and_a_drop_restarts_and_skips_what_was
         [phases::CONNECT, phases::DOWNLOAD, phases::VERIFY]
     );
     rec.assert_monotonic();
-    assert!(!req.resume_path().exists());
+    assert!(!req.resume_path().try_exists().unwrap());
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn a_stream_over_the_limit_is_refused_while_streaming() {
         matches!(e, DownloadError::TooLarge { limit: 102_400, .. }),
         "{e:?}"
     );
-    assert!(!req.part_path().exists() && !req.dest().exists());
+    assert!(!req.part_path().try_exists().unwrap() && !req.dest().try_exists().unwrap());
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn an_announced_size_over_the_limit_or_unlike_the_pinned_one_is_refused_before_w
             actual: 65_536
         })
     ));
-    assert!(!wrong.part_path().exists());
+    assert!(!wrong.part_path().try_exists().unwrap());
     // The same for a host without ranges (Content-Length).
     let d3 = data.clone();
     let plain = Server::start(move |_, _| Resp::new(200, d3.clone()));
@@ -263,7 +263,11 @@ fn a_digest_mismatch_deletes_everything_and_says_so() {
         other => panic!("{other:?}"),
     }
     assert!(e.to_string().contains("checksum does not match") && !e.keeps_partial());
-    assert!(!req.dest().exists() && !req.part_path().exists() && !req.resume_path().exists());
+    assert!(
+        !req.dest().try_exists().unwrap()
+            && !req.part_path().try_exists().unwrap()
+            && !req.resume_path().try_exists().unwrap()
+    );
     assert_eq!(
         rec.phases().last().map(String::as_str),
         Some(phases::VERIFY)
@@ -280,7 +284,7 @@ fn a_digest_mismatch_on_a_stream_deletes_the_partial_file() {
         downloader(fast()).download(&ctx, &req),
         Err(DownloadError::ChecksumMismatch { .. })
     ));
-    assert!(!req.part_path().exists() && !req.dest().exists());
+    assert!(!req.part_path().try_exists().unwrap() && !req.dest().try_exists().unwrap());
 }
 
 #[test]
@@ -326,7 +330,11 @@ fn a_connection_that_keeps_dropping_fails_with_a_network_error_and_keeps_the_par
     let (ctx, _) = job();
     let e = downloader(fast()).download(&ctx, &req).unwrap_err();
     assert!(matches!(&e, DownloadError::Network { .. }), "{e:?}");
-    assert!(e.keeps_partial() && req.part_path().exists() && req.resume_path().exists());
+    assert!(
+        e.keeps_partial()
+            && req.part_path().try_exists().unwrap()
+            && req.resume_path().try_exists().unwrap()
+    );
 }
 
 /// A downloader whose host caps (and so every wait of its downloads) run on a fake clock.
@@ -418,7 +426,7 @@ fn a_host_that_keeps_throttling_one_connection_ends_the_download_as_throttled() 
     let (ctx, _) = job();
     let e = downloader(fast()).download(&ctx, &req).unwrap_err();
     assert!(matches!(e, DownloadError::Throttled { .. }), "{e:?}");
-    assert!(e.keeps_partial() && req.resume_path().exists());
+    assert!(e.keeps_partial() && req.resume_path().try_exists().unwrap());
     // The probe itself gives up the same way.
     let always = Server::start(|_, _| Resp::new(429, ""));
     let e = downloader(fast())
@@ -516,7 +524,7 @@ fn a_file_that_changes_during_the_download_is_refused_and_deleted() {
         matches!(e, DownloadError::Changed { .. }) && !e.keeps_partial(),
         "{e:?}"
     );
-    assert!(!req.part_path().exists() && !req.resume_path().exists());
+    assert!(!req.part_path().try_exists().unwrap() && !req.resume_path().try_exists().unwrap());
     // A stream whose host describes another file after a drop.
     let d3 = data.clone();
     let s = Server::start(move |_, n| {
@@ -667,7 +675,11 @@ fn a_stopped_download_resumes_from_the_hashed_prefix() {
         matches!(e, DownloadError::Cancelled(CancelReason::User)),
         "{e:?}"
     );
-    assert!(req.part_path().exists() && req.resume_path().exists() && !req.dest().exists());
+    assert!(
+        req.part_path().try_exists().unwrap()
+            && req.resume_path().try_exists().unwrap()
+            && !req.dest().try_exists().unwrap()
+    );
     let before = server.log().len();
 
     let (ctx, rec) = job();
@@ -752,7 +764,7 @@ fn a_complete_partial_file_cancelled_while_verifying_is_finished_without_a_reque
         Err(DownloadError::Cancelled(_))
     ));
     assert!(
-        req.part_path().exists() && !req.dest().exists(),
+        req.part_path().try_exists().unwrap() && !req.dest().try_exists().unwrap(),
         "nothing is renamed after a cancel"
     );
     let before = server.log().len();
@@ -820,7 +832,7 @@ fn a_stalled_transfer_ends_as_stalled_and_keeps_the_partial_file() {
         matches!(&e, DownloadError::Stalled { host, .. } if *host == server.host()),
         "{e:?}"
     );
-    assert!(e.keeps_partial() && req.resume_path().exists());
+    assert!(e.keeps_partial() && req.resume_path().try_exists().unwrap());
 }
 
 #[test]
@@ -961,7 +973,11 @@ fn cancel_while_downloading_a_stalled_range_returns_at_once_and_keeps_the_partia
     rec.cancel_at(phases::DOWNLOAD, 10_000);
     let e = downloader(fast()).download(&ctx, &req).unwrap_err();
     assert!(matches!(e, DownloadError::Cancelled(_)));
-    assert!(req.part_path().exists() && req.resume_path().exists() && !req.dest().exists());
+    assert!(
+        req.part_path().try_exists().unwrap()
+            && req.resume_path().try_exists().unwrap()
+            && !req.dest().try_exists().unwrap()
+    );
 }
 
 #[test]
@@ -973,7 +989,7 @@ fn cancel_while_streaming_returns_at_once_and_removes_the_unresumable_partial_fi
     rec.cancel_at(phases::DOWNLOAD, 5000);
     let e = downloader(fast()).download(&ctx, &req).unwrap_err();
     assert!(matches!(e, DownloadError::Cancelled(_)));
-    assert!(!req.part_path().exists() && !req.dest().exists());
+    assert!(!req.part_path().try_exists().unwrap() && !req.dest().try_exists().unwrap());
 }
 
 #[test]
@@ -985,7 +1001,7 @@ fn cancel_while_verifying_leaves_the_partial_file_and_no_destination() {
     rec.cancel_at(phases::VERIFY, 0);
     let e = downloader(fast()).download(&ctx, &req).unwrap_err();
     assert!(matches!(e, DownloadError::Cancelled(_)));
-    assert!(!req.dest().exists());
+    assert!(!req.dest().try_exists().unwrap());
 }
 
 #[test]

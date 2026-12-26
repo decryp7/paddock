@@ -13,7 +13,6 @@
 use crate::hardening::{SDDL_USERS_MAY_START, Sandbox};
 use crate::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use crate::verbs::Verb;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 /// The line every generated file carries, so nobody edits one by hand.
@@ -56,16 +55,16 @@ pub fn xml_escape(s: &str) -> String {
 pub fn launchd_plist(spec: &ServiceSpec, program: LaunchdProgram<'_>) -> String {
     let mut o = String::new();
     let key = |o: &mut String, k: &str| {
-        let _ = writeln!(o, "    <key>{k}</key>");
+        o.push_str(&format!("    <key>{k}</key>\n"));
     };
     let string = |o: &mut String, indent: &str, v: &str| {
-        let _ = writeln!(o, "{indent}<string>{}</string>", xml_escape(v));
+        o.push_str(&format!("{indent}<string>{}</string>\n", xml_escape(v)));
     };
     o.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     o.push_str(
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
     );
-    let _ = writeln!(o, "<!-- {GENERATED} -->");
+    o.push_str(&format!("<!-- {GENERATED} -->\n"));
     o.push_str("<plist version=\"1.0\">\n<dict>\n");
     key(&mut o, "Label");
     string(&mut o, "    ", spec.label());
@@ -99,7 +98,7 @@ pub fn launchd_plist(spec: &ServiceSpec, program: LaunchdProgram<'_>) -> String 
     if let Some(var) = spec.supervised_env() {
         key(&mut o, "EnvironmentVariables");
         o.push_str("    <dict>\n");
-        let _ = writeln!(o, "        <key>{var}</key>");
+        o.push_str(&format!("        <key>{var}</key>\n"));
         o.push_str("        <string>1</string>\n    </dict>\n");
     }
     if program == LaunchdProgram::Bundled && !spec.bundle_id().is_empty() {
@@ -118,7 +117,10 @@ pub fn launchd_plist(spec: &ServiceSpec, program: LaunchdProgram<'_>) -> String 
         ),
     }
     key(&mut o, "ThrottleInterval");
-    let _ = writeln!(o, "    <integer>{}</integer>", spec.throttle_secs());
+    o.push_str(&format!(
+        "    <integer>{}</integer>\n",
+        spec.throttle_secs()
+    ));
     key(&mut o, "ProcessType");
     string(&mut o, "    ", spec.process_type().launchd());
     if spec.low_priority() {
@@ -134,7 +136,10 @@ pub fn launchd_plist(spec: &ServiceSpec, program: LaunchdProgram<'_>) -> String 
         }
         Kind::SystemService => {
             key(&mut o, "ExitTimeOut");
-            let _ = writeln!(o, "    <integer>{}</integer>", spec.stop_timeout_secs());
+            o.push_str(&format!(
+                "    <integer>{}</integer>\n",
+                spec.stop_timeout_secs()
+            ));
         }
     }
     if let LaunchdProgram::File { log: Some(log), .. } = program {
@@ -178,11 +183,14 @@ fn systemd_text(s: &str) -> String {
 /// (a user unit running without a log-in) is the user's decision (`loginctl enable-linger`) and never set here.
 pub fn systemd_unit(spec: &ServiceSpec, exe: &str, working_dir: Option<&str>) -> String {
     let mut o = String::new();
-    let _ = writeln!(o, "# {GENERATED}");
+    o.push_str(&format!("# {GENERATED}\n"));
     o.push_str("[Unit]\n");
-    let _ = writeln!(o, "Description={}", systemd_text(spec.display_name()));
+    o.push_str(&format!(
+        "Description={}\n",
+        systemd_text(spec.display_name())
+    ));
     if let Some(url) = spec.docs_url() {
-        let _ = writeln!(o, "Documentation={}", systemd_text(url));
+        o.push_str(&format!("Documentation={}\n", systemd_text(url)));
     }
     // A sandboxed service has no network (IPAddressDeny=any), so it waits for none.
     let sandbox = spec.hardening().and_then(|h| h.systemd_sandbox());
@@ -192,32 +200,30 @@ pub fn systemd_unit(spec: &ServiceSpec, exe: &str, working_dir: Option<&str>) ->
     o.push_str("\n[Service]\nType=simple\n");
     let mut exec = vec![systemd_quote(exe)];
     exec.extend(spec.args().iter().map(|a| systemd_quote(a)));
-    let _ = writeln!(o, "ExecStart={}", exec.join(" "));
+    o.push_str(&format!("ExecStart={}\n", exec.join(" ")));
     if let Some(wd) = working_dir {
-        let _ = writeln!(o, "WorkingDirectory={}", systemd_quote(wd));
+        o.push_str(&format!("WorkingDirectory={}\n", systemd_quote(wd)));
     }
     if let Some(var) = spec.supervised_env() {
-        let _ = writeln!(o, "Environment={var}=1");
+        o.push_str(&format!("Environment={var}=1\n"));
     }
-    let _ = writeln!(
-        o,
-        "Restart={}",
+    o.push_str(&format!(
+        "Restart={}\n",
         match spec.restart() {
             Restart::Always => "always",
             Restart::OnFailure => "on-failure",
         }
-    );
-    let _ = writeln!(o, "RestartSec={}", spec.throttle_secs());
-    let _ = writeln!(o, "TimeoutStopSec={}", spec.stop_timeout_secs());
+    ));
+    o.push_str(&format!("RestartSec={}\n", spec.throttle_secs()));
+    o.push_str(&format!("TimeoutStopSec={}\n", spec.stop_timeout_secs()));
     if let Some(mode) = spec.kill_mode() {
-        let _ = writeln!(o, "KillMode={}", mode.systemd());
+        o.push_str(&format!("KillMode={}\n", mode.systemd()));
     }
     // The service's own OS log (ADR 0054 section 2.3): standard error is the journal, under the unit's name.
-    let _ = writeln!(
-        o,
-        "StandardOutput=journal\nStandardError=journal\nSyslogIdentifier={}",
+    o.push_str(&format!(
+        "StandardOutput=journal\nStandardError=journal\nSyslogIdentifier={}\n",
         spec.unit_name()
-    );
+    ));
     if spec.low_priority() {
         // Never the idle I/O class (rule 52): the service answers requests somebody waits for.
         o.push_str(
@@ -225,20 +231,19 @@ pub fn systemd_unit(spec: &ServiceSpec, exe: &str, working_dir: Option<&str>) ->
         );
     }
     if let Some(mb) = spec.memory_high_mb() {
-        let _ = writeln!(o, "MemoryHigh={mb}M");
+        o.push_str(&format!("MemoryHigh={mb}M\n"));
     }
     if let Some(sandbox) = sandbox {
         systemd_sandbox(&mut o, sandbox, &spec.unit_file_name());
     }
     o.push_str("\n[Install]\n");
-    let _ = writeln!(
-        o,
-        "WantedBy={}",
+    o.push_str(&format!(
+        "WantedBy={}\n",
         match spec.kind() {
             Kind::UserAgent => "default.target",
             Kind::SystemService => "multi-user.target",
         }
-    );
+    ));
     o
 }
 
@@ -249,10 +254,16 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
     o.push_str(
         "ProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=yes\nNoNewPrivileges=yes\n",
     );
-    let _ = writeln!(o, "RestrictAddressFamilies={}", s.family_list().join(" "));
+    o.push_str(&format!(
+        "RestrictAddressFamilies={}\n",
+        s.family_list().join(" ")
+    ));
     o.push_str("IPAddressDeny=any\n");
     if !s.capability_list().is_empty() {
-        let _ = writeln!(o, "CapabilityBoundingSet={}", s.capability_list().join(" "));
+        o.push_str(&format!(
+            "CapabilityBoundingSet={}\n",
+            s.capability_list().join(" ")
+        ));
     }
     o.push_str(
         "SystemCallFilter=@system-service\nSystemCallFilter=~@mount\nProtectKernelModules=yes\nProtectClock=yes\n\
@@ -265,7 +276,7 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
             .logs_directory()
             .map(|l| format!(" /var/log/{l}"))
             .unwrap_or_default();
-        let _ = writeln!(o, "StateDirectory={d}\nStateDirectoryMode=0700");
+        o.push_str(&format!("StateDirectory={d}\nStateDirectoryMode=0700\n"));
         // `ProtectSystem=strict` leaves `/var/lib` read-only inside the service, so the service cannot remove its own state
         // folder when it removes itself (rmdir: "Read-only file system"), and during the stop the service's bind mount of the
         // folder is still in the host's mount table, so even a `+` stop step gets "busy". A transient unit ordered `After=` this
@@ -278,18 +289,17 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
         //   running again and its folder is left alone (the window between the stop and the check is the restart's own);
         // - the leading `-` keeps a failed `systemd-run` from failing the stop.
         // `/usr/bin/...` assumes a merged `/usr` (every systemd distribution since 2021: `/bin` is a link to `/usr/bin`).
-        let _ = writeln!(
-            o,
-            "ExecStopPost=-+/usr/bin/systemd-run --quiet --no-block --collect --property=DefaultDependencies=no \
+        o.push_str(&format!("ExecStopPost=-+/usr/bin/systemd-run --quiet --no-block --collect --property=DefaultDependencies=no \
              --property=After={unit} /bin/sh -c '/usr/bin/systemctl is-active --quiet {unit} || \
-             exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/{d}{logs}'"
-        );
+             exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/{d}{logs}'\n"));
     }
     if let Some(d) = s.runtime_directory() {
-        let _ = writeln!(o, "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755");
+        o.push_str(&format!(
+            "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755\n"
+        ));
     }
     if let Some(d) = s.logs_directory() {
-        let _ = writeln!(o, "LogsDirectory={d}\nLogsDirectoryMode=0755");
+        o.push_str(&format!("LogsDirectory={d}\nLogsDirectoryMode=0755\n"));
     }
 }
 
@@ -484,9 +494,9 @@ pub fn sc_script(c: &ScmConfig) -> String {
     let mut o = format!("REM {GENERATED}\n");
     for call in sc_commands(c) {
         let words: Vec<String> = call.iter().map(|w| windows_quote(w)).collect();
-        let _ = writeln!(o, "sc.exe {}", words.join(" "));
+        o.push_str(&format!("sc.exe {}\n", words.join(" ")));
     }
-    let _ = writeln!(o, "sc.exe start {}", windows_quote(&c.name));
+    o.push_str(&format!("sc.exe start {}\n", windows_quote(&c.name)));
     o
 }
 
@@ -511,45 +521,34 @@ pub fn nsis_hooks(spec: &ServiceSpec) -> String {
     let mut o = format!("; {GENERATED}\n");
     match spec.kind() {
         Kind::SystemService => {
-            let _ = writeln!(
-                o,
-                "; Per-machine installer (elevated): {} registers its Windows service here.\n",
+            o.push_str(&format!(
+                "; Per-machine installer (elevated): {} registers its Windows service here.\n\n",
                 spec.name()
-            );
-            let _ = write!(
-                o,
+            ));
+            o.push_str(&format!(
                 "!macro NSIS_HOOK_PREINSTALL\n  IfFileExists \"{exe}\" 0 +3\n{}!macroend\n\n",
                 guarded(Verb::Uninstall)
-            );
-            let _ = write!(
-                o,
-                "!macro NSIS_HOOK_POSTINSTALL\n{}  StrCmp $0 \"0\" +3\n    IfSilent +2\n      MessageBox MB_ICONEXCLAMATION|MB_OK \"The {name} service could not be registered (code $0).$\\r$\\nOpen {name}, Settings, Service to try again.\"\n!macroend\n\n",
+            ));
+            o.push_str(&format!("!macro NSIS_HOOK_POSTINSTALL\n{}  StrCmp $0 \"0\" +3\n    IfSilent +2\n      MessageBox MB_ICONEXCLAMATION|MB_OK \"The {name} service could not be registered (code $0).$\\r$\\nOpen {name}, Settings, Service to try again.\"\n!macroend\n\n",
                 call(Verb::Install),
-                name = spec.name()
-            );
-            let _ = write!(
-                o,
+                name = spec.name()));
+            o.push_str(&format!(
                 "!macro NSIS_HOOK_PREUNINSTALL\n{}!macroend\n",
                 call(Verb::Uninstall)
-            );
+            ));
         }
         Kind::UserAgent => {
-            let _ = writeln!(
-                o,
-                "; Per-user installer: {} never registers its agent here (the user opts in in the app).\n",
-                spec.name()
-            );
-            let _ = write!(
-                o,
+            o.push_str(&format!("; Per-user installer: {} never registers its agent here (the user opts in in the app).\n\n",
+                spec.name()));
+            o.push_str(&format!(
                 "!macro NSIS_HOOK_PREINSTALL\n  IfFileExists \"{exe}\" 0 +3\n{}!macroend\n\n",
                 guarded(Verb::Stop)
-            );
-            let _ = write!(
-                o,
+            ));
+            o.push_str(&format!(
                 "!macro NSIS_HOOK_PREUNINSTALL\n  IfFileExists \"{exe}\" 0 +5\n{}{}!macroend\n",
                 guarded(Verb::Uninstall),
                 guarded(Verb::Stop)
-            );
+            ));
         }
     }
     o

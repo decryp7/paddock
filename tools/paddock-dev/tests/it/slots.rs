@@ -400,7 +400,7 @@ fn the_holder_does_not_keep_an_inherited_pipe_open() {
     assert_eq!(code, Some(0));
     paddock_testkit::lock::await_held("the holder is still running", || !is_free(&root, 1));
     // The step's output went to /dev/null, so the holder's own record gives the token to release with.
-    let token = FsLocks::new(&root).read_owner(SlotId::new(1).unwrap()).unwrap().token;
+    let token = FsLocks::new(&root).read_owner(SlotId::new(1).unwrap()).unwrap().unwrap().token;
     assert_eq!(release(&root, "s1", &token).0, 0);
     paddock_testkit::lock::await_free("the slot is free", || !is_free(&root, 1));
 }

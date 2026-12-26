@@ -35,9 +35,9 @@ impl HttpRequest {
         }
     }
 
-    /// The URL without its query, for messages (queries may hold tokens).
-    pub fn display_url(&self) -> &str {
-        self.url.split(['?', '#']).next().unwrap_or(&self.url)
+    /// The URL without its login and query, for messages (both may hold secrets).
+    pub fn display_url(&self) -> String {
+        paddock_env::shown_address(&self.url)
     }
 }
 

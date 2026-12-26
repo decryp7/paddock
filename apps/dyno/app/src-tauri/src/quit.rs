@@ -127,19 +127,21 @@ pub trait DirectAgent {
 }
 
 /// "Quit and stop measuring": stops the service's job (when one supervises), asks any agent still answering to exit and reads the
-/// result back. `Ok` only when the OS confirms the job is gone and no agent is left.
+/// result back. `Ok` only when the OS confirms the job is gone and no agent is left. When it is not known whether a service supervises
+/// (`service` is an error), the agent is asked all the same, and the result is that error: a service would start it again.
 ///
 /// # Errors
 /// What did not work and the next step.
 pub fn stop_measuring(
     sys: &mut dyn System,
-    service: Option<&StopMechanism>,
+    service: Result<Option<StopMechanism>, String>,
     direct: &mut dyn DirectAgent,
     timings: StopTimings,
 ) -> Result<StopReport, String> {
     let service = match service {
-        Some(m) => Some(stop(sys, m, timings).map_err(|StopError(e)| e)?),
-        None => None,
+        Ok(Some(m)) => Ok(Some(stop(sys, &m, timings).map_err(|StopError(e)| e)?)),
+        Ok(None) => Ok(None),
+        Err(not_known) => Err(not_known),
     };
     let asked = direct.ask_to_exit()?;
     let mut waited = Duration::ZERO;
@@ -152,7 +154,7 @@ pub fn stop_measuring(
         sys.pause(timings.poll);
         waited += timings.poll;
     }
-    Ok(StopReport { service, asked })
+    Ok(StopReport { service: service?, asked })
 }
 
 /// The first claim wins: a second click, or the menu and the tray together, starts one stop.
@@ -193,7 +195,7 @@ pub enum StartOutcome {
 /// a crash), and starts the service again when it is installed and nothing supervises it. The marker is read once.
 pub fn resume_at_start(
     root: &Path,
-    probe: &dyn Fn() -> ServiceState,
+    state: &dyn Fn() -> Result<ServiceState, String>,
     location: Result<(), String>,
     service: &mut dyn crate::login::AgentService,
 ) -> StartOutcome {
@@ -208,7 +210,13 @@ pub fn resume_at_start(
         log::warn!(Error = e.as_str(); "After a stop on request: the service is not started again from here; the marker is kept");
         return StartOutcome::Resumed(Err(e));
     }
-    let state = probe();
+    let state = match state() {
+        Ok(state) => state,
+        Err(why) => {
+            log::warn!("After a stop on request: whether a service is there to start again is not known ({why}); the marker is kept, and the next start tries again");
+            return StartOutcome::Resumed(Err(why));
+        }
+    };
     match resume_after_stop(true, state) {
         Resume::Nothing => {
             clear_marker(root);
@@ -331,6 +339,38 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
     p == paddock_proc::Presence::Gone
 }
 
+/// The whole stop on request, around `stop` (the link's quit and [`stop_measuring`]): the marker is written before anything is stopped, so
+/// a crash in between still tells the truth, and it is still there afterwards. The answer is the message for the user, if there is one.
+fn stop_on_request(root: &Path, now_ms: i64, stop: impl FnOnce() -> Result<StopReport, String>) -> Option<String> {
+    let began = std::time::Instant::now();
+    if let Err(e) = write_marker(root, now_ms) {
+        log::warn!(Error = e.to_string().as_str(); "The stop marker could not be written, so the next start may not bring the service back");
+    }
+    after_the_stop(stop(), began.elapsed())
+}
+
+/// What is left to do after the stop: the log and, when the stop is not confirmed, the message for the user. The marker stays in every
+/// case: the agent may be gone (only the service could not be asked, or the look at the end failed), and then the next start has to bring
+/// the service back. When the agent did run on, the next start sees its service at work and clears the marker.
+fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<String> {
+    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    match result {
+        Ok(report) => {
+            let outcome = if report.service.is_some() || report.asked {
+                "Quit and stop measuring: the system confirms the agent is gone"
+            } else {
+                "Quit and stop measuring: no agent was found"
+            };
+            log::info!(Ms = ms, Service = format!("{:?}", report.service).as_str(), Asked = report.asked; "{outcome}");
+            None
+        }
+        Err(e) => {
+            log::error!(Ms = ms, Error = e.as_str(); "Quit and stop measuring: the agent could not be confirmed gone; the next start brings the service back when it is gone");
+            Some(format!("Dyno could not confirm that the agent stopped. {e}"))
+        }
+    }
+}
+
 /// "Quit and stop measuring", off the UI thread (ER-17): the link stops first (nothing may start another agent), then the service
 /// job and any agent still answering are stopped and read back, then the app quits. A stop that cannot be confirmed says so
 /// with the next step in a message and the app still quits (as a plain Quit would).
@@ -342,7 +382,6 @@ pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("dyno-quit-stop".into()).spawn(move || {
-        let began = std::time::Instant::now();
         let Some(link) = app.try_state::<std::sync::Arc<crate::link::AgentLink>>().map(|l| l.inner().clone()) else {
             paddock_window::tauri::quit(&app);
             return;
@@ -356,38 +395,18 @@ pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         if !ops.join_repair(Duration::from_secs(10)) {
             log::warn!("The start repair of the service did not stop within 10 s; the stop goes on");
         }
-        if let Err(e) = write_marker(&root, crate::link::ports::now_ms()) {
-            log::warn!(Error = e.to_string().as_str(); "The stop marker could not be written");
-        }
-        link.quit();
-        let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
-        let result = stop_measuring(
-            &mut sys,
-            mechanism.as_ref(),
-            &mut LiveAgent::new(link.dirs.clone()),
-            StopTimings::default(),
-        );
-        let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
-        match result {
-            Ok(report) => {
-                let outcome = if report.service.is_some() || report.asked {
-                    "Quit and stop measuring: the system confirms the agent is gone"
-                } else {
-                    "Quit and stop measuring: no agent was found"
-                };
-                log::info!(Ms = ms, Service = format!("{:?}", report.service).as_str(), Asked = report.asked; "{outcome}");
-            }
-            Err(e) => {
-                log::error!(Ms = ms, Error = e.as_str(); "Quit and stop measuring: the agent could not be confirmed gone");
-                // The agent runs on, so this was not a stop on request.
-                clear_marker(&root);
-                use tauri_plugin_dialog::DialogExt;
-                app.dialog()
-                    .message(format!("Dyno could not confirm that the agent stopped. {e}"))
-                    .title("Quit and stop measuring")
-                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-                    .blocking_show();
-            }
+        let message = stop_on_request(&root, crate::link::ports::now_ms(), || {
+            link.quit();
+            let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
+            stop_measuring(&mut sys, mechanism, &mut LiveAgent::new(link.dirs.clone()), StopTimings::default())
+        });
+        if let Some(message) = message {
+            use tauri_plugin_dialog::DialogExt;
+            app.dialog()
+                .message(message)
+                .title("Quit and stop measuring")
+                .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                .blocking_show();
         }
         paddock_window::tauri::quit(&app);
     });
@@ -545,7 +564,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut sys.clone(), Some(&m), &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut sys.clone(), Ok(Some(m)), &mut direct, FAST).unwrap();
         assert_eq!(
             r,
             StopReport {
@@ -579,7 +598,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut sys.clone(), Some(&m), &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut sys.clone(), Ok(Some(m)), &mut direct, FAST).unwrap();
         assert_eq!(r.service, Some(Stopped::Stopped));
         assert!(sys.commands().iter().all(|c| !c.contains("disable")));
     }
@@ -592,7 +611,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut FakeSystem::new(), None, &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut FakeSystem::new(), Ok(None), &mut direct, FAST).unwrap();
         assert_eq!(
             r,
             StopReport {
@@ -604,12 +623,26 @@ mod tests {
     }
 
     #[test]
+    fn a_service_that_could_not_be_asked_about_is_never_a_finished_stop() {
+        let mut direct = Direct {
+            there: true,
+            leaves: true,
+            asked: 0,
+            polls: 0,
+        };
+        let not_known = "It could not be found out whether the agent runs (systemctl did not finish in time). Run it.";
+        let e = stop_measuring(&mut FakeSystem::new(), Err(not_known.into()), &mut direct, FAST).unwrap_err();
+        assert_eq!(e, not_known);
+        assert_eq!(direct.asked, 1, "the agent is asked to exit all the same");
+    }
+
+    #[test]
     fn a_failed_read_back_is_an_error_with_the_next_step_not_a_success() {
         // the service job stays after bootout
         let (sys, m) = launchd_that(false);
         let e = stop_measuring(
             &mut sys.clone(),
-            Some(&m),
+            Ok(Some(m)),
             &mut Direct {
                 there: false,
                 leaves: true,
@@ -623,7 +656,7 @@ mod tests {
         // the agent answers after it was asked to exit
         let e = stop_measuring(
             &mut FakeSystem::new(),
-            None,
+            Ok(None),
             &mut Direct {
                 there: true,
                 leaves: false,
@@ -640,7 +673,7 @@ mod tests {
     fn nothing_running_is_a_quiet_success_and_an_unreachable_agent_is_reported() {
         let r = stop_measuring(
             &mut FakeSystem::new(),
-            None,
+            Ok(None),
             &mut Direct {
                 there: false,
                 leaves: false,
@@ -666,7 +699,7 @@ mod tests {
                 true
             }
         }
-        assert!(stop_measuring(&mut FakeSystem::new(), None, &mut Broken, FAST).is_err());
+        assert!(stop_measuring(&mut FakeSystem::new(), Ok(None), &mut Broken, FAST).is_err());
     }
 
     /// A fake service that records what the start asks of it.
@@ -686,9 +719,6 @@ mod tests {
     }
 
     impl crate::login::AgentService for Svc {
-        fn installed(&mut self) -> bool {
-            true
-        }
         fn repair(&mut self, _: crate::login::AnswerFn) -> Result<bool, String> {
             Ok(false)
         }
@@ -712,16 +742,59 @@ mod tests {
         write_marker(&dir, 5).unwrap();
         let mut svc = Svc::default();
         assert_eq!(
-            resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc),
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
             StartOutcome::Resumed(Ok(true))
         );
         assert_eq!(svc.resumed, 1);
         assert_eq!(
-            resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc),
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
             StartOutcome::NoMarker,
             "the marker is read once"
         );
         assert_eq!(svc.resumed, 1);
+    }
+
+    #[test]
+    fn a_stop_that_could_not_be_confirmed_keeps_the_marker_and_the_next_start_brings_the_service_back() {
+        let dir = temp();
+        // The agent is gone; only the service could not be asked.
+        let mut gone = Direct {
+            there: true,
+            leaves: true,
+            asked: 0,
+            polls: 0,
+        };
+        let message = stop_on_request(&dir, 5, || {
+            assert_eq!(peek_marker(&dir), Some(5), "written before anything is stopped");
+            stop_measuring(
+                &mut FakeSystem::new(),
+                Err("systemctl did not finish in time".into()),
+                &mut gone,
+                FAST,
+            )
+        })
+        .unwrap();
+        assert_eq!(peek_marker(&dir), Some(5));
+        assert!(
+            message.contains("could not confirm") && message.contains("did not finish in time"),
+            "{message}"
+        );
+        // Nobody can say at the next start either: nothing is decided and the marker stays.
+        let mut svc = Svc::default();
+        let not_known = || Err("systemctl did not finish in time".to_string());
+        assert_eq!(
+            resume_at_start(&dir, &not_known, Ok(()), &mut svc),
+            StartOutcome::Resumed(Err("systemctl did not finish in time".into()))
+        );
+        assert_eq!((svc.resumed, peek_marker(&dir)), (0, Some(5)));
+        assert_eq!(
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
+            StartOutcome::Resumed(Ok(true))
+        );
+        // An agent that ran on: its service is seen at work, and the marker goes.
+        write_marker(&dir, 6).unwrap();
+        resume_at_start(&dir, &|| Ok(SUPERVISED), Ok(()), &mut svc);
+        assert_eq!((svc.resumed, peek_marker(&dir)), (1, None));
     }
 
     #[test]
@@ -731,12 +804,12 @@ mod tests {
         let mut svc = Svc::default();
         let from_a_disk_image = || Err("move Dyno to Applications".to_string());
         assert_eq!(
-            resume_at_start(&dir, &|| STOPPED_SERVICE, from_a_disk_image(), &mut svc),
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), from_a_disk_image(), &mut svc),
             StartOutcome::Resumed(Err("move Dyno to Applications".into()))
         );
         assert_eq!(svc.resumed, 0);
         assert_eq!(
-            resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc),
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
             StartOutcome::Resumed(Ok(true)),
             "the next start from a good place still resumes"
         );
@@ -750,7 +823,7 @@ mod tests {
             let dir = temp();
             write_marker(&dir, 5).unwrap();
             let mut svc = Svc::default();
-            let out = resume_at_start(&dir, &|| state, Err("move Dyno to Applications".to_string()), &mut svc);
+            let out = resume_at_start(&dir, &|| Ok(state), Err("move Dyno to Applications".to_string()), &mut svc);
             assert_eq!(out, StartOutcome::Resumed(Err("move Dyno to Applications".into())));
             assert_eq!(peek_marker(&dir), Some(5), "{state:?}");
             assert_eq!(svc.resumed, 0);
@@ -765,10 +838,10 @@ mod tests {
             fail: true,
             ..Svc::default()
         };
-        resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut failing);
+        resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut failing);
         assert_eq!(peek_marker(&dir), Some(5), "tried again at the next start");
         let mut svc = Svc::default();
-        resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc);
+        resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc);
         assert_eq!(peek_marker(&dir), None);
     }
 
@@ -781,7 +854,7 @@ mod tests {
             ..Svc::default()
         };
         assert_eq!(
-            resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc),
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
             StartOutcome::Resumed(Err("launchd refused".into()))
         );
     }
@@ -792,12 +865,18 @@ mod tests {
         write_marker(&dir, 5).unwrap();
         let mut svc = Svc::default();
         assert_eq!(
-            resume_at_start(&dir, &|| SUPERVISED, Ok(()), &mut svc),
+            resume_at_start(&dir, &|| Ok(SUPERVISED), Ok(()), &mut svc),
             StartOutcome::StoppedOnRequest
         );
-        assert_eq!(resume_at_start(&dir, &|| STOPPED_SERVICE, Ok(()), &mut svc), StartOutcome::NoMarker);
+        assert_eq!(
+            resume_at_start(&dir, &|| Ok(STOPPED_SERVICE), Ok(()), &mut svc),
+            StartOutcome::NoMarker
+        );
         write_marker(&dir, 6).unwrap();
-        assert_eq!(resume_at_start(&dir, &|| NONE, Ok(()), &mut svc), StartOutcome::StoppedOnRequest);
+        assert_eq!(
+            resume_at_start(&dir, &|| Ok(NONE), Ok(()), &mut svc),
+            StartOutcome::StoppedOnRequest
+        );
         assert_eq!(svc.resumed, 0, "the service was never started in these three");
     }
 

@@ -1,6 +1,7 @@
 //! Bounded reading of log files: a report never reads a whole log. The newest bytes of the newest files are taken, from
 //! the end of each file (a seek, so a 1 GB file costs the same as a small one), starting at a line boundary.
 
+use paddock_env::{There, there};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -10,20 +11,15 @@ pub const LOG_WINDOW: u64 = 4 * 1024 * 1024;
 /// Most log files looked at.
 pub const MAX_LOG_FILES: usize = 4;
 
-/// The last `max` bytes of `path`, cut forward to the next line start when the read began inside a line; `None` when the
-/// file cannot be read. Returns the bytes and whether the file was longer.
-pub fn tail_of(path: &Path, max: u64) -> Option<(Vec<u8>, bool)> {
-    try_tail(path, max).ok()
-}
-
-/// [`tail_of`] with the reason a file could not be read.
+/// The last `max` bytes of `path`, cut forward to the next line start when the read began inside a line. Returns the bytes and whether the
+/// file was longer.
 pub fn try_tail(path: &Path, max: u64) -> std::io::Result<(Vec<u8>, bool)> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     tail_of_reader(file, len, max)
 }
 
-/// [`tail_of`] over any seekable source `len` bytes long: one seek, then at most `max` bytes read.
+/// [`try_tail`] over any seekable source `len` bytes long: one seek, then at most `max` bytes read.
 fn tail_of_reader(
     mut source: impl Read + Seek,
     len: u64,
@@ -43,30 +39,60 @@ fn tail_of_reader(
     Ok((bytes, start > 0))
 }
 
-/// The files of `dir` named `<prefix>...` with the extension `.log`, newest first (by modified time, then name).
-pub fn log_files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
-    try_log_files(dir, prefix).unwrap_or_default()
+/// The log files of a folder.
+#[derive(Debug, Default)]
+pub struct LogFiles {
+    /// Each file with its size, newest first (by modified time, then name).
+    pub files: Vec<(PathBuf, u64)>,
+    /// What could not be looked at: `(name, why)`.
+    pub skipped: Vec<(String, String)>,
 }
 
-/// [`log_files`] with the reason the folder could not be listed (a missing folder is an error too: the caller tells the two
-/// apart by [`std::io::ErrorKind::NotFound`]).
-pub fn try_log_files(dir: &Path, prefix: &str) -> std::io::Result<Vec<PathBuf>> {
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)?
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.starts_with(prefix) && name.ends_with(".log") && e.path().is_file()
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    found.sort_by(|(ta, pa), (tb, pb)| tb.cmp(ta).then_with(|| pb.cmp(pa)));
-    Ok(found.into_iter().map(|(_, p)| p).collect())
+/// The files of `dir` named `<prefix>...` with the extension `.log`.
+///
+/// # Errors
+/// The folder could not be listed (a missing folder is an error too: the caller tells the two apart by
+/// [`std::io::ErrorKind::NotFound`]).
+pub fn try_log_files(dir: &Path, prefix: &str) -> std::io::Result<LogFiles> {
+    let mut out = LogFiles::default();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                out.skipped
+                    .push(("(an entry of the log folder)".into(), words(&e)));
+                continue;
+            }
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(prefix) || !name.ends_with(".log") {
+            continue;
+        }
+        let path = entry.path();
+        // Followed, as the read follows it. One that went since the listing is no log any more.
+        match there(path.metadata().and_then(|m| Ok((m.modified()?, m)))) {
+            There::Yes((changed, meta)) if meta.is_file() => {
+                found.push((changed, path, meta.len()));
+            }
+            There::Yes(_) | There::No => {}
+            There::NotKnown(why) => out.skipped.push((name, words(&why))),
+        }
+    }
+    found.sort_by(|(ta, pa, _), (tb, pb, _)| tb.cmp(ta).then_with(|| pb.cmp(pa)));
+    out.files = found.into_iter().map(|(_, p, len)| (p, len)).collect();
+    Ok(out)
+}
+
+/// The kind of an error: its full text can name a path, and this goes into a report.
+fn words(e: &std::io::Error) -> String {
+    format!("{:?}", e.kind())
 }
 
 /// What [`log_window_report`] found.
 #[derive(Debug, Default)]
 pub struct LogWindow {
-    /// `(file name, bytes, cut)`, as [`log_window`] returns.
+    /// `(file name, bytes, cut)`, each process's files newest first.
     pub files: Vec<(String, Vec<u8>, bool)>,
     /// Files that exist but could not be read: `(name, why)`.
     pub skipped: Vec<(String, String)>,
@@ -74,28 +100,27 @@ pub struct LogWindow {
     pub folder_error: Option<String>,
 }
 
-/// A window over the newest log files: `(file name, bytes, cut)`, each process's files newest first. At most [`MAX_LOG_FILES`]
+/// A window over the newest log files. At most [`MAX_LOG_FILES`]
 /// files per process and `budget` bytes in all, shared between the processes (`<id>.<day>.log` for the app, `<id>-<process>.<day>.log`
 /// for the others): each gets an equal share, and what a small one does not use goes to the larger ones, so a chatty process
-/// cannot push another's log out of the report. A file that cannot be read is skipped.
-pub fn log_window(dir: &Path, prefix: &str, budget: u64) -> Vec<(String, Vec<u8>, bool)> {
-    log_window_report(dir, prefix, budget).files
-}
-
-/// [`log_window`] that also says what it could not read, so a report can tell "no logs yet" from "logs I could not open".
+/// cannot push another's log out of the report. It also says what it could not read, so a report can tell "no logs yet" from "logs I could
+/// not open".
 pub fn log_window_report(dir: &Path, prefix: &str, budget: u64) -> LogWindow {
     let mut report = LogWindow::default();
     let listed = match try_log_files(dir, prefix) {
-        Ok(files) => files,
+        Ok(listed) => {
+            report.skipped = listed.skipped;
+            listed.files
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
-            report.folder_error = Some(format!("{:?}", e.kind()));
+            report.folder_error = Some(words(&e));
             Vec::new()
         }
     };
     // The files by process, in the order each process's newest file appears.
-    let mut groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    for path in listed {
+    let mut groups: Vec<(String, Vec<(PathBuf, u64)>)> = Vec::new();
+    for (path, len) in listed {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -104,20 +129,14 @@ pub fn log_window_report(dir: &Path, prefix: &str, budget: u64) -> LogWindow {
         match groups.iter_mut().find(|(p, _)| *p == process) {
             Some((_, files)) => {
                 if files.len() < MAX_LOG_FILES {
-                    files.push(path);
+                    files.push((path, len));
                 }
             }
-            None => groups.push((process, vec![path])),
+            None => groups.push((process, vec![(path, len)])),
         }
     }
     // The smallest processes first, each taking its equal share of what is left (or all it has).
-    let size = |files: &[PathBuf]| {
-        files
-            .iter()
-            .filter_map(|p| p.metadata().ok())
-            .map(|m| m.len())
-            .sum::<u64>()
-    };
+    let size = |files: &[(PathBuf, u64)]| files.iter().map(|(_, len)| len).sum::<u64>();
     let mut order: Vec<usize> = (0..groups.len()).collect();
     order.sort_by_key(|i| size(&groups[*i].1));
     let mut left = budget;
@@ -125,7 +144,7 @@ pub fn log_window_report(dir: &Path, prefix: &str, budget: u64) -> LogWindow {
     for (k, i) in order.iter().enumerate() {
         let share = left / (groups.len() - k) as u64;
         let mut room = share;
-        for path in &groups[*i].1 {
+        for (path, _) in &groups[*i].1 {
             if room == 0 {
                 break;
             }
@@ -139,7 +158,7 @@ pub fn log_window_report(dir: &Path, prefix: &str, budget: u64) -> LogWindow {
                     taken[*i].push((name, bytes, cut));
                 }
                 Ok(_) => {}
-                Err(e) => report.skipped.push((name, format!("{:?}", e.kind()))),
+                Err(e) => report.skipped.push((name, words(&e))),
             }
         }
         left -= share - room;
@@ -159,18 +178,18 @@ mod tests {
         let p = dir.path().join("a.log");
         std::fs::write(&p, "one\ntwo\nthree\n").unwrap();
         assert_eq!(
-            tail_of(&p, 100).unwrap(),
+            try_tail(&p, 100).unwrap(),
             (b"one\ntwo\nthree\n".to_vec(), false)
         );
         // 8 bytes: "o\nthree\n" begins inside "two"; the partial line is dropped.
-        assert_eq!(tail_of(&p, 8).unwrap(), (b"three\n".to_vec(), true));
+        assert_eq!(try_tail(&p, 8).unwrap(), (b"three\n".to_vec(), true));
         // A tail with no newline in it is the end of one long line: kept, marked cut (a log's unfinished last line is evidence).
         std::fs::write(&p, "x".repeat(50)).unwrap();
         assert_eq!(
-            tail_of(&p, 10).unwrap(),
+            try_tail(&p, 10).unwrap(),
             ("x".repeat(10).into_bytes(), true)
         );
-        assert!(tail_of(&dir.path().join("missing.log"), 10).is_none());
+        assert!(try_tail(&dir.path().join("missing.log"), 10).is_err());
     }
 
     /// A log of any length made up on the fly (zeros, then `tail`), counting every byte read: no disk, no allocation of its
@@ -233,7 +252,7 @@ mod tests {
         f.write_all(&[b'x'; 4096]).unwrap();
         f.write_all(b"\nlast-1\nlast-2\n").unwrap();
         drop(f);
-        let (bytes, cut) = tail_of(&p, 1024).unwrap();
+        let (bytes, cut) = try_tail(&p, 1024).unwrap();
         assert!(cut);
         assert_eq!(bytes, b"last-1\nlast-2\n");
     }
@@ -266,7 +285,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let got = log_window(dir.path(), "dyno", 4_000);
+        let got = log_window_report(dir.path(), "dyno", 4_000).files;
         let by_name = |n: &str| {
             got.iter()
                 .find(|(name, _, _)| name == n)
@@ -289,7 +308,7 @@ mod tests {
         assert!(total > 3_900 && total <= 4_000, "{total}");
         // Two chatty processes split the window in two.
         std::fs::write(dir.path().join("dyno-agent.2026-10-31.log"), &big).unwrap();
-        let got = log_window(dir.path(), "dyno", 4_000);
+        let got = log_window_report(dir.path(), "dyno", 4_000).files;
         // Each is cut at a line, so one may keep a few bytes less than its half and the other gets them.
         let sizes: Vec<usize> = got.iter().map(|g| g.1.len()).collect();
         assert!(
@@ -351,7 +370,8 @@ mod tests {
         }
         std::fs::write(dir.path().join("other.2026-10-24.log"), "not ours\n").unwrap();
         std::fs::write(dir.path().join("app.notes.txt"), "no\n").unwrap();
-        let names: Vec<String> = log_window(dir.path(), "app", 10_000)
+        let names: Vec<String> = log_window_report(dir.path(), "app", 10_000)
+            .files
             .into_iter()
             .map(|(n, _, _)| n)
             .collect();
@@ -364,7 +384,7 @@ mod tests {
             ]
         );
         // A budget for one file and a bit: the newest whole, the next cut to its last whole line; a file that would add nothing is left out.
-        let w = log_window(dir.path(), "app", 30);
+        let w = log_window_report(dir.path(), "app", 30).files;
         assert_eq!(
             w.iter()
                 .map(|(n, _, c)| (n.as_str(), *c))
@@ -373,28 +393,39 @@ mod tests {
         );
         assert_eq!(String::from_utf8_lossy(&w[1].1), "third1\n");
         assert!(w.iter().map(|(_, b, _)| b.len()).sum::<usize>() <= 30);
-        assert!(log_window(dir.path(), "app", 0).is_empty());
-        assert!(log_window(&dir.path().join("nope"), "app", 100).is_empty());
+        assert!(log_window_report(dir.path(), "app", 0).files.is_empty());
+        assert!(
+            log_window_report(&dir.path().join("nope"), "app", 100)
+                .files
+                .is_empty()
+        );
     }
 
     #[test]
-    fn log_files_lists_matching_logs_and_an_unreadable_folder_is_an_empty_list() {
+    fn the_logs_of_a_folder_are_listed_and_what_cannot_be_looked_at_is_named() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("app.2026-10-24.log"), "a").unwrap();
         std::fs::write(dir.path().join("app.notes.txt"), "b").unwrap();
         std::fs::write(dir.path().join("other.log"), "c").unwrap();
         std::fs::create_dir(dir.path().join("app.dir.log")).unwrap();
-        let names: Vec<String> = log_files(dir.path(), "app")
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["app.2026-10-24.log"], "only files named app*.log");
-        // A missing folder is told apart by try_log_files and is simply empty here.
-        let missing = dir.path().join("gone");
-        assert!(log_files(&missing, "app").is_empty());
+        let listed = try_log_files(dir.path(), "app").unwrap();
+        let only = [(dir.path().join("app.2026-10-24.log"), 1)];
+        assert_eq!(listed.files, only, "only files named app*.log");
+        assert!(listed.skipped.is_empty(), "{listed:?}");
         assert_eq!(
-            try_log_files(&missing, "app").unwrap_err().kind(),
+            try_log_files(&dir.path().join("gone"), "app")
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::NotFound
         );
+        // A log that can't be looked at used to be left out of the report without a word.
+        #[cfg(unix)]
+        {
+            let looping = dir.path().join("app.loop.log");
+            std::os::unix::fs::symlink(&looping, &looping).unwrap();
+            let window = log_window_report(dir.path(), "app", 100);
+            assert_eq!(window.files.len(), 1);
+            assert_eq!(window.skipped[0].0, "app.loop.log");
+        }
     }
 }

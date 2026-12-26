@@ -476,7 +476,7 @@ fn agent_setup<R: Runtime>(
             let ran = tauri::Manager::state::<service_ops::ServiceOps>(&first_app).run_tracked(|cancel| {
                 quit::resume_at_start(
                     first_link.dirs.root(),
-                    &*login::service_probe(),
+                    &login::service_state,
                     login::current_location(),
                     login::platform_service(cancel).as_mut(),
                 );
@@ -505,8 +505,12 @@ fn agent_setup<R: Runtime>(
     #[cfg(not(test))]
     {
         let words = events.clone();
+        let probe = login::service_probe();
         std::thread::spawn(move || loop {
-            words.set_keeps_measuring(quit::keeps_measuring(login::service_probe()()));
+            // Not known: the last words stay, and the probe has logged why.
+            if let Ok(service) = probe() {
+                words.set_keeps_measuring(quit::keeps_measuring(service));
+            }
             std::thread::sleep(std::time::Duration::from_secs(60));
         });
     }

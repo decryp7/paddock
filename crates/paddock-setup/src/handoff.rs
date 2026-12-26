@@ -137,12 +137,13 @@ pub enum Admit {
 /// The decision, from objects inside the private namespace only (no standard user can hold or make any of them): busy when
 /// the lock is held, or when the hand-over event exists and is not set (`apply-update` is waiting for `hold-installing` to
 /// take the lock: the gap). The `Global` signal never decides: a user handle can keep a dead install's signal alive, and a
-/// squatted one could open the gap.
-pub fn admit(lock: WaitOutcome, handoff_pending: bool) -> Admit {
+/// squatted one could open the gap. `handoff_pending` is `None` when the event could not be looked at: then nothing goes on.
+pub fn admit(lock: WaitOutcome, handoff_pending: Option<bool>) -> Admit {
     match (lock, handoff_pending) {
         (WaitOutcome::Failed, _) => Admit::Failed,
-        (WaitOutcome::TimedOut, _) | (_, true) => Admit::Busy,
-        (WaitOutcome::Released | WaitOutcome::Abandoned, false) => Admit::Go,
+        (WaitOutcome::TimedOut, _) | (_, Some(true)) => Admit::Busy,
+        (WaitOutcome::Released | WaitOutcome::Abandoned, Some(false)) => Admit::Go,
+        (WaitOutcome::Released | WaitOutcome::Abandoned, None) => Admit::Failed,
     }
 }
 
@@ -258,20 +259,23 @@ mod tests {
     #[test]
     fn admission_is_decided_by_the_private_lock_and_hand_over_event_only() {
         use WaitOutcome::*;
-        assert_eq!(admit(Released, false), Admit::Go);
+        assert_eq!(admit(Released, Some(false)), Admit::Go);
         assert_eq!(
-            admit(Abandoned, false),
+            admit(Abandoned, Some(false)),
             Admit::Go,
             "a dead holder's lock is free"
         );
-        assert_eq!(admit(TimedOut, false), Admit::Busy);
+        assert_eq!(admit(TimedOut, Some(false)), Admit::Busy);
         assert_eq!(
-            admit(Released, true),
+            admit(Released, Some(true)),
             Admit::Busy,
             "the gap between apply-update and hold-installing"
         );
-        assert_eq!(admit(TimedOut, true), Admit::Busy);
-        assert_eq!(admit(Failed, false), Admit::Failed);
-        assert_eq!(admit(Failed, true), Admit::Failed);
+        assert_eq!(admit(TimedOut, Some(true)), Admit::Busy);
+        assert_eq!(admit(Failed, Some(false)), Admit::Failed);
+        assert_eq!(admit(Failed, Some(true)), Admit::Failed);
+        assert_eq!(admit(Released, None), Admit::Failed);
+        assert_eq!(admit(Abandoned, None), Admit::Failed);
+        assert_eq!(admit(TimedOut, None), Admit::Busy);
     }
 }

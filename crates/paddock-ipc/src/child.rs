@@ -227,8 +227,10 @@ fn end_after_fallback(err: &mut dyn Write, end: impl FnOnce()) {
             "the exit phase did not begin within {} ms of the host going away; ending the process (exit code 0)",
             (STOP_BUDGET + STOP_MARGIN).as_millis()
         )
+        // conformance: dropped-error — the reader of stderr may be gone with the host, and ending the process comes first
         .ok();
     }))
+    // conformance: dropped-error — as above: a writer that panics must not keep the process alive either
     .ok();
     end();
 }
