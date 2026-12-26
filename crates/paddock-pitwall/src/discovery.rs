@@ -368,15 +368,6 @@ mod tests {
             locator(d.path(), None).look(),
             Found::Guess { note: Some(n), .. } if n.contains("damaged")
         ));
-        // What cannot be read is not called damaged; here a folder has the name.
-        std::fs::remove_file(d.path().join(FILE_NAME)).unwrap();
-        std::fs::create_dir(d.path().join(FILE_NAME)).unwrap();
-        let found = locator(d.path(), None).look();
-        assert!(
-            matches!(&found, Found::Guess { note: Some(n), .. } if n.contains("cannot be read")),
-            "{found:?}"
-        );
-        std::fs::remove_dir(d.path().join(FILE_NAME)).unwrap();
         // A file the user cannot read is reported, not a crash.
         #[cfg(unix)]
         {
@@ -404,13 +395,14 @@ mod tests {
             std::fs::remove_file(d.path().join(FILE_NAME)).unwrap();
             std::fs::write(d.path().join(FILE_NAME), "").unwrap();
         }
-        // A directory where the file should be is unreadable.
+        // A directory where the file should be cannot be read, and is not called damaged.
         std::fs::remove_file(d.path().join(FILE_NAME)).unwrap();
         std::fs::create_dir(d.path().join(FILE_NAME)).unwrap();
-        assert!(matches!(
-            locator(d.path(), None).look(),
-            Found::Guess { note: Some(_), .. }
-        ));
+        let found = locator(d.path(), None).look();
+        assert!(
+            matches!(&found, Found::Guess { note: Some(n), .. } if n.contains("cannot be read")),
+            "{found:?}"
+        );
     }
 
     #[test]
