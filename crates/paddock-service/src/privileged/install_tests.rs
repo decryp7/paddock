@@ -1802,6 +1802,145 @@ fn a_step_that_fails_to_change_a_property_deletes_no_service() {
     }
 }
 
+/// A service that has to be made again if it is read in full: it holds a key that no step sets back.
+fn that_must_be_made_again() -> Machine {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.scm.change("DynoHelper", |s| {
+        s.keys.push("TriggerInfo".into());
+    });
+    machine
+}
+
+/// What Windows says about the service is cut somewhere, as the real runner reports it: that is no answer, so nothing is deleted.
+#[test]
+fn a_service_whose_text_was_cut_is_never_deleted() {
+    let whole = that_must_be_made_again();
+    let query = r"reg query HKLM\SYSTEM\CurrentControlSet\Services\DynoHelper";
+    let text = whole.scm.printed("DynoHelper");
+    whole.install().unwrap();
+    assert!(whole.ran("sc delete") && whole.ran(query));
+    for cut in (0..=text.len()).filter(|n| text.is_char_boundary(*n)) {
+        let machine = that_must_be_made_again();
+        let part = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(std::process::ExitStatus::default()),
+            stdout: text.as_bytes()[..cut].to_vec(),
+            stderr: Vec::new(),
+            truncated: true,
+        };
+        machine
+            .sys
+            .on(query, move |_, _| crate::system::said("reg", &part));
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("It stays"), "cut at {cut}: {why}");
+        assert!(!machine.ran("sc delete"), "cut at {cut}");
+    }
+}
+
+/// Rights that can't be read are not known, so the service isn't stopped. Rights that were read and are not ours: it is made again.
+#[test]
+fn rights_that_cannot_be_read_delete_no_service() {
+    let planned = crate::hardening::SDDL_USERS_MAY_START;
+    let cut = &planned[..planned.len() - 1];
+    let cases = [
+        ("", false),
+        ("\r\n", false),
+        ("Something else", false),
+        (cut, false),
+        ("D:XX(A;;GA;;;WD)", false),
+        ("D:(A;;GA;;;WD)", true),
+        ("D:PAI(A;;GA;;;WD)", true),
+    ];
+    for (rights, read) in cases {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let (says, first) = (rights.to_string(), Flag::default());
+        let scm = machine.scm.clone();
+        machine.sys.on("sc sdshow", move |_, _| {
+            let asked = first.swap(true, std::sync::atomic::Ordering::Relaxed);
+            let now = || scm.service("DynoHelper").map(|s| s.rights);
+            let text = if asked { now() } else { Some(says.clone()) };
+            Ok(text.map_or(Output::code(1060), |t| Output::ok(&t)))
+        });
+        let done = machine.install();
+        let case = format!("`{rights}`: {done:?}");
+        assert_eq!(machine.ran("sc delete"), read, "{case}");
+        assert_eq!(machine.ran("sc stop"), read, "{case}");
+        assert_eq!(done.is_ok(), read, "{case}");
+        if let Err(why) = done {
+            assert!(why.to_string().contains("no access list"), "{case}");
+        }
+    }
+}
+
+/// The error says only what is known: whether the service is still there, and who can start it.
+#[test]
+fn an_update_that_ends_at_the_delete_or_the_last_rights_says_what_is_not_known() {
+    let lost = || RunError::NoReply("a signal ended sc".into());
+    // `done`: the step did its work before its answer was lost.
+    for done in [false, true] {
+        let machine = that_must_be_made_again();
+        machine
+            .sys
+            .lose_answer("sc delete DynoHelper", 0, u32::MAX, done, lost());
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("isn't known whether it was deleted"), "{why}");
+        assert!(why.contains("Install it again"), "{why}");
+        assert!(!why.contains("It stays"), "{why}");
+        assert_eq!(machine.scm.service("DynoHelper").is_none(), done, "{why}");
+        assert!(!machine.ran("sc create"), "{why}");
+
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let planned = crate::hardening::SDDL_USERS_MAY_START;
+        let step = format!("sc sdset DynoHelper {planned}");
+        machine.sys.lose_answer(&step, 0, u32::MAX, done, lost());
+        let why = machine.install().unwrap_err().to_string();
+        assert!(why.contains("isn't known who can start it"), "{why}");
+        assert!(why.contains("Install it again"), "{why}");
+        assert!(!why.contains("only an administrator"), "{why}");
+    }
+    let machine = that_must_be_made_again();
+    machine.sys.answer("sc delete", Output::code(1072));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("isn't known whether it was deleted"), "{why}");
+    assert!(!machine.ran("sc create"));
+}
+
+/// The old service is gone and the new one is refused: no half-made one stays, and the error says that there is none.
+#[test]
+fn an_update_that_fails_after_the_delete_says_that_the_old_service_is_gone() {
+    for step in [
+        "sc create",
+        "sc failure DynoHelper",
+        "sc qprivs",
+        "sc start",
+    ] {
+        let machine = that_must_be_made_again();
+        let (scm, step_) = (machine.scm.clone(), step.to_string());
+        // Only after the delete: the same step of the set-up in place works.
+        let old = Flag::default();
+        let gone = old.clone();
+        machine.sys.before_each(move |line| {
+            if line.starts_with("sc delete") {
+                gone.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        machine.sys.on(step, move |args, _| {
+            Ok(if is(&old) {
+                Output::code(5)
+            } else {
+                assert_ne!(step_, "sc create");
+                scm.answer(args)
+            })
+        });
+        let why = machine.install().unwrap_err().to_string();
+        assert!(
+            why.contains("The old service was deleted. Install it again."),
+            "{step}: {why}"
+        );
+        assert!(!why.contains("stays"), "{step}: {why}");
+        assert!(machine.scm.service("DynoHelper").is_none(), "{step}: {why}");
+    }
+}
+
 /// Windows says that it set the rights, and they are not there: the update isn't done.
 #[test]
 fn an_update_looks_whether_the_users_may_start_the_service_again() {
@@ -1840,6 +1979,12 @@ fn an_update_that_ends_early_says_who_can_start_the_service() {
             "{why}"
         );
     }
+    // The program that was copied is not the one that was written, so the service is removed: nothing starts with the computer any more.
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine.files.tamper(true);
+    let why = machine.install().unwrap_err().to_string();
+    assert!(machine.at_boot().is_none());
+    assert!(!why.contains("starts with the computer"), "{why}");
 }
 
 /// The service has to be made again, and Windows doesn't delete it: no second one is made over it.

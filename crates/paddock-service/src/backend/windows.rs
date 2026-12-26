@@ -428,16 +428,28 @@ impl WindowsService {
     }
 
     /// Lets the users start the service again, as planned: the last step of an update.
-    fn give_back(&mut self, config: &ScmConfig) -> Result<(), String> {
+    fn give_back(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         let Some(planned) = &config.sddl else {
             return Ok(());
         };
-        self.said(SC, &["sdset", &config.name, planned])?;
-        let rights = self.said(SC, &["sdshow", &config.name])?;
-        if scm_setup::same_rights(&rights, planned) {
-            return Ok(());
-        }
-        Err(format!("its rights are `{}`", rights.trim()))
+        let name = config.name.as_str();
+        let rights = match self.asked(SC, &["sdset", name, planned]) {
+            Ok(o) if !o.success() => {
+                return Err(stays(name, &format!("sc sdset: {}", o.reason())));
+            }
+            Ok(_) => self.said(SC, &["sdshow", name]),
+            Err(why) => Err(why),
+        };
+        let why = match rights {
+            Ok(rights) if scm_setup::same_rights(&rights, planned) => return Ok(()),
+            Ok(rights) => format!("its rights are `{}`", rights.trim()),
+            Err(why) => why,
+        };
+        Err(unfinished(
+            name,
+            &why,
+            "It stays, and it isn't known who can start it. Install it again; if it says the same then, remove the service first.",
+        ))
     }
 
     /// The one place that deletes in an update: the service can't be made like a new one, so a new one is made.
@@ -449,9 +461,31 @@ impl WindowsService {
         let name = config.name.as_str();
         log::warn!(service = name, why = proof.why(); "windows: the service is deleted and made again, because it reads back different from a new one");
         match self.asked(SC, &["delete", name]) {
-            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => self.register(),
-            Ok(o) => Err(stays(name, &format!("sc delete: {}", o.reason()))),
-            Err(why) => Err(stays(name, &why)),
+            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+                self.register().map_err(|e| self.after_the_delete(name, e))
+            }
+            Ok(o) if o.code != Some(sc_exit::MARKED_FOR_DELETE) => {
+                Err(stays(name, &format!("sc delete: {}", o.reason())))
+            }
+            Ok(o) => Err(maybe_deleted(name, &format!("sc delete: {}", o.reason()))),
+            Err(why) => Err(maybe_deleted(name, &why)),
+        }
+    }
+
+    /// The error of the new service that was made for a deleted one. The installer removes no service that was there before, so a new one that
+    /// Windows refused is taken back here, as an install does with it on a new computer.
+    fn after_the_delete(&mut self, name: &str, error: RegisterError) -> RegisterError {
+        const DELETED: &str = "The old service was deleted. Install it again.";
+        match error {
+            RegisterError::NoAnswer(why) => RegisterError::NoAnswer(format!("{why}. {DELETED}")),
+            RegisterError::UncheckedBeforeStart(why) => {
+                RegisterError::UncheckedBeforeStart(format!("{why}. {DELETED}"))
+            }
+            e => {
+                let removed = self.take_back(name);
+                log::error!(service = name, error:% = e, removed = removed.as_str(); "windows: the new service was refused after the old one was deleted");
+                RegisterError::UncheckedBeforeStart(format!("{e}; {removed}. {DELETED}"))
+            }
         }
     }
 
@@ -547,9 +581,29 @@ impl WindowsService {
 
 /// An update that could not finish: the service was there before, stays, and was not started.
 fn stays(name: &str, why: &str) -> RegisterError {
-    log::error!(service = name, why = why; "windows: the update did not finish; the service stays and is not started");
+    unfinished(
+        name,
+        why,
+        &format!(
+            "It stays. Install it again; if it says the same then, remove the service first. {ONLY_ADMINISTRATORS}"
+        ),
+    )
+}
+
+/// The same when Windows was told to delete it and didn't say that it is gone.
+fn maybe_deleted(name: &str, why: &str) -> RegisterError {
+    unfinished(
+        name,
+        why,
+        "It isn't known whether it was deleted. Install it again; if it says the same then, restart the computer first.",
+    )
+}
+
+/// An update that ended before the service was started: why, and what is known of it now.
+fn unfinished(name: &str, why: &str, now: &str) -> RegisterError {
+    log::error!(service = name, why = why, now = now; "windows: the update did not finish; the service is not started");
     RegisterError::UncheckedBeforeStart(format!(
-        "the service {name} could not be set up for the new version ({why}), so it was not started. It stays. Install it again; if it says the same then, remove the service first. {ONLY_ADMINISTRATORS}"
+        "the service {name} could not be set up for the new version ({why}), so it was not started. {now}"
     ))
 }
 
@@ -676,6 +730,12 @@ impl Backend for WindowsService {
         if !rights.success() {
             return Err(format!("sc sdshow: {}", rights.reason()));
         }
+        if scm_setup::aces(&rights.stdout).is_none() {
+            return Err(format!(
+                "sc sdshow: its answer is no access list: `{}`",
+                rights.stdout.trim()
+            ));
+        }
         if !scm_setup::rights_are_ours(&rights.stdout, planned) {
             log::warn!(service = name, rights = rights.stdout.trim(); "windows: the service is deleted and made again, because its rights were changed");
             return Ok(Held::MustGo);
@@ -703,8 +763,7 @@ impl Backend for WindowsService {
             SetUp::Differs(proof) => return self.make_anew(&config, &proof),
             SetUp::NotKnown(why) => return Err(stays(&config.name, &why)),
         }
-        self.give_back(&config)
-            .map_err(|why| stays(&config.name, &why))?;
+        self.give_back(&config)?;
         log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
         // It is as it should be. That Windows doesn't start it now says nothing against it: the caller looks whether it runs.
         self.start(&config.name).map_err(|e| match e {

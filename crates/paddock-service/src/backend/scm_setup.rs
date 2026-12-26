@@ -137,20 +137,14 @@ pub(super) fn judged(
     }
 }
 
-/// Whether this is the whole text about the service `name`: its key, and no line that isn't understood.
+/// Whether this is the text about the service `name`: its key and at least one value. That the text is whole says the run
+/// (`RunError::NoReply` otherwise), so a line that isn't understood, such as the rest of a value with a line break, is no fault.
 fn read_in_full(registry: &str, name: &str) -> bool {
-    let mut lines = registry.lines().filter(|l| !l.trim().is_empty());
-    let first = lines.next().is_some_and(|l| {
-        let last = l.trim_end().rsplit('\\').next().unwrap_or_default();
-        l.starts_with("HKEY_") && last.eq_ignore_ascii_case(name)
-    });
-    let mut values = 0;
-    let known = lines.all(|l| {
-        let value = l.starts_with("    ") && l.contains("    REG_");
-        values += usize::from(value);
-        value || l.starts_with("HKEY_")
-    });
-    first && known && values > 0
+    let first = registry.lines().find(|l| !l.trim().is_empty());
+    let last = first.and_then(|l| l.trim_end().rsplit('\\').next());
+    first.is_some_and(|l| l.starts_with("HKEY_"))
+        && last.is_some_and(|l| l.eq_ignore_ascii_case(name))
+        && !entries(registry).0.is_empty()
 }
 
 /// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list, which is still the
@@ -278,10 +272,18 @@ fn failure_actions(hex: &str) -> Option<Actions> {
 
 /// The entries of the access list (`D:`) of a security descriptor, sorted, and the rights in each sorted too: Windows writes them in an order
 /// of its own. `None` when the text has no such list or one that isn't understood. The list for auditing (`S:`) gives nobody a right.
-fn aces(sddl: &str) -> Option<Vec<Vec<String>>> {
+pub(super) fn aces(sddl: &str) -> Option<Vec<Vec<String>>> {
     let list = sddl.trim().strip_prefix("D:")?;
     let list = list.split("S:").next()?;
+    // Before the entries the list can say that it takes none, or takes some, from above ("ACL Strings").
+    let (flags, list) = list.split_at(list.find('(')?);
+    if !flags.chars().all(|c| "PAIR".contains(c)) {
+        return None;
+    }
     let mut all = Vec::new();
+    if !flags.is_empty() {
+        all.push(vec![flags.to_string()]);
+    }
     for ace in list.split_inclusive(')') {
         let mut fields: Vec<String> = ace
             .strip_prefix('(')?
@@ -386,20 +388,14 @@ mod tests {
         assert_eq!(judge(&failed, &other, RIGHTS), "not known");
         assert_eq!(judge(&[], REGISTRY, "D:(A;;GA;;;WD)"), "differs");
         assert_eq!(judge(&[], REGISTRY, "Access is denied."), "not known");
-        let half = &REGISTRY[..REGISTRY.find("    REG_DWORD    0x2").unwrap()];
         let no_value = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Pitwall\r\n";
         let of_another = other.replace("Services\\Pitwall", "Services\\Pitwall2");
-        let words = other.replace("    Start", "Start");
-        for odd in [
-            "",
-            "ERROR: Access is denied.",
-            half,
-            no_value,
-            &of_another,
-            &words,
-        ] {
+        for odd in ["", "ERROR: Access is denied.", no_value, &of_another] {
             assert_eq!(judge(&[], odd, RIGHTS), "not known", "{odd}");
         }
+        // The rest of a value with a line break: this service is set back in place, and its next update is judged like any other.
+        let broken = REGISTRY.replace("    Start", "of two lines\r\n    Start");
+        assert_eq!(judge(&[], &broken, RIGHTS), "as new");
         let unread = judged(&[], Err("sc sdshow: 5".into()), &config());
         assert!(matches!(unread, SetUp::NotKnown(why) if why.contains("sdshow")));
     }

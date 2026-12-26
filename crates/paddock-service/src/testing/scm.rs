@@ -129,6 +129,26 @@ impl FakeScm {
         self
     }
 
+    /// What `sc` with these arguments says and does.
+    pub fn answer(&self, args: &[String]) -> Output {
+        self.sc(&args[1..])
+    }
+
+    /// What `reg query` prints about the service `name`.
+    pub fn printed(&self, name: &str) -> String {
+        let services = self.lock();
+        let s = services.get(name).expect("the service is there");
+        let mut out = format!("\r\n{KEY}{name}\r\n");
+        for (value, data) in &s.values {
+            out += &format!("    {value}    {data}\r\n");
+        }
+        out += "\r\n";
+        for key in &s.keys {
+            out += &format!("{KEY}{name}\\{key}\r\n");
+        }
+        out
+    }
+
     /// Answers `sc` and `reg query` for the services on `sys`.
     pub fn answer_on(&self, sys: &FakeSystem) {
         for verb in [
@@ -155,19 +175,11 @@ impl FakeScm {
             r"reg query HKLM\SYSTEM\CurrentControlSet\Services\",
             move |args, _| {
                 let name = args[2].rsplit('\\').next().unwrap_or_default();
-                Ok(match scm.lock().get(name) {
-                    None => Output::code(1),
-                    Some(s) => {
-                        let mut out = format!("\r\n{KEY}{name}\r\n");
-                        for (value, data) in &s.values {
-                            out += &format!("    {value}    {data}\r\n");
-                        }
-                        out += "\r\n";
-                        for key in &s.keys {
-                            out += &format!("{KEY}{name}\\{key}\r\n");
-                        }
-                        Output::ok(&out)
-                    }
+                let there = scm.service(name).is_some();
+                Ok(if there {
+                    Output::ok(&scm.printed(name))
+                } else {
+                    Output::code(1)
                 })
             },
         );

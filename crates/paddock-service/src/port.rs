@@ -63,7 +63,8 @@ pub enum RunError {
     NotStarted(String),
     /// It did not finish in time and its tree was ended.
     TimedOut(String),
-    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked. What it was asked to do may be
+    /// It ran and has no answer to give: a signal ended it, or it lost the service manager while that worked, or only a part of its text
+    /// could be read. What it was asked to do may be
     /// done.
     NoReply(String),
 }

@@ -202,10 +202,10 @@ impl InstallError {
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InstallError::Refused(why) => write!(f, "The install was refused: {why}."),
+            InstallError::Refused(why) => write!(f, "The install was refused: {}.", why.trim_end_matches('.')),
             InstallError::NeedsElevation => f.write_str("The install needs administrator rights; run it through the system's permission prompt."),
             InstallError::Declined => f.write_str("The permission prompt was declined, so nothing was changed."),
-            InstallError::Failed { phase, why } => write!(f, "The {phase:?} step failed: {why}. The helper's log has the details."),
+            InstallError::Failed { phase, why } => write!(f, "The {phase:?} step failed: {}. The helper's log has the details.", why.trim_end_matches('.')),
         }
     }
 }
