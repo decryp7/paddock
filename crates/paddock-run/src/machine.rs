@@ -1,6 +1,7 @@
 //! What this machine has now: load averages, idle processor time and memory. One reader for everything that asks, so a number shown is the
 //! number judged. Windows has no load average (sysinfo reports zeros), so it is not known there.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The 1-minute load, or None when this platform has none.
@@ -107,8 +108,11 @@ pub(crate) fn system() -> Option<sysinfo::System> {
     match sysinfo::System::new() {
         Ok(system) => Some(system),
         Err(why) => {
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| log::warn!("The state of this machine cannot be read: {why}"));
+            static SAID: AtomicBool = AtomicBool::new(false);
+            // No `Once`: a logger that asks for the machine itself would wait for its own warning.
+            if !SAID.swap(true, Ordering::SeqCst) {
+                log::warn!("The state of this machine cannot be read: {why}");
+            }
             None
         }
     }

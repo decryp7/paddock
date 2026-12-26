@@ -244,7 +244,15 @@ fn open_among(listed: std::io::Result<Vec<i32>>) -> Vec<i32> {
 /// The descriptors above 2 that the system lists now, all or an error.
 #[cfg(unix)]
 fn listed_now() -> std::io::Result<Vec<i32>> {
-    let names = std::fs::read_dir("/dev/fd")?
+    std::fs::read_dir("/dev/fd").and_then(listed_among)
+}
+
+/// [`listed_now`] over the entries: one that can't be read may be a descriptor, so it is the error of the whole.
+#[cfg(unix)]
+fn listed_among(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> std::io::Result<Vec<i32>> {
+    let names = entries
         .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
         .collect::<std::io::Result<Vec<_>>>()?;
     Ok(parse_fd_listing(names))
@@ -410,6 +418,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_listing_that_breaks_off_is_no_shorter_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("7"), "").unwrap();
+        let all = || std::fs::read_dir(dir.path()).unwrap();
+        assert_eq!(listed_among(all()).unwrap(), [7]);
+        let broken = all().chain([Err(std::io::Error::other("the disk"))]);
+        assert!(listed_among(broken).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_listing_gives_the_open_descriptors_above_the_standard_three() {
         assert_eq!(
             parse_fd_listing(["0", "1", "2", "3", "17", "4", "x", "-1", "17", ""]),
@@ -436,13 +455,17 @@ mod tests {
     #[test]
     fn last_resort_child() {
         use std::os::fd::AsRawFd;
-        if std::env::var_os("PADDOCK_PROC_DETACH_CHILD").is_none() {
+        let Ok(how) = std::env::var("PADDOCK_PROC_DETACH_CHILD") else {
             return;
-        }
+        };
         let file = std::fs::File::open("/dev/null").unwrap();
         let fd = file.as_raw_fd();
         assert!(fd >= 3);
-        close_from_listing(Err(std::io::Error::other("no listing")));
+        if how == "no listing" {
+            close_from_listing(Err(std::io::Error::other("no listing")));
+        } else {
+            close_inherited(); // nothing was noted at the start of this process
+        }
         std::mem::forget(file); // already closed under it
         // SAFETY: fcntl(F_GETFD) only reads the descriptor's flags.
         #[allow(unsafe_code)]
@@ -454,23 +477,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_last_resort_closes_inherited_descriptors() {
-        // A test child of this very test binary.
-        let out = crate::command(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "detach::tests::last_resort_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("PADDOCK_PROC_DETACH_CHILD", "1")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(said.contains("CHILD-OK"), "{said}");
+        for how in ["no listing", "nothing noted"] {
+            // A test child of this very test binary.
+            let out = crate::command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "detach::tests::last_resort_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("PADDOCK_PROC_DETACH_CHILD", how)
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(said.contains("CHILD-OK"), "{how}: {said}");
+        }
     }
 
     #[cfg(unix)]
@@ -759,11 +784,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_descriptor_the_process_opened_itself_survives_close_inherited() {
+        use std::os::fd::IntoRawFd;
         const PROBE: &str = "PADDOCK_CLOSE_INHERITED_PROBE";
         if std::env::var_os(PROBE).is_some() {
+            // Open when the process notes what it was given, so it is one of those, and nobody here owns it.
+            let given = std::fs::File::open("/dev/null")
+                .expect("open")
+                .into_raw_fd();
             probe_prelude();
             let own = std::fs::File::open("/dev/null").expect("open");
             close_inherited();
+            assert!(open_among(Ok(vec![given])).is_empty(), "given and kept");
             own.metadata()
                 .expect("the process's own descriptor is still open");
             drop(own);

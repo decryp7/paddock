@@ -43,10 +43,13 @@ pub fn read_bounded(path: &Path) -> Option<Vec<u8>> {
 /// Whoever waits for a hint asks again and again: the same words are said once, until others come.
 fn say_once(what: String) {
     static LAST: Mutex<String> = Mutex::new(String::new());
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if *last != what {
+    let before = {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *last, what.clone())
+    };
+    // Said without the lock: a logger may read a hint itself.
+    if before != what {
         log::warn!("{what}");
-        *last = what;
     }
 }
 
