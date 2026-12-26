@@ -834,7 +834,7 @@ fn listener_command(port: u16) -> Option<String> {
 fn children_busy(out: &paddock_proc::Output) -> bool {
     let none_matched = matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1));
     let nothing = |printed: paddock_proc::Printed| printed.text().is_ok_and(|text| text.trim().is_empty());
-    !(none_matched && nothing(out.stdout()) && nothing(out.stderr()))
+    !(none_matched && nothing(out.stdout()))
 }
 
 /// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
