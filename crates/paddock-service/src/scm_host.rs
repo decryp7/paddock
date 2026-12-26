@@ -9,6 +9,8 @@
 //! - **Which session.** [`pick_user_session`]: connected before disconnected (a disconnected Remote Desktop session
 //!   keeps running its programs), the console before other sessions, then the lowest id; session 0 never. Over Remote
 //!   Desktop the console shows the sign-in screen, which is why the console is not simply assumed.
+//! - **Not known** ([`Target::NotKnown`]): when the sessions or a session's user can't be asked, a program that runs stays where it
+//!   is and none is started; the next look asks again.
 //! - **Not LocalSystem** (development: the service runs as a user): `WTSQueryUserToken` is refused, the program starts
 //!   as a plain child, which is in that user's session anyway ([`Target::NotSystem`]).
 //! - **Stopping** asks the program first (its own `stop` verb, run in the user's session, bounded), waits a grace period
@@ -90,22 +92,75 @@ fn lower(c: u16) -> u16 {
 }
 
 /// Where the program should run now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// Nobody is logged on: run nothing.
     Nobody,
+    /// Who is logged on could not be found out, and why: a program that runs is left alone, and none is started.
+    NotKnown(String),
     /// The service is not LocalSystem (development): a plain child.
     NotSystem,
     /// This user session.
     Session(u32),
 }
 
+/// Who uses a session, as the OS says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionUser {
+    /// A user is logged on.
+    Someone,
+    /// Nobody: it shows the sign-in screen, or it went away since the list was made.
+    Nobody,
+    /// The service may not ask, because it is not LocalSystem.
+    NotSystem,
+    /// The question failed, and why.
+    NotKnown(String),
+}
+
+/// Where the program runs, from the `console` session, the `listed` sessions (or why there is no list) and the answer for each: the first
+/// one in the order of [`pick_user_session`] that has a user. An answer that is not known ends the search: a session further down would be a
+/// guess, and would move the program to another user.
+pub fn target_of(
+    console: Option<u32>,
+    listed: Result<Vec<UserSession>, String>,
+    mut ask: impl FnMut(u32) -> SessionUser,
+) -> Target {
+    let mut left = match listed {
+        Ok(sessions) => sessions,
+        Err(why) => return Target::NotKnown(why),
+    };
+    while let Some(id) = pick_user_session(console, &left) {
+        match ask(id) {
+            SessionUser::Someone => return Target::Session(id),
+            SessionUser::NotSystem => return Target::NotSystem,
+            SessionUser::NotKnown(why) => return Target::NotKnown(why),
+            SessionUser::Nobody => left.retain(|s| s.id != id),
+        }
+    }
+    // Session 0 has no user, but the answer for it still tells a service that is not LocalSystem.
+    if left.iter().any(|s| s.id == 0) && ask(0) == SessionUser::NotSystem {
+        return Target::NotSystem;
+    }
+    Target::Nobody
+}
+
+/// Whether a program the host started still runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Life {
+    /// It runs.
+    Running,
+    /// It has ended.
+    Ended,
+    /// The OS did not say, and why.
+    NotKnown(String),
+}
+
 /// A program the host started.
 pub trait HostedChild: Send {
     /// The session it runs in (`None` for a plain child).
     fn session(&self) -> Option<u32>;
-    /// Whether it has exited.
-    fn exited(&mut self) -> bool;
+    /// Whether it still runs. What an answer that is not known means is for [`supervise`] to say.
+    fn life(&mut self) -> Life;
     /// Asks it to stop (its `stop` verb, bounded); `false` when the request could not be made.
     fn ask_stop(&mut self) -> bool;
     /// Ends it now.
@@ -116,8 +171,8 @@ pub trait HostedChild: Send {
 pub trait Sessions: Send {
     /// Where the program should run now.
     fn target(&mut self) -> Target;
-    /// Starts the program for `target` (never [`Target::Nobody`]).
-    fn start(&mut self, target: Target) -> Result<Box<dyn HostedChild>, String>;
+    /// Starts the program for `target` (never [`Target::Nobody`] or [`Target::NotKnown`]).
+    fn start(&mut self, target: &Target) -> Result<Box<dyn HostedChild>, String>;
     /// Waits for the next control event or `timeout`, whichever comes first.
     fn next_event(&mut self, timeout: Duration) -> Option<Control>;
     /// Waits (stopping: the grace period's polls).
@@ -138,7 +193,8 @@ pub enum Control {
 pub struct HostTimings {
     /// How often the child and the sessions are looked at when nothing happens.
     pub poll: Duration,
-    /// The pause between an exit (or a failed start) and the next start.
+    /// The pause between an exit (or a failed start) and the next start; also how long a program may go on when the OS does not say
+    /// whether it runs.
     pub restart_pause: Duration,
     /// How long a child asked to stop gets before it is ended.
     pub stop_grace: Duration,
@@ -163,6 +219,9 @@ pub enum HostEvent {
     StartFailed(String),
     /// The program exited; started again after the pause.
     Exited,
+    /// The OS does not say whether the program runs, and why. It is asked again, and the program is stopped and started again when that
+    /// goes on for the pause between two starts.
+    LifeNotKnown(String),
     /// The user's session changed; the program is moved.
     Moved,
     /// Stopping: asked the program to stop.
@@ -176,6 +235,7 @@ pub enum HostEvent {
 pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(HostEvent)) {
     let mut child: Option<Box<dyn HostedChild>> = None;
     let mut wait_left = Duration::ZERO;
+    let mut life_not_known = Duration::ZERO;
     loop {
         let event = sys.next_event(t.poll);
         if event == Some(Control::Stop) {
@@ -184,24 +244,47 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
         wait_left = wait_left.saturating_sub(t.poll);
         let target = sys.target();
         if let Some(c) = child.as_mut() {
-            let moved = match (target, c.session()) {
-                (Target::Session(now), Some(was)) => now != was,
+            let moved = match (&target, c.session()) {
+                (Target::Session(now), Some(was)) => *now != was,
                 (Target::Nobody, _) => true,
-                _ => false,
+                (Target::Session(_) | Target::NotSystem | Target::NotKnown(_), _) => false,
             };
-            if c.exited() {
-                say(HostEvent::Exited);
-                child = None;
-                wait_left = t.restart_pause;
-            } else if moved {
-                say(HostEvent::Moved);
-                stop(c.as_mut(), sys, t, say);
-                child = None;
-                wait_left = Duration::ZERO;
+            let life = c.life();
+            if !matches!(life, Life::NotKnown(_)) {
+                life_not_known = Duration::ZERO;
+            }
+            match life {
+                Life::Ended => {
+                    say(HostEvent::Exited);
+                    child = None;
+                    wait_left = t.restart_pause;
+                }
+                _ if moved => {
+                    say(HostEvent::Moved);
+                    stop(c.as_mut(), sys, t, say);
+                    child = None;
+                    wait_left = Duration::ZERO;
+                }
+                Life::Running => {}
+                Life::NotKnown(why) => {
+                    if life_not_known.is_zero() {
+                        say(HostEvent::LifeNotKnown(why));
+                    }
+                    life_not_known += t.poll;
+                    if life_not_known > t.restart_pause {
+                        stop(c.as_mut(), sys, t, say);
+                        child = None;
+                        wait_left = t.restart_pause;
+                    }
+                }
+            }
+            if child.is_none() {
+                life_not_known = Duration::ZERO;
             }
         }
-        if child.is_none() && wait_left.is_zero() && target != Target::Nobody {
-            match sys.start(target) {
+        let somewhere = matches!(target, Target::Session(_) | Target::NotSystem);
+        if child.is_none() && wait_left.is_zero() && somewhere {
+            match sys.start(&target) {
                 Ok(c) => {
                     say(HostEvent::Started(target));
                     child = Some(c);
@@ -218,7 +301,7 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
     }
 }
 
-/// Asks the child to stop, waits up to the grace period, then ends it.
+/// Asks the child to stop, waits up to the grace period, then ends it. Only a child known to have ended is not ended again.
 fn stop(
     c: &mut dyn HostedChild,
     sys: &mut dyn Sessions,
@@ -229,14 +312,14 @@ fn stop(
     if c.ask_stop() {
         let mut waited = Duration::ZERO;
         while waited < t.stop_grace {
-            if c.exited() {
+            if c.life() == Life::Ended {
                 return;
             }
             sys.pause(t.poll);
             waited += t.poll;
         }
     }
-    if !c.exited() {
+    if c.life() != Life::Ended {
         say(HostEvent::Killed);
         c.kill();
     }
@@ -308,6 +391,8 @@ mod tests {
         log: Arc<Mutex<Vec<String>>>,
         /// Polls after which each new child exits on its own (`None`: never).
         child_lives: Option<u32>,
+        /// Answers of the first child about its life that are not known: from which poll on, and how many.
+        silent: Option<(u32, u32)>,
         /// Whether children obey `stop`.
         obey_stop: bool,
         /// Whether the stop verb can be run.
@@ -319,6 +404,7 @@ mod tests {
         session: Option<u32>,
         log: Arc<Mutex<Vec<String>>>,
         lives: Option<u32>,
+        silent: Option<(u32, u32)>,
         asked: bool,
         obey: bool,
         can_ask: bool,
@@ -329,7 +415,15 @@ mod tests {
         fn session(&self) -> Option<u32> {
             self.session
         }
-        fn exited(&mut self) -> bool {
+        fn life(&mut self) -> Life {
+            match self.silent.as_mut() {
+                Some((0, 0)) | None => {}
+                Some((0, n)) => {
+                    *n -= 1;
+                    return Life::NotKnown("the handle is bad".into());
+                }
+                Some((after, _)) => *after -= 1,
+            }
             if let Some(n) = self.lives.as_mut() {
                 if *n == 0 {
                     self.dead = true;
@@ -337,7 +431,11 @@ mod tests {
                     *n -= 1;
                 }
             }
-            self.dead || (self.asked && self.obey)
+            if self.dead || (self.asked && self.obey) {
+                Life::Ended
+            } else {
+                Life::Running
+            }
         }
         fn ask_stop(&mut self) -> bool {
             self.log.lock().unwrap().push("ask stop".into());
@@ -355,10 +453,10 @@ mod tests {
             if self.targets.len() > 1 {
                 self.targets.pop_front().unwrap_or(Target::Nobody)
             } else {
-                self.targets.front().copied().unwrap_or(Target::Nobody)
+                self.targets.front().cloned().unwrap_or(Target::Nobody)
             }
         }
-        fn start(&mut self, target: Target) -> Result<Box<dyn HostedChild>, String> {
+        fn start(&mut self, target: &Target) -> Result<Box<dyn HostedChild>, String> {
             if self.start_fails > 0 {
                 self.start_fails -= 1;
                 self.log
@@ -373,11 +471,12 @@ mod tests {
                 .push(format!("start {target:?} at {}", self.clock.as_millis()));
             Ok(Box::new(Kid {
                 session: match target {
-                    Target::Session(s) => Some(s),
+                    Target::Session(s) => Some(*s),
                     _ => None,
                 },
                 log: self.log.clone(),
                 lives: self.child_lives,
+                silent: self.silent.take(),
                 asked: false,
                 obey: self.obey_stop,
                 can_ask: self.can_ask,
@@ -501,6 +600,113 @@ mod tests {
             ["start Session(1) at 500", "ask stop"],
             "logged off: stopped, nothing started"
         );
+    }
+
+    /// Security review, P2: a failed look at the sessions was read as "nobody is signed in", so the running program was stopped, or moved
+    /// to a second user.
+    #[test]
+    fn who_is_signed_in_not_known_stops_nothing_and_starts_nothing() {
+        let not_known = || Target::NotKnown("the list failed".into());
+        let run_for = |targets: Vec<Target>| {
+            let mut w = World {
+                events: polls(targets.len()),
+                targets: targets.into(),
+                obey_stop: true,
+                can_ask: true,
+                ..World::default()
+            };
+            run(&mut w)
+        };
+        let (log, said) = run_for(vec![Target::Session(2), not_known(), Target::Session(2)]);
+        // The last "ask stop" is the end of the service itself.
+        assert_eq!(log, ["start Session(2) at 500", "ask stop"]);
+        assert!(!said.contains(&HostEvent::Moved), "{said:?}");
+        let (log, _) = run_for(vec![Target::NotSystem, not_known(), Target::NotSystem]);
+        assert_eq!(log, ["start NotSystem at 500", "ask stop"]);
+        let (log, said) = run_for(vec![not_known(), not_known()]);
+        assert!(log.is_empty() && said.is_empty(), "{log:?} {said:?}");
+        // As soon as it is known, it starts there.
+        let (log, _) = run_for(vec![not_known(), Target::Session(3)]);
+        assert_eq!(log, ["start Session(3) at 1000", "ask stop"]);
+    }
+
+    #[test]
+    fn the_first_session_that_is_not_known_ends_the_search() {
+        use SessionUser::{Nobody, NotKnown, NotSystem, Someone};
+        let s = |id, active| UserSession { id, active };
+        let bad = || NotKnown("refused".into());
+        let both = || Ok(vec![s(2, true), s(5, true)]);
+        let not_known = |why: &str| Target::NotKnown(why.into());
+        // Console, sessions, the answers for session 2, for session 5 and for any other.
+        for (listed, answers, want) in [
+            (
+                Err("no list".into()),
+                [Someone, Someone, Someone],
+                not_known("no list"),
+            ),
+            (both(), [Someone, Someone, bad()], Target::Session(5)),
+            (both(), [Someone, bad(), bad()], not_known("refused")),
+            (both(), [bad(), Someone, bad()], Target::Session(5)),
+            (both(), [bad(), Nobody, bad()], not_known("refused")),
+            (both(), [Someone, Nobody, bad()], Target::Session(2)),
+            (both(), [Nobody, Nobody, bad()], Target::Nobody),
+            (both(), [NotSystem, NotSystem, NotSystem], Target::NotSystem),
+            (Ok(vec![]), [Someone, Someone, Someone], Target::Nobody),
+            // Session 0 never has the user, but its answer says that the service is not LocalSystem.
+            (
+                Ok(vec![s(0, false)]),
+                [bad(), bad(), Someone],
+                Target::Nobody,
+            ),
+            (
+                Ok(vec![s(0, false)]),
+                [bad(), bad(), NotSystem],
+                Target::NotSystem,
+            ),
+            (Ok(vec![s(0, false)]), [bad(), bad(), bad()], Target::Nobody),
+        ] {
+            let text = format!("{listed:?} {answers:?}");
+            let [two, five, other] = answers;
+            let got = target_of(Some(5), listed, |id| match id {
+                2 => two.clone(),
+                5 => five.clone(),
+                _ => other.clone(),
+            });
+            assert_eq!(got, want, "{text}");
+        }
+    }
+
+    /// Security review, P3: a wait that failed was read as "still runs", so the program was never started again.
+    #[test]
+    fn a_program_nobody_can_ask_about_is_asked_again_and_then_replaced() {
+        let t = HostTimings::default();
+        let pause = (t.restart_pause.as_millis() / t.poll.as_millis()) as usize;
+        let world = |silent, events| World {
+            targets: [Target::Session(2)].into(),
+            events: polls(events),
+            silent: Some(silent),
+            obey_stop: true,
+            can_ask: true,
+            ..World::default()
+        };
+        // It goes by: nothing is stopped.
+        let mut w = world((1, 3), 8);
+        let (log, said) = run(&mut w);
+        assert_eq!(log, ["start Session(2) at 500", "ask stop"]);
+        let told = HostEvent::LifeNotKnown("the handle is bad".into());
+        assert_eq!(said.iter().filter(|e| **e == told).count(), 1, "said once");
+        // It stays: the program is stopped the usual way, and a new one is started after the pause.
+        let mut w = world((1, u32::MAX), 3 * pause);
+        let (log, said) = run(&mut w);
+        assert_eq!(log[..3], ["start Session(2) at 500", "ask stop", "kill"]);
+        assert!(log[3].starts_with("start Session(2)"), "{log:?}");
+        assert_eq!(said.iter().filter(|e| **e == told).count(), 1);
+        // A program that is moved meanwhile does not wait for the answer.
+        let mut w = world((1, 2), 4);
+        w.targets = [Target::Session(2), Target::Session(2), Target::Session(4)].into();
+        let (log, _) = run(&mut w);
+        assert_eq!(log[1], "ask stop");
+        assert!(log[2].starts_with("start Session(4)"), "{log:?}");
     }
 
     #[test]

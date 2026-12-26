@@ -704,8 +704,8 @@ mod scm {
     use crate::os_log::OsLog;
     use crate::render::windows_quote;
     use crate::scm_host::{
-        Control, HostEvent, HostTimings, HostedChild, Sessions, Target, UserSession,
-        env_block_with, pick_user_session, supervise,
+        Control, HostEvent, HostTimings, HostedChild, Life, SessionUser, Sessions, Target,
+        UserSession, env_block_with, supervise, target_of,
     };
     use crate::service_main::{
         Context, HOST_EXIT_CODE, Hosting, STOP_TICK, ScmReport, ScmState, ScmStatus, ServiceExit,
@@ -718,7 +718,9 @@ mod scm {
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows::Win32::Security::{
         DuplicateTokenEx, SECURITY_ATTRIBUTES, SecurityIdentification, TOKEN_ALL_ACCESS,
         TokenPrimary,
@@ -968,20 +970,32 @@ mod scm {
 
     impl Sessions for WtsSessions {
         fn target(&mut self) -> Target {
-            user_target(&mut self.unasked)
+            let target = user_target();
+            match &target {
+                Target::NotKnown(why) => {
+                    if self.unasked.note(why) {
+                        log::warn!(
+                            "who is signed in is not known, so a running program is left as it is and none is started: {why}"
+                        );
+                    }
+                }
+                _ => self.unasked.over(),
+            }
+            target
         }
 
-        fn start(&mut self, target: Target) -> Result<Box<dyn HostedChild>, String> {
+        fn start(&mut self, target: &Target) -> Result<Box<dyn HostedChild>, String> {
             let args = self.spec.args().to_vec();
             let env = self.spec.supervised_env();
             match target {
                 Target::Nobody => Err("nobody is logged on".into()),
+                Target::NotKnown(why) => Err(format!("who is logged on is not known: {why}")),
                 Target::NotSystem => start_plain(&self.exe, &args, env)
                     .map(|c| Box::new(Plain(c, self.exe.clone())) as Box<dyn HostedChild>),
-                Target::Session(id) => start_in_session(id, &self.exe, &args, env).map(|p| {
+                Target::Session(id) => start_in_session(*id, &self.exe, &args, env).map(|p| {
                     Box::new(InSession {
                         process: p,
-                        session: id,
+                        session: *id,
                         exe: self.exe.clone(),
                         env: env.map(str::to_string),
                     }) as Box<dyn HostedChild>
@@ -1009,15 +1023,11 @@ mod scm {
         fn session(&self) -> Option<u32> {
             None
         }
-        fn exited(&mut self) -> bool {
+        fn life(&mut self) -> Life {
             match self.0.try_wait() {
-                Ok(ended) => ended.is_some(),
-                Err(why) => {
-                    // It is this service's own child, so ending it is safe; a second one beside it would not be.
-                    log::error!(error:% = why; "whether the hosted program has ended can't be asked: it is ended");
-                    self.kill();
-                    true
-                }
+                Ok(Some(_)) => Life::Ended,
+                Ok(None) => Life::Running,
+                Err(why) => Life::NotKnown(format!("asking whether it has ended failed: {why}")),
             }
         }
         fn ask_stop(&mut self) -> bool {
@@ -1075,9 +1085,20 @@ mod scm {
     // SAFETY: process and token handles may be used and closed from any thread.
     unsafe impl Send for Owned {}
 
-    fn exited(h: HANDLE) -> bool {
+    fn life_of(h: HANDLE) -> Life {
         // SAFETY: `h` is a valid process handle owned by the caller; a zero timeout only polls.
-        unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 }
+        match unsafe { WaitForSingleObject(h, 0) } {
+            WAIT_OBJECT_0 => Life::Ended,
+            WAIT_TIMEOUT => Life::Running,
+            other => {
+                // SAFETY: reads the calling thread's last error.
+                let error = unsafe { GetLastError() }.0;
+                Life::NotKnown(format!(
+                    "asking whether it has ended failed: wait result {:#x}, error {error}",
+                    other.0
+                ))
+            }
+        }
     }
 
     struct InSession {
@@ -1091,8 +1112,8 @@ mod scm {
         fn session(&self) -> Option<u32> {
             Some(self.session)
         }
-        fn exited(&mut self) -> bool {
-            exited(self.process.0)
+        fn life(&mut self) -> Life {
+            life_of(self.process.0)
         }
         fn ask_stop(&mut self) -> bool {
             let args = [Verb::Stop.word().to_string()];
@@ -1106,8 +1127,13 @@ mod scm {
                 }
             };
             let deadline = Instant::now() + STOP_VERB_TIMEOUT;
-            while !exited(helper.0) {
+            loop {
+                let life = life_of(helper.0);
+                if life == Life::Ended {
+                    break;
+                }
                 if Instant::now() >= deadline {
+                    log::warn!(helper:? = life; "the program's stop command did not end in time: it is ended");
                     // SAFETY: a valid process handle we own; failure (already gone) is ignored.
                     unsafe {
                         // conformance: pid-kill — a process handle we opened at the start and still hold
@@ -1130,65 +1156,59 @@ mod scm {
         }
     }
 
-    /// Where the program should run now (see `scm_host::pick_user_session`).
-    fn user_target(unasked: &mut paddock_env::RepeatedFailure) -> Target {
+    /// Where the program should run now (see `scm_host::target_of`, which decides).
+    fn user_target() -> Target {
         // SAFETY: no arguments; returns a session id or 0xFFFFFFFF.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
-        let console = (console != NO_SESSION).then_some(console);
-        let mut candidates = Vec::new();
-        let mut failed = None;
+        target_of(
+            (console != NO_SESSION).then_some(console),
+            sessions(),
+            session_user,
+        )
+    }
+
+    /// The sessions with a program in them, connected or not.
+    fn sessions() -> Result<Vec<UserSession>, String> {
         let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
         let mut count = 0u32;
         // SAFETY: valid out pointers; the array is read below and freed with WTSFreeMemory exactly once.
-        let listed = unsafe {
+        unsafe {
             WTSEnumerateSessionsW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut info, &mut count)
-        };
-        if listed.is_ok() && !info.is_null() {
-            // SAFETY: WTSEnumerateSessionsW returned `count` entries at `info`.
-            let sessions = unsafe { std::slice::from_raw_parts(info, count as usize) };
-            candidates.extend(
-                sessions
-                    .iter()
-                    .filter(|s| s.State == WTSActive || s.State == WTSDisconnected)
-                    .map(|s| (s.SessionId, s.State == WTSActive)),
-            );
-            // SAFETY: `info` was allocated by WTSEnumerateSessionsW.
-            unsafe { WTSFreeMemory(info.cast()) };
-        } else {
-            failed = Some(match listed {
-                Err(e) => win_err("Listing the sessions", e),
-                Ok(()) => "Listing the sessions gave no list".into(),
-            });
-            candidates.extend(console.map(|c| (c, true)));
         }
-        let mut users = Vec::new();
-        for (id, active) in candidates {
-            let mut token = HANDLE::default();
-            // SAFETY: `token` is a valid out pointer; the handle is closed by `Owned`'s drop.
-            match unsafe { WTSQueryUserToken(id, &mut token) } {
-                Ok(()) => {
-                    drop(Owned(token));
-                    users.push(UserSession { id, active });
-                }
-                Err(e) if e.code().0 & 0xFFFF == ERROR_PRIVILEGE_NOT_HELD => {
-                    return Target::NotSystem;
-                }
-                // No user in this session (the sign-in screen), or it went away meanwhile.
-                Err(e)
-                    if [ERROR_NO_TOKEN, ERROR_FILE_NOT_FOUND].contains(&(e.code().0 & 0xFFFF)) => {}
-                Err(e) => {
-                    failed = Some(win_err(&format!("Asking who uses session {id}"), e));
-                }
+        .map_err(|e| win_err("Listing the sessions", e))?;
+        if info.is_null() {
+            return Err("Listing the sessions gave no list".into());
+        }
+        // SAFETY: WTSEnumerateSessionsW returned `count` entries at `info`.
+        let listed = unsafe { std::slice::from_raw_parts(info, count as usize) }
+            .iter()
+            .filter(|s| s.State == WTSActive || s.State == WTSDisconnected)
+            .map(|s| UserSession {
+                id: s.SessionId,
+                active: s.State == WTSActive,
+            })
+            .collect();
+        // SAFETY: `info` was allocated by WTSEnumerateSessionsW.
+        unsafe { WTSFreeMemory(info.cast()) };
+        Ok(listed)
+    }
+
+    /// Who uses session `id`.
+    fn session_user(id: u32) -> SessionUser {
+        let mut token = HANDLE::default();
+        // SAFETY: `token` is a valid out pointer; the handle is closed by `Owned`'s drop.
+        match unsafe { WTSQueryUserToken(id, &mut token) } {
+            Ok(()) => {
+                drop(Owned(token));
+                SessionUser::Someone
             }
+            Err(e) => match e.code().0 & 0xFFFF {
+                ERROR_PRIVILEGE_NOT_HELD => SessionUser::NotSystem,
+                // The sign-in screen, or it went away meanwhile.
+                ERROR_NO_TOKEN | ERROR_FILE_NOT_FOUND => SessionUser::Nobody,
+                _ => SessionUser::NotKnown(win_err(&format!("Asking who uses session {id}"), e)),
+            },
         }
-        match failed {
-            Some(why) if unasked.note(&why) => {
-                log::warn!("a signed-in user may not be noticed: {why}");
-            }
-            Some(_) => {}
-            None => unasked.over(),
-        }
-        pick_user_session(console, &users).map_or(Target::Nobody, Target::Session)
     }
 
     fn wide(s: &str) -> Vec<u16> {

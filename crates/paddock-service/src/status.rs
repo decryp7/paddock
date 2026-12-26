@@ -134,6 +134,13 @@ pub fn compose(s: Seen<'_>) -> ServiceStatus {
                 )),
             ),
             _ if !i.present() => (Condition::NotInstalled, None),
+            (_, Plan::Leave(Hold::NewerOwner(v))) if i.program_exists.is_none() => (
+                Condition::NewerOwner,
+                Some(format!(
+                    "A newer copy of {} (version {v}) looks after the background service, and whether that copy is still there could not be found out. Open that copy. If it is gone, press Repair: it registers this copy.",
+                    s.app
+                )),
+            ),
             (_, Plan::Leave(Hold::NewerOwner(v))) => (
                 Condition::NewerOwner,
                 Some(format!(
@@ -189,6 +196,7 @@ pub fn compose(s: Seen<'_>) -> ServiceStatus {
     ) || (condition == Condition::Running
         && i.present()
         && matches!(s.plan, Plan::Offer(_)))
+        || (condition == Condition::NewerOwner && i.program_exists.is_none())
         || matches!(s.plan, Plan::Leave(Hold::RecordUnavailable(_)));
     ServiceStatus {
         mechanism: s.mechanism,
@@ -292,7 +300,7 @@ impl ServiceStatus {
             Condition::NewerOwner => HealthReport {
                 state: ServiceState::Degraded,
                 cause: Some(Cause::new(message).code("service.newerOwner")),
-                repair: None,
+                repair: self.can_repair.then_some(RepairAction::Install),
             },
         }
     }
@@ -384,12 +392,21 @@ mod tests {
             (Condition::Unavailable, Some("move it"))
         );
         let newer = Plan::Leave(Hold::NewerOwner("2.0.0".into()));
-        let s = compose(seen(
-            &with(Registration::Registered, Job::NotRunning),
-            false,
-            &newer,
-        ));
-        assert_eq!((s.condition, s.can_repair), (Condition::NewerOwner, false));
+        // The user can take it over only when nobody can say whether the newer copy is still there.
+        for (exists, can_repair, says) in [
+            (Some(true), false, "or remove the older one"),
+            (None, true, "press Repair"),
+        ] {
+            let mut i = with(Registration::Registered, Job::NotRunning);
+            i.program_exists = exists;
+            let s = compose(seen(&i, false, &newer));
+            assert_eq!(
+                (s.condition, s.can_repair),
+                (Condition::NewerOwner, can_repair)
+            );
+            assert_eq!(s.health().repair.is_some(), can_repair);
+            assert!(s.message.unwrap().contains(says));
+        }
         // A hold says what happened and what to do; an unwritable state says nothing was changed.
         for hold in [
             Hold::Unanswered(3),
