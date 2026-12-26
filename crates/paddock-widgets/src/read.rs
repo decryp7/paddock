@@ -247,6 +247,7 @@ fn read_presets<C: Catalogue>(
     let builtin = view::builtin_presets::<C>();
     let mut out: Vec<Preset<C::Widget, C::Place>> = Vec::new();
     for entry in list.iter().take(scan) {
+        // conformance: dropped-error — counted in the next line, and the user hears the count.
         let Ok(shell) = PresetShell::deserialize(entry) else {
             *dropped = dropped.saturating_add(1);
             continue;

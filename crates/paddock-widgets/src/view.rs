@@ -243,6 +243,7 @@ fn arrangements<C: Catalogue>(items: &[Item]) -> Vec<Arrangement> {
             } else {
                 grid::derive(&sorted, design, bp.columns)
             };
+            // conformance: dropped-error — only a layout of more rows than a grid can count has no narrow form; the wider ones stay.
             at.ok().map(|a| Arrangement {
                 min_width: bp.min,
                 columns: bp.columns,

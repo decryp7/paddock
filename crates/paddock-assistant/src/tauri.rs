@@ -32,7 +32,7 @@ use std::sync::Arc;
 /// The event every window hears while a run goes on.
 pub const EVENT: &str = EVENT_NAME;
 
-/// Sends every event to all webviews. A failed emit (the app is closing) is dropped.
+/// Sends every event to all webviews. A failed emit (the app is closing) is a warning.
 pub struct Emit<R: Runtime>(AppHandle<R>);
 
 impl<R: Runtime> Emit<R> {
@@ -44,7 +44,10 @@ impl<R: Runtime> Emit<R> {
 
 impl<R: Runtime> EventSink for Emit<R> {
     fn emit(&self, envelope: &Envelope) {
-        let _ = self.0.emit(EVENT, envelope);
+        paddock_env::warned(
+            "The windows did not hear an event of the assistant",
+            self.0.emit(EVENT, envelope),
+        );
     }
 }
 
