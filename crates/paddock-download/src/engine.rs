@@ -1860,6 +1860,16 @@ mod tests {
         }
     }
 
+    /// Ends the connections when the test's scope ends, also after a failed assert: the scope waits for them.
+    struct EndConnections<'a>(&'a ByHand);
+
+    impl Drop for EndConnections<'_> {
+        fn drop(&mut self) {
+            self.0.ctl.stop();
+            self.0.let_the_older_connection_go_on();
+        }
+    }
+
     /// Runs connection 1 until its request is open, then connection 0 against the refusals, and gives what the download ended
     /// with and how many requests were refused. The test starts the connections in this order, so it is always the last
     /// remaining one that is refused while the older one still works.
@@ -1910,18 +1920,18 @@ mod tests {
         let host = slow_down(usize::MAX, true, None);
         let t = ByHand::new(host, Arc::new(clock.clone()), STEP, 2);
         let ended = std::thread::scope(|s| {
+            let _end = EndConnections(&t);
             s.spawn(|| t.seg.worker(1));
             t.wait_for_the_older_connection();
             s.spawn(|| t.seg.worker(0));
-            let ended = t.d.supervise(&t.ctl, &mut || {
+            t.d.supervise(&t.ctl, &mut || {
                 clock.advance(STEP);
                 if clock.monotonic() > Duration::from_secs(300) {
                     t.ctl.cancel.job.cancel();
                 }
                 Ok(())
-            });
-            t.let_the_older_connection_go_on();
-            ended.map(|done| done.bytes)
+            })
+            .map(|done| done.bytes)
         });
         assert!(
             matches!(ended, Err(DownloadError::Stalled { secs: 30, .. })),
@@ -1937,6 +1947,7 @@ mod tests {
         let t = ByHand::new(host, Arc::new(clock.clone()), STEP, 1);
         t.let_the_older_connection_go_on();
         let ended = std::thread::scope(|s| {
+            let _end = EndConnections(&t);
             s.spawn(|| t.seg.worker(0));
             t.d.supervise(&t.ctl, &mut || {
                 // The clock moves on only after the connection has looked at it, so a slow machine is not a stall.
