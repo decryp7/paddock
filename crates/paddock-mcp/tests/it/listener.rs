@@ -63,7 +63,7 @@ fn nothing_listens_while_ai_access_is_off_or_no_key_exists() {
         ListenerView::NoKey,
         "on but no key: nothing to pair with"
     );
-    assert!(!discovery_path(dir.path()).exists());
+    assert!(!discovery_path(dir.path()).try_exists().unwrap());
     keys.issue("Pitwall", 1).unwrap();
     l.reconcile(true);
     assert!(matches!(l.view(), ListenerView::Listening { .. }));
@@ -118,7 +118,7 @@ fn turning_access_off_closes_the_listener_and_removes_only_its_own_file() {
 
     l.reconcile(false);
     assert_eq!(l.view(), ListenerView::Off);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert!(
         TcpStream::connect(("127.0.0.1", port)).is_err(),
         "no listener after off"

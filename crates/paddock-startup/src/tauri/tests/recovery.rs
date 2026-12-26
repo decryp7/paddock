@@ -221,9 +221,19 @@ fn a_clean_exit_removes_the_marker_and_keeps_the_last_checkpoint() {
     let app = app_after(begin(t.path(), 100, &[100]), &seen);
     let w = window(&app, "main");
     invoke(&w, "ui_checkpoint", json!({"ui": {"n": 9}})).unwrap();
-    assert!(t.path().join(crate::lifecycle::MARKER_FILE).exists());
+    assert!(
+        t.path()
+            .join(crate::lifecycle::MARKER_FILE)
+            .try_exists()
+            .unwrap()
+    );
     end_run(app.handle());
-    assert!(!t.path().join(crate::lifecycle::MARKER_FILE).exists());
+    assert!(
+        !t.path()
+            .join(crate::lifecycle::MARKER_FILE)
+            .try_exists()
+            .unwrap()
+    );
     let next = begin(t.path(), 200, &[200]);
     assert_eq!(next.previous_run(), crate::PreviousRun::Clean);
     assert_eq!(next.session().previous().windows["main"], json!({"n": 9}));
@@ -243,7 +253,7 @@ fn the_crash_marker_of_the_log_is_cleared_by_the_answer() {
     let app = app_after(begin(t.path(), 201, &[201]), &seen);
     let w = window(&app, "main");
     invoke(&w, "recovery_start_fresh", json!({})).unwrap();
-    assert!(!marker.exists());
+    assert!(!marker.try_exists().unwrap());
 }
 
 #[test]

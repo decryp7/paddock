@@ -55,7 +55,10 @@ fn build_a_signed_package_is_inspected_installed_and_read_back_with_what_the_use
         ),
         ("0.1.0", "builtin", true)
     );
-    assert!(installed.program.is_file() && installed.data_dir.is_dir());
+    assert!(
+        paddock_testkit::path::is_file(&installed.program)
+            && paddock_testkit::path::is_dir(&installed.data_dir)
+    );
     rig.plugins.verify(&installed).unwrap();
     assert_eq!(
         rig.plugins.record(fixture::ID).unwrap().unwrap(),
@@ -190,9 +193,10 @@ fn build_an_update_keeps_the_switch_replaces_the_old_version_and_shows_permissio
             .root()
             .join(fixture::ID)
             .join(&old_folder)
-            .exists()
+            .try_exists()
+            .unwrap()
     );
-    assert!(second.program.is_file());
+    assert!(paddock_testkit::path::is_file(&second.program));
 }
 
 #[test]
@@ -309,6 +313,17 @@ fn build_damaged_records_and_foreign_ids_are_reported_never_a_crash() {
         e.to_string().contains("not usable") && e.to_string().contains("reinstall it"),
         "{e}"
     );
+    // Installing again is the way out: the plugin is judged as a new one.
+    let program = rig.program("paddock-plugin-fixture");
+    let again = rig.package(
+        fixture::manifest("2.0", "paddock-plugin-fixture", ""),
+        &program,
+    );
+    let judged = rig
+        .plugins
+        .inspect(&again, &rig.trust, &rig.cfg.info)
+        .unwrap();
+    assert!(judged.installed.is_none() && judged.runnable.is_ok());
     // A record that belongs to another plugin.
     let rig2 = Rig::new();
     let other = rig2.install("", Grants::none());
@@ -350,10 +365,13 @@ fn build_removing_keeps_the_data_folder_on_request() {
     let installed = rig.install("", Grants::none());
     std::fs::write(installed.data_dir.join("state"), "x").unwrap();
     rig.plugins.remove(fixture::ID, true).unwrap();
-    assert!(installed.data_dir.join("state").is_file() && !installed.program.exists());
+    assert!(
+        paddock_testkit::path::is_file(installed.data_dir.join("state"))
+            && !installed.program.try_exists().unwrap()
+    );
     assert!(rig.plugins.list().is_empty());
     rig.plugins.remove(fixture::ID, false).unwrap();
-    assert!(!rig.plugins.root().join(fixture::ID).exists());
+    assert!(!rig.plugins.root().join(fixture::ID).try_exists().unwrap());
 }
 
 #[test]
@@ -464,7 +482,7 @@ fn build_removing_stops_the_process_and_stop_all_leaves_nothing_running() {
     s.invoke(fixture::TOOL, "echo", serde_json::json!({"text": "x"}))
         .unwrap();
     host.remove(fixture::ID, false).unwrap();
-    assert!(host.list().is_empty() && !rig.plugins.root().join(fixture::ID).exists());
+    assert!(host.list().is_empty() && !rig.plugins.root().join(fixture::ID).try_exists().unwrap());
     // A rescan of the same folder keeps the supervisors that did not change.
     host.install(&pkg, &rig.trust, &digest, Grants::none())
         .unwrap();
@@ -593,7 +611,11 @@ fn build_a_failed_install_leaves_nothing_behind_and_a_plugins_folder_that_cannot
         )
         .unwrap_err();
     assert!(matches!(e, PackageError::Io(_)), "{e}");
-    assert!(blocked.plugins.list().is_empty());
+    let listed = blocked.plugins.list();
+    assert!(
+        matches!(&listed[..], [Err((folder, PackageError::Io(_)))] if *folder == blocked.plugins.root().display().to_string()),
+        "a folder that cannot be read is no empty one"
+    );
 }
 
 #[test]
