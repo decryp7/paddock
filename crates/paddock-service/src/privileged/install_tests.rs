@@ -7,6 +7,7 @@ use crate::backend::{
 };
 use crate::port::{Output, RegisterError, RunError};
 use crate::privileged::layout::tests::helper_spec;
+use crate::privileged::trust::Reason;
 use crate::testing::{FakeFiles, FakeSystem};
 use paddock_env::Os;
 use std::path::PathBuf;

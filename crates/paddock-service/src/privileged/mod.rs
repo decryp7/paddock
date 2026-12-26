@@ -20,6 +20,7 @@ pub mod files;
 pub mod install;
 pub mod known_folders;
 pub mod layout;
+mod stand;
 pub mod trust;
 #[cfg(any(test, feature = "test-support"))]
 pub mod trust_fake;
