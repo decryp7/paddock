@@ -44,7 +44,10 @@ pub fn begin(
     let state = match std::fs::read_to_string(&path) {
         Ok(text) => parse(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => MarkerState::Missing,
-        Err(_) => MarkerState::Unreadable,
+        Err(why) => {
+            log::warn!(Process = process, Error = why.to_string().as_str(); "The run marker of the previous run could not be read");
+            MarkerState::Unreadable
+        }
     };
     let previous = previous_run(state, own_pid, probe);
     match previous {

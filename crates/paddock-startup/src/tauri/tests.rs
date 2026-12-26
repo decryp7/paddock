@@ -2,6 +2,7 @@
 //! ticker's actions with a fake clock, the hooks and the question.
 
 use super::*;
+use crate::test_log::{LOGGED, capture};
 use ::tauri::ipc::{CallbackFn, InvokeBody};
 use ::tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -14,37 +15,7 @@ use std::time::Duration;
 
 type App = ::tauri::App<MockRuntime>;
 
-/// Every log record of this crate, as (level, window, message).
-static LOGGED: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-struct Capture;
-
-impl log::Log for Capture {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !record.target().starts_with("paddock_startup") {
-            return;
-        }
-        let window = record
-            .key_values()
-            .get("Window".into())
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        lock(&LOGGED).push((record.level(), window, record.args().to_string()));
-    }
-    fn flush(&self) {}
-}
-
 /// The records logged for window `label` (tests use their own labels: the logger is process-wide).
-/// Installs the capturing logger. Every test that reads `log_of` calls it (directly or through `app_with`): under nextest
-/// each test is its own process, so a test cannot rely on another one having installed it first.
-fn capture() {
-    let _ = log::set_logger(&Capture);
-    log::set_max_level(log::LevelFilter::Trace);
-}
-
 fn log_of(label: &str) -> Vec<(log::Level, String)> {
     lock(&LOGGED)
         .iter()
