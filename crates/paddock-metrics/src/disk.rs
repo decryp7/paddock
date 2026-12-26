@@ -1,6 +1,7 @@
 //! Free space of the volume holding a path (the four copies: Debrief's agent, Pitcrew's probe, Pitwall's system, Dyno's
 //! sensors).
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// One mounted volume.
@@ -23,10 +24,24 @@ pub struct Space {
     pub total: u64,
 }
 
-/// The nearest existing ancestor of `path`, canonicalised (an output folder may not exist yet).
+/// The nearest existing ancestor of `path`, canonicalised (an output folder may not exist yet). `None` when one cannot be looked at: a
+/// folder above it may be on another disk.
 pub fn existing_ancestor(path: &Path) -> Option<PathBuf> {
-    path.ancestors()
-        .find_map(|p| paddock_env::winpath::real(p).ok())
+    for p in path.ancestors() {
+        match paddock_env::winpath::real(p) {
+            Ok(real) => return Some(real),
+            Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(why) => {
+                log::warn!(
+                    "{} cannot be looked at, so the disk of {} is not known: {why}",
+                    p.display(),
+                    path.display()
+                );
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// The mount with the longest mount point that is a prefix of `path`. Both sides are compared by components
@@ -81,6 +96,14 @@ mod tests {
         }
         s.truncate(304);
         s
+    }
+
+    #[test]
+    fn a_folder_that_nobody_can_look_at_has_no_known_disk() {
+        let dir = paddock_testkit::Scratch::new();
+        assert!(existing_ancestor(&dir.path("not/yet")).is_some());
+        // The folder above may be on another disk, so its space is no answer.
+        assert_eq!(existing_ancestor(&dir.path("a\0b")), None);
     }
 
     #[test]

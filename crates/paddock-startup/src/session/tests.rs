@@ -68,7 +68,7 @@ fn a_kill_in_the_middle_of_a_checkpoint_leaves_the_last_whole_one() {
         r#"{"version":1,"windows":{"main":{"n":"#,
     )
     .unwrap();
-    assert!(current.exists());
+    assert!(current.try_exists().unwrap());
 
     let next = store(t.path());
     next.rotate();

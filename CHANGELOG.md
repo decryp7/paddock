@@ -19,6 +19,11 @@ Conventional Commits; one semver tag for the whole repo.
   failure. New: `print` and `note`, the one way to write for `paddock-bench` and `cargo paddock-plugin`.
 - `paddock-env::warned` logs a failure that changes nothing for the caller. `paddock-channels`: the secret of a removed channel that can't be deleted
   is named; nothing deletes it later. `paddock-packs`: a folder that can't be read to its end is a problem and no shorter list.
+- `paddock-siblings`: `FileProbe::is_file` returns `io::Result<bool>`; an import says when nobody can look at a file. `paddock-metrics`: new
+  `EntryKind::Unreadable` (counted as skipped), and `existing_ancestor` is `None` when a folder can't be looked at, because one above it may be on
+  another disk. `paddock-plugin-host`: a plugins folder that can't be read is one failed entry of `list`, and a damaged record no longer hides without
+  a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`. `paddock-mcp`: a key
+  list or its folder that can't be looked at is a problem on the AI access page.
 - `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.

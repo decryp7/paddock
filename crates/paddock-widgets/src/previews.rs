@@ -77,6 +77,7 @@ pub struct Previews {
 
 fn key<C: Catalogue>() -> String {
     serde_json::to_value(C::SURFACE_ID)
+        // conformance: dropped-error — the id is a constant of the app; one that is no text is a surface without a name, never a wrong one.
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default()
@@ -108,6 +109,7 @@ impl Previews {
         C::Widget: Send,
         C::Place: Send,
     {
+        // conformance: dropped-error — `false` says it, as documented.
         let Ok(stored) = Stored::<C>::at(view.layout.clone(), view.revision) else {
             return false;
         };

@@ -271,6 +271,7 @@ impl Place {
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 (n < max).then_some(n + 1)
             })
+            // conformance: dropped-error — the only error is that every place is taken, and `None` says that.
             .ok()
             .map(|_| Place(taken.clone()))
     }
@@ -464,6 +465,10 @@ impl Serving {
             // Wakes a blocked read on Linux and macOS; elsewhere the read notices `stop` within a slice. A connection whose
             // thread has already ended has no socket left to shut down.
             if let Some(stream) = member.stream.upgrade() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a client that left first has shut it already; a thread that does not end is counted below"
+                )]
                 let _ = stream.shutdown(Shutdown::Both);
             }
             let role = member.role.clone();
@@ -696,6 +701,7 @@ fn handshake(
     let (why, cause, end) = match read_line(reader, HANDSHAKE_MAX) {
         Ok(Line::Text(t)) => {
             let key = serde_json::from_str::<Value>(&t)
+                // conformance: dropped-error — the refusal below says that the first line holds no key.
                 .ok()
                 .and_then(|v| v.get("key").and_then(Value::as_str).map(str::to_string));
             let Some(client) = key.as_deref().and_then(|k| keys.verify(k)) else {
@@ -716,8 +722,10 @@ fn handshake(
             };
             reader.get_mut().deadline = None;
             // One write, as the refusal (`refuse`).
-            let _ =
-                stream.write_all(format!("{}\n", json!({"ok": true, "client": client})).as_bytes());
+            paddock_env::warned(
+                "paddock_mcp: a client was not told that its key is right",
+                stream.write_all(format!("{}\n", json!({"ok": true, "client": client})).as_bytes()),
+            );
             return Ok(client);
         }
         Ok(Line::Eof) if reader.get_ref().stop.load(Ordering::SeqCst) => (
@@ -816,6 +824,10 @@ fn serve_connection(
                 bounds.drain_place_wait,
                 &reader.get_ref().stop,
             );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a client that left first has shut it already; nobody is left to see the end"
+            )]
             let _ = stream.shutdown(Shutdown::Write);
             match draining {
                 Ok(draining) => {
@@ -1169,7 +1181,10 @@ impl Accepting {
             .partition(|m| m.handle.is_finished());
         *list = live;
         for m in done {
-            let _ = m.handle.join();
+            paddock_env::warned(
+                "paddock_mcp: a connection ended badly",
+                m.handle.join().map_err(|_| "its thread panicked"),
+            );
         }
         let peer = stream.peer_addr().map_or(0, |p| p.port());
         let max_connections = self.max_connections;
@@ -1201,6 +1216,10 @@ impl Accepting {
                 self.bounds.drain_place_wait,
                 &self.stop,
             );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a client that left first has shut it already; nobody is left to see the end"
+            )]
             let _ = stream.shutdown(Shutdown::Write);
             match drain {
                 Ok(draining) => {

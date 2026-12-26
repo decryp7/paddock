@@ -93,6 +93,7 @@ impl ToolCall {
         } else if raw.len() > crate::protocol::MAX_CALL_LEN {
             None
         } else {
+            // conformance: dropped-error — the marker below tells the model that its arguments are no JSON.
             serde_json::from_str::<Value>(raw).ok()
         };
         let input = parsed.unwrap_or_else(|| {

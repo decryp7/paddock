@@ -17,6 +17,7 @@
 //! Wire types derive `ts_rs::TS` under the `ts` feature (and in tests); the generated file is
 //! `ui/projects/paddock-ui/widgets/generated/widgets.ts`.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![warn(missing_docs)]
 
 /// Items that are wire types: they derive `ts_rs::TS` in tests and with the `ts` feature.

@@ -395,7 +395,10 @@ impl Supervisor {
         spec.protocol = PLATFORM_PROTOCOL;
         spec.host_name = cfg.info.app.clone();
         spec.start_timeout = cfg.start_timeout;
-        spec.extra = serde_json::to_value(&sandbox).ok().map(Json);
+        // Without them the plugin would not know what it may do.
+        spec.extra = Some(Json(serde_json::to_value(&sandbox).map_err(|e| {
+            self.refuse(format!("the limits of plugin {id} cannot be written ({e})"))
+        })?));
         spec.peer.clock = cfg.clock.clone();
         spec.envs = cfg
             .child_env

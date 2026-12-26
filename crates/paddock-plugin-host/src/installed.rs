@@ -14,7 +14,7 @@
 //! [`PackageError::Tampered`], which the supervisor treats as a quarantine-grade fault.
 
 use crate::grants::Grants;
-use paddock_env::{AppDirs, VersionedFile};
+use paddock_env::{AppDirs, There, VersionedFile, there, warned};
 use paddock_jobs::time::Clock;
 use paddock_plugin_api::compat::HostInfo;
 use paddock_plugin_package::archive::verify_installed;
@@ -251,15 +251,35 @@ impl PluginsDir {
 
     /// Every installed plugin, by id; one that cannot be read is listed with the reason, never skipped.
     pub fn list(&self) -> Vec<Result<Installed, (String, PackageError)>> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
+        let unread = |why| {
+            let folder = self.root.display().to_string();
+            Err((folder, io(why)))
         };
-        let mut ids: Vec<String> = entries
-            .flatten()
-            .filter(|e| e.path().join(RECORD_FILE).is_file())
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .filter(|id| paddock_plugin_package::PluginId::new(id.as_str()).is_ok())
-            .collect();
+        let entries = match there(std::fs::read_dir(&self.root)) {
+            There::Yes(entries) => entries,
+            There::No => return Vec::new(),
+            There::NotKnown(why) => return vec![unread(why)],
+        };
+        let mut ids: Vec<String> = Vec::new();
+        let mut unreadable = None;
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(why) => {
+                    unreadable = Some(unread(why));
+                    break;
+                }
+            };
+            let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            // A record nobody can look at is one: reading it below says why it is of no use.
+            if paddock_plugin_package::PluginId::new(id.as_str()).is_ok()
+                && !matches!(there(entry.path().join(RECORD_FILE).metadata()), There::No)
+            {
+                ids.push(id);
+            }
+        }
         ids.sort();
         ids.into_iter()
             .filter_map(|id| {
@@ -267,6 +287,7 @@ impl PluginsDir {
                     .transpose()
                     .map(|r| r.map_err(|e| (id.clone(), e)))
             })
+            .chain(unreadable)
             .collect()
     }
 
@@ -288,7 +309,11 @@ impl PluginsDir {
 
     fn inspection_of(&self, pkg: Package, trust: &TrustPolicy, host: &HostInfo) -> Inspection {
         let m = &pkg.manifest;
-        let installed = self.record(m.id.as_str()).ok().flatten();
+        // Installing again is the way out of a damaged record; what it held is asked anew.
+        let installed = self.record(m.id.as_str()).unwrap_or_else(|why| {
+            log::warn!("Plugin {} is judged as a new one: {why}", m.id);
+            None
+        });
         let asked: Vec<Permission> = m.permissions.iter().map(|p| p.permission.clone()).collect();
         let before: Vec<Permission> = installed
             .iter()
@@ -353,7 +378,9 @@ impl PluginsDir {
         let dir = self.plugin_dir(m.id.as_str())?;
         let folder = format!("v-{}-{}", m.version, &digest[..8.min(digest.len())]);
         let staging = dir.join(format!(".staging-{}", self.clock.wall_ms()));
-        let _ = std::fs::remove_dir_all(&staging);
+        if let There::NotKnown(why) = there(std::fs::remove_dir_all(&staging)) {
+            return Err(io(why));
+        }
         std::fs::create_dir_all(staging.join("bin")).map_err(io)?;
         std::fs::create_dir_all(dir.join("data")).map_err(io)?;
         let program = m.binary_file(host_target());
@@ -364,7 +391,10 @@ impl PluginsDir {
                     .map(|()| sha)
             });
         let sha = moved.inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&staging);
+            warned(
+                "A half installed plugin stays behind",
+                std::fs::remove_dir_all(&staging),
+            );
         })?;
         let (signature, signer) = signer_of(&inspection.signature);
         let record = InstallRecord {
@@ -407,8 +437,8 @@ impl PluginsDir {
         version_dir: &Path,
     ) -> Result<(), PackageError> {
         std::fs::write(staging.join("manifest.toml"), m.to_toml()).map_err(io)?;
-        if version_dir.exists() {
-            std::fs::remove_dir_all(version_dir).map_err(io)?;
+        if let There::NotKnown(why) = there(std::fs::remove_dir_all(version_dir)) {
+            return Err(io(why));
         }
         std::fs::rename(staging, version_dir).map_err(io)
     }
@@ -434,16 +464,19 @@ impl PluginsDir {
     /// Removes a plugin and its folders. Its data folder goes too unless `keep_data`.
     pub fn remove(&self, id: &str, keep_data: bool) -> Result<(), PackageError> {
         let dir = self.plugin_dir(id)?;
-        if !dir.exists() {
-            return Ok(());
+        match there(dir.metadata()) {
+            There::Yes(_) => {}
+            There::No => return Ok(()),
+            There::NotKnown(why) => return Err(io(why)),
         }
         if !keep_data {
             return std::fs::remove_dir_all(&dir).map_err(io);
         }
-        for entry in std::fs::read_dir(&dir).map_err(io)?.flatten() {
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
             if entry.file_name() != "data" {
                 let p = entry.path();
-                if p.is_dir() {
+                if entry.file_type().map_err(io)?.is_dir() {
                     std::fs::remove_dir_all(&p)
                 } else {
                     std::fs::remove_file(&p)
@@ -456,16 +489,29 @@ impl PluginsDir {
 
     /// Removes version folders and staging leftovers nothing refers to.
     pub fn cleanup(&self, id: &str) {
-        let (Ok(dir), Ok(Some(record))) = (self.plugin_dir(id), self.record(id)) else {
-            return;
+        warned(
+            &format!("Old versions of plugin {id} stay behind"),
+            self.remove_stale(id),
+        );
+    }
+
+    fn remove_stale(&self, id: &str) -> Result<(), PackageError> {
+        let (dir, Some(record)) = (self.plugin_dir(id)?, self.record(id)?) else {
+            return Ok(());
         };
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let mut stays = Ok(());
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let stale =
                 (name.starts_with("v-") && name != record.folder) || name.starts_with(".staging-");
             if stale {
-                let _ = std::fs::remove_dir_all(entry.path());
+                // One that stays keeps no other from going.
+                if let There::NotKnown(why) = there(std::fs::remove_dir_all(entry.path())) {
+                    stays = Err(PackageError::Io(format!("{name}: {why}")));
+                }
             }
         }
+        stays
     }
 }

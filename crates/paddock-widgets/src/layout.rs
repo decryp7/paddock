@@ -232,6 +232,7 @@ pub fn assign_spans<W: Widget>(
 /// A free id for `widget` among `existing`, from its kind's wire name.
 pub(crate) fn derive_id<W: Widget, P>(existing: &[Placement<W, P>], widget: &W) -> PlacementId {
     let name = serde_json::to_value(widget.kind())
+        // conformance: dropped-error — a kind without a wire name gets the id "widget".
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();

@@ -43,6 +43,7 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> i32 {
 
 /// Asks the question dialog of window `label` titled `title` to close; whether one was found.
 pub fn dismiss<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> bool {
+    // conformance: dropped-error — the only error is a window that has gone, and its question went with it.
     let Some(parent) = app.get_webview_window(label).and_then(|w| w.hwnd().ok()) else {
         return false;
     };

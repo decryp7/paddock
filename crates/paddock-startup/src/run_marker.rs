@@ -102,7 +102,10 @@ mod tests {
             "an unreadable marker is an unknown end"
         );
         m.end();
-        assert!(path.is_dir(), "the folder in the marker's place stays");
+        assert!(
+            paddock_testkit::path::is_dir(&path),
+            "the folder in the marker's place stays"
+        );
     }
 
     fn probe_none(_: u32) -> Look {
@@ -114,13 +117,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (m, first) = begin(dir.path(), "agent", 10, &probe_none);
         assert_eq!(first, PreviousRun::Clean, "nothing before the first run");
-        assert!(marker_path(dir.path(), "agent").exists());
+        assert!(marker_path(dir.path(), "agent").try_exists().unwrap());
         // The run dies: no `end`. The next start finds the marker of a process that is gone.
         drop(m);
         let (m, second) = begin(dir.path(), "agent", 11, &probe_none);
         assert_eq!(second, PreviousRun::Crashed);
         m.end();
-        assert!(!marker_path(dir.path(), "agent").exists());
+        assert!(!marker_path(dir.path(), "agent").try_exists().unwrap());
         let (_m, third) = begin(dir.path(), "agent", 12, &probe_none);
         assert_eq!(
             third,

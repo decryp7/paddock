@@ -35,6 +35,8 @@
 //! assert!(siblings.open("calculator", &Handoff::Open).is_err());
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod app;
 mod discover;
 mod error;

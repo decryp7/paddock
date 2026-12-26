@@ -369,7 +369,10 @@ impl Autosaver {
             self.flush();
             lock(&self.shared.queue).stop = true;
             self.shared.work.notify_all();
-            let _ = thread.join();
+            paddock_env::warned(
+                "The writer of the session ended badly",
+                thread.join().map_err(|_| "it panicked"),
+            );
         }
         lock(&self.shared.queue).stop = true;
         self.shared.idle.notify_all();
