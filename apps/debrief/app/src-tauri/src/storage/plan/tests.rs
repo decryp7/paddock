@@ -250,6 +250,25 @@ fn a_bundle_that_a_saved_session_names_is_kept() {
     assert!(!root.join("nobody").try_exists().unwrap());
 }
 
+/// Where a link that leads to itself ends nobody can say: it may be the bundle that a session names.
+#[cfg(unix)]
+#[test]
+fn a_bundle_whose_place_cannot_be_found_out_is_kept() {
+    let d = TempDir::new("storage-plan-round");
+    let root = d.0.join("tmp").join("debrief-bundles");
+    std::fs::create_dir_all(&root).unwrap();
+    let round = root.join("round");
+    std::os::unix::fs::symlink(&round, &round).unwrap();
+    // No bundle is of this run.
+    let mut f = folders(&d.0, Some(SystemTime::now() + Duration::from_secs(3600)));
+    let r = clear_one(&f, CategoryId::BundleExtracts);
+    assert!(r.skipped[0].reason.contains("could not look at it"), "{r:?}");
+    f.bundle_sources = Ok(vec![round.join("a.log")]);
+    let why = clear_one(&f, CategoryId::BundleExtracts).error.unwrap();
+    assert!(why.contains("a bundle that a saved session needs"), "{why}");
+    assert!(round.symlink_metadata().is_ok());
+}
+
 #[test]
 fn only_the_webview_caches_are_cleared_never_its_storage() {
     let d = TempDir::new("storage-plan-webview");

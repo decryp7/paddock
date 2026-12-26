@@ -183,6 +183,30 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
 }
 
+/// Through the app's own state: what the clean-up of bundles is given.
+#[test]
+fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
+    use tauri::Manager as _;
+    let sources = |damage: fn(&std::path::Path)| {
+        let d = TempDir::new("storage-sources");
+        let project = debrief_core::project::ProjectFile {
+            version: 1,
+            name: "saved".into(),
+            sources: vec![d.0.join("a.log").to_string_lossy().into_owned()],
+            profile: "name = 'x'".into(),
+            ..Default::default()
+        };
+        damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap());
+        let app = test_app_with_commands(None);
+        assert!(app.manage(crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false)));
+        (d.0.join("a.log"), folders(app.handle()).bundle_sources)
+    };
+    let (named, given) = sources(|_| {});
+    assert_eq!(given, Ok(vec![named]));
+    let (_, unread) = sources(damaged);
+    assert!(unread.unwrap_err().to_string().contains("w-5"));
+}
+
 fn damaged(file: &std::path::Path) {
     std::fs::write(file, "{ not json").unwrap();
 }
