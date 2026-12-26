@@ -18,6 +18,8 @@
 //! * [`CancelToken`] is checked cooperatively; [`par_walk`], [`par_map_ordered`], [`pipeline_ordered`] and [`HashingWriter`] honour it
 //!   within [`CANCEL_CHECK_ITEMS`] items or [`CHUNK`] bytes.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod cancel;
 mod error;
 mod eta;

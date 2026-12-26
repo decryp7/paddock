@@ -1,6 +1,7 @@
 use crate::cancel::CancelToken;
 use crate::error::{JobError, panic_text};
 use crate::workers::Workers;
+use paddock_env::nobody_waits;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,12 +65,14 @@ where
                 }
                 match catch_unwind(AssertUnwindSafe(|| source.next())) {
                     Ok(Some(item)) => {
-                        let _ = work_tx.send((seq, item));
+                        nobody_waits(work_tx.send((seq, item)));
                         seq += 1;
                     }
                     Ok(None) => return,
                     Err(p) => {
-                        let _ = producer_tx.send((seq, Err(JobError::Panicked(panic_text(&*p)))));
+                        nobody_waits(
+                            producer_tx.send((seq, Err(JobError::Panicked(panic_text(&*p))))),
+                        );
                         return;
                     }
                 }
@@ -92,7 +95,7 @@ where
                         Ok((seq, item)) => {
                             let out = catch_unwind(AssertUnwindSafe(|| work(item)))
                                 .unwrap_or_else(|p| Err(JobError::Panicked(panic_text(&*p))));
-                            let _ = tx.send((seq, out));
+                            nobody_waits(tx.send((seq, out)));
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => return,

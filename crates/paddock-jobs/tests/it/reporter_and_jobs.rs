@@ -552,15 +552,15 @@ fn finish_publishes_an_update_dropped_by_a_busy_lock_before_the_terminal_event()
 }
 
 /// A job that a limit stopped keeps the limit as a type in its failure (ADR 0019), not only in the message.
-static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub(crate) static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-struct Capture;
+pub(crate) struct Capture;
 impl log::Log for Capture {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
         true
     }
     fn log(&self, record: &log::Record<'_>) {
-        if record.target() == "paddock_jobs" {
+        if record.target().starts_with("paddock_jobs") {
             LOGGED
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

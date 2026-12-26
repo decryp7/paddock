@@ -70,8 +70,11 @@ pub fn manage<R: Runtime>(app: &AppHandle<R>, journal: Arc<Journal>) -> Arc<Acti
     }
     let handle = app.clone();
     journal.subscribe(Arc::new(move |entry: &Entry| {
-        // A failed emit (the app is shutting down) is dropped: `activity_list` gives the state to a window that missed it.
-        let _ = handle.emit(EVENT, entry);
+        // `activity_list` gives the state to a window that missed it.
+        paddock_env::warned(
+            "The windows did not hear of an activity",
+            handle.emit(EVENT, entry),
+        );
     }));
     let activity = Arc::new(Activity {
         journal,

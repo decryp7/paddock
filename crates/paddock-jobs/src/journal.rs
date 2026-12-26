@@ -11,6 +11,7 @@
 //! - **Private**: entries hold titles the app wrote, never file contents; the file is readable by the user only.
 //! - Time comes from the injected [`Clock`] (tests use a [`crate::FakeClock`]).
 
+use crate::error::panic_text;
 use crate::time::Clock;
 use paddock_env::{Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
@@ -244,7 +245,13 @@ impl Journal {
             .clone();
         for l in listeners {
             // A listener that panics must not break the action that was recorded.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(entry)));
+            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(entry))) {
+                log::warn!(
+                    "Something that hears about activity {} panicked: {}",
+                    entry.id,
+                    panic_text(&*p)
+                );
+            }
         }
     }
 

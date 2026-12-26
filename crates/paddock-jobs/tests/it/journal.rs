@@ -202,6 +202,8 @@ fn listeners_hear_every_change_and_a_panicking_one_breaks_nothing() {
     let (j, _) = mem(10);
     let heard = Arc::new(Mutex::new(Vec::<(u64, UndoState)>::new()));
     let h = heard.clone();
+    let _ = log::set_logger(&crate::reporter_and_jobs::Capture);
+    log::set_max_level(log::LevelFilter::Trace);
     j.subscribe(Arc::new(|_| panic!("a bad listener")));
     j.subscribe(Arc::new(move |e| h.lock().unwrap().push((e.id, e.undo))));
     let id = j.record(rule("a").undoable()).id;
@@ -217,6 +219,9 @@ fn listeners_hear_every_change_and_a_panicking_one_breaks_nothing() {
             (id2, UndoState::Expired)
         ]
     );
+    let said = crate::reporter_and_jobs::LOGGED.lock().unwrap();
+    let said = said.iter().filter(|l| l.contains("a bad listener"));
+    assert_eq!(said.count(), 4, "each panic is said");
 }
 
 #[test]

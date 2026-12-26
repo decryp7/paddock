@@ -46,6 +46,10 @@ pub trait Clock: Send + Sync {
 
     /// Waits `d` with no way to stop early.
     fn sleep(&self, d: Duration) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only a cancel ends a wait early, and this token has none"
+        )]
         let _ = self.wait(d, &CancelToken::new());
     }
 }
