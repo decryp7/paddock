@@ -250,9 +250,11 @@ fn tar_into(
         let exec = match entry.header().mode() {
             Ok(mode) => mode & 0o111 != 0,
             Err(why) => {
-                log::warn!(
-                    "whether {raw:?} is a program is not known ({why}): it is unpacked as a plain file"
-                );
+                w.modes.add(|| {
+                    format!(
+                        "whether {raw:?} is a program is not known ({why}): it is unpacked as a plain file"
+                    )
+                });
                 false
             }
         };

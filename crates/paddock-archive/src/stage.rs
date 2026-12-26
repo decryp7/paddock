@@ -7,6 +7,7 @@ use crate::readers::{Format, read_into};
 use crate::writer::Report;
 use paddock_env::{There, there};
 use paddock_proc::cleanup::remove_dir_all_warn;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -116,10 +117,34 @@ fn put_back(old: &Path, dest: &Path, why: std::io::Error) -> std::io::Error {
     }
 }
 
+/// Why a folder that was moved aside has to stay, `None` when `dest` is there again and nobody needs it.
+fn still_needed(old: &Path, dest: &Path, found: std::io::Result<Metadata>) -> Option<String> {
+    let (old, dest) = (old.display(), dest.display());
+    match there(found) {
+        There::Yes(found) if found.is_dir() => None,
+        There::Yes(_) => Some(format!(
+            "{old} stays: {dest} is no folder, so it is the only copy"
+        )),
+        There::No => Some(format!("{old} stays: it is the only copy of {dest}")),
+        There::NotKnown(why) => Some(format!(
+            "{old} stays: whether {dest} is there is not known, so it may be the only copy: {why}"
+        )),
+    }
+}
+
 /// Removes staging, expansion and moved-aside leftovers of `dest` that a crash left in its parent folder and that are older
 /// than `older_than` (so a run in another process is not touched). Returns how many were removed. A folder that was moved aside stays while
 /// `dest` is not there: it is then the only copy. What can't be read or removed stays too, and the log says so.
 pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
+    sweep(dest, older_than, &mut |dest| dest.metadata())
+}
+
+/// [`sweep_stale`] with its look at `dest`, which is made again right before each delete that rests on it.
+fn sweep(
+    dest: &Path,
+    older_than: Duration,
+    look: &mut dyn FnMut(&Path) -> std::io::Result<Metadata>,
+) -> usize {
     let name = dest
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -142,7 +167,6 @@ pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
             return 0;
         }
     };
-    let replaced = matches!(there(dest.metadata()), There::Yes(_));
     let mut removed = 0;
     for entry in read {
         let path = match &entry {
@@ -154,20 +178,18 @@ pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
             let Some(kind) = prefixes.iter().position(|p| file_name.starts_with(p)) else {
                 return Ok(false);
             };
-            if kind == OLD && !replaced {
-                log::warn!(
-                    "{} stays: it is the only copy of {}",
-                    path.display(),
-                    dest.display()
-                );
-                return Ok(false);
-            }
             let found = entry.metadata()?;
             // One from the future (the clock was set back) is not old.
             if SystemTime::now()
                 .duration_since(found.modified()?)
                 .is_ok_and(|age| age >= older_than)
             {
+                if kind == OLD
+                    && let Some(why) = still_needed(&path, dest, look(dest))
+                {
+                    log::warn!("{why}");
+                    return Ok(false);
+                }
                 if found.is_dir() {
                     std::fs::remove_dir_all(&path)?;
                 } else {
@@ -244,6 +266,43 @@ mod tests {
         std::fs::create_dir(&staging).unwrap();
         let e = swap(&staging, &dest).unwrap_err();
         assert!(matches!(e, ArchiveError::Io { op: "replace", .. }), "{e}");
+    }
+
+    /// The first look says that the folder is there; before the second delete another program takes it away.
+    #[test]
+    fn a_folder_that_goes_during_the_clean_up_keeps_what_was_moved_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("rt");
+        std::fs::create_dir(&dest).unwrap();
+        for _ in 0..2 {
+            std::fs::create_dir(sibling(&dest, "old")).unwrap();
+        }
+        let mut looks = 0;
+        let removed = sweep(&dest, Duration::ZERO, &mut |dest| {
+            looks += 1;
+            if looks > 1 {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            dest.metadata()
+        });
+        assert_eq!((removed, looks), (1, 2));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn what_was_moved_aside_is_called_the_only_copy_only_when_that_is_known() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, dest) = (d.path().join("old"), d.path().join("rt"));
+        let missing = still_needed(&old, &dest, dest.metadata()).unwrap();
+        assert!(missing.contains("is the only copy"), "{missing}");
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let why = still_needed(&old, &dest, Err(refused)).unwrap();
+        assert!(why.contains("not known") && why.contains("may be"), "{why}");
+        std::fs::write(&dest, "a file").unwrap();
+        assert!(still_needed(&old, &dest, dest.metadata()).is_some());
+        std::fs::remove_file(&dest).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(still_needed(&old, &dest, dest.metadata()), None);
     }
 
     #[test]

@@ -37,6 +37,31 @@ pub struct Report {
     pub dropped_links: Vec<String>,
 }
 
+/// Something that went wrong for one entry after the other and stops nothing: the log gets one line for each archive, not one for each file.
+#[derive(Default)]
+pub(crate) struct Repeated {
+    first: String,
+    count: usize,
+}
+
+impl Repeated {
+    pub(crate) fn add(&mut self, what: impl FnOnce() -> String) {
+        if self.count == 0 {
+            self.first = what();
+        }
+        self.count += 1;
+    }
+
+    /// The line for the log, `None` when nothing went wrong.
+    fn line(&self) -> Option<String> {
+        match self.count {
+            0 => None,
+            1 => Some(self.first.clone()),
+            n => Some(format!("{} (and {} more files)", self.first, n - 1)),
+        }
+    }
+}
+
 pub(crate) struct Writer<'a> {
     root: &'a Path,
     opts: &'a Options,
@@ -49,6 +74,10 @@ pub(crate) struct Writer<'a> {
     pub(crate) bytes: u64,
     cap: Cap,
     report: Report,
+    /// Files whose rights could not be set.
+    rights: Repeated,
+    /// Entries whose rights the archive does not say.
+    pub(crate) modes: Repeated,
 }
 
 /// The most bytes that may be written, and which limit that is.
@@ -114,6 +143,8 @@ impl<'a> Writer<'a> {
             bytes: 0,
             cap,
             report: Report::default(),
+            rights: Repeated::default(),
+            modes: Repeated::default(),
         }
     }
 
@@ -220,7 +251,10 @@ impl<'a> Writer<'a> {
         f.flush().map_err(io("write", &path))?;
         drop(f);
         self.bytes += n;
-        set_mode(&path, exec || self.opts.modes == Modes::AllExecutable)?;
+        if let Some(why) = set_mode(&path, exec || self.opts.modes == Modes::AllExecutable)? {
+            self.rights
+                .add(|| format!("the rights of {} stay as they are: {why}", path.display()));
+        }
         self.files.insert(rel_text, path);
         Ok(())
     }
@@ -321,20 +355,27 @@ impl<'a> Writer<'a> {
         for (path, target) in std::mem::take(&mut self.keep_links) {
             std::os::unix::fs::symlink(&target, &path).map_err(io("create link", &path))?;
         }
+        for line in [self.rights.line(), self.modes.line()]
+            .into_iter()
+            .flatten()
+        {
+            log::warn!("{line}");
+        }
         self.report.files = self.files.into_keys().collect();
         self.report.bytes = self.bytes;
         Ok(self.report)
     }
 }
 
+/// Sets the rights of an unpacked file. The answer is why they stay as they are, when that is no reason to stop.
 #[cfg(unix)]
-fn set_mode(path: &Path, exec: bool) -> Result<()> {
+fn set_mode(path: &Path, exec: bool) -> Result<Option<std::io::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let Err(why) = std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
     ) else {
-        return Ok(());
+        return Ok(None);
     };
     // Some disks (FAT) keep no rights and give every file the same ones: a program is only useless when it can't be run.
     let runs = path
@@ -347,13 +388,12 @@ fn set_mode(path: &Path, exec: bool) -> Result<()> {
     if exec && !runs {
         return Err(io("make executable", path)(why));
     }
-    log::warn!("the rights of {} stay as they are: {why}", path.display());
-    Ok(())
+    Ok(Some(why))
 }
 
 #[cfg(not(unix))]
-fn set_mode(_: &Path, _: bool) -> Result<()> {
-    Ok(())
+fn set_mode(_: &Path, _: bool) -> Result<Option<std::io::Error>> {
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -361,6 +401,20 @@ mod tests {
     use super::*;
     use crate::control::NoControl;
     use crate::options::{Layout, Limits, Links};
+
+    #[test]
+    fn what_goes_wrong_for_every_file_is_one_line_with_the_count() {
+        let mut r = Repeated::default();
+        assert_eq!(r.line(), None);
+        r.add(|| "the rights of a stay as they are: x".into());
+        assert_eq!(r.line().unwrap(), "the rights of a stay as they are: x");
+        r.add(|| unreachable!("only the first one is told in full"));
+        r.add(String::new);
+        assert_eq!(
+            r.line().unwrap(),
+            "the rights of a stay as they are: x (and 2 more files)"
+        );
+    }
 
     /// A reader that yields more than the entry declared (a lying zip or tar).
     struct Endless;
