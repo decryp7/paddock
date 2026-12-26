@@ -950,7 +950,8 @@ pool.spawn_job(registry.register("unpack", "Unpacking the runtime", None), move 
 The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per file, 8 GiB in all, at most 200 times the archive's size
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
-`sweep_stale` removes staging leftovers of a crash. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
+the only copy. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
@@ -1581,16 +1582,18 @@ let exe = store.active().map(|i| i.executable);                     // the relea
   aarch64>`, `url` (https, or http to the loopback for tests), `size`, `sha256`): unknown keys, a name or version that is not a
   folder name, a size of 0 or over 4 GiB, a bad checksum, a platform twice and an archive that is not a zip or tar
   (`.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`) refuse it whole.
-- `RuntimeKind` says what differs: `locate(root)` (the program inside the unpacked tree) and `self_test(exe, version)` (bounded,
-  checks the version). `install` is one job: the download's phases (hashed while written, resumable from `downloads/`), then
+- `RuntimeKind` says what differs: `locate(root)` (the program inside the unpacked tree; an error when a part of it can't be read)
+  and `self_test(exe, version)` (bounded, checks the version; `SelfTestError::Failed` or `SelfTestError::NotKnown`). `install` is one job: the download's phases (hashed while written, resumable from `downloads/`), then
   `unpack` through `paddock-archive` (its limits and guards; links kept inside the tree; `with_archive_options` to change
   them), `self-test`, `install` (uncancellable rename).
   Cancel works up to the swap and keeps the partial download.
 - The release in use stays until the new one passed; it becomes `previous` for `rollback(kind)` (which re-tests it); older
   releases are removed. A release that fails its self-test, and one the app reports with `quarantine(version, reason)`, moves
   to `.quarantine/` (the newest three kept, listed by `quarantined()` for diagnostics); the previous release takes over.
+  A self-test that did not start or gave no answer in time is `NotKnown`: `NotTested` is returned, the archive stays and nothing is set aside.
 - `state.json` is a `paddock_env::VersionedFile`; a lost or damaged one falls back to the newest complete folder on disk
-  (each release folder has its `runtime.json` marker). One install at a time per store (`.lock`, across processes: `Busy`).
+  (each release folder has its `runtime.json` marker), and until it names a release again no release is removed. Its backup is not used: it is
+  one change old. One install at a time per store (`.lock`, across processes: `Busy`).
 
 ## `paddock-chromium` (plan X14)
 

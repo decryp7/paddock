@@ -25,7 +25,7 @@ runs:
           if out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"; then
             echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           else
-            echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
-            echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
+            echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
         fi

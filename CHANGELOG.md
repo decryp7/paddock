@@ -88,6 +88,18 @@ Conventional Commits; one semver tag for the whole repo.
   the installer was made without it. `paddock-repo-files`: a file whose size can't be read is an error and not 0 bytes.
 - `paddock-jobs`: a pool that got no thread refuses its jobs, `try_result` answers an error when a result will never come, `assert_nonblocking`
   passes a panic of the handler on, and a file whose size can't be read is an issue of the walk. `paddock-watch`: `Scan` has `unread`.
+- Breaking: `paddock_runtime::RuntimeKind::locate` returns `io::Result<Option<PathBuf>>` and `self_test` returns `Result<String, SelfTestError>`;
+  new `RuntimeError::NotTested`. `paddock_chromium::runtime::locate` returns `io::Result<Option<PathBuf>>`.
+- `paddock-runtime`: an update never deletes the only release that can be read, nor the one that was in use when the state file is damaged. An
+  install whose release can't be looked at keeps its archive.
+- `paddock-slots`: new `FsLocks::write_note`, `read_note`, `clear_note` and `Note`; a note that could not be written is tried again.
+- `paddock-download`: a partial file stays while its note can't be read, and an error of the disk names the file.
+- `paddock-storage` (breaking): `Seen::not_whole` replaces `Seen::whole`. What was not measured whole is not offered, and the reason says why.
+  Limits hold per category, and `RECHECK_ENTRIES` equals `MAX_ENTRIES`.
+- `paddock-archive` (breaking): `sweep_stale` is private; `extract` removes leftovers older than a day beside its destination.
+- Debrief: while a saved session can't be read, no store and no unpacked bundle is removed, at the start or by a clear, and the log names the
+  file. "Clean up" keeps a store whose users, age or content are not known and says why. A storage folder that can't be read is no longer shown
+  as an empty one.
 - `devkit-roadmap`: `Push::NotKnown` when git can't say what is on the server; before, that was "no server". `Store::exists`, which nobody used,
   is gone.
 
@@ -98,6 +110,8 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Developer tool: what couldn't be read is said
 
+- `./dev ci slot check` compares the holder's token (`--token`, else `PADDOCK_CI_LANE_TOKEN`, which setup-rust exports) and answers "not known"
+  without one. `./dev ci slot status` shows under `unread` why a holder that can't look keeps its slot.
 - A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
 - `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
 - `./dev runs watch` shows every CI run that isn't over (before: the newest 50), and `runs log` every job of a run. A list that changes while it is read is read again, three times at most; then it is an error.
