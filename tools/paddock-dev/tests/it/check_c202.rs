@@ -388,6 +388,38 @@ fn an_exception_in_a_macro_says_why() {
     }
 }
 
+/// The bans of `crates/clippy.toml` hold in tests and examples too, so an exception says why there as well.
+#[test]
+fn an_exception_to_a_ban_says_why_in_every_file() {
+    let (ban, root) = ("clippy::disallowed_methods", ("crates/a/src/lib.rs", HEAD));
+    for (attr, red) in [
+        (format!("#[allow({ban})]"), true),
+        (format!("#[expect({ban}, reason = \" \")]"), true),
+        (format!("#![allow({ban})]"), true),
+        (format!("#[cfg_attr(test, allow({ban}))]"), true),
+        (format!("#[cfg(test)] #[allow({ban})]"), true),
+        ("#[allow(clippy::style)]".into(), true),
+        (format!("#[expect({ban}, reason = \"measured\")]"), false),
+        (format!("#[deny({ban})]"), false),
+        ("#[allow(clippy::unwrap_used)]".into(), false),
+    ] {
+        let want: &[usize] = if red { &[1] } else { &[] };
+        let body = format!("{attr}\nfn f() {{}}\n");
+        for file in [
+            "crates/a/tests/it/x.rs",
+            "crates/a/examples/x.rs",
+            "crates/a/fuzz/fuzz_targets/x.rs",
+        ] {
+            let all = found(&[root, (file, &body)]);
+            let got: Vec<usize> = all.iter().map(|f| f.1).collect();
+            assert_eq!(got, want, "{file} {attr} {all:?}");
+        }
+        let in_a_macro = format!("make! {{\n{attr}\nfn f() {{}}\n}}\n");
+        let got = found(&[root, ("crates/a/tests/it/x.rs", &in_a_macro)]);
+        assert_eq!(got.len(), usize::from(red), "{attr}");
+    }
+}
+
 /// Asked for one file, the check still knows its crate: the root that denies the lint, and the module that only tests see.
 #[test]
 fn a_run_over_some_files_reads_the_roots_of_their_crates() {

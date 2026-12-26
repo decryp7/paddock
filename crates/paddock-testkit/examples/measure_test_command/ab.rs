@@ -171,8 +171,10 @@ fn sequence(
                     c.env(k, v);
                 }
                 if variant == "plain-cleared-env" || variant.starts_with("cleared-") {
-                    #[allow(clippy::disallowed_methods)]
-                    // copies TestCommand's own cleared environment, the thing measured
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "copies TestCommand's own cleared environment, the thing measured"
+                    )]
                     c.env_clear();
                     c.envs(cleared.iter().map(|(k, v)| (k, v)));
                     match variant {
@@ -225,8 +227,10 @@ fn sequence(
                 if variant == "tc-no-flag" {
                     no_flags(&mut c);
                 } else {
-                    #[allow(clippy::disallowed_methods)]
-                    // puts the inherited environment back, the thing measured
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "puts the inherited environment back, the thing measured"
+                    )]
                     c.env_clear();
                     c.envs(std::env::vars_os());
                     hermetic(&mut c);

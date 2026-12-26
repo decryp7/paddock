@@ -146,7 +146,8 @@ disallowed-methods = [
     { path = "std::fs::File::try_lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
     # Roadmap 1719: a look that failed is not "nothing there". Each says `false` for a folder that can't be read, and somebody then deletes, starts
     # or replaces. A test asks paddock_testkit::path, or `path.try_exists().unwrap()`. Positive control: paddock-env's
-    # `there::tests::the_silent_looks_are_what_the_clippy_ban_catches`. An #[expect] of this lint for another call in the same statement hides one.
+    # `there::tests::the_silent_looks_are_what_the_clippy_ban_catches`. An #[expect] of this lint for another call in the same
+    # statement hides one, and Clippy doesn't run in the five crates/*/fuzz workspaces.
     { path = "std::path::Path::exists", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
     { path = "std::path::Path::is_file", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },
     { path = "std::path::Path::is_dir", reason = "says no for every error too: ask paddock_env::there(path.metadata()), which is Yes, No or NotKnown (roadmap 1719)" },

@@ -5,7 +5,8 @@
 //! **Why a check beside Clippy.** `clippy::let_underscore_must_use` sees `let _ =` and nothing else, and one lint alone moves the fault to
 //! another form. `disallowed-methods` can name `Result::ok`, but can't leave out a conversion or a test, and it sees none of the `let` forms.
 //! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root denies it. The ban in `crates/clippy.toml` holds
-//! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included. This check holds `.ok()` and the `let Ok(..)` forms.
+//! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
+//! This check holds `.ok()` and the `let Ok(..)` forms.
 //!
 //! Read: every tracked `.rs` file below `crates/<crate>/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok` handed on as a function, and `.ok()` in a macro's
@@ -20,7 +21,8 @@
 //! An exception to the lint needs a reason too: `#[allow(clippy::let_underscore_must_use)]`, or `expect` or `warn`, without `reason = ".."` is a
 //! finding, and at the head of a root it is one with a reason as well, because it takes the `deny` back for the whole crate. Clippy's own
 //! `allow_attributes_without_reason` asks this of every lint (102 places in the product code of `crates/` on 26 December 2026, 5 of them this
-//! lint's) and lets a root take its `deny` back.
+//! lint's) and lets a root take its `deny` back. An exception to the bans of `crates/clippy.toml` (`clippy::disallowed_methods`) needs a reason
+//! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
 //! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
@@ -55,6 +57,9 @@ const TAG: &str = "dropped-error";
 
 /// The lint that every crate root denies.
 const LINT: &str = "let_underscore_must_use";
+
+/// The lint behind the bans of `crates/clippy.toml`.
+const BAN: &str = "disallowed_methods";
 
 /// Code that only tests run and whose `cfg` does not say so: a crate (`crates/<name>/`) or a file, each with the reason.
 pub const HELPERS: [(&str, &str); 6] = [
@@ -100,6 +105,7 @@ const FIX_UNUSED: &str =
     "Remove the comment, or put it on the line above the place it is for: left alone it would excuse the next one written under it.";
 const FIX_LIFTED: &str =
     "Say why the failure does not matter at this place: `#[expect(clippy::let_underscore_must_use, reason = \"..\")]`.";
+const FIX_BAN: &str = "Say why this place may: `#[expect(clippy::disallowed_methods, reason = \"..\")]`, on the smallest statement, because it hides every other banned call in it.";
 const FIX_LIFTED_ROOT: &str =
     "Remove it: the crate would drop errors without a word again. A single place that may says so with `#[expect(.., reason = \"..\")]`.";
 const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
@@ -243,21 +249,11 @@ impl Walk {
         }
     }
 
-    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result. And an attribute there
-    /// that takes [`LINT`] back.
+    /// `.ok()` in a macro's arguments, which `syn` does not parse: the name before the last brackets made the result.
     fn tokens(&mut self, ts: TokenStream) {
         let ts: Vec<TokenTree> = ts.into_iter().collect();
         for (i, t) in ts.iter().enumerate() {
             match t {
-                TokenTree::Punct(p) if p.as_char() == '#' => {
-                    let inner = matches!(ts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
-                    if let Some(TokenTree::Group(g)) = ts.get(i + 1 + usize::from(inner))
-                        && let Ok(attr) = syn::parse2(g.stream())
-                        && lifts(&attr) == Some(Reason::Missing)
-                    {
-                        self.lifted.push(p.span().start().line);
-                    }
-                }
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Ident(id) if id == "ok" => {
                     let called = matches!(ts.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
@@ -378,6 +374,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        attributes(m.tokens.clone(), &|a| lifts(a) == Some(Reason::Missing), &mut self.lifted);
         self.tokens(m.tokens.clone());
     }
 }
@@ -438,6 +435,16 @@ enum Reason {
 
 /// Whether an attribute takes [`LINT`] back (or its whole group), alone or behind a condition that a shipped build can meet.
 fn lifts(attr: &syn::Meta) -> Option<Reason> {
+    takes_back(attr, &[LINT, "restriction"], &|cfg| can_be(true, cfg))
+}
+
+/// The same for [`BAN`], which holds in tests too, so every condition counts.
+fn lifts_ban(attr: &syn::Meta) -> Option<Reason> {
+    takes_back(attr, &[BAN, "style", "all"], &|_| true)
+}
+
+/// Whether an attribute takes back one of the lints `names`, alone or behind a condition that `can_hold`, and whether it says why.
+fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) -> bool) -> Option<Reason> {
     let syn::Meta::List(l) = attr else { return None };
     let level = ["allow", "expect", "warn"].iter().any(|level| l.path.is_ident(level));
     if l.path.is_ident("cfg_attr") {
@@ -452,20 +459,15 @@ fn lifts(attr: &syn::Meta) -> Option<Reason> {
         };
         // conformance: dropped-error — what does not parse stops the compiler, so it lifts nothing
         let (condition, then) = l.parse_args_with(split).ok()?;
-        let holds = syn::parse2(condition).map_or(true, |cfg| can_be(true, &cfg));
-        return then.iter().filter(|_| holds).filter_map(lifts).min();
+        let holds = syn::parse2(condition).map_or(true, |cfg| can_hold(&cfg));
+        return then.iter().filter(|_| holds).filter_map(|m| takes_back(m, names, can_hold)).min();
     }
     if !level {
         return None;
     }
     // conformance: dropped-error — as above
     let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
-    let named = |p: &syn::Meta| {
-        p.path()
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == LINT || s.ident == "restriction")
-    };
+    let named = |p: &syn::Meta| p.path().segments.last().is_some_and(|s| names.iter().any(|n| s.ident == n));
     let said = |p: &syn::Meta| match p {
         syn::Meta::NameValue(v) if v.path.is_ident("reason") => match &v.value {
             syn::Expr::Lit(syn::ExprLit {
@@ -477,6 +479,35 @@ fn lifts(attr: &syn::Meta) -> Option<Reason> {
     };
     let reason = if parts.iter().any(said) { Reason::Given } else { Reason::Missing };
     parts.iter().any(named).then_some(reason)
+}
+
+/// The attributes in `ts`, at any depth and in a macro's arguments too, for which `is` holds: the line of each.
+fn attributes(ts: TokenStream, is: &dyn Fn(&syn::Meta) -> bool, out: &mut Vec<usize>) {
+    let ts: Vec<TokenTree> = ts.into_iter().collect();
+    for (i, t) in ts.iter().enumerate() {
+        match t {
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                let inner = matches!(ts.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                if let Some(TokenTree::Group(g)) = ts.get(i + 1 + usize::from(inner))
+                    && syn::parse2(g.stream()).is_ok_and(|attr| is(&attr))
+                {
+                    out.push(p.span().start().line);
+                }
+            }
+            TokenTree::Group(g) => attributes(g.stream(), is, out),
+            _ => {}
+        }
+    }
+}
+
+/// The lines of the exceptions to the bans of `crates/clippy.toml` that give no reason, in every part of a file.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn bare_ban_exceptions(text: &str) -> Result<Vec<usize>, syn::Error> {
+    let mut out = Vec::new();
+    attributes(syn::parse_str(text)?, &|a| lifts_ban(a) == Some(Reason::Missing), &mut out);
+    Ok(out)
 }
 
 /// One file that was read, with what [`scan_file`] found in it.
@@ -650,6 +681,7 @@ impl Check for C202 {
         let red = "crates/paddock-a/src/red.rs";
         let mut expect: Vec<(&'static str, usize)> = [2, 5, 6, 7, 8, 9, 11].into_iter().map(|line| (red, line)).collect();
         expect.push(("crates/paddock-b/src/lib.rs", 1));
+        expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         Control {
             files: vec![
                 (
@@ -662,6 +694,10 @@ impl Check for C202 {
                 ),
                 ("crates/paddock-a/src/fake.rs", "fn a() {\n    look().ok();\n}\n"),
                 ("crates/paddock-b/src/lib.rs", "fn no_lint_at_the_head() {}\n"),
+                (
+                    "crates/paddock-b/tests/it/main.rs",
+                    "#[allow(clippy::disallowed_methods)]\nfn a() {}\n#[expect(clippy::disallowed_methods, reason = \"measured\")]\nfn b() {}\n",
+                ),
             ],
             expect,
         }
@@ -722,6 +758,23 @@ impl Check for C202 {
                     findings.push(finding(&files[0].rel, 1, message, "Repair or add the root of the crate."));
                     findings.extend(found);
                 }
+            }
+        }
+        // The bans hold in tests, examples and helpers too, and so does the reason.
+        for f in ctx.files().iter().filter(|f| f.starts_with("crates/") && f.ends_with(".rs")) {
+            let Some(text) = ctx.read(f) else {
+                if !read(f) {
+                    findings.push(not_read(f, 1, "it can't be read".into()));
+                }
+                continue;
+            };
+            match bare_ban_exceptions(&text) {
+                Ok(lines) => findings.extend(lines.into_iter().map(|line| {
+                    let message = "this lets a banned function be called and gives no reason";
+                    finding(f, line, message, FIX_BAN)
+                })),
+                Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, why.to_string())),
+                Err(_) => {}
             }
         }
         CheckOutput {
