@@ -70,7 +70,7 @@ fn missing_file_fails_in_check_and_is_written_in_update() {
         check_golden(&p, "x\n", GoldenMode::Check),
         Err(GoldenError::Missing { .. })
     ));
-    assert!(!p.exists(), "checking never writes");
+    assert!(!p.try_exists().unwrap(), "checking never writes");
     assert!(matches!(
         check_golden(&p, "x\r\n", GoldenMode::Update),
         Ok(Golden::Updated)

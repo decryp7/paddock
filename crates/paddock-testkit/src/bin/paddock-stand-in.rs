@@ -189,8 +189,8 @@ fn condition(c: &Value, ctx: &Ctx) -> bool {
             let set = texts(Some(arg));
             !ctx.argv.iter().any(|a| set.contains(&a.as_str()))
         }
-        "file" => arg.as_str().is_some_and(|p| Path::new(p).exists()),
-        "no_file" => arg.as_str().is_some_and(|p| !Path::new(p).exists()),
+        "file" => arg.as_str().is_some_and(is_there),
+        "no_file" => arg.as_str().is_some_and(|p| !is_there(p)),
         "args_text" => arg
             .as_str()
             .is_some_and(|t| format!(" {} ", ctx.argv.join(" ")).contains(t)),
@@ -203,9 +203,9 @@ fn condition(c: &Value, ctx: &Ctx) -> bool {
         "env_set" => arg
             .as_str()
             .is_some_and(|n| std::env::var_os(n).is_some_and(|v| !v.is_empty())),
-        "file_t" | "no_file_t" => arg.as_str().is_some_and(|p| {
-            expand(p, ctx).is_ok_and(|p| Path::new(&p).exists() == (kind == "file_t"))
-        }),
+        "file_t" | "no_file_t" => arg
+            .as_str()
+            .is_some_and(|p| expand(p, ctx).is_ok_and(|p| is_there(&p) == (kind == "file_t"))),
         "cwd_ends" => arg.as_str().is_some_and(|t| {
             std::env::current_dir()
                 .is_ok_and(|d| d.to_string_lossy().replace('\\', "/").ends_with(t))
@@ -608,13 +608,28 @@ fn write_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
         .map_err(|e| format!("cannot write {path}: {e}"))
 }
 
+/// Whether something is at `path`. When nobody can tell, no branch of the script is right: the stand-in ends with the reason.
+fn is_there(path: &str) -> bool {
+    Path::new(path)
+        .try_exists()
+        .unwrap_or_else(|why| panic!("the stand-in cannot look at {path}: {why}"))
+}
+
 /// Waits until the file exists, for at most `MAX_SLEEP_MS`: a test that never lets it appear gets a broken stand-in, not a hang.
 fn wait_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
     let path = expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?;
     let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
-    while !Path::new(&path).exists() {
+    loop {
+        // A look that fails says nothing yet: a file that is just made can be shut for a moment.
+        let look = Path::new(&path).try_exists();
+        if matches!(look, Ok(true)) {
+            break;
+        }
         if std::time::Instant::now() >= until {
-            return Err(format!("{path} never appeared"));
+            return Err(match look {
+                Ok(_) => format!("{path} never appeared"),
+                Err(why) => format!("{path} cannot be looked at: {why}"),
+            });
         }
         std::thread::sleep(Duration::from_millis(10));
     }

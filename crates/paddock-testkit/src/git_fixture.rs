@@ -22,6 +22,7 @@
 //!   folder as it does for any other.
 
 use crate::ambient::ambient;
+use crate::path::{finds_file, is_dir, is_file};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -176,7 +177,7 @@ fn keyed(
 ) -> PathBuf {
     let dir_name = dir_name(name, recipe, inputs, LF_CONFIG);
     let ready = root.join(&dir_name);
-    if ready.join(READY).is_file() {
+    if is_file(ready.join(READY)) {
         // A template built before the mark existed gets it now (only a missing mark is written).
         mark_fixtures(&ready);
         return ready;
@@ -206,7 +207,7 @@ fn keyed(
         let _ = std::fs::remove_dir_all(&built);
         // Another test process won the race: use its template. No template there means nobody won, so say what the system refused.
         assert!(
-            ready.join(READY).is_file(),
+            finds_file(&ready.join(READY)),
             "the template {name} was built but could not be renamed to {}: {e}; run the test again, and if it stays, look at what \
              is there, or which program holds the folder open",
             ready.display()
@@ -225,7 +226,7 @@ fn keyed(
 fn mark_fixtures(dir: &Path) {
     // per-item: a file write, not a process start
     for repo in repositories(dir) {
-        if repo.join(".git").is_dir() && !paddock_env::test_fixture::is_marked(&repo) {
+        if is_dir(repo.join(".git")) && !paddock_env::test_fixture::is_marked(&repo) {
             paddock_env::test_fixture::mark(&repo).expect("cannot mark the fixture repository");
         }
     }
@@ -240,7 +241,7 @@ fn mark_fixtures(dir: &Path) {
 pub fn lf_only(repo: &Path) {
     let config = [repo.join(".git").join("config"), repo.join("config")]
         .into_iter()
-        .find(|c| c.is_file())
+        .find(|c| is_file(c))
         .unwrap_or_else(|| {
             panic!(
                 "{} is no git repository: no .git/config or config",
@@ -263,8 +264,8 @@ pub fn lf_only(repo: &Path) {
 fn repositories(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let bare =
-        dir.join("HEAD").is_file() && dir.join("config").is_file() && dir.join("objects").is_dir();
-    if dir.join(".git").is_dir() || bare {
+        is_file(dir.join("HEAD")) && is_file(dir.join("config")) && is_dir(dir.join("objects"));
+    if is_dir(dir.join(".git")) || bare {
         out.push(dir.to_path_buf());
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -483,7 +484,7 @@ mod tests {
         });
         let b = template_in(root.path(), "t", "recipe", |_, _| panic!("built twice"));
         assert_eq!(a, b);
-        assert!(a.join("f.txt").is_file() && a.join(READY).is_file());
+        assert!(crate::path::is_file(a.join("f.txt")) && crate::path::is_file(a.join(READY)));
     }
 
     #[test]
@@ -499,9 +500,12 @@ mod tests {
             std::fs::write(s.join("a"), "2").unwrap()
         });
         assert_ne!(one, two);
-        assert!(!one.exists(), "the template of the old recipe stays");
         assert!(
-            two.is_dir() && other.is_dir(),
+            !one.try_exists().unwrap(),
+            "the template of the old recipe stays"
+        );
+        assert!(
+            crate::path::is_dir(&two) && crate::path::is_dir(&other),
             "a template of another name must be kept"
         );
     }
@@ -519,7 +523,7 @@ mod tests {
             std::fs::write(s.join("a"), "1").unwrap()
         });
         assert!(
-            control.join(READY).is_file(),
+            crate::path::is_file(control.join(READY)),
             "building t evicted t-control's template"
         );
     }
@@ -581,14 +585,14 @@ mod tests {
             std::fs::write(b.join("f.txt"), "x").unwrap()
         });
         assert!(
-            t.join(READY).is_file(),
+            crate::path::is_file(t.join(READY)),
             "the template itself carries the marker"
         );
         let dst = crate::tempdir();
         copy_tree(&t, dst.path());
-        assert!(dst.path().join("f.txt").is_file());
+        assert!(crate::path::is_file(dst.path().join("f.txt")));
         assert!(
-            !dst.path().join(READY).exists(),
+            !dst.path().join(READY).try_exists().unwrap(),
             "the copy is the repository's files only"
         );
     }
@@ -649,9 +653,9 @@ mod tests {
             }
         });
         assert_eq!(std::fs::read_to_string(t.join("a")).unwrap(), "whole");
-        assert!(t.join("b").is_file() && t.join(READY).is_file());
+        assert!(crate::path::is_file(t.join("b")) && crate::path::is_file(t.join(READY)));
         assert!(
-            root.path().join("building-left").is_dir(),
+            crate::path::is_dir(root.path().join("building-left")),
             "it may be a running builder's"
         );
     }
@@ -715,7 +719,7 @@ mod tests {
                 std::fs::write(b.join("a"), "2").unwrap()
             })
         });
-        let there = old.exists();
+        let there = old.try_exists().unwrap();
         // per-item: a permission put back, not a process start
         for e in std::fs::read_dir(root.path()).unwrap().flatten() {
             for sub in [e.path().join("sub"), e.path().join("evicted/sub")] {
@@ -740,7 +744,7 @@ mod tests {
         copy_tree(src.path(), &to);
         assert_eq!(std::fs::read_to_string(to.join("d/e/f.txt")).unwrap(), "hi");
         assert_eq!(std::fs::read_to_string(to.join("top.txt")).unwrap(), "t");
-        assert!(src.path().join("d/e/f.txt").is_file());
+        assert!(crate::path::is_file(src.path().join("d/e/f.txt")));
     }
 
     #[test]
@@ -760,8 +764,14 @@ mod tests {
         let _ = template_in(root.path(), "t", "r", |s, _| {
             std::fs::write(s.join("a"), "1").unwrap()
         });
-        assert!(fresh.is_dir(), "a young half-built folder must be kept");
+        assert!(
+            crate::path::is_dir(&fresh),
+            "a young half-built folder must be kept"
+        );
         #[cfg(unix)]
-        assert!(!stale.exists(), "an old half-built folder must be removed");
+        assert!(
+            !stale.try_exists().unwrap(),
+            "an old half-built folder must be removed"
+        );
     }
 }

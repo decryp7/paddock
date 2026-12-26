@@ -9,10 +9,14 @@ fn has_work_home_and_tmp_and_is_removed_on_drop() {
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_default();
-    assert!(s.work().is_dir() && s.home().is_dir() && s.tmp().is_dir());
-    assert!(root.exists());
+    assert!(
+        paddock_testkit::path::is_dir(s.work())
+            && paddock_testkit::path::is_dir(s.home())
+            && paddock_testkit::path::is_dir(s.tmp())
+    );
+    assert!(root.try_exists().unwrap());
     s.finish().expect("tmp is empty");
-    assert!(!root.exists(), "the folder is deleted");
+    assert!(!root.try_exists().unwrap(), "the folder is deleted");
 }
 
 #[test]
@@ -105,10 +109,10 @@ fn a_failed_test_keeps_its_folder_only_when_asked() {
         root.into_inner().unwrap_or_default()
     };
     env.remove(paddock_testkit::scratch::KEEP_VAR);
-    assert!(!root_of(false).exists(), "deleted by default");
+    assert!(!root_of(false).try_exists().unwrap(), "deleted by default");
     env.set(paddock_testkit::scratch::KEEP_VAR, "1");
     let kept = root_of(true);
-    assert!(kept.exists(), "kept for inspection");
+    assert!(kept.try_exists().unwrap(), "kept for inspection");
     let _ = fs::remove_dir_all(kept.parent().unwrap_or(&kept));
 }
 
