@@ -381,7 +381,8 @@ impl ToolCall {
             success,
             how,
             stdout: out.printed().map_err(|cut| cut.to_string()),
-            stderr: out.stderr().shown(),
+            // `how` says the end.
+            stderr: out.stderr().last_words(),
         })
     }
 

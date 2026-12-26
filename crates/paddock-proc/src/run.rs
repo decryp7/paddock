@@ -254,6 +254,17 @@ impl<'a> Printed<'a> {
             .trim_start()
             .to_string()
     }
+
+    /// Like [`shown`](Self::shown), for a message that says itself how the program ended ("failed (signal 9): its last words"): what a program
+    /// wrote until it was ended stands there without a second word about its end. A part that got lost is still marked.
+    pub fn last_words(self) -> String {
+        match self.cut {
+            Some(cut) if cut.missing == Missing::Stopped => {
+                String::from_utf8_lossy(self.bytes).into_owned()
+            }
+            _ => self.shown(),
+        }
+    }
 }
 
 impl Output {
@@ -1659,6 +1670,11 @@ mod tests {
         let why = o.stdout().text().unwrap_err().to_string();
         assert!(why.contains("ended before it was done"), "{why}");
         assert!(o.stdout().shown().contains("pid "), "{o:?}");
+        let (shown, words) = (o.stdout().shown(), o.stdout().last_words());
+        assert!(shown.contains("not all of it") && !words.contains("not all of it"));
+        assert!(words.contains("pid "), "{words}");
+        let lost = o.cut_stdout().stdout().last_words();
+        assert!(lost.contains("not all of it"), "{lost}");
     }
 
     #[test]
