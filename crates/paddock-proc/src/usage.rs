@@ -407,11 +407,15 @@ pub(crate) fn waited_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
     ticks_from_stat(stat, 13, hz)
 }
 
-/// The number of threads from the same text (field 20).
+/// The number of threads from the same text (field 20). `None` too when nothing follows it: a text that was cut there holds only the first
+/// digits.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn threads_from_stat(stat: &str) -> Option<u32> {
     let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_ascii_whitespace().nth(17)?.parse().ok()
+    let mut fields = rest.split_ascii_whitespace().skip(17);
+    let threads = fields.next()?;
+    fields.next()?;
+    threads.parse().ok()
 }
 
 /// Two tick counts next to each other, `skip` fields after the state, in microseconds.

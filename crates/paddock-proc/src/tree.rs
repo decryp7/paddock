@@ -2025,6 +2025,12 @@ mod presence_tests {
             assert_eq!(sys::ended_in_stat(&line), ended, "{line}");
         }
         assert_eq!(sys::ended_in_stat("12 (x) Z 1 2 3"), None, "cut short");
+        // Cut in the middle of its 12 threads: the 1 that is left is not their number.
+        let whole = line("x", "Z", "12");
+        let cut = &whole[..whole.find("12 0 99").unwrap() + 1];
+        assert!(cut.ends_with(" 20 0 1"), "{cut}");
+        assert_eq!(sys::ended_in_stat(cut), None, "{cut}");
+        assert_eq!(sys::ended_in_stat(&whole), Some(false));
         assert_eq!(sys::ended_in_stat("garbage"), None);
         // macOS kinfo_proc: p_stat is byte 36, SZOMB is 5.
         let mut buf = [0u64; 128];
