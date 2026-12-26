@@ -178,7 +178,7 @@ impl Storage {
             files: 0,
             clearable_bytes: 0,
             clearable_items: 0,
-            capped: false,
+            capped: c.more,
             clearable: verdict.is_ok(),
             note: match &verdict {
                 Err(why) => Some(why.clone()),
@@ -210,6 +210,7 @@ impl Storage {
                     Seen {
                         folder: found.is_dir(),
                         newest: size.newest,
+                        whole: !size.capped && size.unread == 0,
                     },
                 );
             }
@@ -1108,6 +1109,33 @@ mod tests {
         let row = unknown.scan(&()).unwrap().categories.remove(0);
         assert!(!row.clearable);
         assert!(row.note.unwrap().contains("not known"));
+    }
+
+    /// A part that could not be read when it was measured can be read at the clear: no preview ever counted it, so it stays.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_preview_could_not_read_is_not_deleted_when_it_can_be_read_later() {
+        let fx = fx();
+        let cats = standard(&fx);
+        let folder = fx.root.join("cache/dir");
+        let s = storage(&fx, cats);
+        {
+            let _shut = paddock_testkit::shut_folder(&folder, 0o300);
+            if std::fs::read_dir(&folder).is_ok() {
+                paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+            }
+            s.scan(&()).unwrap();
+        }
+        let r = s
+            .clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert!(folder.join("b.bin").try_exists().unwrap(), "{r:?}");
+        assert!(r.categories[0].skipped[0].reason.contains("not known"));
+        // Measured again, it is seen and can be cleared.
+        s.scan(&()).unwrap();
+        s.clear(&request(vec![choice("cache", false)]), &())
+            .unwrap();
+        assert!(!folder.try_exists().unwrap());
     }
 
     #[cfg(unix)]

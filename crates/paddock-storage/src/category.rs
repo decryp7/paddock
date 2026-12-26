@@ -86,6 +86,8 @@ pub struct Category {
     pub(crate) items: Vec<Item>,
     pub(crate) blocked: Option<String>,
     pub(crate) note: Option<String>,
+    /// More is in the folder than [`MAX_ITEMS`] items: the numbers are too small, as with a walk that stopped at its limit.
+    pub(crate) more: bool,
     bad_id: bool,
 }
 
@@ -120,6 +122,7 @@ impl Category {
                 format!("\"{id}\" is not a valid category id")
             }),
             note: None,
+            more: false,
             bad_id: !valid,
         }
     }
@@ -148,8 +151,9 @@ impl Category {
     #[must_use]
     pub fn entries(mut self, keep: impl Fn(&Path) -> Option<String>) -> Category {
         if let Some(root) = &self.root {
-            match entries(root) {
-                Ok(found) => {
+            match entries_up_to(root, MAX_ITEMS) {
+                Ok((found, more)) => {
+                    self.more = more;
                     self.items = found
                         .into_iter()
                         .map(|p| Item::path(&p).protected(keep(&p)))
@@ -171,6 +175,8 @@ impl Category {
     pub fn item(mut self, item: Item) -> Category {
         if self.items.len() < MAX_ITEMS {
             self.items.push(item);
+        } else {
+            self.more = true;
         }
         self
     }
@@ -210,25 +216,39 @@ impl Source for Vec<Category> {
 
 /// The entries of `dir` (at most [`MAX_ITEMS`]), sorted; nothing when it is missing.
 pub fn entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    entries_up_to(dir, MAX_ITEMS).map(|(entries, _)| entries)
+}
+
+/// [`entries`] with its limit; the answer says too whether there are more.
+fn entries_up_to(dir: &Path, limit: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
     let listed = match there(std::fs::read_dir(dir)) {
         There::Yes(listed) => listed,
-        There::No => return Ok(Vec::new()),
+        There::No => return Ok((Vec::new(), false)),
         There::NotKnown(why) => return Err(why),
     };
     let mut out = listed
-        .take(MAX_ITEMS)
+        .take(limit + 1)
         .map(|entry| entry.map(|e| e.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
+    let more = out.len() > limit;
+    out.truncate(limit);
     out.sort();
-    Ok(out)
+    Ok((out, more))
 }
 
-/// The newest modification time of a file, or of the files directly in a folder (an empty folder: its own).
-fn newest(path: &Path) -> std::io::Result<SystemTime> {
+/// The newest modification time of a file, or of the files directly in a folder (an empty folder: its own). A folder with more than `limit`
+/// entries is an error: the newest one may be among those that were not looked at.
+fn newest(path: &Path, limit: usize) -> std::io::Result<SystemTime> {
     let found = std::fs::symlink_metadata(path)?;
     let mut newest = None;
     if found.is_dir() {
-        for entry in entries(path)? {
+        let (listed, more) = entries_up_to(path, limit)?;
+        if more {
+            return Err(std::io::Error::other(format!(
+                "it holds more than {limit} files"
+            )));
+        }
+        for entry in listed {
             let entry = std::fs::symlink_metadata(entry)?;
             if entry.is_file() {
                 newest = newest.max(Some(entry.modified()?));
@@ -241,10 +261,23 @@ fn newest(path: &Path) -> std::io::Result<SystemTime> {
 /// Keeps what was written in this run, or when that cannot be told (unknown start or modification time): the reason to give to
 /// [`Item::protected`]. `what` finishes "<what> in this session".
 pub fn from_this_run(path: &Path, start: Option<SystemTime>, what: &str) -> Option<String> {
-    match (start, newest(path)) {
+    kept_from(newest(path, MAX_ITEMS), start, what)
+}
+
+fn kept_from(
+    newest: std::io::Result<SystemTime>,
+    start: Option<SystemTime>,
+    what: &str,
+) -> Option<String> {
+    match (start, newest) {
         (Some(start), Ok(t)) if t < start => None,
-        // Newer, or not known: it stays.
-        _ => Some(format!("{what} in this session")),
+        (Some(_), Ok(_)) => Some(format!("{what} in this session")),
+        (None, _) => Some(format!(
+            "maybe {what} in this session (when this session began is not known)"
+        )),
+        (_, Err(why)) => Some(format!(
+            "maybe {what} in this session (that is not known: {why})"
+        )),
     }
 }
 
@@ -333,6 +366,10 @@ mod tests {
             c.item(Item::path(format!("/x/{i}")))
         });
         assert_eq!(full.items.len(), MAX_ITEMS);
+        assert!(
+            full.more,
+            "what does not fit is not left out without a word"
+        );
         assert_eq!(vec![c.clone()].categories().len(), 1);
     }
 
@@ -375,6 +412,24 @@ mod tests {
             from_this_run(&d.path().join("missing"), Some(later), "opened").is_some(),
             "unknown time: keep"
         );
+    }
+
+    /// The newest file may be the one that was not looked at, so a folder with too many files stays.
+    #[test]
+    fn a_folder_with_more_files_than_are_looked_at_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            write(&d.path().join(name), 1);
+        }
+        let later = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(kept_from(newest(d.path(), 3), Some(later), "opened"), None);
+        let why = kept_from(newest(d.path(), 2), Some(later), "opened").unwrap();
+        assert!(
+            why.contains("not known") && why.contains("more than 2"),
+            "{why}"
+        );
+        assert_eq!(entries_up_to(d.path(), 2).unwrap().0.len(), 2);
+        assert!(entries_up_to(d.path(), 2).unwrap().1 && !entries_up_to(d.path(), 3).unwrap().1);
     }
 
     #[test]

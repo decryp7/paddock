@@ -15,6 +15,8 @@ pub struct Seen {
     pub folder: bool,
     /// The newest modification time inside it.
     pub newest: Option<SystemTime>,
+    /// Everything in it was read and counted. When it was not, the user never saw what a clear would delete.
+    pub whole: bool,
 }
 
 /// What the live file system shows now.
@@ -50,6 +52,10 @@ pub fn recheck(
     let Some(seen) = seen else {
         return Err("It appeared after the preview; measure again to see it.".into());
     };
+    if !seen.whole {
+        return Err("A part of it could not be read or counted when it was measured, so what a clear would delete is not known. Allow this app to \
+                    read it, then measure again.".into());
+    }
     if meta.file_type().is_symlink() {
         return Err("It is now a link; links are never followed or deleted.".into());
     }
@@ -84,6 +90,7 @@ mod tests {
         Seen {
             folder: paddock_testkit::path::is_dir(path),
             newest: size.newest,
+            whole: !size.capped && size.unread == 0,
         }
     }
 
@@ -123,6 +130,12 @@ mod tests {
         let check = |p: &Path, s: Option<&Seen>| recheck(p, &root, s, &mut standard()).unwrap_err();
         // Not listed by the preview.
         assert!(check(&root.join("x"), None).contains("appeared after the preview"));
+        // A part of it was not counted in the preview.
+        let part = Seen {
+            whole: false,
+            ..seen
+        };
+        assert!(check(&root.join("x"), Some(&part)).contains("not known"));
         // Newer content.
         let old = Seen {
             newest: seen.newest.map(|t| t - Duration::from_secs(60)),
@@ -188,6 +201,7 @@ mod tests {
         let victim_seen = Seen {
             folder: true,
             newest: None,
+            whole: true,
         };
         let e = recheck(&victim, &root, Some(&victim_seen), &mut standard()).unwrap_err();
         assert!(e.contains("limited to"), "{e}");
