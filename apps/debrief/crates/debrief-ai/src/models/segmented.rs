@@ -39,7 +39,8 @@ const MAX_BLOCK: u64 = 16 * 1024 * 1024;
 const SIDECAR_VERSION: u32 = 1;
 const SIDECAR_MAX_BYTES: u64 = 1024 * 1024;
 const MAX_THROTTLE_WAIT: Duration = Duration::from_secs(30);
-const MAX_THROTTLES: u32 = 24;
+/// Refusals (429/503) in a row, without a byte in between, before a download gives up.
+pub(super) const MAX_THROTTLES: u32 = 24;
 
 /// Caps the connections open to the model hosts across every download of the process.
 #[derive(Debug)]
@@ -82,6 +83,23 @@ impl Drop for GateGuard {
     fn drop(&mut self) {
         self.0.in_use.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// The wait after a 429/503: what the host asked for, at least `backoff`, at most [`MAX_THROTTLE_WAIT`].
+pub(super) fn throttle_wait(asked: Option<Duration>, backoff: Duration) -> Duration {
+    asked.unwrap_or(backoff).max(backoff).min(MAX_THROTTLE_WAIT)
+}
+
+/// Sleeps `d` in short slices so a cancel is noticed quickly. Returns false when `halt` said stop.
+pub(super) fn nap(d: Duration, halt: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if halt() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
+    }
+    !halt()
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -306,16 +324,9 @@ impl Shared<'_> {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// Sleeps `d` in short slices so a cancel is noticed quickly. Returns false when the download is halting.
+    /// [`nap`] until the download is halting.
     fn nap(&self, d: Duration) -> bool {
-        let until = Instant::now() + d;
-        while Instant::now() < until {
-            if self.halt() {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
-        }
-        !self.halt()
+        nap(d, || self.halt())
     }
 
     fn next_task(&self) -> Next {
@@ -472,7 +483,9 @@ impl Shared<'_> {
             }
             if let Some(after) = err.throttle() {
                 // Giving ground (fewer connections) is not a failure, nor is a refusal beside a connection that still works;
-                // being refused on the last one is.
+                // being refused on the last one is. This copy has no stall check: an open connection that sends nothing holds
+                // the count back until its read times out (up to about 9 minutes with 3 attempts of 180 s). The shared
+                // download has one.
                 if self.active.load(Ordering::Acquire) == 0
                     && self.limit.load(Ordering::Acquire) <= 1
                     && self.throttles.fetch_add(1, Ordering::AcqRel) + 1 > MAX_THROTTLES
@@ -481,8 +494,7 @@ impl Shared<'_> {
                     return;
                 }
                 self.lower_limit();
-                let wait = after.unwrap_or(self.tuning.backoff).max(self.tuning.backoff).min(MAX_THROTTLE_WAIT);
-                if !self.nap(wait) {
+                if !self.nap(throttle_wait(after, self.tuning.backoff)) {
                     return;
                 }
                 if id >= self.limit.load(Ordering::Acquire) {
