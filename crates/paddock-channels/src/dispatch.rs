@@ -366,7 +366,8 @@ impl Dispatcher {
         body: Vec<u8>,
         lan: bool,
     ) -> Result<(), SendError> {
-        let host = host_label(url);
+        let host =
+            paddock_env::shown_host(url).unwrap_or_else(|| "the server of the channel".into());
         let request = PostRequest {
             url: url.to_string(),
             headers,
@@ -426,27 +427,5 @@ fn tags(s: Severity) -> &'static str {
         Severity::Info => "information_source",
         Severity::Warning => "warning",
         Severity::Error => "rotating_light",
-    }
-}
-
-/// `host[:port]` of a URL for messages: no scheme, login, path or query (those can hold secrets).
-fn host_label(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.rsplit('@').next().unwrap_or("").to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::host_label;
-
-    #[test]
-    fn labels_hide_login_path_and_query() {
-        assert_eq!(
-            host_label("https://u:p@hooks.example.org:8443/a/b?token=x"),
-            "hooks.example.org:8443"
-        );
-        assert_eq!(host_label("ntfy.sh/topic"), "ntfy.sh");
-        assert_eq!(host_label(""), "");
     }
 }

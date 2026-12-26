@@ -36,7 +36,7 @@ impl Http {
     /// GETs `req` and returns its body (at most `max` bytes). Answers a registry's Bearer challenge once, with
     /// `credentials` (user, token) when given.
     pub async fn get(&self, req: &HttpRequest, credentials: Option<&(String, String)>, max: usize) -> Result<Vec<u8>, SourceError> {
-        let url = req.display_url().to_string();
+        let url = req.display_url();
         let mut headers = headers_of(req)?;
         let mut response = self.send(&req.url, &headers, &url).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED && !headers.contains_key(AUTHORIZATION) {

@@ -170,12 +170,7 @@ where
 
 /// The address without query or credentials, for messages.
 fn shown(url: &Url) -> String {
-    let mut u = url.clone();
-    u.set_query(None);
-    u.set_fragment(None);
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
-    u.to_string()
+    paddock_env::shown_address(url.as_str())
 }
 
 #[cfg(test)]

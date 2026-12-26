@@ -4704,6 +4704,7 @@ dependencies = [
  "croner",
  "ego-tree",
  "jiff",
+ "paddock-env",
  "quick-xml",
  "regex",
  "scraper",
@@ -4740,6 +4741,7 @@ name = "spotter-render"
 version = "1.0.0"
 dependencies = [
  "libc",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",

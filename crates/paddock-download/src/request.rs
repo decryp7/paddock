@@ -4,6 +4,7 @@
 use crate::error::DownloadError;
 use crate::resume::ResumeState;
 use crate::transport::Header;
+use paddock_env::{shown_address, shown_host};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +69,7 @@ pub enum Integrity {
 
 /// One file to download. Built with [`Request::new`], which refuses a URL that is not `http`/`https`, too long or without a host,
 /// and a destination without a file name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     url: String,
     host: String,
@@ -86,6 +87,20 @@ pub struct Resumable {
     pub bytes: u64,
     /// The size of the whole file as the host reported it.
     pub size: u64,
+}
+
+/// The address without its login and query.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("url", &shown_address(&self.url))
+            .field("dest", &self.dest)
+            .field("integrity", &self.integrity)
+            .field("size", &self.size)
+            .field("max_bytes", &self.max_bytes)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -207,7 +222,7 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 /// URLs over [`MAX_URL_LEN`] and a missing host.
 pub fn host_of(url: &str) -> Result<String, DownloadError> {
     let bad = |why: &str| {
-        DownloadError::InvalidRequest(format!("cannot download '{}': {why}", shorten(url)))
+        DownloadError::InvalidRequest(format!("cannot download '{}': {why}", shown_address(url)))
     };
     if url.len() > MAX_URL_LEN {
         return Err(bad("the address is too long"));
@@ -216,22 +231,11 @@ pub fn host_of(url: &str) -> Result<String, DownloadError> {
         return Err(bad("the address contains spaces or control characters"));
     }
     let lower = url.to_ascii_lowercase();
-    let rest = ["https://", "http://"]
-        .iter()
-        .find_map(|s| lower.strip_prefix(s))
-        .ok_or_else(|| bad("only http and https addresses can be downloaded"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    if host.is_empty() || host.starts_with(':') {
-        return Err(bad("the address has no host"));
+    if !["https://", "http://"].iter().any(|s| lower.starts_with(s)) {
+        return Err(bad("only http and https addresses can be downloaded"));
     }
-    Ok(host.to_string())
-}
-
-fn shorten(url: &str) -> String {
-    let base = url.split(['?', '#']).next().unwrap_or_default();
-    match base.char_indices().nth(120) {
-        Some((i, _)) => format!("{}…", &base[..i]),
-        None => base.to_string(),
-    }
+    // The host stands in messages, so an address whose login could reach into it is refused.
+    shown_host(&lower).filter(|host| !host.starts_with(':')).ok_or_else(|| {
+        bad("the address has no host, or its login cannot be told from the host (in a password, write / as %2F, ? as %3F, # as %23 and @ as %40)")
+    })
 }

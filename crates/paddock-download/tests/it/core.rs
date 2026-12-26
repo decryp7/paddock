@@ -67,6 +67,19 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
         let e = host_of(bad).unwrap_err();
         assert!(matches!(e, DownloadError::InvalidRequest(_)), "{bad}");
     }
+    for login in [
+        "https://bob:sec/ret@h/f",
+        "https://bob:sec#ret@h/f",
+        "bob:sec@h/f",
+        "ftp://bob:sec@h/f",
+    ] {
+        let e = host_of(login).unwrap_err().to_string();
+        assert!(
+            !e.contains("bob") && !e.contains("sec") && !e.contains("ret"),
+            "{e}"
+        );
+    }
+    assert!(!format!("{r:?}").contains("pw"), "{r:?}");
     let long = format!("http://h/{}", "a".repeat(MAX_URL_LEN));
     assert!(host_of(&long).unwrap_err().to_string().contains("too long"));
     let e = host_of(&format!("ftp://h/{}?secret=1", "b".repeat(200)))

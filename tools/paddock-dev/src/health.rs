@@ -367,15 +367,13 @@ pub fn wait_held(
 }
 
 /// `scheme://host[:port]` of an http(s) repository URL, without any user information (a token in a URL is never kept); `None` for
-/// a path or another scheme (a `file://` clone has no server to ask).
+/// a path or another scheme (a `file://` clone has no server to ask), and when the host can't be told from a login.
 pub fn server_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
+    let (scheme, _) = url.split_once("://")?;
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+    paddock_env::shown_host(url).map(|host| format!("{scheme}://{host}"))
 }
 
 /// How often [`hold_gitea`] looks while Gitea is down.

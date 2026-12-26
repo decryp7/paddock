@@ -30,11 +30,13 @@
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
+//! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod address;
 mod app;
 mod append;
 mod atomic;
@@ -67,6 +69,7 @@ mod there;
 mod versioned;
 pub mod winpath;
 
+pub use address::{Login, login_of, shown_address, shown_host};
 pub use app::AppId;
 pub use append::append_line;
 pub use atomic::{write_atomic, write_atomic_created};

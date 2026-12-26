@@ -11,6 +11,7 @@
 
 use crate::mask::Secrets;
 use crate::timefmt::oneline;
+use paddock_env::Login;
 use paddock_env::secret_names::says_secret;
 use std::fmt;
 use std::path::Path;
@@ -564,18 +565,15 @@ fn without_logins(word: &str) -> String {
             to = scheme.max(from);
         }
         let address = &rest[from..to];
-        let host = &address[..address.find(['/', '?', '#']).unwrap_or(address.len())];
-        // A password may hold a `/`: then the part before it has a colon and the `@` comes later.
-        let login = if host.contains(':') {
-            address.rfind('@')
-        } else {
-            host.rfind('@')
-        };
         out.push_str(&rest[..from]);
-        out.push_str(&login.map_or_else(
-            || address.to_string(),
-            |at| format!("{HIDDEN}{}", &address[at..]),
-        ));
+        match paddock_env::login_of(address) {
+            Login::None => out.push_str(address),
+            // Where it is not clear, everything up to the last `@` is hidden; what follows is never a login.
+            Login::Until(at) | Login::Unclear(at) => {
+                out.push_str(HIDDEN);
+                out.push_str(&address[at..]);
+            }
+        }
         rest = &rest[to..];
     }
     out.push_str(rest);

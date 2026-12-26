@@ -6,6 +6,7 @@ use crate::reach::{self, LanAccess, PublicAccess, Reach, Refusal};
 use crate::request::{Method, Request, Response, header_of};
 use crate::wire::{Lookup, Wire, WireRequest};
 use paddock_download::{Get, Header, Headers, TransportError, TransportErrorKind};
+use paddock_env::shown_address;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::Clock;
 use std::collections::HashMap;
@@ -137,7 +138,10 @@ impl Egress {
             )));
         }
         let mut url = Url::parse(&request.url).map_err(|_| {
-            NetError::Invalid(format!("{} is not a valid address.", shown(&request.url)))
+            NetError::Invalid(format!(
+                "{} is not a valid address.",
+                shown_address(&request.url)
+            ))
         })?;
         let mut method = request.method;
         let mut body = request.body.clone();
@@ -176,7 +180,7 @@ impl Egress {
             else {
                 return Ok(Streaming {
                     status: reply.status,
-                    url: shown(url.as_str()),
+                    url: without_query(&url),
                     headers: reply.headers,
                     body: reply.body,
                     redirects: hop,
@@ -213,7 +217,7 @@ impl Egress {
 
     /// The checks before a hop: scheme, login, allow-list, and the reach of every address. Returns the reach the farthest address needs.
     fn check(&self, url: &Url, limit: Reach, request: &Request) -> Result<Reach, NetError> {
-        let shown_url = shown(url.as_str());
+        let shown_url = shown_address(url.as_str());
         let host = url
             .host()
             .ok_or_else(|| NetError::Invalid(format!("{shown_url} has no host name.")))?;
@@ -311,7 +315,9 @@ impl Egress {
         } else {
             name.clone()
         })
-        .map_err(|_| NetError::Invalid(format!("{} is not a valid host name.", shown(host))))?;
+        .map_err(|_| {
+            NetError::Invalid(format!("{} is not a valid host name.", shown_address(host)))
+        })?;
         if !self.policy.host_allowed(&name) {
             return Err(NetError::NotAllowed(name));
         }
@@ -454,34 +460,12 @@ fn read_capped(
     Ok(out)
 }
 
-/// The address without query, fragment or login, for messages.
-pub(crate) fn shown(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(mut u) => {
-            u.set_query(None);
-            u.set_fragment(None);
-            // An address that can hold no login (`mailto:`, `data:`) refuses both; it is cut as one that cannot be read.
-            match (u.set_username(""), u.set_password(None)) {
-                (Ok(()), Ok(())) => u.to_string(),
-                _ => shown_unread(url),
-            }
-        }
-        // The caller refuses the address with the reason; this is only how the message names it.
-        Err(_) => shown_unread(url),
-    }
-}
-
-/// [`shown`] of a text that is no address with a host: what may be a login (up to the last `@`) is left out.
-fn shown_unread(url: &str) -> String {
-    let text = url.split(['?', '#']).next().unwrap_or("");
-    let text = match text.rsplit_once('@') {
-        Some((before, after)) => match before.split_once("://") {
-            Some((scheme, _)) => format!("{scheme}://{after}"),
-            None => after.to_string(),
-        },
-        None => text.to_string(),
-    };
-    text.chars().take(120).collect()
+/// The address that answered: [`Egress::check`] let no login through.
+fn without_query(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 fn host_label(url: &str) -> String {
@@ -489,24 +473,4 @@ fn host_label(url: &str) -> String {
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_in_a_message_never_shows_a_login() {
-        for (url, text) in [
-            ("https://user:pw@api.test/a?key=1#x", "https://api.test/a"),
-            // Not an address: a message names it all the same.
-            ("https://user:pw@bad host/a?key=1", "https://bad host/a"),
-            ("user:pw@api.test", "api.test"),
-            // An address that can hold no login keeps what looks like one in its path.
-            ("data:user:pw@api.test", "api.test"),
-            ("no address", "no address"),
-        ] {
-            assert_eq!(shown(url), text, "{url}");
-        }
-    }
 }

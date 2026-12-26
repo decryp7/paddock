@@ -51,7 +51,7 @@ impl Http {
         if url.starts_with("https://") || (self.allow_loopback_http && url.starts_with("http://127.0.0.1:")) {
             Ok(())
         } else {
-            Err(format!("{url} is not an HTTPS address"))
+            Err(format!("{} is not an HTTPS address", paddock_env::shown_address(url)))
         }
     }
 
@@ -64,7 +64,7 @@ impl Http {
         let resp = req.call().map_err(|e| format!("{} could not be reached: {e}", host(url)))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(format!("{} answered HTTP {status} for {}", host(url), path_of(url)));
+            return Err(format!("{} answered HTTP {status}", paddock_env::shown_address(url)));
         }
         Ok(resp)
     }
@@ -108,12 +108,9 @@ impl Default for Http {
     }
 }
 
-fn host(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
-}
-
-fn path_of(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/")
+/// The host for a message, without a login.
+fn host(url: &str) -> String {
+    paddock_env::shown_host(url).unwrap_or_else(|| "the server".into())
 }
 
 /// Writes through and hashes what passes.
@@ -219,6 +216,7 @@ pub(crate) mod tests {
             .contains("not an HTTPS"));
         assert!(file_digest(&dest).is_err());
         assert_eq!(host("https://a.b/c"), "a.b");
-        assert_eq!(path_of("https://a.b"), "/");
+        let refused = http.text("http://bob:sec/ret@a.b/c", 10, None).unwrap_err();
+        assert!(!refused.contains("bob") && !refused.contains("sec"), "{refused}");
     }
 }

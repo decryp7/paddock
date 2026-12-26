@@ -87,6 +87,9 @@ fn schemes_logins_and_addresses_are_checked_before_anything_is_resolved() {
         ("ftp://api.example.org/", "Scheme"),
         ("file:///etc/passwd", "Invalid"),
         ("https://user:pw@api.example.org/", "Invalid"),
+        ("https://user:pw/x@api.example.org/", "Invalid"),
+        ("https://user:a#pw@api.example.org/", "Invalid"),
+        ("https://user:a?pw@api.example.org/", "Invalid"),
         ("not a url", "Invalid"),
         ("https://", "Invalid"),
     ] {

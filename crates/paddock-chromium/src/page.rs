@@ -857,21 +857,16 @@ fn trace(events: &[(u64, Event)], navigate: u64, session: &str) -> String {
 /// messages and logs). An address that is not hierarchical (no `//` right after the scheme: `data:`, `javascript:`,
 /// `blob:`) keeps only its scheme, except `about:` pages; text without a scheme is left out.
 fn brief_url(url: &str) -> String {
-    let url = url.find(['?', '#']).map_or(url, |i| &url[..i]);
     let Some((scheme, rest)) = url.split_once(':') else {
         return String::new();
     };
     if scheme == "about" {
-        return url.to_string();
+        return url.split(['?', '#']).next().unwrap_or("").to_string();
     }
-    match rest.strip_prefix("//") {
-        Some(rest) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = authority.rsplit('@').next().unwrap_or(authority);
-            format!("{scheme}://{host}{path}")
-        }
-        None => format!("{scheme}:"),
+    if rest.starts_with("//") {
+        return paddock_env::shown_address(url);
     }
+    format!("{scheme}:")
 }
 
 /// One trace entry, or `None` for an event that says nothing about why a load stopped.
@@ -1213,6 +1208,7 @@ mod tests {
             brief_url("https://user:secret@a.test:8443/p/q?token=abc#frag"),
             "https://a.test:8443/p/q"
         );
+        assert_eq!(brief_url("https://user:sec/ret@a.test/p"), "https://…");
         assert_eq!(brief_url("http://a.test"), "http://a.test");
         assert_eq!(brief_url("http://a.test#x"), "http://a.test");
         assert_eq!(brief_url("about:blank"), "about:blank");
