@@ -202,9 +202,26 @@ enum Maker {
     NotShown,
 }
 
-fn maker(e: &syn::Expr) -> Maker {
+/// Whether the value has an owner that keeps it: a name, or a field or an element of one. What a call gives has none.
+fn has_owner(e: &syn::Expr) -> bool {
     match e {
-        syn::Expr::MethodCall(m) if BORROWS.iter().any(|b| m.method == b) => Maker::Borrowed,
+        syn::Expr::Path(_) => true,
+        syn::Expr::Field(f) => has_owner(&f.base),
+        syn::Expr::Index(i) => has_owner(&i.expr),
+        syn::Expr::Reference(r) => has_owner(&r.expr),
+        syn::Expr::Unary(u) => matches!(u.op, syn::UnOp::Deref(_)) && has_owner(&u.expr),
+        syn::Expr::Paren(p) => has_owner(&p.expr),
+        syn::Expr::Group(g) => has_owner(&g.expr),
+        syn::Expr::MethodCall(m) => BORROWS.iter().any(|b| m.method == b) && has_owner(&m.receiver),
+        _ => false,
+    }
+}
+
+fn maker(e: &syn::Expr) -> Maker {
+    // `look().as_ref()` borrows what nobody keeps: the error goes with it.
+    let borrowed = |of: &syn::Expr| if has_owner(of) { Maker::Borrowed } else { maker(of) };
+    match e {
+        syn::Expr::MethodCall(m) if BORROWS.iter().any(|b| m.method == b) => borrowed(&m.receiver),
         // `map` changes the value and leaves the error as it is.
         syn::Expr::MethodCall(m) if m.method == "map" => maker(&m.receiver),
         syn::Expr::MethodCall(m) => Maker::Call(m.method.to_string()),
@@ -212,10 +229,33 @@ fn maker(e: &syn::Expr) -> Maker {
             syn::Expr::Path(p) => p.path.segments.last().map_or(Maker::NotShown, |s| Maker::Call(s.ident.to_string())),
             _ => Maker::NotShown,
         },
-        syn::Expr::Reference(_) => Maker::Borrowed,
+        syn::Expr::Reference(r) => borrowed(&r.expr),
         syn::Expr::Paren(p) => maker(&p.expr),
         syn::Expr::Group(g) => maker(&g.expr),
         _ => Maker::NotShown,
+    }
+}
+
+/// [`maker`] in a macro's arguments: of the value that ends before the dot at `dot`, and whether that value has an owner.
+fn maker_before(ts: &[TokenTree], dot: usize) -> (Maker, bool) {
+    let before = |n: usize| dot.checked_sub(n).and_then(|at| ts.get(at));
+    let is_dot = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == '.');
+    match (before(2), before(1)) {
+        (Some(TokenTree::Ident(name)), Some(TokenTree::Group(g))) if g.delimiter() == Delimiter::Parenthesis => {
+            let borrows = BORROWS.iter().any(|b| name == b);
+            if !is_dot(before(3)) || !(borrows || name == "map") {
+                return (Maker::Call(name.to_string()), false);
+            }
+            match maker_before(ts, dot - 3) {
+                (_, true) if borrows => (Maker::Borrowed, true),
+                (of, _) => (of, false),
+            }
+        }
+        // An element of something.
+        (_, Some(TokenTree::Group(g))) if g.delimiter() == Delimiter::Bracket => (Maker::NotShown, maker_before(ts, dot - 1).1),
+        // A field of something, or a name.
+        (field, Some(TokenTree::Ident(_))) => (Maker::NotShown, !is_dot(field) || maker_before(ts, dot - 2).1),
+        _ => (Maker::NotShown, false),
     }
 }
 
@@ -414,11 +454,7 @@ impl Walk {
                     if !called || !matches!(before(1), Some(TokenTree::Punct(p)) if p.as_char() == '.') {
                         continue;
                     }
-                    let of = match (before(3), before(2)) {
-                        (Some(TokenTree::Ident(name)), Some(TokenTree::Group(_))) if BORROWS.iter().any(|b| name == b) => Maker::Borrowed,
-                        (Some(TokenTree::Ident(name)), Some(TokenTree::Group(_))) => Maker::Call(name.to_string()),
-                        _ => Maker::NotShown,
-                    };
+                    let of = maker_before(&ts, i - 1).0;
                     if id == "ok" {
                         self.site(id.span().start().line, Form::Ok, of);
                     } else {
