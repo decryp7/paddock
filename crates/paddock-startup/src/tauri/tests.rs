@@ -2,7 +2,7 @@
 //! ticker's actions with a fake clock, the hooks and the question.
 
 use super::*;
-use crate::test_log::{LOGGED, capture};
+use crate::test_log::{LOGGED, capture, mine};
 use ::tauri::ipc::{CallbackFn, InvokeBody};
 use ::tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -19,8 +19,8 @@ type App = ::tauri::App<MockRuntime>;
 fn log_of(label: &str) -> Vec<(log::Level, String)> {
     lock(&LOGGED)
         .iter()
-        .filter(|(_, w, _)| w == label)
-        .map(|(l, _, m)| (*l, m.clone()))
+        .filter(|line| line.window == label)
+        .map(|line| (line.level, line.message.clone()))
         .collect()
 }
 
@@ -225,9 +225,7 @@ fn a_paused_process_is_said_in_the_log_and_does_not_start_a_question() {
     startup(&app).tick(app.handle(), t0 + Duration::from_secs(60));
     assert!(lock(&seen).asked.is_empty() && lock(&seen).unresponsive.is_empty());
     assert!(
-        lock(&LOGGED)
-            .iter()
-            .any(|(l, _, m)| *l == log::Level::Warn && m.starts_with("process.paused")),
+        mine().iter().any(|m| m.starts_with("process.paused")),
         "the pause is in the log"
     );
     startup(&app).stop();

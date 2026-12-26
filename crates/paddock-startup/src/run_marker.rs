@@ -105,10 +105,7 @@ mod tests {
             PreviousRun::Crashed,
             "an unreadable marker is an unknown end"
         );
-        let said = |what: &str| {
-            let all = crate::test_log::LOGGED.lock().unwrap();
-            all.iter().any(|(_, _, m)| m.contains(what))
-        };
+        let said = |what: &str| crate::test_log::mine().iter().any(|m| m.contains(what));
         assert!(said("The run marker of the previous run could not be read"));
         m.end();
         assert!(

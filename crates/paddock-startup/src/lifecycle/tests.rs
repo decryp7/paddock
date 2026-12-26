@@ -268,9 +268,11 @@ fn a_damaged_or_future_marker_counts_as_a_crash_and_is_replaced() {
             "{content:?}"
         );
     }
-    let said = crate::test_log::LOGGED.lock().unwrap();
-    let stays = said.iter().filter(|(_, _, m)| m.contains("marker stays"));
-    assert_eq!(stays.count(), 0, "each marker went: {said:?}");
+    let said = crate::test_log::mine();
+    assert!(
+        !said.iter().any(|m| m.contains("marker stays")),
+        "each marker went: {said:?}"
+    );
 }
 
 #[test]

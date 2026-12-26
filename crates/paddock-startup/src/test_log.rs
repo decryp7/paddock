@@ -2,8 +2,17 @@
 
 use std::sync::{Mutex, PoisonError};
 
-/// Every log record of this crate, as (level, window, message).
-pub static LOGGED: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
+/// A log record of this crate.
+pub struct Line {
+    pub level: log::Level,
+    /// The value of `Window`, or nothing.
+    pub window: String,
+    pub message: String,
+    pub thread: std::thread::ThreadId,
+}
+
+/// Every log record of this crate, of every test that runs in this process.
+pub static LOGGED: Mutex<Vec<Line>> = Mutex::new(Vec::new());
 
 struct Capture;
 
@@ -20,13 +29,26 @@ impl log::Log for Capture {
             .get("Window".into())
             .map(|v| v.to_string())
             .unwrap_or_default();
-        LOGGED.lock().unwrap_or_else(PoisonError::into_inner).push((
-            record.level(),
+        let line = Line {
+            level: record.level(),
             window,
-            record.args().to_string(),
-        ));
+            message: record.args().to_string(),
+            thread: std::thread::current().id(),
+        };
+        LOGGED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line);
     }
     fn flush(&self) {}
+}
+
+/// The messages the calling test's own thread logged: tests that share a process write into the same log.
+pub fn mine() -> Vec<String> {
+    let me = std::thread::current().id();
+    let all = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    let own = all.iter().filter(|line| line.thread == me);
+    own.map(|line| line.message.clone()).collect()
 }
 
 /// Installs the capturing logger. Every test that reads `log_of` calls it (directly or through `app_with`): under nextest
