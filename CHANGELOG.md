@@ -8,12 +8,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,
   which stream, why and what to do. `shown()` is for messages and says that a part is missing. `up_to(mark)` is for a program that marks the end of
-  its answer. New reason: the program ended, and one that it left behind still held the output when the time was up. Before, that text counted
-  as whole. How a run ended is told as before.
+  its answer. New reasons: somebody else ended the program (a signal, a cancelled scope), or a program that it left behind still held the output
+  when the time was up. Before, such a text counted as whole. How a run ended is told as before.
 - `paddock-run`, `paddock-service`, `paddock-repo-graph`, `paddock-chromium`, `devkit-roadmap` and `paddock-download` decide on whole answers only.
   A checkout whose `git status` came in part is not called clean, a browser that answered in part is "not known", and a proxy setting over 256 KiB
   is named in the log and not cut in silence. The `PATH` of the login shell still counts once its end mark came.
-- Dyno, Debrief and Pitwall ask the same way for what their tools print.
+- Dyno, Debrief and Pitwall ask the same way for what a tool printed when it has ended. Dyno leaves its background service as it is when the system
+  gives no whole answer about it; before, it registered it again and so ended an agent that ran. What Dyno reads line by line while a tool runs
+  (`run_streaming`) still stops at its limit without a word.
 
 ### Developer tool: "could not look" is not "not there" (roadmap 1791)
 

@@ -178,6 +178,15 @@ pub const PLATFORM: &str = if cfg!(windows) {
     "linux"
 };
 
+/// What the user reads when `pitwall-server check-install` refused: its own words, or why they are not known.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn refusal(said: Result<String, String>) -> String {
+    match said {
+        Ok(stderr) => refusal_words(&stderr),
+        Err(cut) => format!("Pitwall's service cannot be registered for this copy of Pitwall, and the reason is not known: {cut}"),
+    }
+}
+
 /// The words `pitwall-server check-install` refused with (its standard error), as the UI shows them: trimmed, at most 600
 /// characters, and a plain sentence when it said nothing.
 pub fn refusal_words(stderr: &str) -> String {
@@ -252,7 +261,10 @@ mod imp {
         if out.success() {
             Ok(())
         } else {
-            Err(CommandError::new(ErrorCode::Forbidden, refusal_words(&out.stderr().shown())))
+            Err(CommandError::new(
+                ErrorCode::Forbidden,
+                refusal(out.stderr().text().map_err(|cut| cut.to_string())),
+            ))
         }
     }
 
@@ -414,6 +426,10 @@ mod tests {
         let long = refusal_words(&"y".repeat(700));
         assert_eq!(long.chars().count(), 601);
         assert!(long.ends_with('…'));
+        // The last line of a part is not the refusal.
+        assert_eq!(refusal(Ok(with_fallback)), words);
+        let part = refusal(Err("only a part came".into()));
+        assert!(part.contains("the reason is not known: only a part came"), "{part}");
     }
     use paddock_service::{Condition, Mechanism};
 

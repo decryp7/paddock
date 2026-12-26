@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 
-type Answer = (String, (bool, String));
+type Answer = (String, Result<(bool, String), String>);
 
 #[derive(Clone, Default)]
 struct Script {
@@ -11,7 +11,10 @@ struct Script {
 
 impl Script {
     fn answer(&self, contains: &str, ok: bool, out: &str) {
-        self.answers.lock().unwrap().push((contains.into(), (ok, out.into())));
+        self.answers.lock().unwrap().push((contains.into(), Ok((ok, out.into()))));
+    }
+    fn no_answer(&self, contains: &str, why: &str) {
+        self.answers.lock().unwrap().push((contains.into(), Err(why.into())));
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -23,11 +26,10 @@ impl Runner for Script {
         let line = format!("{program} {}", args.join(" "));
         self.calls.lock().unwrap().push(line.clone());
         let answers = self.answers.lock().unwrap();
-        Ok(answers
+        answers
             .iter()
             .find(|(k, _)| line.contains(k.as_str()))
-            .map(|(_, a)| a.clone())
-            .unwrap_or((true, String::new())))
+            .map_or_else(|| Ok((true, String::new())), |(_, a)| a.clone())
     }
 }
 
@@ -76,6 +78,24 @@ fn macos_reregisters_when_launchd_cannot_run_the_installed_job() {
     let before = s.calls().len();
     assert!(!svc.ensure().unwrap());
     assert_eq!(s.calls().len(), before + 1, "only the status query ran");
+}
+
+/// `launchctl` or `reg` that gives no whole answer: the agent may run, so it is neither ended nor registered again.
+#[test]
+fn a_service_whose_state_is_not_known_is_left_as_it_is() {
+    for (os, asks) in [(Os::Mac, "print gui/501"), (Os::Windows, "reg query")] {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let s = Script::default();
+        let mut svc = service(os, dir.path(), &s);
+        svc.install().unwrap();
+        s.no_answer(asks, "only a part came");
+        let before = s.calls().len();
+        assert_eq!(svc.status(), Status::NotKnown("only a part came".into()), "{asks}");
+        let e = svc.ensure().unwrap_err();
+        assert!(e.contains("only a part came") && e.contains("left as it is"), "{e}");
+        assert!(s.calls()[before..].iter().all(|c| c.contains(asks)), "{:?}", s.calls());
+        assert_eq!(run_verb("status", &mut svc).unwrap(), "not known: only a part came");
+    }
 }
 
 #[test]
