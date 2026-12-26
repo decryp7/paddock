@@ -11,6 +11,7 @@
 //!
 //! Features: `git-history` ([`GitHistory`]) and `cargo-metadata` ([`CargoCli`]) run `git` and `cargo` through
 //! `paddock-proc`; both are off by default. The core reads files only through [`FileSource`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod cargo;
 mod error;

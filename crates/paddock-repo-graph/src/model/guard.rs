@@ -309,7 +309,7 @@ pub fn sources_under(dir: &std::path::Path) -> std::io::Result<Vec<(String, Stri
                 format!("{rel}/{name}")
             };
             let is_test = test_only || tests.contains(&stem) || excluded.contains(&path);
-            if p.is_dir() {
+            if std::fs::metadata(&p)?.is_dir() {
                 let down = declared.get(&stem).cloned().unwrap_or_default();
                 walk(&p, &path, is_test, &down, excluded, out)?;
             } else if p.extension().is_some_and(|x| x == "rs") && !is_test {
