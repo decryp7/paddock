@@ -149,10 +149,14 @@ struct Shared {
 pub struct LogHandle(Arc<Shared>);
 
 impl LogHandle {
-    /// Applies `level` to `log` and `tracing` at once (no restart).
+    /// Applies `level` to `log` and `tracing` at once (no restart). When the log that this handle belongs to is gone, the level stays as it
+    /// is and the reason is logged.
     pub fn set_level(&self, level: LogLevel) {
+        if let Err(why) = self.0.filter.modify(|f| *f = level.tracing_filter()) {
+            tracing::warn!("The log level stays as it is: {why}");
+            return;
+        }
         log::set_max_level(level.log_filter());
-        let _ = self.0.filter.modify(|f| *f = level.tracing_filter());
         *lock(&self.0.level) = level;
     }
 
@@ -201,7 +205,7 @@ impl Logging {
             os: std::env::consts::OS,
             commit: config.commit,
             session_id: config.session_id,
-            run_id: run_id(std::env::var(RUN_ID).ok()),
+            run_id: run_id(paddock_env::var(RUN_ID)),
             process_id: std::process::id(),
         };
         let files = config.log_dir.as_ref().map(|dir| {

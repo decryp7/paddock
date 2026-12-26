@@ -10,7 +10,8 @@ pub const MAX_CHILD_LINE: usize = 4096;
 const MAX_CHILD_NAME: usize = 64;
 
 /// Reads `reader` to its end and logs each line at Info as `child:<name>`; returns the number of lines logged.
-/// Blocks: run it on its own thread (see [`spawn_child_capture`]). Invalid UTF-8 is replaced, not an error.
+/// Blocks: run it on its own thread (see [`spawn_child_capture`]). Invalid UTF-8 is replaced, not an error. Output that can't be read any
+/// more ends it with a warning.
 pub fn pump_child_lines(name: &str, reader: impl Read) -> u64 {
     let name: String = name.chars().take(MAX_CHILD_NAME).collect();
     let target = format!("child:{name}");
@@ -21,6 +22,7 @@ pub fn pump_child_lines(name: &str, reader: impl Read) -> u64 {
         buf.clear();
         let mut truncated = false;
         let mut got_any = false;
+        let mut broken = None;
         loop {
             let (done, used) = match reader.fill_buf() {
                 Ok([]) => break,
@@ -38,20 +40,28 @@ pub fn pump_child_lines(name: &str, reader: impl Read) -> u64 {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(e) => {
+                    broken = Some(e);
+                    break;
+                }
             };
             reader.consume(used);
             if done {
                 break;
             }
         }
-        if !got_any {
+        if got_any {
+            let text = String::from_utf8_lossy(&buf);
+            let text = text.trim_end_matches('\r');
+            tracing::info!(target: "child", Child = name.as_str(), Truncated = truncated, SourceContext = target.as_str(), "{}", text);
+            lines += 1;
+        }
+        if let Some(why) = &broken {
+            tracing::warn!(target: "child", Child = name.as_str(), SourceContext = target.as_str(), "The rest of the output of {} could not be read, so it is missing here: {}", name, why);
+        }
+        if !got_any || broken.is_some() {
             return lines;
         }
-        let text = String::from_utf8_lossy(&buf);
-        let text = text.trim_end_matches('\r');
-        tracing::info!(target: "child", Child = name.as_str(), Truncated = truncated, SourceContext = target.as_str(), "{}", text);
-        lines += 1;
     }
 }
 

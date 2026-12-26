@@ -28,6 +28,8 @@
 //! The crate has no Tauri dependency: services and sidecars use it as is; the app's shell forwards the webview's log
 //! command to [`log_from_webview`]. Tests use temporary folders and [`FakeClock`], never the real log folder.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod breadcrumbs;
 mod bridge;
 mod child;
@@ -54,7 +56,7 @@ pub use clock::{Clock, SystemClock, now_utc};
 pub use error::{LogError, Result};
 pub use files::{DailyFiles, LineSink, StdoutSink, TOTAL_CAP_BYTES};
 pub use install::{LogConfig, LogHandle, Logging};
-pub use panic::{CrashMarker, MAX_BACKTRACE, bounded_lines, payload_message};
+pub use panic::{CrashMarker, MAX_BACKTRACE, MarkerError, bounded_lines, payload_message};
 pub use redact::{
     Hook, MAX_MESSAGE, MAX_TRUSTED_VALUE, MAX_VALUE, Redact, Redactor, SECRET, fingerprint,
     is_content_key, is_secret_key,

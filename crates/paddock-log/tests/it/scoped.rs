@@ -124,7 +124,9 @@ fn spans_and_bridged_records_become_clef_properties_in_the_days_file() {
         (got[2]["@l"].as_str(), got[2]["SourceContext"].as_str()),
         (Some("Error"), Some("hyper::client"))
     );
-    assert!(rig.dir.path().join("demo.2026-10-20.log").is_file());
+    assert!(paddock_testkit::path::is_file(
+        &rig.dir.path().join("demo.2026-10-20.log")
+    ));
 }
 
 impl Rig {
@@ -523,5 +525,51 @@ fn other_processes_write_their_own_file_and_the_handle_is_the_one_installed() {
         tracing::info!("from the server");
         assert_eq!(log.active_file(), handle.active_file());
     });
-    assert!(rig.dir.path().join("demo-server.2026-10-20.log").is_file());
+    assert!(paddock_testkit::path::is_file(
+        &rig.dir.path().join("demo-server.2026-10-20.log")
+    ));
+}
+
+/// Reads what it has and then breaks, like a pipe whose other end was torn down.
+struct Breaks(&'static [u8]);
+
+impl std::io::Read for Breaks {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.len() {
+            0 => Err(std::io::Error::other("the pipe broke")),
+            _ => std::io::Read::read(&mut self.0, buf),
+        }
+    }
+}
+
+#[test]
+fn output_of_a_child_that_cannot_be_read_any_more_is_said() {
+    let rig = Rig::new();
+    Logging::new(rig.config()).scoped(|_| {
+        assert_eq!(
+            paddock_log::pump_child_lines("helper", Breaks(b"one\ntw")),
+            2
+        );
+    });
+    let said: Vec<String> = rig
+        .lines()
+        .iter()
+        .map(|l| l["@m"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(said[..2], ["one", "tw"]);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[2].contains("helper") && said[2].contains("the pipe broke"));
+}
+
+/// A handle that outlives its log changes no level, and does not say that it did.
+#[test]
+fn a_level_that_could_not_be_set_is_not_reported_as_set() {
+    let rig = Rig::new();
+    let log = Logging::new(rig.config());
+    let handle = log.handle();
+    drop(log);
+    let before = handle.level();
+    assert_ne!(before, LogLevel::Error);
+    handle.set_level(LogLevel::Error);
+    assert_eq!(handle.level(), before);
 }
