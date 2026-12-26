@@ -109,7 +109,7 @@ Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and r
 - **Who is left** (`leftover`): when the end of a step did not end every program, this says how many still run, at least, and each that could be named has its own `program.end` with `not ended`. `Programs` is `null` when
   it could not be found out. The launcher also writes one line for the person, with the names or the reason. Nothing is written when nobody is left.
 - **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service`, `build` or `output` lines without place (`TraceId` to `Step`); the launcher
-  adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
+  adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `could not be read`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
 - **Why a build took longer** is in `build` and the samples: how many packages cargo began to build (`Built`, failed ones included), how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
   `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
