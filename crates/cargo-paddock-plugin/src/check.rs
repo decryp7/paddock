@@ -187,8 +187,13 @@ pub fn run(ctx: &Context, a: &CheckArgs) -> Result<Report, CliError> {
     let program = program(ctx, &project, a)?;
     (ctx.note)(&format!("Starting {}...", program.display()));
     let d = with_plugin(&program, |_, d| d)?;
+    let described = serde_json::to_value(&d).map_err(|why| {
+        CliError::failure(format!(
+            "What the plugin says of itself cannot be shown: {why}"
+        ))
+    })?;
     Ok(Report::new(
-        json!({"program": program.to_string_lossy(), "described": serde_json::to_value(&d).unwrap_or_default()}),
+        json!({"program": program.to_string_lossy(), "described": described}),
         summary(&d),
     ))
 }
