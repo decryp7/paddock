@@ -165,6 +165,7 @@ pub mod trailers;
 pub mod unresolved_new;
 pub mod wait;
 pub mod wait_lock;
+pub mod waiting_lock;
 pub mod worktree;
 // generated-mods:end
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules

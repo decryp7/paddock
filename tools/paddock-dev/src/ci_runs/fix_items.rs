@@ -205,7 +205,7 @@ pub fn record_note_waiting(
         std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made ({e})", dir.display()))?;
     }
     let lock = file.with_extension("lock");
-    let _held = crate::prerequisites::lock_file(
+    let _held = crate::waiting_lock::lock_file(
         &lock,
         wait,
         || {},
@@ -365,7 +365,7 @@ mod tests {
         let file = dir.path().join("fix-notes").join("fix-items.md");
         let items = [item(44761, "t::a")];
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let held = crate::prerequisites::lock_file(&file.with_extension("lock"), std::time::Duration::ZERO, || {}, String::new).unwrap();
+        let held = crate::waiting_lock::lock_file(&file.with_extension("lock"), std::time::Duration::ZERO, || {}, String::new).unwrap();
         let e = record_note_waiting(&file, "ci.yml", 8610, SHA, &items, std::time::Duration::ZERO).unwrap_err();
         assert!(e.contains("fix-items.lock") && e.contains("another landing holds"), "{e}");
         assert!(!file.exists(), "nothing was written while another landing held the lock");
