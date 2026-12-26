@@ -1773,8 +1773,8 @@ fn a_service_manager_that_takes_its_time_does_not_get_an_update_begun_late() {
     let run = |backend: &Scripted, update: bool| {
         let clock = backend.0.lock().unwrap().clock.clone();
         // The computer has run for a while.
-        let start = Duration::from_secs(100);
-        clock.advance(start);
+        clock.advance(Duration::from_secs(100));
+        let start = clock.monotonic();
         let files = mac_disk();
         files.put_file(MAC_PROGRAM, b"x", 0, 0o755);
         let (mut f, mut b, mut s) = (files, backend.clone(), FakeSystem::new());
