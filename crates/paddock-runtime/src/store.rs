@@ -3,7 +3,7 @@ use crate::{Result, RuntimeError};
 use paddock_archive::{ArchiveError, Links, Options};
 use paddock_download::{Downloader, Integrity, Request, phases};
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_env::{AppDirs, There, VersionedFile, there};
+use paddock_env::{AppDirs, Problem, There, VersionedFile, there};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_jobs::{JobContext, Phase};
 use paddock_proc::cleanup::{remove_dir_all_warn, remove_file_warn};
@@ -322,6 +322,20 @@ impl RuntimeStore {
         })
     }
 
+    /// Whether the release `version` is there or may be there: one that can't be read for a moment is not forgotten.
+    fn may_be_there(&self, version: &str) -> bool {
+        self.look_release(version).map_or_else(
+            |why| {
+                log::warn!(
+                    "the {} runtime {version} can't be read ({why}): the state still names it",
+                    self.name
+                );
+                true
+            },
+            |found| found.is_some(),
+        )
+    }
+
     /// Whether `name` is a release folder that is known to be incomplete: what can't be read is not deleted.
     fn known_incomplete(&self, name: &str) -> bool {
         let looked = match self.existing_dir(name) {
@@ -581,11 +595,11 @@ impl RuntimeStore {
         let old = s
             .active
             .take()
-            .filter(|a| a != version && self.read_release(a).is_some());
+            .filter(|a| a != version && self.may_be_there(a));
         s.previous = old.or(s
             .previous
             .take()
-            .filter(|p| p != version && self.read_release(p).is_some()));
+            .filter(|p| p != version && self.may_be_there(p)));
         s.active = Some(version.to_string());
         self.save(&s)?;
         for v in self.installed_versions() {
@@ -629,7 +643,7 @@ impl RuntimeStore {
         std::fs::rename(folder, &to).map_err(|e| RuntimeError::io("set aside", folder, e))?;
         let mut s = self.load();
         if s.active.as_deref() == Some(version) {
-            s.active = s.previous.take().filter(|p| self.read_release(p).is_some());
+            s.active = s.previous.take().filter(|p| self.may_be_there(p));
         }
         if s.previous.as_deref() == Some(version) {
             s.previous = None;
@@ -675,7 +689,12 @@ impl RuntimeStore {
         let prev = s
             .previous
             .as_deref()
-            .and_then(|v| self.read_release(v))
+            .map(|v| {
+                self.look_release(v)
+                    .map_err(|why| RuntimeError::io("read", self.release_dir(v), why))
+            })
+            .transpose()?
+            .flatten()
             .ok_or_else(|| {
                 RuntimeError::NotInstalled(format!("a previous {} version", self.name))
             })?;
@@ -689,15 +708,32 @@ impl RuntimeStore {
         Ok(prev)
     }
 
-    /// Removes the release `version`; the one in use is refused.
+    /// Removes the release `version`; the one in use is refused, and so is every one while it is not known which that is.
     pub fn remove(&self, version: &str) -> Result<()> {
         let _hold = self.hold()?;
-        if self.active().is_some_and(|a| a.version == version) {
+        let loaded = self.state.load();
+        if let Some(
+            why @ (Problem::Unreadable { .. }
+            | Problem::Newer { .. }
+            | Problem::MissingMigration { .. }),
+        ) = &loaded.problem
+        {
+            // Which release is in use is not known.
+            return Err(RuntimeError::io(
+                "read",
+                self.state.path(),
+                std::io::Error::other(why.to_string()),
+            ));
+        }
+        let mut s = loaded.value;
+        // The one the state names counts as in use when it can't be read, too.
+        if s.active.as_deref() == Some(version)
+            || self.active().is_some_and(|a| a.version == version)
+        {
             return Err(RuntimeError::InUse(version.to_string()));
         }
         let dir = self.existing_dir(version)?;
         remove_dir(&dir)?;
-        let mut s = self.load();
         if s.previous.as_deref() == Some(version) {
             s.previous = None;
             self.save(&s)?;
