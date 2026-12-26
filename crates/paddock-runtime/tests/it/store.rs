@@ -785,6 +785,38 @@ fn an_update_after_a_damaged_state_keeps_the_release_that_was_used() {
     assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
 }
 
+/// Without the state it is not known which release was used and which is there to go back to: here the newest was neither.
+#[test]
+fn nothing_is_removed_while_the_state_is_lost() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    w.install(&store, &w.publish("2.0.0", "b"), &Tool).unwrap();
+    assert_eq!(store.rollback(&Tool).unwrap().version, "1.0.0");
+    let incomplete = w.root.join("0.9.0");
+    std::fs::create_dir(&incomplete).unwrap();
+    // Its backup goes too: that one is older than what is lost.
+    for name in [STATE_FILE.to_string(), format!("{STATE_FILE}.bak")] {
+        std::fs::write(w.root.join(name), "{ damaged").unwrap();
+    }
+    assert_eq!(store.sweep(None).unwrap(), 0);
+    for name in [STATE_FILE.to_string(), format!("{STATE_FILE}.bak")] {
+        std::fs::write(w.root.join(name), "{ damaged").unwrap();
+    }
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["1.0.0", "2.0.0", "3.0.0"]);
+    std::fs::write(w.root.join(STATE_FILE), "{ damaged").unwrap();
+    for _ in 0..2 {
+        let e = store.remove("1.0.0").unwrap_err();
+        assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+    }
+    w.install(&store, &w.publish("3.0.0", "c"), &Tool).unwrap();
+    // The state is known again.
+    w.install(&store, &w.publish("4.0.0", "d"), &Tool).unwrap();
+    assert_eq!(store.installed_versions(), ["3.0.0", "4.0.0"]);
+    assert_eq!(store.sweep(None).unwrap(), 1);
+}
+
 #[test]
 fn a_clean_up_that_cannot_look_is_an_error_and_not_a_clean_store() {
     let w = World::new();

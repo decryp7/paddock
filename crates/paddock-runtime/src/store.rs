@@ -3,7 +3,7 @@ use crate::{Result, RuntimeError};
 use paddock_archive::{ArchiveError, Links, Options};
 use paddock_download::{Downloader, Integrity, Request, phases};
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_env::{AppDirs, Problem, There, VersionedFile, there};
+use paddock_env::{AppDirs, There, VersionedFile, there};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_jobs::{JobContext, Phase};
 use paddock_proc::cleanup::{remove_dir_all_warn, remove_file_warn};
@@ -197,7 +197,8 @@ impl RuntimeStore {
         }
         let root = root.into();
         Ok(RuntimeStore {
-            state: VersionedFile::new(root.join(STATE_FILE), STATE_VERSION),
+            // The backup names the release that was in use before the last change: taken for the state, it would lead to a wrong delete.
+            state: VersionedFile::new(root.join(STATE_FILE), STATE_VERSION).no_restore(),
             root,
             name: name.to_string(),
             keep_quarantined: DEFAULT_KEEP_QUARANTINED,
@@ -403,6 +404,11 @@ impl RuntimeStore {
             })
     }
 
+    /// Whether the state says which release is in use. One that was lost or could not be used says nothing, and then no release is removed.
+    fn names_the_used(s: &State) -> bool {
+        s.active.is_some()
+    }
+
     /// The newest complete release that was not set aside and is not `except`.
     fn newest_complete(&self, s: &State, except: Option<&str>) -> Option<String> {
         self.installed_versions()
@@ -598,6 +604,7 @@ impl RuntimeStore {
     fn activate_now(&self, version: &str) -> Result<()> {
         // A state that can't be read is not saved over, so this ends before anything is removed.
         let mut s = self.load();
+        let known = Self::names_the_used(&s);
         let mut before: Vec<String> = [s.active.take(), s.previous.take()]
             .into_iter()
             .flatten()
@@ -613,6 +620,13 @@ impl RuntimeStore {
         self.save(&s)?;
         for v in self.installed_versions() {
             if Some(&v) != s.active.as_ref() && Some(&v) != s.previous.as_ref() {
+                if !known {
+                    log::warn!(
+                        "which {} runtime was in use before is not known, so {v} stays until the next update",
+                        self.name
+                    );
+                    continue;
+                }
                 remove_dir_all_warn(&self.release_dir(&v));
             }
         }
@@ -721,17 +735,15 @@ impl RuntimeStore {
     pub fn remove(&self, version: &str) -> Result<()> {
         let _hold = self.hold()?;
         let loaded = self.state.load();
-        if let Some(
-            why @ (Problem::Unreadable { .. }
-            | Problem::Newer { .. }
-            | Problem::MissingMigration { .. }),
-        ) = &loaded.problem
-        {
-            // Which release is in use is not known.
+        if !Self::names_the_used(&loaded.value) {
+            let why = loaded.problem.map_or_else(
+                || "it does not name a release; install one first".to_string(),
+                |problem| problem.to_string(),
+            );
             return Err(RuntimeError::io(
                 "read",
                 self.state.path(),
-                std::io::Error::other(why.to_string()),
+                std::io::Error::other(why),
             ));
         }
         let mut s = loaded.value;
@@ -771,6 +783,7 @@ impl RuntimeStore {
                 .is_some_and(|rest| name.starts_with(STAGING) || rest.starts_with(STAGING));
             let incomplete = is_folder_name(&name)
                 && name != DOWNLOADS
+                && Self::names_the_used(&s)
                 && s.active.as_deref() != Some(name.as_str())
                 && self.known_incomplete(&name);
             if stale_staging || incomplete {
