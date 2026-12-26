@@ -18,6 +18,7 @@ use ::tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
+use paddock_env::{known, warned};
 use paddock_jobs::{CancelToken, Clock, SystemClock};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -285,11 +286,12 @@ fn open<R: Runtime>(
         .initialization_script(init_script(style));
     let w = super::native::with_material(b, style).build()?;
     apply_feel(&w, feel);
-    let monitor = w
-        .monitor_from_point(icon.x + icon.w / 2.0, icon.y + icon.h / 2.0)
-        .ok()
-        .flatten()
-        .or_else(|| w.current_monitor().ok().flatten());
+    let monitor = known(
+        "The screen of the tray icon is not known",
+        w.monitor_from_point(icon.x + icon.w / 2.0, icon.y + icon.h / 2.0),
+    )
+    .flatten()
+    .or_else(|| known("The screen of a window is not known", w.current_monitor()).flatten());
     let scale = monitor.as_ref().map_or(1.0, ::tauri::Monitor::scale_factor);
     let size = (spec.width * scale, DEFAULT_HEIGHT * scale);
     let (x, y, below) = place(icon, size, monitor.as_ref().map(work_rect), style.os);
@@ -302,7 +304,10 @@ fn open<R: Runtime>(
             cancel: CancelToken::new(),
         },
     );
-    let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    warned(
+        "A popover stands at the place that the system chose",
+        w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)),
+    );
     #[cfg(windows)]
     round_corners(&w);
     let shown = w.show();
@@ -325,11 +330,17 @@ fn round_corners<R: Runtime>(w: &WebviewWindow<R>) {
         DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         DwmSetWindowAttribute,
     };
-    let Ok(hwnd) = w.hwnd() else { return };
+    let Some(hwnd) = known("The corners of a popover stay square", w.hwnd()) else {
+        return;
+    };
     let preference: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
     // SAFETY: a valid window handle of this process and a pointer to a value that outlives the call; a failure (Windows
     // 10) only leaves the corners square.
     unsafe {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Windows 10 does not know it, and only the corners stay square"
+        )]
         let _ = DwmSetWindowAttribute(
             HWND(hwnd.0 as _),
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -364,13 +375,15 @@ pub fn fit_popover<R: Runtime>(
     let scale = w.scale_factor()?;
     let pos = w.outer_position()?;
     let old_h = f64::from(w.outer_size()?.height);
-    let monitor = w.current_monitor().ok().flatten().map(|m| work_rect(&m));
+    let monitor = known("The screen of a window is not known", w.current_monitor())
+        .flatten()
+        .map(|m| work_rect(&m));
     let logical = fit_height(asked, monitor.map_or(f64::NAN, |m| m.h / scale));
     let new_h = logical * scale;
     if (new_h - old_h).abs() >= 1.0 {
         let top = refit_top(f64::from(pos.y), old_h, new_h, below, monitor);
-        let _ = w.set_size(LogicalSize::new(width, logical));
-        let _ = w.set_position(PhysicalPosition::new(pos.x, top.round() as i32));
+        w.set_size(LogicalSize::new(width, logical))?;
+        w.set_position(PhysicalPosition::new(pos.x, top.round() as i32))?;
     }
     Ok(logical)
 }
@@ -394,17 +407,17 @@ fn close_with<R: Runtime>(app: &AppHandle<R>, label: &str, reason: &str) {
         }
     }
     log::info!(Label = label, Reason = reason; "Popover hide");
-    let _ = w.eval(CLOSING_SCRIPT);
+    warned("A popover closes without its fade", w.eval(CLOSING_SCRIPT));
     match pops {
         Some(p) => {
             let clock = p.clock.clone();
             p.spawn("paddock-popover-close", move || {
                 clock.sleep(FADE);
-                let _ = w.destroy();
+                warned("A popover stays open", w.destroy());
             });
         }
         None => {
-            let _ = w.destroy();
+            warned("A popover stays open", w.destroy());
         }
     }
 }

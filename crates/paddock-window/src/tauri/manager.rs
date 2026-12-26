@@ -16,6 +16,7 @@ use ::tauri::{
 use paddock_commands::Label;
 use paddock_commands::labels::{MAIN_LABEL, WINDOW_PREFIX, resolve};
 use paddock_dialogs::placement::{Monitor, Rect, screen_position};
+use paddock_env::{known, warned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -508,8 +509,13 @@ impl From<::tauri::Error> for WindowError {
     }
 }
 
+/// The window layer, `None` when this app has none: then there is nothing to do for a window event.
+pub(crate) fn set_up<R: Runtime>(app: &AppHandle<R>) -> Option<State<'_, Windows<R>>> {
+    app.try_state::<Windows<R>>()
+}
+
 pub(crate) fn state<R: Runtime>(app: &AppHandle<R>) -> Result<State<'_, Windows<R>>, WindowError> {
-    app.try_state::<Windows<R>>().ok_or_else(|| {
+    set_up(app).ok_or_else(|| {
         WindowError::new(
             WindowErrorCode::NotReady,
             "the window layer is not set up in this app (paddock_window::tauri::Windows)",
@@ -579,8 +585,8 @@ fn monitors_of<R: Runtime>(w: &WebviewWindow<R>) -> Vec<Monitor> {
 
 /// A window's outer rectangle in physical px.
 fn outer_rect<R: Runtime>(w: &WebviewWindow<R>) -> Option<Rect> {
-    let pos = w.outer_position().ok()?;
-    let size = w.outer_size().ok()?;
+    let pos = known("The place of a window is not known", w.outer_position())?;
+    let size = known("The size of a window is not known", w.outer_size())?;
     Some(Rect {
         x: f64::from(pos.x),
         y: f64::from(pos.y),
@@ -591,16 +597,18 @@ fn outer_rect<R: Runtime>(w: &WebviewWindow<R>) -> Option<Rect> {
 
 /// Puts a built window where `place` says (and maximizes or makes it full screen as remembered).
 pub(crate) fn apply_place<R: Runtime>(w: &WebviewWindow<R>, place: &Restored) {
-    let _ = w.set_size(LogicalSize::new(place.width, place.height));
-    let _ = w.set_position(PhysicalPosition::new(
-        place.x.round() as i32,
-        place.y.round() as i32,
-    ));
+    let kept = "A window does not get its remembered place";
+    warned(
+        kept,
+        w.set_size(LogicalSize::new(place.width, place.height)),
+    );
+    let at = PhysicalPosition::new(place.x.round() as i32, place.y.round() as i32);
+    warned(kept, w.set_position(at));
     if place.maximized {
-        let _ = w.maximize();
+        warned(kept, w.maximize());
     }
     if place.fullscreen {
-        let _ = w.set_fullscreen(true);
+        warned(kept, w.set_fullscreen(true));
     }
 }
 
@@ -746,7 +754,10 @@ pub fn list<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowInfo> {
 
 /// Tells every window and the tray that the window list changed.
 pub fn changed<R: Runtime>(app: &AppHandle<R>) {
-    let _ = app.emit(WINDOWS_EVENT, list(app));
+    warned(
+        "The windows did not hear that their list changed",
+        app.emit(WINDOWS_EVENT, list(app)),
+    );
     tray::refresh_tray(app);
 }
 
@@ -817,7 +828,10 @@ fn set_family_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool)
     paddock_dialogs::tauri::set_visible(app, host, visible);
     for (label, w) in app.webview_windows() {
         if matches!(Label::parse(&label), Some(Label::Popout { host: h, .. }) if h == host) {
-            let _ = if visible { w.show() } else { w.hide() };
+            warned(
+                "A pop-out did not follow its window to the tray or back",
+                if visible { w.show() } else { w.hide() },
+            );
         }
     }
 }
@@ -841,9 +855,9 @@ pub fn reveal<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), WindowE
             ));
         }
     };
-    let _ = w.show();
-    let _ = w.unminimize();
-    let _ = w.set_focus();
+    warned("A window was not shown", w.show());
+    warned("A window stays minimised", w.unminimize());
+    warned("A window did not get the focus", w.set_focus());
     set_family_visible(app, label, true);
     state(app)?.note_focus(label);
     changed(app);
@@ -852,7 +866,7 @@ pub fn reveal<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), WindowE
 
 /// Quits the app: every window closes at once, and windows destroyed from now on are not "closed by the user".
 pub fn quit<R: Runtime>(app: &AppHandle<R>) {
-    let Ok(windows) = state(app) else { return };
+    let Some(windows) = set_up(app) else { return };
     windows.exit.begin_quit();
     log::info!(Windows = app.webview_windows().len() as u64; "Quit requested");
     let exit = windows.exit_app.clone();
@@ -878,7 +892,7 @@ pub(crate) fn to_background<R: Runtime>(app: &AppHandle<R>, window: &WebviewWind
     let background = state(app).map(|w| w.config.background).unwrap_or_default();
     match background {
         Background::Hide => {
-            let _ = window.hide();
+            warned("The last window stays on the screen", window.hide());
             set_family_visible(app, window.label(), false);
             log::info!("Last window hidden; the app keeps running in the tray");
             changed(app);
@@ -894,7 +908,7 @@ pub(crate) fn to_background<R: Runtime>(app: &AppHandle<R>, window: &WebviewWind
 /// Decides and applies what a close request of a top-level window does; returns whether the close is prevented.
 pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) -> bool {
     let label = window.label();
-    let Ok(windows) = state(app) else {
+    let Some(windows) = set_up(app) else {
         return false;
     };
     if windows.exit.quitting() || !top_level(label) {
@@ -921,7 +935,10 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>
         }
         CloseDecision::Ask => {
             windows.set_close_asked(label, true);
-            let _ = app.emit_to(label, CLOSE_REQUESTED_EVENT, ());
+            warned(
+                "A window was not asked whether it may close",
+                app.emit_to(label, CLOSE_REQUESTED_EVENT, ()),
+            );
             true
         }
     }
@@ -964,7 +981,10 @@ pub(crate) fn bounds_now(
 fn record_bounds<R: Runtime>(windows: &Windows<R>, w: &WebviewWindow<R>) {
     let scale = w.scale_factor().unwrap_or(1.0);
     if let Some(key) = bounds::key_of(w.label())
-        && let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size())
+        && let (Some(pos), Some(size)) = (
+            known("The place of a window is not known", w.outer_position()),
+            known("The size of a window is not known", w.inner_size()),
+        )
     {
         let now = bounds_now(
             (f64::from(pos.x), f64::from(pos.y)),
@@ -997,7 +1017,7 @@ pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if !top_level(label) {
         return;
     }
-    let Ok(windows) = state(app) else { return };
+    let Some(windows) = set_up(app) else { return };
     log::info!(Window = label; "Window destroyed");
     windows.forget(label);
     if let Some(f) = &windows.on_destroyed {
@@ -1032,13 +1052,13 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         WindowEvent::Focused(true) => {
             let host = resolve(label);
             if top_level(host)
-                && let Ok(ws) = state(app)
+                && let Some(ws) = set_up(app)
             {
                 ws.note_focus(host);
             }
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) if top_level(label) => {
-            if let (Ok(ws), Some(w)) = (state(app), app.get_webview_window(label)) {
+            if let (Some(ws), Some(w)) = (set_up(app), app.get_webview_window(label)) {
                 record_bounds(&ws, &w);
             }
         }
@@ -1073,7 +1093,7 @@ pub(crate) fn resolve_close<R: Runtime>(
 
 /// The bounds are saved as a teardown step (`lifecycle::exit`).
 pub(crate) fn persist_now<R: Runtime>(app: &AppHandle<R>) {
-    if let Ok(w) = state(app)
+    if let Some(w) = set_up(app)
         && let Err(e) = w.persist_bounds()
     {
         log::warn!("{e}");

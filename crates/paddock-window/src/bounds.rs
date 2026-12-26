@@ -130,7 +130,11 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, SavedBounds>, LoadProblem> {
         .into_iter()
         .filter(|(k, _)| valid_key(k))
         .filter_map(|(k, v)| {
-            let b = serde_json::from_value::<SavedBounds>(v).ok()?.sanitized()?;
+            let b = paddock_env::known(
+                "The remembered place of a window is damaged and left out",
+                serde_json::from_value::<SavedBounds>(v),
+            )?
+            .sanitized()?;
             Some((k, b))
         })
         .take(MAX_ENTRIES)
@@ -145,7 +149,13 @@ pub fn to_text(windows: &BTreeMap<String, SavedBounds>) -> String {
             .iter()
             .filter(|(k, _)| valid_key(k))
             .take(MAX_ENTRIES)
-            .filter_map(|(k, b)| Some((k.clone(), serde_json::to_value(b).ok()?)))
+            .filter_map(|(k, b)| {
+                let b = paddock_env::known(
+                    "The place of a window is not kept",
+                    serde_json::to_value(b),
+                )?;
+                Some((k.clone(), b))
+            })
             .collect(),
     };
     serde_json::to_string_pretty(&file).unwrap_or_default()
