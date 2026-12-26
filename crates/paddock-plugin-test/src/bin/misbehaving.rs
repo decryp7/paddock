@@ -42,7 +42,7 @@ fn handler(name: &str) -> Arc<dyn Handler> {
                 decode_request::<PlatformRequest>(body)
             {
                 let marker = std::path::Path::new("applied-once");
-                if marker.exists() {
+                if marker.try_exists().unwrap() {
                     return Err(RemoteError::new(
                         codes::INVALID,
                         "this process forgot how to take settings",

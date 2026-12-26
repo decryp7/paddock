@@ -547,7 +547,7 @@ fn find_or_build(
     build: impl FnOnce() -> bool,
 ) -> Result<PathBuf, String> {
     let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    if path.is_file() || (build() && path.is_file()) {
+    if paddock_testkit::path::is_file(&path) || (build() && paddock_testkit::path::is_file(&path)) {
         Ok(path)
     } else {
         Err(format!(
