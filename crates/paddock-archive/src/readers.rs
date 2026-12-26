@@ -164,6 +164,7 @@ struct Limited<'a> {
 
 impl Write for Limited<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // `unxz` asks `ctl` again and gives its answer.
         if self.ctl.check().is_err() {
             return Err(std::io::Error::other("cancelled"));
         }

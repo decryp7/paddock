@@ -91,6 +91,7 @@ impl Updates {
         // Taken before the job can run: once spawned it may finish (and change the phase) before this returns.
         let started = self.updater.status();
         let updater = self.updater.clone();
+        // The one error: the pool is closed, because the app is ending.
         if self
             .pool
             .spawn_job(ctx.clone(), move |ctx| updater.run_check(ctx, ticket))
@@ -122,6 +123,7 @@ impl Updates {
         // Taken before the job can run, as in `start_check`.
         let started = self.updater.status();
         let updater = self.updater.clone();
+        // The one error: the pool is closed, because the app is ending.
         if self
             .pool
             .spawn_job(ctx.clone(), move |ctx| updater.run_download(ctx, ticket))
