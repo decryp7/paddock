@@ -298,7 +298,9 @@ pub(crate) fn begin_exit() {
 }
 
 extern "C" fn at_exit() {
-    probe::threads("exit begins");
+    if !down() {
+        probe::threads("exit begins");
+    }
     DOWN.store(true, Ordering::SeqCst);
     // Never wait for the lock at exit: a thread may hold it (it is only held to push a handle).
     if let Ok(all) = INTERRUPTS.try_lock() {
@@ -640,10 +642,23 @@ pub mod probe {
         unsafe { libc::_exit(139) }
     }
 
+    /// Registered before DuckDB's first statement, so it runs after the destructors of all it built since.
+    #[cfg(unix)]
+    extern "C" fn slow_exit() {
+        eprintln!("PROBE what DuckDB built since the start is destroyed, the exit pauses");
+        threads("in the pause");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        eprintln!("PROBE the pause is over");
+    }
+
     pub fn arm(hold: u8) {
-        HOLD.store(hold, Ordering::SeqCst);
+        // 3: no store is held, only the exit is slow.
+        HOLD.store(if hold == 3 { 0 } else { hold }, Ordering::SeqCst);
         #[cfg(unix)]
         unsafe {
+            if hold > 0 {
+                libc::atexit(slow_exit);
+            }
             for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
                 libc::signal(sig, crashed as *const () as libc::sighandler_t);
             }

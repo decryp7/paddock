@@ -1016,6 +1016,10 @@ mod tests {
     fn probe_quit_store_closes_at_exit_counted() {
         quit(2);
     }
+    #[test]
+    fn probe_quit_slow_exit() {
+        quit(3);
+    }
     fn quit(hold: u8) {
         debrief_store_duck::probe::arm(hold);
         quitting_finishes_with_live_tail_jobs_and_the_tray();
