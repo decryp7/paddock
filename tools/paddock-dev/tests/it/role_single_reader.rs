@@ -118,7 +118,7 @@ fn scan(repo: &Path) -> Vec<(String, usize)> {
     // Every shared crate's production source.
     if let Ok(read) = std::fs::read_dir(repo.join("crates")) {
         for e in read.filter_map(|e| e.ok()) {
-            if paddock_testkit::path::is_dir(e.path().join("src")) {
+            if paddock_testkit::path::is_dir(e.path()) && paddock_testkit::path::is_dir(e.path().join("src")) {
                 dirs.push((format!("crates/{}/src", e.file_name().to_string_lossy()), &[".rs"][..], true));
             }
         }

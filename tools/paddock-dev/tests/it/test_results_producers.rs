@@ -14,7 +14,7 @@ fn tracked(pattern_end: &str, under: &[&str]) -> Vec<PathBuf> {
     for dir in under {
         for entry in std::fs::read_dir(repo().join(dir)).unwrap().flatten() {
             let p = entry.path().join(pattern_end);
-            if paddock_testkit::path::is_file(&p) {
+            if paddock_testkit::path::is_dir(entry.path()) && paddock_testkit::path::is_file(&p) {
                 found.push(p);
             }
         }

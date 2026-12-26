@@ -349,7 +349,7 @@ mod tests {
         assert!(said.contains("git-loop: it cannot be looked at"), "{said}");
         std::fs::remove_file(&link).unwrap();
         let root = r.join("paddock-git");
-        std::fs::remove_dir(&root).unwrap();
+        crate::safe_remove::delete_folder(&root).unwrap();
         std::os::unix::fs::symlink(&root, &root).unwrap();
         let said = run(&temp, None);
         assert!(said.contains("is cleaned: it cannot be listed"), "{said}");
