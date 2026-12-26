@@ -476,7 +476,7 @@ fn agent_setup<R: Runtime>(
             let ran = tauri::Manager::state::<service_ops::ServiceOps>(&first_app).run_tracked(|cancel| {
                 quit::resume_at_start(
                     first_link.dirs.root(),
-                    &*login::service_probe(),
+                    &login::service_state,
                     login::current_location(),
                     login::platform_service(cancel).as_mut(),
                 );
