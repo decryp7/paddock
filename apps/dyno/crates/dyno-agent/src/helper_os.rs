@@ -101,11 +101,30 @@ pub fn is_installed(host: HelperHost, program: &Path, roots: &Roots, sys: Box<dy
     }
 }
 
+/// Whether there is something of the helper's service to remove. When the system doesn't say it, there may be: the removal finds out.
+fn registered(os: Os, roots: &Roots, sys: Box<dyn System>) -> bool {
+    match dyno_helper_service::registered_start(os, roots, sys) {
+        // The unit of the package is always there: switched off is all that a removal can do.
+        Ok(Some(Start::Off)) => os != Os::Linux,
+        Ok(start) => start.is_some(),
+        Err(why) => {
+            log::warn!(why = why.as_str(); "whether the helper's service is registered is not known");
+            true
+        }
+    }
+}
+
+fn helper_roots() -> Roots {
+    Roots {
+        program_files: windows_roots().program_files,
+    }
+}
+
 /// The program the elevated `uninstall` runs. Windows cannot delete a program that is running, so the installed copy cannot remove
 /// itself (measured in the Windows 11 VM: `RemoveProgram ... Access is denied`); the bundled copy removes it. Elsewhere the
-/// installed copy does (the running file can be unlinked).
-pub fn uninstall_program<'a>(host: HelperHost, bundled: &'a Path, installed: &'a Path) -> &'a Path {
-    if host == HelperHost::Windows {
+/// installed copy does (the running file can be unlinked), unless only its registration is left.
+pub fn uninstall_program<'a>(host: HelperHost, bundled: &'a Path, installed: &'a Path, is_there: bool) -> &'a Path {
+    if host == HelperHost::Windows || !is_there {
         bundled
     } else {
         installed
@@ -142,9 +161,15 @@ fn elevator() -> Box<dyn Elevator> {
 }
 
 /// What a helper step that did not work says: paddock-service's words, and for a step that has not ended (turning the helper
-/// on or off) where to look next.
-fn helper_error_text(e: paddock_service::privileged::ElevationError) -> String {
+/// on or off) where to look next. Windows gives only the exit code of a program with raised rights, so there it says where the reason stands.
+fn helper_error_text(os: Os, e: paddock_service::privileged::ElevationError) -> String {
     match e {
+        paddock_service::privileged::ElevationError::Failed { .. } => {
+            match paddock_service::os_log::read_it_in(os, dyno_helper_service::SERVICE_NAME) {
+                Some(place) => format!("{e} The reason and the next step stand in {place}."),
+                None => e.to_string(),
+            }
+        }
         paddock_service::privileged::ElevationError::StillRunning(_) => {
             format!("{e} Look at the helper in Settings again in a few minutes.")
         }
@@ -171,12 +196,17 @@ impl HelperInstaller for OsInstaller {
             &mut RealSystem::new(),
             elevator().as_mut(),
         )
-        .map_err(helper_error_text)
+        .map_err(|e| helper_error_text(os_of(self.host), e))
     }
 
     fn uninstall(&mut self) -> Result<(), String> {
-        let program = uninstall_program(self.host, &self.bundled, &self.installed);
-        dyno_helper_service::turn_off(os_of(self.host), program, &mut RealSystem::new(), elevator().as_mut()).map_err(helper_error_text)
+        let program = uninstall_program(self.host, &self.bundled, &self.installed, self.installed.exists());
+        dyno_helper_service::turn_off(os_of(self.host), program, &mut RealSystem::new(), elevator().as_mut())
+            .map_err(|e| helper_error_text(os_of(self.host), e))
+    }
+
+    fn may_be_registered(&self) -> bool {
+        registered(os_of(self.host), &helper_roots(), Box::new(RealSystem::new()))
     }
 }
 
@@ -287,6 +317,10 @@ impl HelperInstaller for NoInstaller {
     fn uninstall(&mut self) -> Result<(), String> {
         Err(NOT_FOR_THIS_FOLDER.into())
     }
+
+    fn may_be_registered(&self) -> bool {
+        false
+    }
 }
 
 /// The helper centre of an agent on a data folder of its own: it never reaches this computer's helper (no call, no prompt, no
@@ -349,17 +383,31 @@ mod tests {
     /// helper on and off alike (review of the Pitwall 1.1 merge).
     #[test]
     fn a_helper_step_still_running_says_where_to_look_next() {
-        let shown = helper_error_text(paddock_service::privileged::ElevationError::StillRunning(
-            "C:\\x\\dyno-helper.exe was still running after 10 minutes".into(),
-        ));
+        let shown = helper_error_text(
+            Os::Windows,
+            paddock_service::privileged::ElevationError::StillRunning("C:\\x\\dyno-helper.exe was still running after 10 minutes".into()),
+        );
         assert!(
             shown.starts_with("The elevated step is still running and was not stopped; it may still finish.")
                 && shown.ends_with("Look at the helper in Settings again in a few minutes.")
                 && shown.matches("may still finish").count() == 1,
             "{shown}"
         );
-        let declined = helper_error_text(paddock_service::privileged::ElevationError::Declined);
+        let declined = helper_error_text(Os::Windows, paddock_service::privileged::ElevationError::Declined);
         assert_eq!(declined, paddock_service::privileged::ElevationError::Declined.to_string());
+    }
+
+    #[test]
+    fn a_failed_helper_step_says_where_windows_keeps_the_reason() {
+        let failed = || paddock_service::privileged::ElevationError::Failed {
+            code: Some(1),
+            reason: "the elevated program reported an error".into(),
+        };
+        let place = "Event Viewer > Windows Logs > Application, source DynoHelper";
+        assert!(helper_error_text(Os::Windows, failed()).contains(place));
+        for os in [Os::MacOs, Os::Linux] {
+            assert_eq!(helper_error_text(os, failed()), failed().to_string());
+        }
     }
 
     #[test]
@@ -461,9 +509,10 @@ mod tests {
     #[test]
     fn windows_removes_the_installed_helper_with_the_bundled_one() {
         let (b, i) = (Path::new("/app/dyno-helper"), Path::new("/lib/dyno-helper"));
-        assert_eq!(uninstall_program(HelperHost::Windows, b, i), b);
-        assert_eq!(uninstall_program(HelperHost::Macos, b, i), i);
-        assert_eq!(uninstall_program(HelperHost::Linux, b, i), i);
+        assert_eq!(uninstall_program(HelperHost::Windows, b, i, true), b);
+        assert_eq!(uninstall_program(HelperHost::Macos, b, i, true), i);
+        assert_eq!(uninstall_program(HelperHost::Macos, b, i, false), b);
+        assert_eq!(uninstall_program(HelperHost::Linux, b, i, true), i);
     }
 
     #[test]

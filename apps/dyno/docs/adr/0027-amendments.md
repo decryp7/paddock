@@ -91,6 +91,11 @@ Until now every install ended with the helper switched on, also an update of one
   "Turn on". Without an answer it stays "Not running" with "Repair".
 - The source and signature check still runs before the helper prepares a folder or writes its configuration. Now the look at the service does
   too, so an update where nothing is installed leaves nothing behind.
+- "Turn off" also removes a helper that is switched off in the system while its service is still registered. The card in Settings doesn't offer
+  that button for "Off" yet.
+- Every failure of `install`, `uninstall` and `refresh`, a wrong command line included, goes to the system's log of the service, because Windows
+  shows nobody what a program with raised rights prints. The names of accounts in paths are left out. On Linux standard error is that log.
 
 Checks: `dyno-helper-service` `turning_on_and_off_asks_once_through_the_os_prompt`, `dyno-helper` `cli::tests`, `dyno-agent`
-`the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on`, `paddock-service` `an_update_that_is_cut_off_never_switches_a_service_on`.
+`the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on` and
+`a_helper_that_is_switched_off_can_be_removed`, `paddock-service` `an_update_that_is_cut_off_never_switches_a_service_on`.

@@ -59,7 +59,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 switch: Switch::Leave,
             }),
             _ => Err(format!(
-                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). {USAGE}"
+                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {USAGE}"
             )),
         },
         _ => Err(USAGE.to_string()),
@@ -134,7 +134,39 @@ pub fn refresh_exit(result: &Result<paddock_service::privileged::Report, crate::
     }
 }
 
-/// Runs `command` and returns the process exit code (0 done, 1 failed, 2 usage, 3 for `refresh`: refused).
+/// Parses `args`, runs the command and returns the process exit code (0 done, 1 failed, 2 usage, 3 for `refresh`: refused).
+pub fn main(args: &[String]) -> i32 {
+    match parse(args) {
+        Ok(command) => run(command),
+        Err(usage) => ended(Err(usage), 2, &crate::setup::log_failure),
+    }
+}
+
+/// The exit code of a command, `failed` for an error, which goes to standard error and through `note` to the OS log.
+fn ended(result: Result<(), String>, failed: i32, note: &dyn Fn(&str)) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("dyno-helper: {e}");
+            note(&e);
+            failed
+        }
+    }
+}
+
+/// [`ended`] for `refresh`: standard output is what the installer's details capture.
+fn refreshed(result: &Result<paddock_service::privileged::Report, crate::setup::RefreshError>, note: &dyn Fn(&str)) -> i32 {
+    match result {
+        Ok(r) => report("refresh", r),
+        Err(e) => {
+            println!("dyno-helper: {e}");
+            note(&e.to_string());
+        }
+    }
+    refresh_exit(result)
+}
+
+/// Runs `command`; see [`main`] for what it returns.
 pub fn run(command: Command) -> i32 {
     let result = match command {
         Command::Version => {
@@ -145,29 +177,10 @@ pub fn run(command: Command) -> i32 {
         Command::Serve => return serve(paddock_service::Hosting::Foreground),
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),
         Command::Install { owner, switch } => crate::setup::install(owner, switch).map(|r| report("install", &r)),
-        Command::Refresh => {
-            let result = crate::setup::refresh();
-            match &result {
-                Ok(r) => report("refresh", r),
-                Err(e) => {
-                    // Standard output is what the installer's details capture; the OS log keeps it for later.
-                    println!("dyno-helper: {e}");
-                    if matches!(e, crate::setup::RefreshError::Refused(_)) {
-                        crate::setup::log_refusal(e);
-                    }
-                }
-            }
-            return refresh_exit(&result);
-        }
+        Command::Refresh => return refreshed(&crate::setup::refresh(), &crate::setup::log_failure),
         Command::Uninstall => crate::setup::uninstall().map(|r| report("uninstall", &r)),
     };
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("dyno-helper: {e}");
-            1
-        }
-    }
+    ended(result, 1, &crate::setup::log_failure)
 }
 
 #[cfg(test)]
@@ -176,6 +189,24 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Windows shows nobody what an elevated program prints: every failure is noted for the event log.
+    #[test]
+    fn every_failure_is_noted_once() {
+        use crate::setup::RefreshError;
+        let noted = std::cell::RefCell::new(Vec::new());
+        let note = |why: &str| noted.borrow_mut().push(why.to_string());
+        assert_eq!(ended(Ok(()), 1, &note), 0);
+        assert_eq!(refreshed(&Ok(Default::default()), &note), 0);
+        assert_eq!(noted.borrow().len(), 0);
+        assert_eq!(ended(Err("the disk is full".into()), 1, &note), 1);
+        assert_eq!(ended(Err("which one?".into()), 2, &note), 2);
+        assert_eq!(refreshed(&Err(RefreshError::Failed("no rights".into())), &note), 1);
+        assert_eq!(refreshed(&Err(RefreshError::Refused("open".into())), &note), 3);
+        let noted = noted.into_inner();
+        assert_eq!(noted[..3], ["the disk is full", "which one?", "no rights"]);
+        assert!(noted[3].contains("open") && noted.len() == 4, "{noted:?}");
     }
 
     #[test]
@@ -254,5 +285,6 @@ mod tests {
         }
         let e = parse(&args(&["install", "--for", "uid:1"])).unwrap_err();
         assert!(e.contains("--turn-on") && e.contains("--leave"), "{e}");
+        assert!(e.contains("Quit Dyno, open it again"), "{e}");
     }
 }

@@ -269,14 +269,38 @@ impl std::fmt::Display for RefreshError {
 
 impl std::error::Error for RefreshError {}
 
-/// Says a refusal where the installer's details and the OS log can show it (the command line has no logger).
-pub fn log_refusal(e: &RefreshError) {
-    log::warn!("{e}");
-    paddock_service::OsLog::write(
-        paddock_service::os_log::open(&dyno_helper_service::spec()).as_ref(),
-        log::Level::Warn,
-        &e.to_string(),
-    );
+/// Says a failure in the OS log: the command line has no logger, and on Windows nobody sees what an elevated program prints. Where the OS log
+/// is standard error (Linux) the caller has said it there already.
+pub fn log_failure(why: &str) {
+    log::warn!("{why}");
+    let os_log = paddock_service::os_log::open(&dyno_helper_service::spec());
+    if !os_log.is_standard_error() {
+        os_log.write(log::Level::Error, &without_account_names(why));
+    }
+}
+
+/// `text` without the names of the accounts in its paths (`C:\Users\…`, `/Users/…`, `/home/…`).
+fn without_account_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // The next folder of homes, wherever it stands.
+    while let Some(end) = ["\\Users\\", "/Users/", "/home/"]
+        .iter()
+        .filter_map(|homes| {
+            rest.to_ascii_lowercase()
+                .find(&homes.to_ascii_lowercase())
+                .map(|at| at + homes.len())
+        })
+        .min()
+    {
+        out.push_str(&rest[..end]);
+        out.push('…');
+        // An account name can have spaces, so it ends only at what a path or a sentence puts behind it.
+        let name = rest[end..].find(['\\', '/', '"', '\'', '`', ')', ':', ';', ',', '\n']);
+        rest = name.map_or("", |at| &rest[end + at..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 /// [`refresh`] over its three steps, so each can be replaced in a test: the trust check of the data folder, the read of
@@ -345,11 +369,13 @@ fn audit_run(verb: &str, what: &str) {
         std::process::id()
     );
     log::warn!("{text}");
-    paddock_service::OsLog::write(
-        paddock_service::os_log::open(&dyno_helper_service::spec()).as_ref(),
-        log::Level::Info,
-        &text,
-    );
+    let os_log = paddock_service::os_log::open(&dyno_helper_service::spec());
+    if os_log.is_standard_error() {
+        // The first line on standard error is what Dyno shows as the reason when the step fails.
+        println!("{text}");
+    } else {
+        os_log.write(log::Level::Info, &text);
+    }
 }
 
 /// The elevated removal (the daemon could not be asked).
@@ -522,6 +548,19 @@ pub fn uninstall_self(os: Os) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_for_the_os_log_names_no_account() {
+        for (text, noted) in [
+            (r"C:\Users\Ann Lee\Apps\x.exe: denied", r"C:\Users\…\Apps\x.exe: denied"),
+            (r"C:\users\ann\a and C:\Users\bob\b", r"C:\users\…\a and C:\Users\…\b"),
+            ("(/Users/ann) and /home/bob/x", "(/Users/…) and /home/…/x"),
+            ("/home/ann", "/home/…"),
+            (r"C:\Program Files\Dyno Helper: é", r"C:\Program Files\Dyno Helper: é"),
+        ] {
+            assert_eq!(without_account_names(text), noted);
+        }
+    }
     use dyno_core::helper::HelperHost;
     use dyno_core::helper_paths::{HelperPaths, WindowsRoots};
     use paddock_service::testing::FakeFiles;

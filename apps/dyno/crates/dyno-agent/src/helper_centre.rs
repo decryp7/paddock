@@ -27,6 +27,8 @@ pub trait HelperInstaller: Send {
     /// # Errors
     /// As [`HelperInstaller::install`].
     fn uninstall(&mut self) -> Result<(), String>;
+    /// Whether the helper's service is registered, also while it is switched off. True when the system doesn't say it.
+    fn may_be_registered(&self) -> bool;
 }
 
 /// The helper's state and the actions on it.
@@ -202,8 +204,13 @@ impl<T: HelperTransport> HelperCentre<T> {
         )))
     }
 
+    fn registered(&self) -> bool {
+        self.installer.lock().unwrap_or_else(|p| p.into_inner()).may_be_registered()
+    }
+
     fn remove(&self, ctx: &JobContext, before: &HelperStatus) -> Result<HelperStatus, JobError> {
-        if before.state == HelperState::Off {
+        // "Off" is also one that the person switched off in the system: it is still installed.
+        if before.state == HelperState::Off && !self.registered() {
             return Ok(before.clone());
         }
         ctx.phase(Phase::discovering("remove", "Asking the helper to remove itself"));
@@ -222,13 +229,14 @@ impl<T: HelperTransport> HelperCentre<T> {
         for _ in 0..ASKS {
             ctx.check()?;
             let now = self.status();
-            if matches!(now.state, HelperState::Off | HelperState::NotIncluded) {
+            let gone = before.state != HelperState::Off || !self.registered();
+            if gone && matches!(now.state, HelperState::Off | HelperState::NotIncluded) {
                 return Ok(now);
             }
             (self.pause)(PAUSE);
         }
         Err(JobError::Failed(
-            "The helper is still answering after it was asked to go. Try again, or restart the computer.".into(),
+            "The helper was asked to go, and nothing shows that it is gone. Try again, or restart the computer.".into(),
         ))
     }
 }
@@ -306,6 +314,9 @@ mod tests {
             *self.machine.installed.lock().unwrap() = false;
             self.answer.clone()
         }
+        fn may_be_registered(&self) -> bool {
+            *self.machine.installed.lock().unwrap()
+        }
     }
 
     fn centre_v(
@@ -369,6 +380,9 @@ mod tests {
             }
             fn uninstall(&mut self) -> Result<(), String> {
                 Ok(())
+            }
+            fn may_be_registered(&self) -> bool {
+                true
             }
         }
         for (action, says) in [
@@ -477,6 +491,36 @@ mod tests {
             HelperState::Off
         );
         assert_eq!(*asked.lock().unwrap(), 0);
+    }
+
+    /// The person switched the service off in the system, so the helper doesn't answer and shows as "Off", and it is still installed.
+    #[test]
+    fn a_helper_that_is_switched_off_can_be_removed() {
+        struct Registered(Arc<Mutex<(bool, u32)>>, bool);
+        impl HelperInstaller for Registered {
+            fn install(&mut self, _: HelperAction) -> Result<(), String> {
+                unreachable!()
+            }
+            fn uninstall(&mut self) -> Result<(), String> {
+                let mut now = self.0.lock().unwrap();
+                *now = (now.0 && !self.1, now.1 + 1);
+                Ok(())
+            }
+            fn may_be_registered(&self) -> bool {
+                self.0.lock().unwrap().0
+            }
+        }
+        for (there, goes, prompts, done) in [(true, true, 1, true), (true, false, 1, false), (false, true, 0, true)] {
+            let (c, _, _) = centre(false, 0, Ok(()));
+            let now = Arc::new(Mutex::new((there, 0)));
+            let c = HelperCentre {
+                installer: Mutex::new(Box::new(Registered(now.clone(), goes))),
+                ..c
+            };
+            let out = Run::new().job(|ctx| c.run(ctx, HelperAction::TurnOff));
+            assert_eq!(out.is_ok(), done, "{out:?}");
+            assert_eq!(now.lock().unwrap().1, prompts);
+        }
     }
 
     #[test]
