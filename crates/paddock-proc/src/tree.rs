@@ -756,19 +756,16 @@ pub(crate) fn group_exists(group: u32) -> bool {
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) fn parse_group_and_running(stat: &[u8]) -> Option<(Option<u32>, bool)> {
     // Bytes, not text: the name (field 2) can be any bytes, and only the tail after its closing `)` is ASCII.
-    let rest = stat.get(stat.iter().rposition(|&b| b == b')')? + 1..)?;
-    let rest = std::str::from_utf8(rest).ok()?;
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    // After the name: state (3), ppid (4), pgrp (5), ... num_threads (20) are f[0], f[1], f[2], ... f[17].
-    let state = *f.first()?;
-    let zombie = matches!(state, "Z" | "X" | "x");
-    let group: i64 = f.get(2)?.parse().ok()?;
-    let threads: u32 = f.get(17)?.parse().ok()?;
+    let stat = String::from_utf8_lossy(stat);
+    let ended = crate::sys::ended_in_stat(&stat)?;
+    // After the name: state (3), ppid (4), pgrp (5).
+    let group = stat[stat.rfind(')')? + 1..].split_whitespace().nth(2)?;
+    let group: i64 = group.parse().ok()?;
     if group < 0 {
         // Released: in no group, and nothing of it runs. A live state with no group is not a known state.
-        return zombie.then_some((None, false));
+        return ended.then_some((None, false));
     }
-    Some((Some(u32::try_from(group).ok()?), !zombie || threads > 1))
+    Some((Some(u32::try_from(group).ok()?), !ended))
 }
 
 /// Whether a process under `proc_root` is in `group` and runs. `None` when nothing is known: `proc_root` cannot be listed
@@ -1033,7 +1030,7 @@ pub(crate) fn table_looks(
         classify(
             seen,
             || crate::sys::pid_exists(*pid),
-            || crate::sys::is_zombie(*pid),
+            || crate::sys::is_ended(*pid),
         )
     };
     pids.iter().zip(&ids).map(of).collect()
@@ -1065,10 +1062,17 @@ pub(crate) fn settle(table: Presence, object: impl FnOnce() -> crate::sys::Objec
 pub(crate) fn classify(
     seen: Option<(u64, sysinfo::ProcessStatus)>,
     exists: impl FnOnce() -> crate::sys::Exists,
-    zombie: impl FnOnce() -> bool,
+    ended: impl FnOnce() -> Option<bool>,
 ) -> Presence {
     match seen {
-        Some((_, sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead)) => Presence::Gone,
+        // On Linux this is the state of the first thread: whether the program has ended too, the OS's own record says.
+        Some((_, sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead)) => match ended() {
+            Some(true) => Presence::Gone,
+            Some(false) => Presence::Running,
+            // It may have been collected since.
+            None if exists() == crate::sys::Exists::No => Presence::Gone,
+            None => Presence::Unknown,
+        },
         Some((0, _) | (_, sysinfo::ProcessStatus::Unknown(_))) => Presence::Unknown,
         Some(_) => Presence::Running,
         None => match exists() {
@@ -1076,7 +1080,7 @@ pub(crate) fn classify(
             crate::sys::Exists::Refused => Presence::Unknown,
             // Listed nowhere yet answering: sysinfo can drop a live process (macOS), so it is gone only when the OS's own
             // state read says it is a zombie that waits to be reaped. Every other case is not known.
-            crate::sys::Exists::Yes if zombie() => Presence::Gone,
+            crate::sys::Exists::Yes if ended() == Some(true) => Presence::Gone,
             crate::sys::Exists::Yes => Presence::Unknown,
         },
     }
@@ -1914,7 +1918,7 @@ mod presence_tests {
     fn what_sysinfo_could_not_read_is_unknown_and_only_proof_of_absence_is_gone() {
         use sysinfo::ProcessStatus::{Run, Unknown as Unk, Zombie};
         let never = || -> Exists { panic!("a listed process needs no second look") };
-        let nor = || -> bool { panic!("a listed process needs no second look") };
+        let nor = || -> Option<bool> { panic!("a listed process needs no second look") };
         assert_eq!(classify(Some((5, Run)), never, nor), Presence::Running);
         assert_eq!(
             classify(Some((0, Run)), never, nor),
@@ -1927,7 +1931,13 @@ mod presence_tests {
             "status Unknown"
         );
         assert_eq!(classify(Some((0, Unk(0))), never, nor), Presence::Unknown);
-        assert_eq!(classify(Some((5, Zombie)), never, nor), Presence::Gone);
+        // The state of its first thread: whether the program has ended too is asked.
+        let zombie = |ended, exists| classify(Some((5, Zombie)), || exists, || ended);
+        assert_eq!(zombie(Some(true), Exists::Yes), Presence::Gone);
+        assert_eq!(zombie(Some(false), Exists::Yes), Presence::Running);
+        assert_eq!(zombie(None, Exists::Yes), Presence::Unknown);
+        assert_eq!(zombie(None, Exists::Refused), Presence::Unknown);
+        assert_eq!(zombie(None, Exists::No), Presence::Gone, "collected since");
         assert_eq!(
             classify(None, || Exists::No, nor),
             Presence::Gone,
@@ -1979,12 +1989,17 @@ mod presence_tests {
     #[test]
     fn a_live_process_that_sysinfo_does_not_list_is_not_gone() {
         assert_eq!(
-            classify(None, || Exists::Yes, || false),
+            classify(None, || Exists::Yes, || Some(false)),
             Presence::Unknown,
             "answers, not a zombie"
         );
         assert_eq!(
-            classify(None, || Exists::Yes, || true),
+            classify(None, || Exists::Yes, || None),
+            Presence::Unknown,
+            "answers, and its state cannot be read"
+        );
+        assert_eq!(
+            classify(None, || Exists::Yes, || Some(true)),
             Presence::Gone,
             "answers, a zombie"
         );
@@ -1993,25 +2008,37 @@ mod presence_tests {
     #[test]
     fn the_state_of_a_zombie_is_read_from_the_os_records() {
         // Linux /proc/<pid>/stat: the command may hold spaces and parentheses; the state follows the last ')'.
-        assert!(sys::zombie_from_stat("12 (a (b) c) Z 1 2 3"));
-        assert!(sys::zombie_from_stat("12 (x) X 1"));
-        assert!(
-            !sys::zombie_from_stat("12 (a) Z) S 1"),
-            "the state is after the last )"
-        );
-        assert!(!sys::zombie_from_stat("12 (x) S 1"));
-        assert!(!sys::zombie_from_stat("garbage"));
+        let line = |name: &str, state: &str, threads: &str| {
+            format!("12 ({name}) {state} 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 99 0 0")
+        };
+        for (name, state, threads, ended) in [
+            ("a (b) c", "Z", "1", Some(true)),
+            ("x", "X", "0", Some(true)),
+            ("x", "x", "0", Some(true)),
+            // Its first thread has ended, and others run on.
+            ("x", "Z", "2", Some(false)),
+            ("x", "Z", "many", None),
+            ("a) Z", "S", "1", Some(false)),
+            ("x", "S", "1", Some(false)),
+        ] {
+            let line = line(name, state, threads);
+            assert_eq!(sys::ended_in_stat(&line), ended, "{line}");
+        }
+        assert_eq!(sys::ended_in_stat("12 (x) Z 1 2 3"), None, "cut short");
+        assert_eq!(sys::ended_in_stat("garbage"), None);
         // macOS kinfo_proc: p_stat is byte 36, SZOMB is 5.
         let mut buf = [0u64; 128];
-        assert!(!sys::zombie_from_kinfo(0, 648, &buf));
+        assert_eq!(sys::zombie_from_kinfo(0, 648, &buf), Some(false));
         buf[4] = u64::from_ne_bytes([0, 0, 0, 0, 5, 0, 0, 0]); // byte 36 of the buffer
-        assert!(sys::zombie_from_kinfo(0, 648, &buf), "byte 36 is SZOMB");
-        assert!(
-            !sys::zombie_from_kinfo(1, 648, &buf),
+        assert_eq!(sys::zombie_from_kinfo(0, 648, &buf), Some(true), "SZOMB");
+        assert_eq!(
+            sys::zombie_from_kinfo(1, 648, &buf),
+            None,
             "a failed sysctl says nothing"
         );
-        assert!(
-            !sys::zombie_from_kinfo(0, 36, &buf),
+        assert_eq!(
+            sys::zombie_from_kinfo(0, 36, &buf),
+            None,
             "too short to hold p_stat"
         );
     }
@@ -2053,7 +2080,7 @@ mod presence_tests {
         assert_eq!(presence(pid), Presence::Gone);
         // The same look through the primitives alone: sysinfo hiding it must not change the answer.
         assert_eq!(
-            classify(None, || sys::pid_exists(pid), || sys::is_zombie(pid)),
+            classify(None, || sys::pid_exists(pid), || sys::is_ended(pid)),
             Presence::Gone
         );
         child.wait().expect("reaped");
@@ -2114,7 +2141,7 @@ mod presence_tests {
         let pid = child.id();
         assert_eq!(presence(pid), Presence::Running);
         assert_ne!(
-            classify(None, || sys::pid_exists(pid), || sys::is_zombie(pid)),
+            classify(None, || sys::pid_exists(pid), || sys::is_ended(pid)),
             Presence::Gone,
             "listed by the OS, not a zombie"
         );
@@ -2549,7 +2576,7 @@ mod tests {
         let zombie = dead.id();
         // Not waited for: it stays a zombie until this test reaps it.
         paddock_testkit::wait::wait_until("the child to exit and wait to be reaped", || {
-            crate::sys::is_zombie(zombie)
+            crate::sys::is_ended(zombie) == Some(true)
         });
         // Linux counts the zombie; macOS does not (killpg fails there), so the check below holds either way.
         #[cfg(target_os = "linux")]

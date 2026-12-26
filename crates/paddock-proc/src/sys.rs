@@ -405,13 +405,11 @@ pub fn pid_exists(pid: u32) -> Exists {
     }
 }
 
-/// Whether the process under `pid` is a zombie (or dead): it only waits to be reaped, and runs nothing. Read from the OS's own
-/// state (macOS `kp_proc.p_stat`, Linux `/proc/<pid>/stat`); false when it cannot be read or is not such a process.
+/// Whether the program under `pid` has ended and only waits to be collected: it is still listed and runs nothing. Read from the OS's own
+/// state (macOS `kp_proc.p_stat`, Linux `/proc/<pid>/stat`: [`ended_in_stat`]); `None` when it cannot be read.
 #[cfg(target_os = "macos")]
-pub fn is_zombie(pid: u32) -> bool {
-    let Ok(pid) = libc::c_int::try_from(pid) else {
-        return false;
-    };
+pub fn is_ended(pid: u32) -> Option<bool> {
+    let pid = libc::c_int::try_from(pid).ok()?;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
     let mut buf = [0u64; 128];
     let mut len = std::mem::size_of_val(&buf);
@@ -429,11 +427,11 @@ pub fn is_zombie(pid: u32) -> bool {
     zombie_from_kinfo(rc, len, &buf)
 }
 
-/// Linux: the state letter of `/proc/<pid>/stat` is Z (zombie) or X (dead).
+/// See the macOS version.
 #[cfg(target_os = "linux")]
-pub fn is_zombie(pid: u32) -> bool {
-    // conformance: dropped-error — one that cannot be read is not known to have ended, so it counts as running
-    read_stat(pid).is_ok_and(|t| zombie_from_stat(&t))
+pub fn is_ended(pid: u32) -> Option<bool> {
+    // conformance: dropped-error — `None` says that nobody can tell
+    ended_in_stat(&read_stat(pid).ok()?)
 }
 
 /// The line of `/proc/<pid>/stat`: the one reader of it. The kernel cuts a program's name after 15 bytes, also in the middle of a letter, so
@@ -444,10 +442,10 @@ fn read_stat(pid: u32) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-/// No state read here: not known to be a zombie.
+/// No state read here.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn is_zombie(_pid: u32) -> bool {
-    false
+pub fn is_ended(_pid: u32) -> Option<bool> {
+    None
 }
 
 /// Whether the root of a run has ended and the run has not yet read its status: a zombie on Unix (an unreaped child's pid cannot be
@@ -461,29 +459,32 @@ pub(crate) fn root_ended(id: crate::ProcessId) -> bool {
     {
         // A zombie, or already reaped by the waiter whose answer is on its way (the process is gone: the identity-checked state reads
         // `Exited`; a zombie reads `Unknown` on macOS, hence the first test).
-        is_zombie(id.pid()) || run_state(id) == crate::RunState::Exited
+        is_ended(id.pid()) == Some(true) || run_state(id) == crate::RunState::Exited
     }
 }
 
 /// Whether a `kinfo_proc` the sysctl answered with `rc` and `len` bytes says the process is a zombie: `kp_proc.p_stat` is the
-/// byte at offset 36 (`offsetof(struct kinfo_proc, kp_proc.p_stat)` in the macOS SDK, 64-bit) and `SZOMB` is 5.
+/// byte at offset 36 (`offsetof(struct kinfo_proc, kp_proc.p_stat)` in the macOS SDK, 64-bit) and `SZOMB` is 5. `None` when it says nothing.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn zombie_from_kinfo(rc: i32, len: usize, buf: &[u64]) -> bool {
+pub(crate) fn zombie_from_kinfo(rc: i32, len: usize, buf: &[u64]) -> Option<bool> {
     const P_STAT_OFFSET: usize = 36;
     const SZOMB: u8 = 5;
     if rc != 0 || len <= P_STAT_OFFSET || buf.len() * 8 <= P_STAT_OFFSET {
-        return false;
+        return None;
     }
     let byte = buf[P_STAT_OFFSET / 8].to_ne_bytes()[P_STAT_OFFSET % 8];
-    byte == SZOMB
+    Some(byte == SZOMB)
 }
 
-/// Whether the text of `/proc/<pid>/stat` has state Z or X: the state is the first letter after the command's closing `)`.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn zombie_from_stat(text: &str) -> bool {
-    text.rfind(')')
-        .and_then(|i| text[i + 1..].trim_start().chars().next())
-        .is_some_and(|c| c == 'Z' || c == 'X')
+/// Whether the program of this line of `/proc/<pid>/stat` has ended. The state (Z or X) is the one of its **first thread** only: that one
+/// can end while others run on, and the program with them. So it has ended when that thread has and no other is left (`num_threads`: 1 while
+/// it waits to be collected, 0 while the kernel takes it away). `None` when the line doesn't say. Every look at the state goes through here.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn ended_in_stat(text: &str) -> Option<bool> {
+    match crate::runstate::parse_stat_state(text)? {
+        'Z' | 'X' | 'x' => Some(crate::usage::threads_from_stat(text)? <= 1),
+        _ => Some(false),
+    }
 }
 
 /// No primitive here: nothing is known.
