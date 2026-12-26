@@ -205,6 +205,51 @@ fn a_damaged_or_partial_entry_is_rebuilt() {
     }
 }
 
+/// A look that failed is not "damaged": the entry stays as it is, the tree gets its build and nothing is stored. The marker, a root and the
+/// entry's own file are each a link to itself, which nobody can follow, root included. With the thing back the entry hits again.
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_be_looked_at_stays_and_the_tree_is_built() {
+    for hidden in ["payload/node_modules/.package-lock.json", "payload/ui/node_modules", "entry.json"] {
+        let (d, a, b) = trees();
+        let c = cache(d.path());
+        c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
+        let entry = d.path().join("cache/node-modules-k");
+        let (at, aside) = (entry.join(hidden), d.path().join("aside"));
+        std::fs::rename(&at, &aside).unwrap();
+        std::os::unix::fs::symlink(&at, &at).unwrap();
+        let how = c.fetch("node-modules-k", MARK, &b, || fake_install(&b)).unwrap();
+        assert!(entry.join("payload/node_modules/pkg/index.js").try_exists().unwrap(), "{hidden}");
+        assert!(at.is_symlink(), "{hidden}: the entry is as it was");
+        assert_eq!(how, Fetched::BuiltOnly, "{hidden}");
+        assert!(b.join("node_modules/pkg/index.js").try_exists().unwrap(), "{hidden}");
+        assert!(c.try_hit("node-modules-k", MARK, &b).is_err(), "{hidden}");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        let third = d.path().join("c");
+        std::fs::create_dir_all(&third).unwrap();
+        assert_eq!(c.fetch("node-modules-k", MARK, &third, never).unwrap(), Fetched::Hit, "{hidden}");
+    }
+}
+
+/// A folder in the entry that cannot be read is not a missing file.
+#[cfg(unix)]
+#[test]
+fn an_entry_whose_files_cannot_be_counted_stays() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may read it", "run it as another user");
+    }
+    let (d, a, b) = trees();
+    let c = cache(d.path());
+    c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
+    let pkg = d.path().join("cache/node-modules-k/payload/node_modules/pkg");
+    let shut = paddock_testkit::shut_folder(&pkg, 0o000);
+    let how = c.fetch("node-modules-k", MARK, &b, || fake_install(&b));
+    drop(shut);
+    assert!(pkg.join("index.js").try_exists().unwrap());
+    assert_eq!(how.unwrap(), Fetched::BuiltOnly);
+}
+
 #[test]
 fn a_build_that_leaves_no_marker_is_not_stored_and_leaves_no_staging() {
     let (d, a, _) = trees();

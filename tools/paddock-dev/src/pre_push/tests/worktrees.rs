@@ -196,6 +196,37 @@ fn the_sweep_never_drops_a_foreign_worktree_whose_folder_is_missing() {
     assert!(!list.contains("pp-"), "our leftover is removed:\n{list}");
 }
 
+/// A look that failed is not "gone": git's entry of a leftover stays while its folder cannot be looked at, and the sweep says so. A link to
+/// itself can be followed by nobody, root included. Once the folder is gone the entry goes (the control).
+#[cfg(unix)]
+#[test]
+fn the_sweep_keeps_gits_entry_of_a_folder_that_cannot_be_looked_at() {
+    use crate::git::git_text;
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(main.join("a.txt"), "x\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+    let trees = d.path().join("trees");
+    let crashed = Detached::new(&main, &trees, &sha, BUILDS).unwrap();
+    let ours = crashed.path.clone();
+    std::mem::forget(crashed);
+    std::fs::remove_dir_all(&ours).unwrap();
+    std::os::unix::fs::symlink(&ours, &ours).unwrap();
+    let said = sweep_stale(&main, &trees, BUILDS, &|_, _| false).1.join(" ");
+    assert!(git(&["worktree", "list", "--porcelain"]).contains("pp-"), "{said}");
+    assert!(said.contains("git's entry") && said.contains("is gone is not known"), "{said}");
+    std::fs::remove_file(&ours).unwrap();
+    sweep_stale(&main, &trees, BUILDS, &|_, _| false);
+    assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-"));
+}
+
 /// A symlink, a relative path and `~` cannot hide a folder inside the home folder.
 #[cfg(unix)]
 #[test]

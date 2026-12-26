@@ -68,7 +68,7 @@ use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
 use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -280,11 +280,20 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
             continue;
         }
         said.extend(remove_tree(main, &wt, builds));
-        if !wt.exists()
-            && entry.path().exists()
-            && let Err(e) = crate::safe_remove::delete_folder(&entry.path())
-        {
-            said.push(format!("git's entry {} stays: {e}", entry.path().display()));
+        let of_git = entry.path();
+        let stays = match there(wt.metadata()) {
+            There::Yes(_) => None,
+            There::No => match there(of_git.symlink_metadata()) {
+                There::No => None,
+                There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
+            },
+            There::NotKnown(e) => Some(format!(
+                "whether its folder {} is gone is not known ({e}); a later push looks again",
+                wt.display()
+            )),
+        };
+        if let Some(why) = stays {
+            said.push(format!("git's entry {} stays: {why}", of_git.display()));
         }
         swept += 1;
     }

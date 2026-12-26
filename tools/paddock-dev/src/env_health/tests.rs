@@ -796,6 +796,26 @@ mod real {
         assert!(g.remove_incremental(&k).is_ok());
     }
 
+    /// A look that failed is not "gone": the build folder of a worktree that nobody can look at (a name with a zero byte, for root too) stays.
+    #[test]
+    fn a_folder_whose_worktree_cannot_be_looked_at_is_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let mut r = record::read(&dir).unwrap().unwrap();
+        r.link = "a\0b".into();
+        record::write(&dir, &r).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        for done in [g.remove_incremental(&k), g.remove_folder(&k)] {
+            let e = done.unwrap_err();
+            assert!(e.why.contains("could not be looked at"), "{}", e.why);
+        }
+        assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
+    }
+
     #[test]
     fn a_held_cargo_build_lock_is_a_running_build_and_nothing_is_removed() {
         let tmp = tempfile::tempdir().unwrap();

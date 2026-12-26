@@ -6,6 +6,7 @@
 use super::record::{self, Kind, Record};
 use crate::worktree::git::{Repo, git_at, key, worktrees};
 use crate::worktree::owners::OwnerStore;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 /// The state of a folder.
@@ -112,6 +113,8 @@ pub struct Inspected {
     pub last_used: u64,
     /// The facts the state came from.
     pub facts: Facts,
+    /// That the worktree the folder serves could not be looked at, and why. The state is then [`State::Unsaved`] at best.
+    pub unread: Option<String>,
 }
 
 pub(crate) fn mtime(dir: &Path) -> u64 {
@@ -191,6 +194,7 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             state: State::Orphan,
             last_used: mtime(dir),
             facts: Facts::default(),
+            unread: None,
         };
     };
     let last_used = rec.last_used.max(mtime(dir));
@@ -201,10 +205,18 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
+    let mut unread = None;
     let judged: Option<PathBuf> = match rec.kind {
         Kind::Worktree => Some(dir.to_path_buf()),
-        _ if !rec.link.is_empty() && Path::new(&rec.link).is_dir() => Some(PathBuf::from(&rec.link)),
-        _ => None,
+        _ if rec.link.is_empty() => None,
+        _ => match there(Path::new(&rec.link).metadata()) {
+            There::Yes(m) if m.is_dir() => Some(PathBuf::from(&rec.link)),
+            There::Yes(_) | There::No => None,
+            There::NotKnown(e) => {
+                unread = Some(format!("the worktree it serves, {}, could not be looked at ({e})", rec.link));
+                None
+            }
+        },
     };
     match judged {
         Some(wt) => {
@@ -216,12 +228,13 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts.unpushed = g.unpushed;
             facts.merged = g.merged;
         }
-        None => facts.no_git_work = rec.kind != Kind::Worktree,
+        None => facts.no_git_work = rec.kind != Kind::Worktree && unread.is_none(),
     }
     Inspected {
         state: classify(&facts),
         last_used,
         facts,
+        unread,
     }
 }
 
@@ -237,6 +250,26 @@ mod tests {
             unpushed: Some(false),
             merged: Some(false),
             ..Facts::default()
+        }
+    }
+
+    /// A build folder serves a worktree that nobody can look at (a name with a zero byte, for root too): it may hold work, so it is not a
+    /// folder with nothing to lose. One whose worktree is gone is (the control).
+    #[test]
+    fn a_folder_whose_worktree_cannot_be_looked_at_is_unsaved_and_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone").display().to_string();
+        let ctx = Context {
+            now: u64::MAX,
+            live_secs: 1,
+            process_folders: Some(Vec::new()),
+        };
+        for (link, state) in [("a\0b", State::Unsaved), (gone.as_str(), State::StalePushed)] {
+            let mut rec = Record::new(Kind::Build, "builder:test");
+            rec.link = link.to_string();
+            let seen = inspect(d.path(), Some(&rec), &ctx);
+            assert_eq!(seen.state, state, "{link:?}");
+            assert_eq!(seen.unread.is_some(), state == State::Unsaved, "{link:?}: {:?}", seen.unread);
         }
     }
 

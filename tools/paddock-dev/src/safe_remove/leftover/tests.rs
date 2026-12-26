@@ -757,6 +757,21 @@ fn a_file_written_until_the_locks_are_held_keeps_the_folder() {
     }
 }
 
+/// Whether a landing holds a worktree that cannot be looked at is not known, so what belongs to it stays. A name with a zero byte can be
+/// looked at by nobody, root included.
+#[test]
+fn what_belongs_to_a_slot_that_cannot_be_looked_at_stays() {
+    let w = world("w");
+    let link = w.root.join("a\0b/land-1");
+    record(&w.at(RECORDED), Kind::Build, "implementer:t", Some(&link));
+    w.age();
+    let Err(Stays::Kept(why)) = w.remove(RECORDED) else {
+        panic!("it went");
+    };
+    assert!(why.contains("whether a run holds its worktree is not known"), "{why}");
+    assert!(w.at(RECORDED).join("debug/out/lib.rlib").try_exists().unwrap());
+}
+
 /// The delete takes minutes: by then a build and a landing have the folder and its worktree again.
 #[test]
 fn nothing_is_held_any_more_when_the_delete_begins() {

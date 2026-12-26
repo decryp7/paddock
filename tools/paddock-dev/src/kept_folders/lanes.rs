@@ -7,6 +7,7 @@
 //! gen-check defect, train ai).
 
 use crate::worktree::git::Repo;
+use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -104,8 +105,15 @@ pub enum Hold {
 pub fn hold(dir: &Path) -> Result<Hold, String> {
     // The name first: only a lane or a slot needs the repository (no git start for any other folder).
     let (lane, slot) = (lane_index(dir), land_slot_index(dir));
-    if (lane.is_none() && slot.is_none()) || !dir.exists() {
+    if lane.is_none() && slot.is_none() {
         return Ok(Hold::NotALane);
+    }
+    match there(dir.metadata()) {
+        There::Yes(_) => {}
+        There::No => return Ok(Hold::NotALane),
+        There::NotKnown(e) => {
+            return Err(format!("{} cannot be looked at ({e}); give this user the right to", dir.display()));
+        }
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;
     let lock = match (lane, slot) {

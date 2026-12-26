@@ -11,6 +11,7 @@ use super::ops::{git_failure, owner_failure};
 use super::owners::{Entry, OwnerStore};
 use super::procs;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -57,8 +58,10 @@ pub struct Row {
     pub lock_age: Option<u64>,
     /// Merged into the base.
     pub merged: Merged,
-    /// Uncommitted or untracked files (`None`: the folder is missing).
+    /// Uncommitted or untracked files (`None`: the folder is missing, or git could not tell).
     pub dirty: Option<bool>,
+    /// Why the folder could not be looked at: whether it is there is then not known, and nothing of it may go.
+    pub unread: Option<String>,
     /// A process has its current folder inside (`None`: not known here).
     pub in_use: Option<bool>,
     /// For a locked worktree: whether its owner's session still exists ([`super::expiry`]); `None` when it is not locked.
@@ -109,10 +112,19 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
     let now = now_secs();
     let mut out = Vec::new();
     for (i, mut w) in list.iter().cloned().enumerate() {
-        // git marks a missing folder prunable only when it is not locked; a missing folder is missing either way.
-        if !Path::new(&w.path).exists() {
-            w.prunable = true;
-        }
+        // git marks a missing folder prunable only when it is not locked; a missing folder is missing either way. It also calls a folder
+        // missing that it could not look at, so its word does not count then.
+        let unread = match there(Path::new(&w.path).metadata()) {
+            There::Yes(_) => None,
+            There::No => {
+                w.prunable = true;
+                None
+            }
+            There::NotKnown(e) => {
+                w.prunable = false;
+                Some(e.to_string())
+            }
+        };
         let k = w.path.replace('\\', "/");
         let note = w.locked.as_deref().and_then(Note::parse);
         let dirty = if w.prunable {
@@ -138,6 +150,7 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
             owner: owners.get(&k).cloned(),
             note,
             dirty,
+            unread,
             in_use,
             info: w,
         });
@@ -162,6 +175,7 @@ fn row_json(r: &Row) -> Value {
         "stale_lock": r.lock_age.is_some_and(|a| a > STALE_LOCK_SECS),
         "merged": r.merged.word(),
         "dirty": r.dirty,
+        "unread": r.unread,
         "in_use": r.in_use,
         "prunable": r.info.prunable,
     })
@@ -175,7 +189,8 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
         let state = match r.dirty {
             Some(true) => "dirty",
             Some(false) => "clean",
-            None => "missing",
+            None if r.info.prunable => "missing",
+            None => "state?",
         };
         let lock = match (&r.info.locked, &r.note) {
             (None, _) => "unlocked".to_string(),
@@ -226,6 +241,11 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
     if r.info.prunable {
         return Some("its folder is missing (git worktree prune)".to_string());
     }
+    if let Some(why) = &r.unread {
+        return Some(format!(
+            "whether its folder is there is not known ({why}); give this user the right to look at it, then run this again"
+        ));
+    }
     let expired = !landed && r.life.is_some_and(Life::releasable);
     if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed && !expired) {
         let why = r.life.map_or(String::new(), |l| format!("; {}", l.describe()));
@@ -255,8 +275,10 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
             Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
         }
     }
-    if r.dirty != Some(false) {
-        return Some("uncommitted changes".to_string());
+    match r.dirty {
+        Some(false) => {}
+        Some(true) => return Some("uncommitted changes".to_string()),
+        None => return Some("whether it has uncommitted changes is not known: `git status` failed in it".to_string()),
     }
     match r.in_use {
         Some(false) => None,
@@ -601,6 +623,7 @@ mod tests {
             lock_age: None,
             merged: Merged::Yes,
             dirty: Some(false),
+            unread: None,
             in_use: Some(false),
             life: None,
         }
@@ -683,7 +706,15 @@ mod tests {
                 },
                 "uncommitted",
             ),
-            (Row { dirty: None, ..row() }, "uncommitted"),
+            (Row { dirty: None, ..row() }, "uncommitted changes is not known"),
+            (
+                Row {
+                    dirty: None,
+                    unread: Some("no rights".into()),
+                    ..row()
+                },
+                "is there is not known (no rights)",
+            ),
         ];
         for (r, want) in cases {
             let why = keep_reason(&r, b, false).unwrap_or_default();
@@ -900,6 +931,39 @@ mod tests {
         };
         let said = delete_branch(&repo, "sync/a", "0").unwrap_err();
         assert!(said.contains("is outside the temp folder"), "{said}");
+    }
+
+    /// A look that failed is not "missing", though git calls it so too: the row and `clean` say that it is not known, and `clean` keeps it. A
+    /// link to itself can be followed by nobody, root included. The control is a folder that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_that_cannot_be_looked_at_is_not_a_missing_one() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::remove_dir_all(&wt).unwrap();
+        let of = |repo: &Repo| {
+            let rows = rows_with(repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+            let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+            (rows[1].info.prunable, rows[1].unread.is_some(), text)
+        };
+        let (prunable, unread, text) = of(&repo);
+        assert!(prunable && !unread && text.contains("its folder is missing"), "{text}");
+        std::os::unix::fs::symlink(&wt, &wt).unwrap();
+        let (prunable, unread, text) = of(&repo);
+        assert!(!prunable && unread, "{text}");
+        assert!(text.contains("is there is not known") && !text.contains("missing"), "{text}");
+    }
+
+    /// Whether a run holds a slot that cannot be looked at is not known, and the one removal stops there: it asks git nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_slot_that_cannot_be_looked_at_counts_as_held() {
+        let (_d, repo, wt) = repo_with_worktree("land-1");
+        std::fs::remove_dir_all(&wt).unwrap();
+        std::os::unix::fs::symlink(&wt, &wt).unwrap();
+        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("it was removed");
+        };
+        assert!(kept.0.contains("whether a run holds it is not known"), "{}", kept.0);
     }
 
     #[test]

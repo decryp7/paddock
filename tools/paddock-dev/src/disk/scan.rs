@@ -88,11 +88,11 @@ pub struct Snapshot {
     pub notes: Vec<String>,
 }
 
-/// The row of a found folder, with its state worked out.
-pub fn row_of(f: &Found, ctx: &Context) -> FolderRow {
+/// The row of a found folder, with its state worked out, and what about it could not be looked at.
+fn row_of(f: &Found, ctx: &Context) -> (FolderRow, Option<String>) {
     let i = inspect(&f.path, f.record.as_ref(), ctx);
     let r = f.record.as_ref();
-    FolderRow {
+    let row = FolderRow {
         path: f.path.to_string_lossy().to_string(),
         kind: r.map_or(String::new(), |r| r.kind.word().to_string()),
         owner: r.map_or(String::new(), |r| r.owner.clone()),
@@ -103,7 +103,8 @@ pub fn row_of(f: &Found, ctx: &Context) -> FolderRow {
         state: i.state.word().to_string(),
         repo: r.map_or(String::new(), |r| r.repo.clone()),
         link: r.map_or(String::new(), |r| r.link.clone()),
-    }
+    };
+    (row, i.unread)
 }
 
 /// The clock and the processes' folders for [`row_of`].
@@ -139,7 +140,12 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
         }
     }
     let ctx = context(s, now);
-    snap.folders = par_map(&found, s.jobs, |f| row_of(f, &ctx));
+    for (row, unread) in par_map(&found, s.jobs, |f| row_of(f, &ctx)) {
+        if let Some(why) = unread {
+            snap.notes.push(format!("{}: {why}; counted as unsaved", row.path));
+        }
+        snap.folders.push(row);
+    }
     note(&format!("disk: states worked out in {:.1}s", started.elapsed().as_secs_f64()));
     let cached = index.as_ref().and_then(|i| i.latest_sizes().ok()).unwrap_or_default();
     let want: Vec<PathBuf> = match mode {

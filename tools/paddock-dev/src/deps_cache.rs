@@ -33,6 +33,7 @@ use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_env::{There, there};
 use paddock_run::programs::MissReason;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -94,6 +95,8 @@ pub enum Fetched {
     Hit,
     /// There was no usable entry: it was built in the tree and stored.
     Built,
+    /// There is an entry that could not be looked at, so it stays: the result was built in the tree and not stored.
+    BuiltOnly,
 }
 
 /// Files, relative to the tree root, that a complete result always has: how a stored entry is told from a damaged one. The folders
@@ -181,37 +184,45 @@ impl Cache {
         }
     }
 
-    /// The folders of the entry `name` when it is complete and undamaged, else `None`.
-    fn valid(&self, name: &str, markers: Markers<'_>) -> Option<Vec<String>> {
+    /// The folders of the entry `name` when it is complete and undamaged; `None` when it is not there or damaged. `Err`: something of it could
+    /// not be looked at, so it may be sound.
+    fn valid(&self, name: &str, markers: Markers<'_>) -> Result<Option<Vec<String>>, String> {
         let dir = self.entry_dir(name);
-        let text = std::fs::read_to_string(dir.join("entry.json")).ok()?;
-        let entry: Value = serde_json::from_str(&text).ok()?;
-        if entry["name"] != name {
-            return None;
-        }
-        let roots: Vec<String> = entry["roots"]
-            .as_array()?
-            .iter()
-            .filter_map(|r| r.as_str().map(str::to_string))
-            .collect();
+        let unread = |what: &Path, e: std::io::Error| format!("{} cannot be looked at ({e})", what.display());
+        let file = dir.join("entry.json");
+        let text = match there(std::fs::read(&file)) {
+            There::Yes(text) => text,
+            There::No => return Ok(None),
+            There::NotKnown(e) => return Err(unread(&file, e)),
+        };
+        // What is no JSON, and one that lacks a field, is a damaged entry.
+        let entry: Value = serde_json::from_slice(&text).unwrap_or_default();
+        let (Some(roots), Some(files)) = (entry["roots"].as_array(), entry["files"].as_u64()) else {
+            return Ok(None);
+        };
+        let roots: Vec<String> = roots.iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
         // Only plain relative folders: the entry is data from disk and names where a clone lands (PRINCIPLES: never trust input).
         let plain = |r: &String| !r.is_empty() && Path::new(r).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        let payload = dir.join("payload");
-        if roots.is_empty()
-            || !roots.iter().all(|r| plain(r) && payload.join(r).is_dir())
-            || !markers.iter().all(|m| payload.join(m).exists())
-        {
-            return None;
+        if entry["name"] != name || roots.is_empty() || !roots.iter().all(plain) {
+            return Ok(None);
         }
-        (tree_files(&payload).0 == entry["files"].as_u64()?).then_some(roots)
+        let payload = dir.join("payload");
+        let wanted = roots.iter().map(|r| (r.as_str(), true)).chain(markers.iter().map(|m| (*m, false)));
+        for (rel, folder) in wanted {
+            let path = payload.join(rel);
+            match there(path.metadata()) {
+                There::Yes(m) if m.is_dir() || !folder => {}
+                There::Yes(_) | There::No => return Ok(None),
+                There::NotKnown(e) => return Err(unread(&path, e)),
+            }
+        }
+        let (found, _) = tree_files(&payload).map_err(|e| unread(&payload, e))?;
+        Ok((found == files).then_some(roots))
     }
 
     /// Without waiting: clones the entry `name` into `tree` when a complete one exists and nobody is building it. `Ok(false)`: no
     /// hit (nothing was changed). For `./dev worktree add`, which never pays a build.
     pub fn try_hit(&self, name: &str, markers: Markers<'_>, tree: &Path) -> Result<bool, String> {
-        if !self.entry_dir(name).is_dir() {
-            return Ok(false);
-        }
         let file = match OpenOptions::new().read(true).write(true).open(self.lock_path(name)) {
             Ok(f) => f,
             Err(_) => return Ok(false),
@@ -219,7 +230,9 @@ impl Cache {
         let Ok(Some(_shared)) = HeldLock::try_lock(file, Mode::Shared) else {
             return Ok(false);
         };
-        let Some(roots) = self.valid(name, markers) else { return Ok(false) };
+        let Some(roots) = self.valid(name, markers)? else {
+            return Ok(false);
+        };
         self.clone_out(name, &roots, tree)?;
         Ok(true)
     }
@@ -235,21 +248,38 @@ impl Cache {
     ) -> Result<Fetched, String> {
         self.prepare()?;
         let shared = self.lock(name, false)?;
-        if let Some(roots) = self.valid(name, markers) {
+        // An entry that cannot be looked at now is looked at again below.
+        if let Ok(Some(roots)) = self.valid(name, markers) {
             self.clone_out(name, &roots, tree)?;
             return Ok(Fetched::Hit);
         }
         // The upgrade is not atomic: release, take it exclusively and look again (another builder may have finished meanwhile).
         drop(shared);
         let _exclusive = self.lock(name, true)?;
-        if let Some(roots) = self.valid(name, markers) {
-            self.clone_out(name, &roots, tree)?;
-            return Ok(Fetched::Hit);
-        }
         let entry = self.entry_dir(name);
-        if entry.exists() {
-            eprintln!("deps: the entry {name} is damaged or incomplete; removing it and building again");
-            remove_entry(&self.root, &entry)?;
+        let looked = self.valid(name, markers).and_then(|roots| match there(entry.symlink_metadata()) {
+            There::Yes(_) => Ok((roots, true)),
+            There::No => Ok((roots, false)),
+            There::NotKnown(e) => Err(format!("{} cannot be looked at ({e})", entry.display())),
+        });
+        match looked {
+            Ok((Some(roots), _)) => {
+                self.clone_out(name, &roots, tree)?;
+                return Ok(Fetched::Hit);
+            }
+            Ok((None, false)) => {}
+            Ok((None, true)) => {
+                eprintln!("deps: the entry {name} is damaged or incomplete; removing it and building again");
+                remove_entry(&self.root, &entry)?;
+            }
+            Err(why) => {
+                eprintln!(
+                    "::warning::deps: whether the entry {name} is sound is not known: {why}. It stays, and this tree gets a build of its own that is not stored. Next: give this user the right to read {}, or delete it",
+                    entry.display()
+                );
+                build()?;
+                return Ok(Fetched::BuiltOnly);
+            }
         }
         let roots = build()?;
         self.store(name, &roots, markers, tree)?;
@@ -299,7 +329,7 @@ impl Cache {
             if let Some(missing) = markers.iter().find(|m| !payload.join(m).exists()) {
                 return Err(format!("the build is incomplete: {missing} is missing, so it is not stored"));
             }
-            let (files, bytes) = tree_files(&payload);
+            let (files, bytes) = tree_files(&payload).map_err(|e| format!("cannot count the files in {}: {e}", payload.display()))?;
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let entry = json!({"name": name, "roots": roots, "files": files, "bytes": bytes, "created_unix": created});
             std::fs::write(staging.join("entry.json"), format!("{entry:#}\n")).map_err(|e| format!("cannot write entry.json: {e}"))?;
@@ -378,14 +408,14 @@ fn remove_entry(root: &Path, target: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot remove {}: {e:?}", target.display()))
 }
 
-/// Files and bytes under `dir`, links counted but not followed.
-fn tree_files(dir: &Path) -> (u64, u64) {
+/// Files and bytes under `dir`, links counted but not followed. `Err`: something in it could not be read, so the count is not known.
+fn tree_files(dir: &Path) -> std::io::Result<(u64, u64)> {
     let (mut files, mut bytes) = (0u64, 0u64);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&d) else { continue };
-        for e in read.flatten() {
-            let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
+            let meta = std::fs::symlink_metadata(e.path())?;
             if meta.is_dir() {
                 stack.push(e.path());
             } else {
@@ -394,7 +424,7 @@ fn tree_files(dir: &Path) -> (u64, u64) {
             }
         }
     }
-    (files, bytes)
+    Ok((files, bytes))
 }
 
 /// `clonefile(2)` of `src` (a folder, with links kept as links) to the new `dest`.
@@ -507,10 +537,10 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
     let mut data = serde_json::Map::new();
     let mut step = |what: &str, r: Result<(Fetched, String), String>| -> Result<(), CliError> {
         let (how, name) = r.map_err(|e| CliError::failure(format!("{what}: {e}")))?;
-        let said = if how == Fetched::Hit {
-            "cloned from the shared cache"
-        } else {
-            "built, then stored in the shared cache"
+        let said = match how {
+            Fetched::Hit => "cloned from the shared cache",
+            Fetched::Built => "built, then stored in the shared cache",
+            Fetched::BuiltOnly => "built and not stored: the shared cache's entry could not be looked at",
         };
         eprintln!("deps: {what} {said} ({name}, {:.1} s)", started.elapsed().as_secs_f64());
         // The entry's name ends with the hash of its inputs.

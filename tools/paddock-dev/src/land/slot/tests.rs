@@ -244,6 +244,27 @@ fn the_record_is_written_before_the_switch_and_a_killed_landing_leaves_a_slot_th
     assert_eq!(judge(Some(&rec), &tree), Ok(()));
 }
 
+/// A look that failed is not "no merge": the slot is left alone, the reason names the file, and the next slot is used. A link to itself can
+/// be followed by nobody, root included.
+#[cfg(unix)]
+#[test]
+fn a_slot_whose_unfinished_merge_cannot_be_looked_for_is_not_used() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let git_dir = git_at(&path).text(&["rev-parse", "--absolute-git-dir"]).unwrap();
+    let merge = Path::new(git_dir.trim()).join("MERGE_HEAD");
+    std::os::unix::fs::symlink(&merge, &merge).unwrap();
+    f.make(2, &f.a);
+    let why = busy_of(f.claim("next", &f.b));
+    assert!(
+        why[0].contains("land-1 could not be read") && why[0].contains("MERGE_HEAD cannot be looked at"),
+        "{why:?}"
+    );
+    std::fs::remove_file(&merge).unwrap();
+    slot_of(f.claim("next", &f.b));
+}
+
 #[test]
 fn a_slot_someone_worked_in_is_skipped_with_the_reason_and_nothing_in_it_is_touched() {
     let f = fixture();
