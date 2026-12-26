@@ -65,6 +65,9 @@ Conventional Commits; one semver tag for the whole repo.
   `systemctl` "Connection timed out"). Before, that counted as a refusal, and the installer removed a service that was running.
 - `paddock-service`: `HostEvent::NotEnded` and `HostEvent::level`. A program that can't be ended is tried again with a growing pause, 1 hour at
   most, and said once.
+- `paddock-run`: when the system doesn't say whether a step's command has ended, the launcher asks for the command's own status before it takes one
+  that looks gone for ended. On Linux a program looks gone when its first thread ends before the others; its exit code was lost then. A file of a
+  record that can't be looked at is named with the cause; before, it was "not a file". `paddock-proc`: new `Supervised::try_exit_status`.
 - `paddock-proc`: the guardian, a scope and the reader of a program's output log after they let go of their lock. Before, a logger that starts
   a program itself could wait for ever.
 - `paddock-setup`: the installer include is version 12. When nobody can say what runs, an install or update stops, and an uninstall goes on with a

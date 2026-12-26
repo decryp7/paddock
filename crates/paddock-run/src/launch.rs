@@ -540,6 +540,10 @@ fn presence_of(id: ProcessId) -> Presence {
     if UNREAD.with_borrow(|ids| ids.contains(&id)) {
         return Presence::Unknown;
     }
+    #[cfg(test)]
+    if LOOKS_GONE.get() {
+        return Presence::Gone;
+    }
     id.presence()
 }
 
@@ -627,6 +631,8 @@ thread_local! {
     static BEHIND: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Programs that the launcher on this thread cannot look at.
     static UNREAD: std::cell::RefCell<Vec<ProcessId>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether everybody looks gone to the launcher on this thread: what Linux says of a program whose first thread has ended before the others.
+    static LOOKS_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the next look below the command of the launcher on this thread finds the list of processes unreadable.
     static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the system says nothing of the command to the launcher on this thread.
@@ -874,17 +880,25 @@ impl Turn<'_, '_> {
 
     /// Whether the command has ended, and its status when that can be read. When the system does not say, it is asked in other ways, and the
     /// step stays watched: one that is not known to have ended still has its limit.
+    ///
+    /// The word of the system on its own child comes first. That a program looks gone counts only without it: Linux shows a program whose
+    /// first thread has ended as gone while its other threads still run, and it has no status until they have ended too.
     fn ended(&mut self) -> Option<Option<ExitStatus>> {
         let why = match self.peek() {
             Ok(status) => return status.map(Some),
             Err(why) => why,
         };
         self.unread.get_or_insert_with(|| why.to_string());
-        // Told to end, and nobody can be asked: the end of the step waits for it. Asked before the status, which is there once it has ended.
-        let gone = |id| presence_of(id) == Presence::Gone;
-        let gone = self.child.process().map_or(self.killed, gone);
-        let status = self.child.exit_status();
-        (gone || status.is_some()).then_some(status)
+        match self.child.try_exit_status() {
+            Ok(status) => status.map(Some),
+            // Why it is not known stands in `unread` already.
+            Err(_) => {
+                let gone = |id| presence_of(id) == Presence::Gone;
+                // Told to end, and nobody can be asked: the end of the step waits for it.
+                let gone = self.child.process().map_or(self.killed, gone);
+                gone.then_some(None)
+            }
+        }
     }
 
     fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {

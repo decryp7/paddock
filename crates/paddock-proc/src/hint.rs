@@ -221,6 +221,24 @@ mod tests {
         assert!(read_bounded(&folder).is_none(), "a folder is not a hint");
     }
 
+    /// Windows has two answers for a folder that is opened as a file, by how its name is written. Only the first is worth a warning: a hint
+    /// is a file, so its name never ends with a separator.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_refused_and_one_named_with_a_separator_is_not_found() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = tmp.path().to_path_buf();
+        let named_as_folder = plain.join("");
+        assert!(named_as_folder.to_string_lossy().ends_with('\\'));
+        let got = [plain, named_as_folder].map(|path| read_checked(&path).unwrap_err());
+        assert_eq!(
+            got.each_ref().map(std::io::Error::kind),
+            [PermissionDenied, NotFound],
+            "{got:?}"
+        );
+    }
+
     /// Without a word a damaged file reads as "nobody is there".
     #[test]
     fn a_file_that_cannot_be_used_is_named_once_and_a_missing_one_is_not() {

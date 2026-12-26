@@ -16,10 +16,15 @@ impl log::Log for Capture {
         }
         // As a log file does that looks whether another program of the app runs.
         if r.args().to_string().contains(AS_A_HINT) {
-            paddock_proc::hint::read_bounded(&std::env::temp_dir());
+            paddock_proc::hint::read_bounded(&a_folder());
         }
     }
     fn flush(&self) {}
+}
+
+/// Not the temp folder: its name ends with `\` on Windows, and there a folder that is opened as a file by such a name is "not there".
+fn a_folder() -> std::path::PathBuf {
+    std::env::current_dir().unwrap()
 }
 
 const AS_A_HINT: &str = "cannot be used as a hint";
@@ -37,7 +42,7 @@ fn capture() {
 fn a_logger_may_read_a_hint_while_a_hint_is_warned_about() {
     capture();
     let (say, done) = std::sync::mpsc::channel();
-    let read = || paddock_proc::hint::read_bounded(&std::env::temp_dir());
+    let read = || paddock_proc::hint::read_bounded(&a_folder());
     std::thread::spawn(move || say.send(read()));
     let hint = done
         .recv_timeout(paddock_testkit::wait::HANG_GUARD)
