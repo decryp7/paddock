@@ -360,6 +360,8 @@ fn no_setup(why: &str) -> String {
 impl WindowsService {
     /// Runs `program` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
     /// system itself: an app's audit of the elevated step reads them here.
+    ///
+    /// A refusal at a later try says nothing about the earlier ones: they may have done their work.
     fn answered(&mut self, program: &str, args: &[&str]) -> Result<(Output, u32), RunError> {
         let mut tries = 1;
         loop {
@@ -390,7 +392,8 @@ impl WindowsService {
                         config.name
                     )));
                 }
-                (o, _) if args[0] == "create" => {
+                // After a try without an answer it may have been made.
+                (o, 1) if args[0] == "create" => {
                     let why = sc_failure("sc create", &o);
                     return Err(RegisterError::NothingWritten(Box::new(why)));
                 }
@@ -447,12 +450,12 @@ impl WindowsService {
             return Ok(());
         };
         let name = config.name.as_str();
-        let rights = match self.asked(SC, &["sdset", name, planned]) {
-            Ok(o) if !o.success() => {
+        let rights = match self.answered(SC, &["sdset", name, planned]) {
+            Ok((o, 1)) if !o.success() => {
                 return Err(NotUpdated::HeldBack(format!("sc sdset: {}", o.reason())));
             }
             Ok(_) => self.said(SC, &["sdshow", name]),
-            Err(why) => Err(why),
+            Err(why) => Err(format!("sc.exe sdset: {why}")),
         };
         let why = match rights {
             Ok(rights) if scm_setup::same_rights(&rights, planned) => return Ok(()),
@@ -466,15 +469,15 @@ impl WindowsService {
     fn delete_old(&mut self, name: &str, proof: &Differs) -> Result<Updated, NotUpdated> {
         log::warn!(service = name, why = proof.why(); "windows: the service is deleted and made again, because it reads back different from a new one");
         let said = |o: &Output| format!("sc delete: {}", o.reason());
-        match self.asked(SC, &["delete", name]) {
-            Ok(o) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => {
+        match self.answered(SC, &["delete", name]) {
+            Ok((o, _)) if o.success() || o.code == Some(sc_exit::DOES_NOT_EXIST) => {
                 Ok(Updated::Deleted(proof.start()))
             }
-            Ok(o) if o.code == Some(sc_exit::MARKED_FOR_DELETE) => {
-                Err(NotUpdated::MaybeDeleted(said(&o)))
+            Ok((o, 1)) if o.code != Some(sc_exit::MARKED_FOR_DELETE) => {
+                Err(NotUpdated::HeldBack(said(&o)))
             }
-            Ok(o) => Err(NotUpdated::HeldBack(said(&o))),
-            Err(why) => Err(NotUpdated::MaybeDeleted(why)),
+            Ok((o, _)) => Err(NotUpdated::MaybeDeleted(said(&o))),
+            Err(why) => Err(NotUpdated::MaybeDeleted(format!("sc.exe delete: {why}"))),
         }
     }
 
@@ -740,16 +743,16 @@ impl Backend for WindowsService {
             }
             Rights::NotKnown(why) => return Err(why),
         }
-        let set = match self.answered(SC, &["sdset", name, SDDL_DURING_UPDATE]) {
-            Ok((set, _)) => set,
-            Err(e) => {
-                return Ok(Held::NotKnown(format!(
-                    "sc sdset: {e}. It isn't known whether the users can still start it"
-                )));
-            }
+        let not_known = match self.answered(SC, &["sdset", name, SDDL_DURING_UPDATE]) {
+            Ok((o, _)) if o.success() => None,
+            Ok((o, 1)) => return Err(format!("sc sdset: {}", o.reason())),
+            Ok((o, _)) => Some(o.reason()),
+            Err(e) => Some(e.to_string()),
         };
-        if !set.success() {
-            return Err(format!("sc sdset: {}", set.reason()));
+        if let Some(why) = not_known {
+            return Ok(Held::NotKnown(format!(
+                "sc sdset: {why}. It isn't known whether the users can still start it"
+            )));
         }
         log::info!(service = name; "windows: until the update is done, only an administrator can start the service");
         Ok(Held::ForAdministrators)
@@ -791,24 +794,27 @@ impl Backend for WindowsService {
             }
             Ok(_) => {}
         }
-        match self.answered(SC, &["delete", &name]) {
+        let failed = match self.answered(SC, &["delete", &name]) {
             Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
                     || o.code == Some(sc_exit::MARKED_FOR_DELETE) =>
             {
-                let after = self.inspect();
-                // A service marked for deletion still runs and still writes to its log: the source goes only when the SCM
-                // no longer knows the service.
-                if after.registration == Registration::Absent {
-                    self.remove_event_source();
-                }
-                Ok(after)
+                None
             }
-            Ok((o, _)) => Err(UnregisterError::Failed(
-                sc_failure("sc delete", &o).to_string(),
-            )),
-            Err(e) => Err(UnregisterError::Failed(format!("sc.exe {e}"))),
+            Ok((o, _)) => Some(sc_failure("sc delete", &o).to_string()),
+            Err(e) => Some(format!("sc.exe {e}")),
+        };
+        let after = self.inspect();
+        let gone = after.registration == Registration::Absent;
+        // A service marked for deletion still runs and still writes to its log: the source goes only when the SCM no longer knows the service.
+        if gone {
+            self.remove_event_source();
+        }
+        match failed {
+            // A try that gave no answer may have deleted it.
+            Some(why) if !gone => Err(UnregisterError::Failed(why)),
+            _ => Ok(after),
         }
     }
 

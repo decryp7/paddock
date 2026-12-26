@@ -3379,6 +3379,103 @@ fn a_refused_job_that_nobody_can_look_at_removes_nothing() {
     );
 }
 
+/// The first try of `step` gives no answer, and `done` says whether it did its work all the same. The second try is refused with `code`.
+fn lost_and_then_refused(machine: &Machine, step: &str, done: bool, code: i32) {
+    let scm = machine.scm.clone();
+    let mut tries = 0;
+    machine.sys.on(step, move |args, _| {
+        tries += 1;
+        match tries {
+            1 => {
+                if done {
+                    assert!(scm.answer(args).success(), "{args:?}");
+                }
+                Err(no_answers()[0].clone())
+            }
+            2 => Ok(Output::code(code)),
+            _ => Ok(scm.answer(args)),
+        }
+    });
+}
+
+/// The codes of the second try (refused, the service manager can't be reached, marked for deletion), each with what the first one did.
+fn later_refusals() -> Vec<(i32, bool)> {
+    let codes = [5, 1722, 1072];
+    codes.map(|c| [(c, true), (c, false)]).concat()
+}
+
+/// The first try may have made the service, so this install takes it away again.
+#[test]
+fn a_create_that_is_refused_after_a_lost_answer_leaves_no_service() {
+    for (code, done) in later_refusals() {
+        let machine = Machine::new(Os::Windows, &FakeSystem::new(), 0);
+        lost_and_then_refused(&machine, "sc create", done, code);
+        let why = machine.install().unwrap_err();
+        let case = format!("{code}, done {done}: {why}");
+        assert!(!machine.registered(), "{case}");
+        assert_eq!(why.end, Some(End::NothingThere), "{case}");
+        assert!(case.contains("No service is installed"), "{case}");
+    }
+}
+
+#[test]
+fn a_delete_that_is_refused_after_a_lost_answer_is_not_known() {
+    for (code, done) in later_refusals() {
+        let machine = that_must_be_made_again();
+        lost_and_then_refused(&machine, "sc delete", done, code);
+        let why = machine.install().unwrap_err();
+        let case = format!("{code}, done {done}: {why}");
+        assert_eq!(why.end, Some(End::MaybeDeleted), "{case}");
+        assert!(!machine.ran("sc create"), "{case}");
+    }
+}
+
+/// An uninstall looks: gone is gone, and what is still there was refused.
+#[test]
+fn an_uninstall_that_is_refused_after_a_lost_answer_says_what_is_there() {
+    for (code, done) in later_refusals() {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        lost_and_then_refused(&machine, "sc delete", done, code);
+        let gone = machine.uninstall().is_ok();
+        assert_eq!(gone, done, "{code}, done {done}");
+        assert_eq!(machine.registered(), !done, "{code}, done {done}");
+    }
+}
+
+#[test]
+fn rights_that_are_refused_after_a_lost_answer_may_have_been_taken() {
+    for (code, done) in later_refusals() {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let during = crate::hardening::SDDL_DURING_UPDATE;
+        let step = format!("sc sdset DynoHelper {during}");
+        lost_and_then_refused(&machine, &step, done, code);
+        let why = machine.install().unwrap_err();
+        let kept = End::Kept {
+            for_administrators: true,
+        };
+        assert_eq!(why.end, Some(kept), "{code}, done {done}: {why}");
+        assert!(!machine.ran("sc stop"), "{code}, done {done}");
+    }
+}
+
+#[test]
+fn rights_that_are_refused_after_a_lost_answer_are_read_again() {
+    for (code, done) in later_refusals() {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        let planned = crate::hardening::SDDL_USERS_MAY_START;
+        let step = format!("sc sdset DynoHelper {planned}");
+        lost_and_then_refused(&machine, &step, done, code);
+        match machine.install() {
+            Ok(_) => assert!(done, "{code}"),
+            Err(why) => {
+                assert!(!done, "{code}: {why}");
+                let says = why.to_string();
+                assert!(says.contains("isn't known who can start it"), "{says}");
+            }
+        }
+    }
+}
+
 /// The first step of a new registration is refused, so this install made nothing. What is there now is another install's.
 #[test]
 fn an_install_that_wrote_nothing_removes_nothing() {
