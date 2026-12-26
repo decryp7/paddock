@@ -739,6 +739,7 @@ pub(crate) fn end_pinned_group(group: u32, keeper: ProcessId) -> Option<Leftover
 pub(crate) fn group_exists(group: u32) -> bool {
     let signalled = crate::sys::signal_group(group, 0);
     #[cfg(target_os = "linux")]
+    // conformance: dropped-error — an unreadable `/proc` leaves the signal's answer: something runs
     return signalled && group_runs_in_proc(std::path::Path::new("/proc"), group).unwrap_or(true);
     #[cfg(not(target_os = "linux"))]
     signalled

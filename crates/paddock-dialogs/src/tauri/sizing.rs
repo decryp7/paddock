@@ -186,6 +186,7 @@ fn carry_out<R: Runtime>(
         // echo, or the show would wait for the deadline. The configure that comes with the map repeats it (the state
         // takes that as no change) or differs (the window system's own say, taken as it comes).
         #[cfg(target_os = "linux")]
+        // conformance: dropped-error — not known counts as visible: then the window system says the size, and the show waits for it no longer than its limit
         if !window.is_visible().unwrap_or(true) {
             let (w, asked) = (window.clone(), PhysicalSize::new(r.width, r.height));
             on_main_thread(app, move || resized(&w, asked));

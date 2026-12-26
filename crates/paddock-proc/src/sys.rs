@@ -432,6 +432,7 @@ pub fn is_zombie(pid: u32) -> bool {
 /// Linux: the state letter of `/proc/<pid>/stat` is Z (zombie) or X (dead).
 #[cfg(target_os = "linux")]
 pub fn is_zombie(pid: u32) -> bool {
+    // conformance: dropped-error — one that cannot be read is not known to have ended, so it counts as running
     read_stat(pid).is_ok_and(|t| zombie_from_stat(&t))
 }
 
