@@ -91,6 +91,10 @@ pub struct RowKind {
     /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
     /// every key the tree's registers use; every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
     pub tree_tool: bool,
+    /// The row only reads the checked tree: it starts none of its programs, scripts, build scripts or tests. A red proof (`measure/*`, whose
+    /// guards may be taken out) runs these rows and no other ([`runs_on_red_proof`]). Without this mark a new row is left out there; every
+    /// other push runs it.
+    pub reads_only: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -109,6 +113,7 @@ const fn fixed(name: &'static str) -> RowKind {
         static_first: false,
         remote: Remote::No,
         tree_tool: false,
+        reads_only: false,
     }
 }
 
@@ -126,6 +131,7 @@ pub const ROWS: &[RowKind] = &[
         sync: Sync::Selected,
         lint: true,
         static_first: true,
+        reads_only: true,
         ..per_workspace("fmt")
     },
     RowKind {
@@ -140,6 +146,7 @@ pub const ROWS: &[RowKind] = &[
         sync: Sync::Required,
         static_first: true,
         tree_tool: true,
+        reads_only: true,
         ..fixed("gates-register")
     },
     // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
@@ -172,6 +179,7 @@ pub const ROWS: &[RowKind] = &[
         inactive: Inactive::Runs,
         static_first: true,
         main_push: true,
+        reads_only: true,
         ..per_workspace("lockfile")
     },
     RowKind {
@@ -188,18 +196,21 @@ pub const ROWS: &[RowKind] = &[
     // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s and no run slot.
     RowKind {
         static_first: true,
+        reads_only: true,
         ..fixed("secrets")
     },
     fixed("keychain"),
     RowKind {
         static_first: true,
         main_push: true,
+        reads_only: true,
         ..fixed("port-claims")
     },
     // Decision 400: C175 and C178 and the declaration table's order, read together, first in the plan and in seconds.
     RowKind {
         reads: Reads::Tree,
         static_first: true,
+        reads_only: true,
         ..fixed("registrations")
     },
     // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
@@ -222,6 +233,7 @@ pub const ROWS: &[RowKind] = &[
     fixed("job-model"),
     RowKind {
         static_first: true,
+        reads_only: true,
         ..fixed("locks-guard")
     },
     RowKind {
@@ -235,6 +247,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         main_push: true,
         static_first: true,
+        reads_only: true,
         ..fixed("merge-check")
     },
     // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
@@ -244,10 +257,14 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         static_first: true,
+        reads_only: true,
         ..fixed("moved-paths")
     },
     // ER-21 (landing run 11113): a new unresolved reference of the planner's model, read at the merge base and the tip; no compile.
-    fixed("unresolved-imports"),
+    RowKind {
+        reads_only: true,
+        ..fixed("unresolved-imports")
+    },
     fixed("pitwall-deny"),
     RowKind {
         reads: Reads::Tree,
@@ -336,6 +353,11 @@ pub fn kind_of(id: &str) -> Option<&'static RowKind> {
 /// Whether the row `id` runs with the tree's own tool when the caller names one ([`RowKind::tree_tool`]).
 pub fn runs_with_tree_tool(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.tree_tool)
+}
+
+/// Whether a red proof (`measure/*`) runs the row `id` ([`RowKind::reads_only`]); an unknown row is left out.
+pub fn runs_on_red_proof(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.reads_only)
 }
 
 /// The kind named `name` exactly (a first word of an id, or a whole fixed id).

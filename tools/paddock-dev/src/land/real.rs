@@ -516,49 +516,9 @@ impl Real {
     /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build), recorded with its hash.
     /// `Err` names the next step.
     fn main_tool(&mut self) -> Result<PathBuf, String> {
-        let (path, hash) = self.main_tool_at()?;
+        let (path, hash) = crate::tool_cache::of_main(&self.root)?;
         self.used(format!("main's tool {hash} ({})", path.display()));
         Ok(path)
-    }
-
-    fn main_tool_at(&self) -> Result<(PathBuf, String), String> {
-        let env = |k: &str| std::env::var(k).ok();
-        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-        let h = input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", "origin/main")
-            .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))?;
-        if input_hash::EMBEDDED == Some(h.hash.as_str()) {
-            return crate::tool_cache::self_exe()
-                .map(|p| (p, h.hash.clone()))
-                .map_err(|e| e.to_string());
-        }
-        let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-        let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
-        let listed = std::fs::read_dir(&dir).and_then(|d| d.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
-        let listed = match there(listed) {
-            There::Yes(listed) => listed,
-            There::No => Vec::new(),
-            There::NotKnown(e) => {
-                return Err(format!(
-                    "whether main's tool {} is built here is not known: {}: {e}",
-                    h.hash,
-                    dir.display()
-                ));
-            }
-        };
-        let is_tool = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-"));
-        // One that cannot be looked at stays the found one: running it says why.
-        let found = listed
-            .into_iter()
-            .filter(is_tool)
-            .find(|p| !matches!(there(p.metadata()), There::No));
-        found.map(|p| (p, h.hash.clone())).ok_or_else(|| {
-            format!(
-                "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
-                 which builds it, then land again",
-                h.hash,
-                dir.display()
-            )
-        })
     }
 
     /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).

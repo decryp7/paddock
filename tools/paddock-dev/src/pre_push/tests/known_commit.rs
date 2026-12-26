@@ -9,6 +9,7 @@ struct Fake {
     ls: Option<String>,
     ci: Result<u64, String>,
     landing: Landing,
+    mains_tool: Result<(), String>,
     asked: std::cell::RefCell<Vec<String>>,
 }
 impl Lookups for Fake {
@@ -24,12 +25,16 @@ impl Lookups for Fake {
         self.asked.borrow_mut().push(format!("landing {sha}"));
         self.landing.clone()
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        self.mains_tool.clone()
+    }
 }
 fn fake(ls: Option<&str>, ci: Result<u64, &str>) -> Fake {
     Fake {
         ls: ls.map(String::from),
         ci: ci.map_err(String::from),
         landing: Landing::NotHeld("no landing given to the fake".into()),
+        mains_tool: Ok(()),
         asked: Default::default(),
     }
 }
@@ -867,7 +872,7 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
     let with = |set: RowSet| {
         let mut a = args();
         a.refs_from_stdin = false;
-        a.set = set;
+        a.set = Some(set);
         a
     };
     assert_eq!(known::scope_of(&with(RowSet::All)), Some(Scope::Full));
@@ -880,7 +885,7 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
     assert!(!known::recordable(&with(RowSet::Slow), 0, 0, Exit::Ok));
     // The hook's own run with the land set is not a hook run: evidence is looked up only for the all set.
     let mut a = args();
-    a.set = RowSet::Land;
+    a.set = Some(RowSet::Land);
     assert!(!known::applicable(&a, &["a".repeat(40)]));
 }
 
@@ -976,7 +981,7 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     let land = PrePushArgs {
         root: Some(r.clone()),
         refs_from_stdin: false,
-        set: crate::pre_push::train_split::RowSet::Land,
+        set: Some(crate::pre_push::train_split::RowSet::Land),
         ..args()
     };
     let first = command_in(&land, &r, "", &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
@@ -1059,4 +1064,119 @@ fn goldens_stands_only_for_the_generators_the_record_checked() {
         !none.rows_for(&Ok(vec![])).contains(&"goldens".to_string()),
         "a record that names none stands for none"
     );
+}
+
+/// A repository whose one crate in `crates/` changed since main: `(folder, root, main's old tip, head)`.
+pub(super) fn repo_with_a_crate() -> (tempfile::TempDir, PathBuf, String, String) {
+    let (d, r, _one, _two) = repo();
+    let write = |file: &str, text: &str| {
+        let p = r.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("crates/Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n");
+    write(
+        "crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write("crates/a/src/lib.rs", "//! One.\n");
+    write(
+        "crates/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n",
+    );
+    clean_fixture(&r);
+    let old = git_text(&r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    git_text(&r, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
+    write("crates/a/src/lib.rs", "//! Two.\n");
+    git_text(&r, &["commit", "-q", "-am", "feat: two"]).unwrap();
+    let head = git_text(&r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    (d, r, old, head)
+}
+
+/// The rows started, and the report, of a push of `stdin`, or by hand (`None`), with the arguments as `with` changes them. The landing
+/// of main is held. No earlier run's record stands for it.
+pub(super) fn rows_with(r: &Path, stdin: Option<&str>, with: impl Fn(&mut PrePushArgs)) -> (Vec<String>, paddock_cli::Report) {
+    if state(r).try_exists().unwrap() {
+        std::fs::remove_dir_all(state(r)).unwrap();
+    }
+    let gates = standin_dev();
+    let mut a = PrePushArgs {
+        root: Some(r.to_path_buf()),
+        refs_from_stdin: stdin.is_some(),
+        ..args()
+    };
+    with(&mut a);
+    let mut look = fake(None, Err("no run"));
+    look.landing = Landing::Landable;
+    let off = crate::local_sccache::Lazy::off();
+    let rep = command_in(&a, r, stdin.unwrap_or_default(), &look, off, Some(&gates)).unwrap();
+    let mut ran = gates.ran.lock().unwrap().clone();
+    ran.sort();
+    (ran, rep)
+}
+
+/// How often a push of `stdin` made the tree ready.
+pub(super) fn readied(r: &Path, stdin: &str) -> usize {
+    let gates = super::Fake {
+        not_ready: Some(Vec::new()),
+        ..standin_dev()
+    };
+    let a = PrePushArgs {
+        root: Some(r.to_path_buf()),
+        ..args()
+    };
+    let off = crate::local_sccache::Lazy::off();
+    command_in(&a, r, stdin, &fake(None, Err("no run")), off, Some(&gates)).unwrap();
+    gates.readied.lock().unwrap().len()
+}
+
+/// The other tool than main's (an older hook started the worktree's own) refuses a red proof before any row, and so does a push that
+/// carries more than the proof. Every other push does not ask.
+#[test]
+fn graph_a_red_proof_is_checked_by_mains_tool_alone_and_goes_alone() {
+    let (_d, r, old, head) = repo_with_a_crate();
+    let zero = "0".repeat(40);
+    let push = |local: &str, remote: &str, mains_tool: Result<(), String>| {
+        let gates = standin_dev();
+        let a = PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        };
+        let mut look = fake(None, Err("no run"));
+        look.landing = Landing::Landable;
+        look.mains_tool = mains_tool;
+        let was = if remote == "refs/heads/main" { &old } else { &zero };
+        let line = format!("{local} {head} {remote} {was}\n");
+        let off = crate::local_sccache::Lazy::off();
+        let rep = command_in(&a, &r, &line, &look, off, Some(&gates)).unwrap();
+        let ran = gates.ran.lock().unwrap().len();
+        (ran, rep)
+    };
+    let other = || Err("this one (a) is not main's (b)".to_string());
+    let git = |a: &[&str]| git_text(&r, a).unwrap();
+    let (feat, proof) = ("refs/heads/feat/x", "refs/heads/measure/x");
+
+    let (ran, rep) = push(feat, proof, other());
+    assert_eq!((ran, rep.exit), (0, Exit::NotMeasured), "{}", rep.text);
+    assert!(
+        rep.text.contains("not main's (b)") && rep.text.contains("./dev hooks install") && rep.text.contains("<sha>:refs/heads/measure/"),
+        "{}",
+        rep.text
+    );
+    let (ran, rep) = push(feat, feat, other());
+    assert!(ran > 0 && rep.exit == Exit::Ok, "another branch keeps its own tool: {}", rep.text);
+    // Known by its local name, and by the branch of the worktree.
+    assert_eq!(push(proof, feat, Ok(())).1.exit, Exit::Findings);
+    git(&["checkout", "-q", "-b", "measure/x"]);
+    for (local, remote) in [("HEAD", feat), (&head, "refs/tags/v2"), (&head, "refs/heads/main")] {
+        let (ran, rep) = push(local, remote, Ok(()));
+        assert_eq!((ran, rep.exit), (0, Exit::Findings), "{remote}: {}", rep.text);
+        assert!(rep.text.contains("is pushed alone") && rep.text.contains(remote), "{}", rep.text);
+    }
+    let (ran, rep) = push("HEAD", proof, Ok(()));
+    assert!(ran > 0 && rep.exit == Exit::Ok, "{}", rep.text);
+    // Git that cannot say which branch it is: refused.
+    std::fs::write(r.join(".git/HEAD"), "ref: \n").unwrap();
+    let said = super::super::proof_guard::check(&r, "", &|| Ok(())).unwrap();
+    assert!(said.1.contains("is not known"), "{}", said.1);
 }

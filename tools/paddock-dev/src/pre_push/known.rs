@@ -114,7 +114,7 @@ impl Scope {
 
 /// The scope of the record a finished run of these arguments may leave: its row set (None for a partial one).
 pub fn scope_of(args: &PrePushArgs) -> Option<Scope> {
-    match args.set {
+    match args.rows() {
         super::train_split::RowSet::All => Some(Scope::Full),
         super::train_split::RowSet::Land => Some(Scope::Land),
         _ => None,
@@ -130,6 +130,8 @@ pub trait Lookups {
     /// Whether the sha may land on main (ER-49): `ci landing-held`'s answer ([`super::landing_held::landing_of`]). No default: a
     /// lookup that cannot say must say `NotHeld`, never be assumed to pass (ER-33).
     fn landing(&self, sha: &str) -> super::train_split::Landing;
+    /// Whether this program is the tool that origin/main holds; `Err` says why not, or why that is not known.
+    fn mains_tool(&self) -> Result<(), String>;
 }
 
 /// Whether this run may use evidence at all: the hook's push of commits, with no override of what is measured.
@@ -138,7 +140,7 @@ pub fn applicable(args: &PrePushArgs, pushed: &[String]) -> bool {
         && args.files.is_empty()
         && args.base.is_none()
         && args.only.is_empty()
-        && args.set == super::train_split::RowSet::All
+        && args.rows() == super::train_split::RowSet::All
         && !args.dry_run
         && !args.all_apps
         && !pushed.is_empty()

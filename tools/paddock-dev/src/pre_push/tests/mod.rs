@@ -356,6 +356,7 @@ fn ran_ok(id: &str, secs: f64) -> Row {
 }
 
 mod known_commit;
+mod what_runs;
 
 /// A stale npm install made conformance fail with "yaml cannot be loaded", which counted as a finding (2026-11-13).
 #[test]

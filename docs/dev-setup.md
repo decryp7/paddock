@@ -50,11 +50,15 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 
 Run `./dev hooks install` once per clone (from any worktree; it is shared) and again after the tool's hook changes. It puts the tracked
 `tools/githooks/pre-push` in the shared hooks folder: git's own pre-push hook, which runs `./dev check --pre-push --refs-from-stdin` on
-every push, and so the guard that refuses a push to `main` unless `./dev ci landing-held` says it may land (ER-49). It does not set
+every push that sends or deletes something, and so the guard that refuses a push to `main` unless `./dev ci landing-held` says it may land (ER-49). It does not set
 `core.hooksPath` and leaves `commit-msg` and the other lefthook hooks (`npx lefthook install`) alone; a pre-push file that is not ours
 (lefthook's old stub, or any other) is kept as `pre-push.old`. pre-push is not in `lefthook.yml` on purpose: lefthook skips a pre-push
 hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
 reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
+
+The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). The hook asks it for main's tool when a red proof (`measure/*`)
+is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
+tool, and that one refuses a red proof.
 
 ## Where things live
 

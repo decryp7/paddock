@@ -454,3 +454,58 @@ fn an_agents_push_leaves_what_the_server_has() {
     let (went, said) = push("", &[to, "--delete", "work"]);
     assert!(went && has("refs/heads/work").is_empty(), "a person: {said}");
 }
+
+/// The program itself, the way the hook of before 27 December 2026 starts it (roadmap 1800 and 1810): a worktree's own `./dev`, whatever is
+/// pushed. A push of nothing is one line; a red proof is refused, because this program is not the one that the fixture's main holds; and
+/// `hooks main-tool`, which the new hook asks, prints the path of main's tool and nothing else, or refuses.
+#[test]
+fn an_older_hook_stays_safe_with_this_program_and_main_tool_names_mains_own() {
+    let d = tempfile::tempdir().unwrap();
+    let (mine, _one, two) = base_and_pushed(d.path());
+    std::fs::create_dir_all(mine.join("tools/paddock-dev")).unwrap();
+    std::fs::write(mine.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\n").unwrap();
+    git(&mine, &["add", "tools"]);
+    git(&mine, &["commit", "-q", "-m", "a tool"]);
+    git(&mine, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let home = d.path().join("home");
+    let run = |args: &[&str], stdin: &str| {
+        let lines = d.path().join("lines");
+        std::fs::write(&lines, stdin).unwrap();
+        let out = crate::dev_bin::command()
+            .args(args)
+            .current_dir(&mine)
+            .env("PADDOCK_DEV_HOME", &home)
+            .env("PADDOCK_PREPUSH_STATE", d.path().join("state"))
+            .env("PADDOCK_PREPUSH_WORKTREES", d.path().join("work"))
+            .stdin(std::fs::File::open(&lines).unwrap())
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+    };
+    let hook = ["check", "--pre-push", "--refs-from-stdin", "--remote", "origin"];
+    let (code, out, err) = run(&hook, "");
+    assert_eq!((code, out.lines().count()), (0, 1), "{out}{err}");
+    assert!(out.contains("sends nothing"), "{out}");
+    let zero = "0".repeat(40);
+    let (code, out, err) = run(&hook, &format!("refs/heads/x {two} refs/heads/measure/x {zero}\n"));
+    assert_eq!(code, 6, "{out}{err}");
+    assert!(
+        out.contains("main's tool checks a red proof") && out.contains("is not main's ("),
+        "{out}{err}"
+    );
+
+    let (code, out, err) = run(&["hooks", "main-tool"], "");
+    assert!(code != 0 && out.is_empty(), "main's tool is not built: {out}{err}");
+    let hash = err
+        .split("main's tool ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(err.contains("./dev self hash"), "the way out: {err}");
+    let tool = home.join("bin").join(hash).join("paddock-dev-here");
+    std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+    std::fs::write(&tool, "x").unwrap();
+    let (code, out, err) = run(&["hooks", "main-tool"], "");
+    assert_eq!((code, out.trim_end()), (0, tool.to_str().unwrap()), "{err}");
+}

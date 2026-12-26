@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Developer tool: a push starts only what it needs (roadmap 1800 and 1810)
+
+- A `git push` that sends nothing says so in one line and starts no tool. Input from git that was cut or can't be read is refused.
+- `./dev check --pre-push` by hand does what a developer's push does: the fast rows, and it names the host tests it left out. The full gate is
+  `--set all`. Before, both ran every host test of what the branch had changed.
+- A push of a red proof (`measure/*`) is checked by main's tool, never by the branch's own, which may have guards taken out. Only rows that start
+  nothing of the checked tree run; the output names the others. Such a branch is pushed alone. New: `./dev hooks main-tool`.
+- After this lands, run `./dev hooks install` once in a checkout of `origin/main`. Until then the older hook refuses a red proof through the new tool.
+
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 
 - `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,

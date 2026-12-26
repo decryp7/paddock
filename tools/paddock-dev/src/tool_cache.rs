@@ -409,6 +409,55 @@ pub fn release_self() {
     }
 }
 
+/// The hash of the tool that `origin/main` holds: what [`crate::input_hash::EMBEDDED`] says in a binary built from it.
+pub fn main_hash(root: &Path) -> Result<String, String> {
+    use crate::input_hash::{Real, compute_at};
+    let env = |k: &str| std::env::var(k).ok();
+    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    compute_at(&Real, &env, &vars, root, "tools/paddock-dev", "origin/main")
+        .map(|h| h.hash)
+        .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))
+}
+
+/// Main's tool and its hash: this binary when it is that build, else the cached one. It builds nothing; `Err` names the next step.
+pub fn of_main(root: &Path) -> Result<(PathBuf, String), String> {
+    let hash = main_hash(root)?;
+    if crate::input_hash::EMBEDDED == Some(hash.as_str()) {
+        return self_exe().map(|p| (p, hash)).map_err(|e| e.to_string());
+    }
+    let envmap: HashMap<String, String> = crate::process_env::vars().collect();
+    cached(&home(&envmap)?, &hash).map(|p| (p, hash))
+}
+
+/// The tool of `hash` in the cache `home`.
+fn cached(home: &Path, hash: &str) -> Result<PathBuf, String> {
+    let dir = home.join("bin").join(hash);
+    let listed = std::fs::read_dir(&dir).and_then(|d| d.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let listed = match there(listed) {
+        There::Yes(listed) => listed,
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            return Err(format!(
+                "whether main's tool {hash} is built here is not known: {}: {e}",
+                dir.display()
+            ));
+        }
+    };
+    let is_tool = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-"));
+    // One that cannot be looked at stays the found one: running it says why.
+    let found = listed
+        .into_iter()
+        .filter(is_tool)
+        .find(|p| !matches!(there(p.metadata()), There::No));
+    found.ok_or_else(|| {
+        format!(
+            "main's tool {hash} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
+             which builds it, then run this again",
+            dir.display()
+        )
+    })
+}
+
 /// This program, to start again as a child: its own hold when it has one ([`hold_self`]), else its own path ([`self_exe_of`]).
 /// The one way paddock-dev names itself as a child's program.
 ///

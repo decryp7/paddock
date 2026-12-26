@@ -231,8 +231,8 @@ pub fn path_reason<'m>(message: &'m str, key: &str, path: &str) -> Option<&'m st
         })
 }
 
-/// Branches used only for a measurement. [`measurement_refusal`] keeps them out of `land` and `merge`; the push hook gives them the fast rows only
-/// (`pre_push::push_shape::SCRATCH_PREFIXES`).
+/// Branches used only for a measurement. [`measurement_refusal`] keeps them out of `land` and `merge`; the push hook has main's tool check
+/// them, with the rows that start nothing of their tree (`pre_push::proof_guard`).
 pub const MEASURE_PREFIX: &str = "refs/heads/measure/";
 
 /// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a

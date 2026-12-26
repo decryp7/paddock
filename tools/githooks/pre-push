@@ -2,17 +2,72 @@
 # Paddock's git pre-push hook (user, 2026-11-29): installed by `./dev hooks install` into <git-common-dir>/hooks/pre-push, one copy for
 # every worktree. It is not run through lefthook: lefthook 2.2.2 skips a whole pre-push hook ("no matching push files") whenever its own
 # list of files, a diff of HEAD against the upstream, is empty, which is true for a push of a sha from a checkout that sits at its
-# upstream; that skipped the main guard on a landing. git's stdin (one `<local ref> <local sha> <remote ref> <remote sha>` line per ref,
-# githooks(5)) goes straight to the gate, which reads it and checks the commit being pushed. No bypass variable (ER-39); a gate that
-# cannot start refuses the push (ER-33).
+# upstream; that skipped the main guard on a landing. git's lines (one `<local ref> <local sha> <remote ref> <remote sha>` per ref,
+# githooks(5)) are read here once, whole, and given on to the gate, which checks the commit being pushed. No bypass variable (ER-39); a
+# gate that cannot start refuses the push (ER-33).
+#
+# Which tool looks at the push is decided here, before any tool starts (roadmap 1800 and 1810):
+# - a push that sends nothing starts none;
+# - a red proof (a measure/* ref, or a push from a worktree on a measure/* branch) may have guards taken out of its own tool, so main's
+#   tool looks at it. The tool that `./dev hooks install` put beside this hook, built from main, says where that is. A red proof in a
+#   worktree without a branch, pushed under another name, cannot be recognised: give its branch a measure/ name;
+# - every other push is checked by the checkout's own ./dev.
+refuse() {
+    echo "::error::pre-push: refused: $1 Next step: $2" >&2
+    exit 1
+}
+unread="what git sends could not be read, so what this push does is not known."
+# With a closed standard input $(...) would hand cat its own pipe, and it would wait for ever.
+(exec 3<&0) 2>/dev/null || refuse "$unread" "push again; report it if it happens twice."
+# The x keeps the newlines at the end, which $(...) drops: a last line without one was cut.
+refs=$(cat && printf x) || refuse "$unread" "push again; report it if it happens twice."
+refs=${refs%x}
+if [ -z "$refs" ]; then
+    echo "pre-push: the push sends nothing (git named no ref), so there is nothing to check." >&2
+    exit 0
+fi
+nl='
+'
+case $refs in
+    *"$nl") refs=${refs%"$nl"} ;;
+    *) refuse "the last line that git sent was cut, so what this push does is not known." "push again; report it if it happens twice." ;;
+esac
 # git runs a hook from the top of the working tree; the explicit cd keeps that true for any caller.
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$(pwd)
 if ! cd "$top" 2>/dev/null; then
     echo "::error::pre-push: the top folder $top of this checkout cannot be entered. Next step: run git push from inside a worktree of the Paddock repository." >&2
     exit 1
 fi
+# 1 is a checkout without a branch; anything else is no answer.
+code=0
+branch=$(git symbolic-ref --quiet HEAD) || code=$?
+[ "$code" -le 1 ] || refuse "git cannot say which branch is checked out in $top (exit $code)." "run git status there, repair what it names, then push again."
+case "$branch $refs" in
+    *refs/heads/measure/*)
+        common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "git cannot say where its shared folder is." "run git status in $top, then push again."
+        installed=$common/paddock/hooks/paddock-dev
+        [ -x "$installed" ] || installed=$installed.exe
+        again="run ./dev hooks install once in a checkout of origin/main, then push again."
+        [ -x "$installed" ] || refuse "a red proof (measure/*) is checked by main's tool, and no tool is installed in $common/paddock/hooks." "$again"
+        # A --local install can be any branch's build.
+        case $(cat "$common/paddock/hooks/paddock-dev.stamp.json") in
+            *'"local": false'*) ;;
+            *) refuse "a red proof (measure/*) is checked by main's tool, and nothing says that the tool in $common/paddock/hooks was built from main." "$again" ;;
+        esac
+        # As ./dev does: git's variables name the pushing worktree, and the command rules judge what an agent types, not this.
+        unset GIT_DIR GIT_WORK_TREE
+        export DEVKIT_RULES_JUDGED=1
+        tool=$("$installed" hooks main-tool) || refuse "main's tool, which checks a red proof (measure/*), could not be had; the reason stands above." "do what it says, then push again. When it says nothing about main's tool, the installed one is too old: $again"
+        [ -x "$tool" ] || refuse "main's tool, which checks a red proof (measure/*), is not at '$tool'." "$again"
+        exec "$tool" check --pre-push --refs-from-stdin --remote "$1" <<REFS
+$refs
+REFS
+        ;;
+esac
 if [ ! -x ./dev ]; then
     echo "::error::pre-push: $top/dev is missing or not executable, so the push gate cannot run. Next step: check out the full tree (not a sparse cone), then push again." >&2
     exit 1
 fi
-exec ./dev check --pre-push --refs-from-stdin --remote "$1"
+exec ./dev check --pre-push --refs-from-stdin --remote "$1" <<REFS
+$refs
+REFS

@@ -1886,15 +1886,13 @@ Options:
           Let these not-measured rows (their full ids, for example `clippy-windows apps/dyno`) pass the push; each use is logged. Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated)
 
       --set <SET>
-          The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
+          The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it left to CI. `all` is the full gate, with the host tests of everything the change reaches; `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
 
           Possible values:
           - all:  Every row (a developer's push, the member gate as before)
           - fast: Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched when it is green
           - slow: The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch
           - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves a pass record of scope `land` (`known::Scope`): it stands for the same commit's developer push (the same rows) and gives a push to main the rows it passed, and counts as no full-set pass
-          
-          [default: all]
 
       --cancel-ci-run <CANCEL_CI_RUN>
           With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed)
@@ -3143,6 +3141,7 @@ Usage: dev hooks [OPTIONS] <COMMAND>
 Commands:
   install           Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
   install-launcher  Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source
+  main-tool         Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -3171,6 +3170,15 @@ Options:
       --root <ROOT>  The repository root (default: the top level of the current folder)
       --base <BASE>  The revision the launcher is read from [default: origin/main]
   -h, --help         Print help
+
+=== hooks main-tool
+Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
+
+Usage: dev hooks main-tool [OPTIONS]
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
 
 === runs
 Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have

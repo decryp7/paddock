@@ -52,6 +52,7 @@ pub mod main_guard;
 pub mod open_records;
 pub mod outcome;
 pub mod overlap;
+pub mod proof_guard;
 pub mod push_shape;
 pub mod remote_phase;
 pub mod reuse;
@@ -121,12 +122,13 @@ pub struct PrePushArgs {
     /// Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated).
     #[arg(long, value_delimiter = ',')]
     pub accept_not_measured: Vec<String>,
-    /// The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is
-    /// dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run
+    /// The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it
+    /// left to CI. `all` is the full gate, with the host tests of everything the change reaches; `fast` is everything but the host tests, run
+    /// before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI. A `slow` run
     /// records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the
     /// pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run.
-    #[arg(long, value_enum, default_value_t = train_split::RowSet::All)]
-    pub set: train_split::RowSet,
+    #[arg(long, value_enum)]
+    pub set: Option<train_split::RowSet>,
     /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
     #[arg(long)]
     pub cancel_ci_run: Option<u64>,
@@ -149,6 +151,17 @@ pub struct PrePushArgs {
     /// tree's own registers (`gates-register`, `goldens`), run with it; every row that touches shared state stays with this program.
     #[arg(long, value_name = "PATH")]
     pub tree_tool: Option<PathBuf>,
+}
+
+impl PrePushArgs {
+    /// The rows this run takes before its shape leaves any out.
+    fn rows(&self) -> train_split::RowSet {
+        self.set.unwrap_or(train_split::RowSet::All)
+    }
+    /// Whether the caller says which rows it wants.
+    fn names_its_rows(&self) -> bool {
+        self.set.is_some() || !self.only.is_empty() || self.member_gate
+    }
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -423,6 +436,13 @@ impl known::Lookups for RealLookups {
     fn landing(&self, sha: &str) -> train_split::Landing {
         landing_held::landing_of(crate::ci_runs::SERVER, crate::ci_server::REPO, known::CI_WORKFLOW, sha, &self.root)
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        let main = crate::tool_cache::main_hash(&self.root)?;
+        match crate::input_hash::EMBEDDED {
+            Some(own) if own == main => Ok(()),
+            own => Err(format!("this one ({}) is not main's ({main})", own.unwrap_or("of unknown origin"))),
+        }
+    }
 }
 
 /// The command.
@@ -469,6 +489,9 @@ impl known::Lookups for OnceLookups<'_> {
     fn landing(&self, sha: &str) -> train_split::Landing {
         self.inner.landing(sha)
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        self.inner.mains_tool()
+    }
 }
 
 /// [`command`] with the repository, git's pre-push lines and the outside lookups given, and the executor of the gates (`None`: the
@@ -485,13 +508,19 @@ fn command_in(
     let _entry_guard = paddock_env::vars()
         .find(|(k, _)| k == detached_slow::ENTRY_VAR)
         .map(|(_, v)| detached_slow::EntryGuard::new(PathBuf::from(v)));
-    // What the push is decides what runs (push_shape.rs: one table). A person's run, with no stdin, is the full gate.
+    // Input that was cut says nothing of the push: it is refused, never read as "nothing to check".
+    if args.refs_from_stdin
+        && let Some(why) = push_shape::cut(stdin)
+    {
+        return Ok(not_read(why));
+    }
+    // What the push is decides what runs (push_shape.rs: one table).
     let shape = if args.refs_from_stdin {
         push_shape::classify(stdin, &|sha| {
             git_text(root, &["cat-file", "-t", sha]).is_some_and(|t| t.trim() == "blob")
         })
     } else {
-        push_shape::Shape::Branch
+        push_shape::by_hand(args.names_its_rows())
     };
     // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
     // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
@@ -523,17 +552,17 @@ fn command_in(
     let pushes = if args.refs_from_stdin {
         match parse_push(stdin) {
             Ok(p) => p,
-            Err(why) => {
-                return Ok(Report::new(
-                    json!({"gates": [], "changed": 0, "outcome": "not measured"}),
-                    format!("::error::pre-push: not measured: {why}. Next step: push again; report it if git sent this line."),
-                )
-                .with_exit(Exit::NotMeasured));
-            }
+            Err(why) => return Ok(not_read(&why)),
         }
     } else {
         Vec::new()
     };
+    if args.refs_from_stdin
+        && let Some((exit, line)) = proof_guard::check(&root, stdin, &|| known::Lookups::mains_tool(look))
+    {
+        return Ok(Report::new(json!({"gates": [], "changed": 0, "proof_guard": "refused"}), line).with_exit(exit));
+    }
+    let red_proof = matches!(shape, push_shape::Shape::RedProof);
     let pushed: Vec<String> = pushes.iter().map(|p| p.sha.clone()).collect();
     // Every pushed commit's base comes first: a pass record counts only when it was measured from that base or an older one.
     let bases: Vec<(String, String)> = match &args.base {
@@ -741,8 +770,8 @@ fn command_in(
     };
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
-    planned = train_split::select(planned, args.set);
-    if args.set == train_split::RowSet::Land {
+    planned = train_split::select(planned, args.rows());
+    if args.set == Some(train_split::RowSet::Land) {
         let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
         planned = rest;
         notes.push(format!(
@@ -761,7 +790,11 @@ fn command_in(
     }
     // A scratch push leaves the slow rows and member-audits to the train's member gate (push_shape.rs, user decision 171); a developer's
     // push leaves the host tests to CI (decision 550) and says which ones did not run here, so a green push is not read as tested.
-    if rule.skip_slow && args.set != train_split::RowSet::Slow {
+    if red_proof {
+        let (rest, line) = push_shape::skip_for_red_proof(planned);
+        planned = rest;
+        notes.push(line);
+    } else if rule.skip_slow && args.set != Some(train_split::RowSet::Slow) {
         if matches!(shape, push_shape::Shape::Main) {
             planned = push_shape::skip_for_main(planned, plan["paddockDev"].as_bool().unwrap_or(false));
             // The landing check passed these rows on this exact commit (its record, scope land, measured from main's old tip or older): the
@@ -784,6 +817,9 @@ fn command_in(
         } else if matches!(shape, push_shape::Shape::Developer) {
             (planned, _) = push_shape::skip_for_developer(planned);
             notes.extend(push_shape::untested_line(&planned));
+            if !args.refs_from_stdin {
+                notes.push("by hand this runs the rows of a developer's push and leaves no pass record; the full gate is `./dev check --pre-push --set all`".into());
+            }
         } else {
             let (rest, left_out) = push_shape::skip_for_scratch(planned);
             planned = rest;
@@ -806,10 +842,16 @@ fn command_in(
     // The entry makes the tree ready before any row reads it (decision 356, ER-45: a row never prepares anything): the eager prerequisites
     // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
     // the command that makes them.
-    if let Err(why) = ex.readiness() {
+    // The rows of a red proof need none of it, and making it runs the tree's own install scripts.
+    let readiness = if red_proof {
+        Err("nothing of a red proof's tree is started")
+    } else {
+        ex.readiness()
+    };
+    if let Err(why) = &readiness {
         eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
     }
-    if let Ok(ready) = ex.readiness() {
+    if let Ok(ready) = readiness {
         let p = crate::prerequisites::before_rows::prepare(
             "pre-push",
             &work,
@@ -852,7 +894,7 @@ fn command_in(
     let slow_sha = checked
         .clone()
         .or_else(|| head_sha.clone())
-        .filter(|_| args.set == train_split::RowSet::Slow && !args.dry_run);
+        .filter(|_| args.set == Some(train_split::RowSet::Slow) && !args.dry_run && !red_proof);
     if let Some(sha) = &slow_sha
         && let Err(e) = train_split::start(&state, sha)
     {
@@ -1010,6 +1052,10 @@ fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>) -> Va
 /// what it is (never another shape's words) and none is a pass.
 fn nothing_to_check(shape: &push_shape::Shape) -> Report {
     match shape {
+        push_shape::Shape::Nothing => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::empty_push().json()}),
+            "pre-push: the push sends nothing (git named no ref), so there is nothing to check.".to_string(),
+        ),
         push_shape::Shape::DeleteOnly(refs) => Report::new(
             json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
             format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
@@ -1024,6 +1070,15 @@ fn nothing_to_check(shape: &push_shape::Shape) -> Report {
                 .to_string(),
         ),
     }
+}
+
+/// The refusal of a push whose lines cannot be read.
+fn not_read(why: &str) -> Report {
+    Report::new(
+        json!({"gates": [], "changed": 0, "outcome": "not measured"}),
+        format!("::error::pre-push: not measured: {why}. Next step: push again; report it if git sent this."),
+    )
+    .with_exit(Exit::NotMeasured)
 }
 
 /// Whether every commit a `gate/*` push sends has a slow run under way in this repository's state folder ([`crate::ci_runs::slow_record::started`]).
@@ -1045,7 +1100,7 @@ fn remote_job_of(
     _graph: &crate::plan::RepoGraph,
 ) -> Option<RemoteJob> {
     let _ = facts;
-    if !real || args.set != train_split::RowSet::Slow || args.member_gate || args.dry_run {
+    if !real || args.set != Some(train_split::RowSet::Slow) || args.member_gate || args.dry_run {
         return None;
     }
     let cfg = crate::ci_runs::gate_config::GateConfig::read(work).ok().filter(|c| c.remote)?;
@@ -1264,7 +1319,7 @@ const STDIN_LIMIT: u64 = 1 << 20;
 
 /// Standard input, for `--refs-from-stdin`: refused when it is a terminal (nothing would ever end it) and bounded.
 fn read_stdin() -> Result<String, CliError> {
-    use std::io::{IsTerminal, Read};
+    use std::io::IsTerminal;
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(
@@ -1272,12 +1327,20 @@ fn read_stdin() -> Result<String, CliError> {
                 .with_hint("Let git run it (the pre-push hook passes the lines), or leave the flag out to check the working tree."),
         );
     }
+    read_lines(stdin.lock(), STDIN_LIMIT)
+}
+
+/// All of `from`: an error when it cannot be read to its end or is longer than `limit` bytes, never a part of it.
+fn read_lines(from: impl std::io::Read, limit: u64) -> Result<String, CliError> {
     let mut text = String::new();
-    stdin
-        .lock()
-        .take(STDIN_LIMIT)
-        .read_to_string(&mut text)
-        .map_err(|e| CliError::failure(format!("Standard input could not be read: {e}.")))?;
+    let read = std::io::Read::read_to_string(&mut from.take(limit + 1), &mut text);
+    read.map_err(|e| CliError::failure(format!("git's pre-push input could not be read: {e}.")).with_hint("Push again."))?;
+    if text.len() as u64 > limit {
+        return Err(CliError::failure(format!(
+            "git's pre-push input is longer than {limit} bytes, so it was not read to its end."
+        ))
+        .with_hint("Push fewer refs at once."));
+    }
     Ok(text)
 }
 
