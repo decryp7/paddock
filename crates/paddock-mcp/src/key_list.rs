@@ -135,17 +135,20 @@ impl FileKeys {
         }
     }
 
-    /// Whether the file parses and holds a list other than the one this store knows.
-    fn changed_by_hand(&self) -> bool {
+    /// Refuses when the file holds a list other than the one this store knows, or one that can't be compared with it.
+    fn unchanged(&self) -> Result<(), String> {
         match there(self.listed()) {
-            There::Yes(keys) => keys != *self.known.lock().unwrap_or_else(PoisonError::into_inner),
-            There::No => false,
-            There::NotKnown(why) => {
-                log::warn!(
-                    "The saved AI access key list cannot be compared with the one in use: {why}"
-                );
-                false
+            There::Yes(keys)
+                if keys == *self.known.lock().unwrap_or_else(PoisonError::into_inner) =>
+            {
+                Ok(())
             }
+            There::Yes(_) => Err(RESTART.into()),
+            There::No => Ok(()),
+            There::NotKnown(why) => Err(format!(
+                "The AI access key list ({}) cannot be compared with the one in use, so it is not written over: {why}. Repair it or move it away, then try again",
+                self.path.display()
+            )),
         }
     }
 
@@ -231,9 +234,7 @@ impl KeyListStore for FileKeys {
     fn save(&self, entries: &[KeyEntry]) -> Result<(), String> {
         secure_folder(&self.path);
         // A list put there by hand (restored, or fixed with chmod) is never overwritten, however often this is tried.
-        if self.changed_by_hand() {
-            return Err(RESTART.into());
-        }
+        self.unchanged()?;
         let list = KeyFile {
             keys: entries.to_vec(),
         };
