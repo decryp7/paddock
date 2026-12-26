@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Coverage: one cut profile no longer fails the whole measurement (roadmap 1823)
+
+- `paddock-proc`: the test children write no coverage profile. Most tests end their child, and one that was ended while it wrote left a cut file.
+- New command `./dev coverage-profiles <folder>`: names each damaged and each empty profile and always prints one line with the counts. More than 10,
+  no whole profile, or an answer that is not known is "not measured", exit 6.
+- The coverage of `crates/` and of Pitwall runs the tests without a report, then this command, then `cargo llvm-cov report --failure-mode all`.
+  The minimum of 90 % and Pitwall's 99 % are as before.
+
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 
 - `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,

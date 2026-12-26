@@ -938,6 +938,10 @@ jobs:
       # runs only where there is a window system (PADDOCK_REAL_WINDOWS=1: the `dialog-window-probe` job), so no ordinary test reaches it.
       # The gate (`./dev coverage-gate`, tools/paddock-dev/src/coverage_gate.rs) leaves out only the `#[tauri::command]` attribute lines: llvm-cov charges every
       # region of the macro's generated wrapper to that line, which no test can all reach.
+      # A program that is ended by force while it writes leaves a cut or empty profile, and one of those fails the merge of all (runs 9011 and
+      # 12570). So the tests run without a report, `./dev coverage-profiles` names and counts these files (always one line; more than 10, or an
+      # answer that is not known, is "not measured" and red), and the report leaves them out. A program that was ended before it began to write
+      # leaves no file, so nobody can count it here.
       # This is also Linux's all-features test run (the crate leg skips its own on Linux): the real-browser tests of
       # paddock-chromium must find the image's Chrome for Testing instead of skipping.
       # Coverage runs only in the nightly (`os_full`), a release's gates and a tag (user decision 2026-11-26, ADR 0116 D4 amended): a train, a

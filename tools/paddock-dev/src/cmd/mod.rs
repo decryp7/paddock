@@ -39,6 +39,7 @@ mod check;
 mod ci;
 mod conformance;
 mod coverage_gate;
+mod coverage_profiles;
 mod debrief;
 mod deps;
 mod disk;

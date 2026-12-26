@@ -5517,3 +5517,19 @@ agents (1-minute load 11 to 27), so the times are an indication; the numbers of 
   because several failures are compared with the same earlier one. Reading each once is the next gain; more readers bring none.
 - A read of the tool holds on to a server that is gone for 300 s. The overview gives one request 120 s and all of them 300 s; no request begins after
   that. Before `Reached`, each source waited on its own, one after the other: a run was stopped after 25 minutes.
+
+## Damaged coverage profiles of the crates' tests (2026-12-26, roadmap 1823)
+
+- **Command:** the suite of `crates/` under `cargo llvm-cov nextest --profile ci --workspace --all-features --no-report`, then
+  `llvm-profdata merge -sparse --failure-mode=all` over all profiles, on the Linux runner (30 cores, Rust 1.100.0, cargo-llvm-cov 0.9.1; runs 12578
+  and 12581). The limit `MAX_UNUSABLE` of `./dev coverage-profiles` (10) comes from here.
+
+| Suite | Files | Damaged | Empty | Coverage |
+| --- | --- | --- | --- | --- |
+| 1 | 7497 | 1 | 1 | 95.74 % |
+| 2 | 7636 | 2 | 3 | 95.72 % |
+| 3 | 7871 | 2 | 0 | 95.72 % |
+| 4, test children of `paddock-proc` without a profile | 7058 | 0 | 0 | 95.68 % |
+
+- The chain test alone: 48 of 120 runs left a damaged file; without the children's profiles 0 of 120.
+- The look itself takes 0.3 s for 7501 files of 272 bytes (dev Mac, 27 December 2026); with the real files it is not measured.
