@@ -79,8 +79,13 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Option<String> {
         if !matches!(out.outcome, Outcome::Exited(_)) {
             continue;
         }
-        if let Some(p) = parse_probe_output(&out.stdout_text()) {
-            return Some(p);
+        match out.stdout().up_to(END) {
+            Ok(said) => {
+                if let Some(p) = said.as_deref().and_then(parse_probe_output) {
+                    return Some(p);
+                }
+            }
+            Err(cut) => log::warn!("The PATH of {} is not known: {cut}", shell.display()),
         }
     }
     None
@@ -169,6 +174,36 @@ mod tests {
         );
         let said = crate::testchild::log_lines().join("\n");
         assert!(said.contains("could not be asked for its PATH"), "{said}");
+    }
+
+    /// A start file that prints a lot, or that leaves a program behind which holds the output, doesn't cost the `PATH` when it came.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_counts_when_its_end_came_whatever_else_is_cut() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let ask = |lines: &str, limit| {
+            let shell = t.path().join("shell");
+            std::fs::write(&shell, format!("#!/bin/sh\n{lines}\n")).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testchild::log_lines();
+            (
+                ask_shell(&shell, limit),
+                crate::testchild::log_lines().join("\n"),
+            )
+        };
+        let (long, much) = (Duration::from_secs(60), "printf '%0100000d' 0");
+        let path = format!("printf '{BEGIN}/a:/b{END}'");
+        assert_eq!(ask(&path, long).0.as_deref(), Some("/a:/b"));
+        let found = ask(&format!("{path}; {much}"), long).0;
+        assert_eq!(found.as_deref(), Some("/a:/b"));
+        // clock: expires — the program left behind holds the output longer than this
+        let left = ask(&format!("{path}; sleep 30 &"), Duration::from_secs(2)).0;
+        assert_eq!(left.as_deref(), Some("/a:/b"));
+        // The end didn't come: nobody knows the `PATH`, and the log says why.
+        let (none, said) = ask(&format!("{much}; {path}"), long);
+        assert_eq!(none, None);
+        assert!(said.contains("more than 65536 bytes"), "{said}");
     }
 
     #[test]

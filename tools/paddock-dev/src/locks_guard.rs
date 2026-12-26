@@ -314,11 +314,11 @@ impl Metadata for RealMetadata {
             .args(["metadata", "--locked", "--format-version", "1"]);
         let out = run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 27)).map_err(|e| format!("cargo could not run: {e}"))?;
         if !out.success() {
-            let err = out.stderr_text();
+            let err = out.stderr().shown();
             let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
             return Err(tail[tail.len().saturating_sub(3)..].join(" | "));
         }
-        serde_json::from_str(&out.stdout_text()).map_err(|e| format!("cargo metadata printed no JSON: {e}"))
+        serde_json::from_str(&out.stdout().text()?).map_err(|e| format!("cargo metadata printed no JSON: {e}"))
     }
 }
 

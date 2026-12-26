@@ -261,6 +261,22 @@ pub(crate) fn cacheable(args: &[&str]) -> bool {
     saw_rev
 }
 
+/// What git printed to its two streams. After exit 0 the standard output has to be whole, after exit 1 ("no", a conflict) both, because a
+/// line of the error output may say why nothing was found. After any other end they only show why git failed.
+pub(crate) fn answer(out: &paddock_proc::Output) -> Result<(String, String), paddock_proc::Cut> {
+    whole_no(out)?;
+    Ok((out.printed()?, out.stderr().shown()))
+}
+
+/// Refuses a "no" (exit 1) of which a part is missing.
+fn whole_no(out: &paddock_proc::Output) -> Result<(), paddock_proc::Cut> {
+    if matches!(out.outcome, paddock_proc::Outcome::Exited(st) if st.code() == Some(1)) {
+        out.stdout().bytes()?;
+        out.stderr().bytes()?;
+    }
+    Ok(())
+}
+
 impl<'a> Git<'a> {
     /// Reads the repository at `root`.
     pub fn new(root: &'a Path) -> Git<'a> {
@@ -392,9 +408,6 @@ impl<'a> Git<'a> {
             stderr: why,
         };
         let out = run_bounded(cmd, Limits::new(TIMEOUT).max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
-        if out.truncated {
-            return Err(fail(format!("wrote more than {} bytes", self.max_output)));
-        }
         if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) {
             return Err(fail(format!("did not finish ({:?})", out.outcome)));
         }
@@ -404,32 +417,43 @@ impl<'a> Git<'a> {
     fn run_git(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
         let out = self.exec(args)?;
         if status_1_is_empty && matches!(out.outcome, paddock_proc::Outcome::Exited(st) if st.code() == Some(1)) {
-            return Ok(out.stdout);
+            whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
+            return out.stdout().bytes().map(<[u8]>::to_vec).map_err(|cut| self.cut(args, &cut));
         }
         if !out.success() {
-            let err = out.stderr_text();
+            let err = out.stderr().shown();
             let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
             return Err(GitError {
                 args: args.join(" "),
                 stderr: tail,
             });
         }
-        Ok(out.stdout)
+        out.stdout().bytes().map(<[u8]>::to_vec).map_err(|cut| self.cut(args, &cut))
+    }
+
+    fn cut(&self, args: &[&str], cut: &paddock_proc::Cut) -> GitError {
+        GitError {
+            args: args.join(" "),
+            stderr: cut.to_string(),
+        }
     }
 
     /// Runs git and returns what it printed whatever its exit status (an error only when it did not run or finish).
     pub fn output(&self, args: &[&str]) -> Result<Out, GitError> {
         let out = self.exec(args)?;
+        let (stdout, stderr) = answer(&out).map_err(|cut| self.cut(args, &cut))?;
         Ok(Out {
             ok: out.success(),
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
+            stdout,
+            stderr,
         })
     }
 
     /// Runs git for a yes/no question (`rev-parse --verify --quiet`): exit 0 is true, any other status false.
     pub fn succeeds(&self, args: &[&str]) -> Result<bool, GitError> {
-        Ok(self.exec(args)?.success())
+        let out = self.exec(args)?;
+        whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
+        Ok(out.success())
     }
 
     /// Standard output as text (lossy UTF-8).
@@ -505,12 +529,12 @@ impl<'a> Git<'a> {
             .map_err(|e| format!("git {} could not run: {e}", args.join(" ")))?;
         match out.outcome {
             paddock_proc::Outcome::Exited(st) if st.code() == Some(0) => Ok(true),
-            paddock_proc::Outcome::Exited(st) if st.code() == Some(1) => Ok(false),
+            paddock_proc::Outcome::Exited(st) if st.code() == Some(1) => Ok(whole_no(&out).map(|()| false)?),
             _ => Err(format!(
                 "git {} failed ({:?}): {}",
                 args.join(" "),
                 out.outcome,
-                out.stderr_text().trim()
+                out.stderr().last_words().trim()
             )),
         }
     }
@@ -640,6 +664,27 @@ pub fn short(rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every end of git with every text: a "no" of which a part is missing is not known, and neither is a list.
+    #[test]
+    fn an_answer_of_git_that_may_lack_a_line_is_not_known() {
+        use paddock_proc::{Outcome, Output};
+        type Text = fn(Output) -> Output;
+        // For each text whether it is an answer at exit 0, 1 and 128, and whether a "no" is.
+        let table: [(&str, Text, [bool; 3]); 4] = [
+            ("whole", |o| o, [true, true, true]),
+            ("cut", Output::cut_stdout, [false, false, true]),
+            ("the error output cut", Output::cut_stderr, [true, false, true]),
+            ("held", Output::held, [false, false, true]),
+        ];
+        for (what, how, known) in table {
+            for (code, known) in [0, 1, 128].into_iter().zip(known) {
+                let out = how(Output::fake(Outcome::fake_exit(code), "a\n", "b\n"));
+                assert_eq!(answer(&out).is_ok(), known, "{what} at exit {code}");
+                assert_eq!(whole_no(&out).is_ok(), known || code == 0, "{what} at exit {code}");
+            }
+        }
+    }
 
     /// A folder that is a git repository (no commit needed).
     fn empty_repo() -> tempfile::TempDir {
@@ -1005,7 +1050,7 @@ mod tests {
     fn a_read_longer_than_the_cap_is_an_error_never_a_cut_answer() {
         let here = Path::new(".");
         let err = Git::new(here).with_max_output(4).text(&["--version"]).unwrap_err();
-        assert!(err.stderr.contains("wrote more than 4 bytes"), "{err}");
+        assert!(err.stderr.contains("printed more than 4 bytes"), "{err}");
         assert!(Git::new(here).text(&["--version"]).unwrap().starts_with("git version"));
     }
 }

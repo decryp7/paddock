@@ -114,7 +114,8 @@ fn stats_once(server: &Server<'_>, env: &HashMap<String, String>, limit: Duratio
     if !r.success {
         return None;
     }
-    Some((finished_work(&r.stdout)?, requests_in(&r.stdout), t.elapsed().as_secs_f64()))
+    let said = r.stdout.ok()?;
+    Some((finished_work(&said)?, requests_in(&said), t.elapsed().as_secs_f64()))
 }
 
 /// One structured event in `<run>/events.jsonl`: one JSON object a line, bounded (the file is moved aside past [`EVENTS_LIMIT`]). Never an

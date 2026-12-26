@@ -131,7 +131,7 @@ impl Ops for RealOps {
             .timeout(self.git_limit);
         let ran = call.run(&self.env, &mut io::sink())?;
         if ran.success {
-            Ok(ran.stdout.trim().to_string())
+            Ok(ran.stdout?.trim().to_string())
         } else {
             Err(format!("git {} failed ({}): {}", args.join(" "), ran.how, ran.stderr.trim()))
         }

@@ -12,7 +12,7 @@ use crate::sight::Text;
 use crate::time::Now;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_env::{There, there};
-use paddock_proc::{Limits, Outcome};
+use paddock_proc::{Limits, Outcome, Output};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -477,7 +477,7 @@ impl Store {
             return waiting;
         }
         let push = [&SILENT_SERVER[..], &["push", "--quiet"]].concat();
-        let why = match self.git(&push) {
+        let why = match self.done(&push) {
             Ok(_) => return Push::Done,
             Err(why) => why,
         };
@@ -555,19 +555,27 @@ impl Store {
         command
     }
 
-    /// Runs git in the folder; the error is git's own words. A slow git is waited for, one in which nothing moves any more is ended: on a
-    /// machine that is busy with something else a push to a folder beside this one took over 30 s (run 11983).
+    /// What git prints to a question; the error is git's own words, or that a part of the answer is missing.
     fn git(&self, args: &[&str]) -> Result<String, String> {
+        self.done(args)?
+            .stdout()
+            .text()
+            .map_err(|cut| cut.to_string())
+    }
+
+    /// Runs git in the folder until it has ended well; the error is git's own words. A slow git is waited for, one in which nothing moves any more is ended: on a
+    /// machine that is busy with something else a push to a folder beside this one took over 30 s (run 11983).
+    fn done(&self, args: &[&str]) -> Result<Output, String> {
         let mut command = self.command();
         command.args(args);
         let out = paddock_proc::run_bounded(command, Limits::hang_guarded())
             .map_err(|e| e.to_string())?;
         if out.success() {
-            return Ok(out.stdout_text());
+            return Ok(out);
         }
         Err(match out.outcome {
             Outcome::TimedOut => "git was ended because it did not get on".into(),
-            _ => first_words(&out.stderr_text(), &out.stdout_text()),
+            _ => first_words(&out.stderr().shown(), &out.stdout().shown()),
         })
     }
 
@@ -773,7 +781,7 @@ impl Store {
             let mut args = first.to_vec();
             args.push("--");
             args.extend(files);
-            self.git(&args).map_err(|why| {
+            self.done(&args).map_err(|why| {
                 failed(
                     format!("git did not commit the change ({why})"),
                     "Repair that, then run it again.",

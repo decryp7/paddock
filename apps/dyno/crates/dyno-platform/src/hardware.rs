@@ -353,7 +353,7 @@ impl SmartctlWear {
         // smartctl's exit status is a bit mask of findings, not a failure flag: judge the JSON.
         let out = crate::process::run_with_timeout(cmd, tool_timeout()).map_err(|e| e.to_string())?;
         Ok(Run {
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stdout: out.stdout().map_err(|e| e.to_string())?,
             code: out.status.code(),
             ms: started.elapsed().as_millis() as u64,
         })

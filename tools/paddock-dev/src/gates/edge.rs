@@ -233,14 +233,24 @@ fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
         Ok(o) => o,
         Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
     };
+    count_of(&out)
+}
+
+/// What the JavaScript host said.
+fn count_of(out: &paddock_proc::Output) -> super::register::Count {
+    use super::register::Count;
     let paddock_proc::Outcome::Exited(status) = out.outcome else {
         return Count::NotMeasured("it did not finish in 300 s".to_string());
     };
-    let (err, code) = (out.stderr_text(), status.code().unwrap_or(-1));
+    // Both streams decide: a part may lack a finding, or the word that there is no such check.
+    let (text, err) = match (out.stdout().text(), out.stderr().text()) {
+        (Ok(text), Ok(err)) => (text, err),
+        (Err(cut), _) | (_, Err(cut)) => return Count::NotMeasured(cut.to_string()),
+    };
     if err.contains("unknown check") {
         return Count::NotACheck;
     }
-    parse_count(code, &out.stdout_text(), &err)
+    parse_count(status.code().unwrap_or(-1), &text, &err)
 }
 
 fn first_line(s: &str) -> String {
@@ -483,6 +493,19 @@ pub fn base_register(root: &Path, base: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A report that came only in part may lack a finding, or the word that there is no such check.
+    #[test]
+    fn a_report_that_came_only_in_part_is_not_measured() {
+        use crate::gates::register::Count;
+        use paddock_proc::{Outcome, Output};
+        let ran = |code| Output::fake(Outcome::fake_exit(code), r#"{"findings":[]}"#, "");
+        assert_eq!(super::count_of(&ran(0)), Count::Findings(0));
+        for cut in [ran(0).cut_stdout(), ran(0).cut_stderr(), ran(1).held(), ran(2).cut_stderr()] {
+            let got = super::count_of(&cut);
+            assert!(matches!(&got, Count::NotMeasured(why) if why.contains(" output")), "{got:?}");
+        }
+    }
+
     #[test]
     fn a_hosts_report_is_counted_only_when_it_looked() {
         use crate::gates::register::Count;

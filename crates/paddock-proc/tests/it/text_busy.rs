@@ -36,7 +36,7 @@ fn a_bounded_run_of_a_program_held_open_for_writing_starts_after_the_retry() {
     cmd.arg("started");
     let out = run_bounded(cmd, Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
     assert!(out.success(), "{out:?}");
-    assert_eq!(out.stdout_text().trim(), "started");
+    assert_eq!(out.stdout().text().unwrap().trim(), "started");
     assert!(
         retries_for(&format!("start {}", path.display())) >= 1,
         "the start was refused and tried again"

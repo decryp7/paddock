@@ -264,20 +264,23 @@ fn run_input_noting(
         paddock_proc::Outcome::Exited(_) => Ok(out),
         paddock_proc::Outcome::OutputCap => Err(std::io::Error::other(format!("it wrote more than {} MiB", MAX_REPLY >> 20))),
         paddock_proc::Outcome::TimedOut => {
-            let text = out.stderr_text();
-            let keep: Vec<&str> = text.trim().lines().rev().take(5).collect();
-            let said = keep.into_iter().rev().collect::<Vec<_>>().join(" | ");
-            let said = if said.is_empty() {
-                String::new()
-            } else {
-                format!("; its stderr so far: {said}")
-            };
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("it did not finish within {} seconds{said}", limit.as_secs()),
-            ))
+            let why = not_finished(&out, limit);
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, why))
         }
     }
+}
+
+/// Why there is no answer of a program that met `limit`; a silent one adds nothing.
+fn not_finished(out: &paddock_proc::Output, limit: Duration) -> String {
+    let text = out.stderr().last_words();
+    let keep: Vec<&str> = text.trim().lines().rev().take(5).collect();
+    let said = keep.into_iter().rev().collect::<Vec<_>>().join(" | ");
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!("; its stderr so far: {said}")
+    };
+    format!("it did not finish within {} seconds{said}", limit.as_secs())
 }
 
 /// The real thing, through `paddock-proc` (stdin only for `git hash-object`, which reads it and ends).
@@ -295,22 +298,13 @@ impl Exec for Real {
             crate::git_env::remove_from(&mut cmd);
         }
         let out = match stdin {
-            None => {
-                let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| fail(e.to_string()))?;
-                if !out.success() {
-                    return Err(fail(out.stderr_text().trim().to_string()));
-                }
-                out.stdout_text()
-            }
-            Some(bytes) => {
-                let out = run_input(cmd, bytes, TIMEOUT).map_err(|e| fail(e.to_string()))?;
-                if !out.success() {
-                    return Err(fail(out.stderr_text().trim().to_string()));
-                }
-                out.stdout_text()
-            }
+            None => run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| fail(e.to_string()))?,
+            Some(bytes) => run_input(cmd, bytes, TIMEOUT).map_err(|e| fail(e.to_string()))?,
         };
-        Ok(out)
+        if !out.success() {
+            return Err(fail(out.stderr().shown().trim().to_string()));
+        }
+        out.stdout().text().map_err(|cut| fail(cut.to_string()))
     }
 }
 
@@ -496,7 +490,18 @@ mod tests {
     fn a_run_with_input_reads_a_large_reply_while_the_child_runs() {
         let bytes = vec![b'x'; 1 << 20];
         let out = run_input(proc_command("cat"), &bytes, Duration::from_secs(20)).expect("finishes");
-        assert_eq!(out.stdout.len(), bytes.len());
+        assert_eq!(out.stdout().bytes().unwrap().len(), bytes.len());
+    }
+
+    #[test]
+    fn a_program_that_met_its_limit_is_told_with_its_own_words_and_a_silent_one_with_none() {
+        use paddock_proc::{Outcome, Output};
+        let told = |words| {
+            let out = Output::fake(Outcome::TimedOut, "", words).stopped();
+            not_finished(&out, Duration::from_secs(3))
+        };
+        assert_eq!(told(""), "it did not finish within 3 seconds");
+        assert_eq!(told("a\nb\n"), "it did not finish within 3 seconds; its stderr so far: a | b");
     }
 
     #[test]

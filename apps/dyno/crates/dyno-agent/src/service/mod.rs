@@ -22,10 +22,12 @@ use std::time::Duration;
 pub const LABEL: &str = "net.decryptology.dyno.agent";
 
 /// What the OS says about the service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// Not registered.
     NotInstalled,
+    /// The OS gave no whole answer, and why: nothing is started, stopped or registered because of it.
+    NotKnown(String),
     /// Registered; `running` says whether the OS has it up, `current` whether it points at this executable.
     Installed {
         /// The OS has the job running (or loaded).
@@ -49,7 +51,7 @@ impl Runner for SystemRunner {
         let mut cmd = command(program);
         cmd.args(args);
         let out = run_with_timeout(cmd, Duration::from_secs(20)).map_err(|e| e.to_string())?;
-        Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+        Ok((out.status.success(), out.stdout().map_err(|e| e.to_string())?))
     }
 }
 
@@ -229,12 +231,14 @@ impl Service {
                     return Status::NotInstalled;
                 };
                 let current = text.contains(&*self.exe.to_string_lossy());
-                let running = self
-                    .runner
-                    .run("/bin/launchctl", &["print", &format!("{}/{LABEL}", self.domain())])
-                    .map(|(ok, out)| ok && out.contains("state = running"))
-                    .unwrap_or(false);
-                Status::Installed { running, current }
+                let asked = self.runner.run("/bin/launchctl", &["print", &format!("{}/{LABEL}", self.domain())]);
+                match asked {
+                    Ok((ok, out)) => Status::Installed {
+                        running: ok && out.contains("state = running"),
+                        current,
+                    },
+                    Err(why) => Status::NotKnown(why),
+                }
             }
             Os::Linux => Status::NotInstalled,
             Os::Windows => match self
@@ -245,7 +249,8 @@ impl Service {
                     running: true,
                     current: out.contains(&*self.exe.to_string_lossy()),
                 },
-                _ => Status::NotInstalled,
+                Ok((false, _)) => Status::NotInstalled,
+                Err(why) => Status::NotKnown(why),
             },
         }
     }
@@ -270,7 +275,10 @@ impl Service {
                 self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE, "/f"])?;
                 Ok(true)
             }
-            _ => Ok(false),
+            Ok(_) => Ok(false),
+            Err(why) => Err(format!(
+                "Whether an older Dyno left its start entry is not known, so none was removed: {why}. Try again."
+            )),
         }
     }
 
@@ -286,13 +294,18 @@ impl Service {
     }
 
     /// Re-registers when the service is installed but stale (another executable, or launchd cannot spawn it).
-    /// Returns whether it did. Not installed stays not installed: Dyno never installs itself unasked.
+    /// Returns whether it did. Not installed stays not installed: Dyno never installs itself unasked. When the OS doesn't say what is
+    /// there, nothing is changed: registering again would end an agent that runs.
     pub fn ensure(&mut self) -> Result<bool, String> {
         match self.status() {
             Status::Installed { running, current } if !current || (!running && self.os == Os::Mac) => {
                 self.install()?;
                 Ok(true)
             }
+            Status::NotKnown(why) => Err(format!(
+                "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
+                 `dyno-agent service install` registers it again."
+            )),
             _ => Ok(false),
         }
     }
@@ -354,6 +367,7 @@ impl Verbs for Service {
     fn status(&mut self) -> String {
         match Service::status(self) {
             Status::NotInstalled => "not installed".to_string(),
+            Status::NotKnown(why) => format!("not known: {why}"),
             Status::Installed { running, current } => format!(
                 "installed, {}{}",
                 if running { "running" } else { "not running" },

@@ -90,7 +90,11 @@ pub fn load_manifests_within(exe: &Path, bound: Duration) -> Result<Vec<Manifest
             return Err(format!("the plugins wrote more than {} MiB", MAX_MANIFESTS_BYTES >> 20));
         }
     }
-    let manifests: Vec<Manifest> = serde_json::from_slice(&out.stdout).map_err(|e| format!("the plugins' manifests are not valid: {e}"))?;
+    let printed = out
+        .stdout()
+        .bytes()
+        .map_err(|cut| format!("the plugins' manifests are not known: {cut}"))?;
+    let manifests: Vec<Manifest> = serde_json::from_slice(printed).map_err(|e| format!("the plugins' manifests are not valid: {e}"))?;
     for m in &manifests {
         m.check()?;
     }

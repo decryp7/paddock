@@ -186,7 +186,7 @@ impl CodesignRun for SystemCodesign {
         let mut cmd = crate::process::command(CODESIGN);
         cmd.args(codesign_args(paths));
         let out = crate::process::run_with_timeout(cmd, CODESIGN_TIMEOUT)?;
-        Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()))
+        Ok((out.status.success(), out.stderr()?))
     }
 }
 

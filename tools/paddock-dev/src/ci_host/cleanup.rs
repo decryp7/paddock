@@ -102,7 +102,14 @@ impl Procs for OsProcs<'_> {
             if !ran.success {
                 return Vec::new();
             }
-            return parse_table(&ran.stdout)
+            let table = match ran.stdout {
+                Ok(table) => table,
+                Err(cut) => {
+                    eprintln!("::warning::the processes left by the job are not known: {cut}");
+                    return Vec::new();
+                }
+            };
+            return parse_table(&table)
                 .into_iter()
                 .map(|(pid, cmd, line)| Proc {
                     id: ProcessId::new(pid, StartTime::from_micros(0)),

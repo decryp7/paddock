@@ -283,7 +283,7 @@ fn run(env: &Env, dir: &Path, program: &str, args: &[&str]) -> String {
 fn ended_well(cmd: std::process::Command, what: &str) -> String {
     let out = run_bounded(cmd, Limits::hang_guarded()).expect("the program starts");
     assert!(out.success(), "{what}: {}", crate::log_text::describe_output(&out));
-    out.stdout_text().trim().to_string()
+    out.stdout().text().expect("all of what it printed").trim().to_string()
 }
 
 /// Marks a fake program executable (Unix; a no-op elsewhere): the probes find programs only when the job could run them.

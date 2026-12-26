@@ -62,14 +62,31 @@ pub enum Made {
 }
 
 /// One git child's answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     /// It exited 0.
     pub ok: bool,
-    /// Its standard output (a runner that joins the two streams puts both here).
-    pub out: String,
+    /// Its standard output (a runner that joins the two streams puts both here). After a good end it is all of it, or why it is not;
+    /// after a bad one it is what there is, to show.
+    pub out: Result<String, String>,
     /// Its standard error.
     pub err: String,
+}
+
+impl Ran {
+    /// How git ended and what it said.
+    pub fn of(out: &paddock_proc::Output) -> Ran {
+        Ran {
+            ok: out.success(),
+            out: out.printed().map_err(|cut| cut.to_string()),
+            err: out.stderr().shown(),
+        }
+    }
+
+    /// Its standard output, to show.
+    pub fn shown(&self) -> &str {
+        self.out.as_ref().unwrap_or_else(|cut| cut)
+    }
 }
 
 /// Makes the merge commit and rewrites its message. The merge's parents and tree are the maker's; the message is the entry's.
@@ -149,9 +166,9 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> TreeMaker<F> {
     fn commit(&mut self, message: &str) -> Result<String, String> {
         let ran = (self.git)(&["commit-tree", &self.tree, "-p", &self.first, "-p", &self.second, "-m", message])?;
         if !ran.ok {
-            return Err(format!("git commit-tree failed: {}", format!("{}{}", ran.out, ran.err).trim()));
+            return Err(format!("git commit-tree failed: {}", format!("{}{}", ran.shown(), ran.err).trim()));
         }
-        Ok(ran.out.trim().to_string())
+        Ok(ran.out?.trim().to_string())
     }
 }
 
@@ -192,9 +209,12 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> MergeMaker<F> {
     fn head(&mut self) -> Result<String, String> {
         let ran = (self.git)(&["rev-parse", "HEAD"])?;
         if !ran.ok {
-            return Err(format!("git rev-parse HEAD failed: {}", format!("{}{}", ran.out, ran.err).trim()));
+            return Err(format!(
+                "git rev-parse HEAD failed: {}",
+                format!("{}{}", ran.shown(), ran.err).trim()
+            ));
         }
-        Ok(ran.out.trim().to_string())
+        Ok(ran.out?.trim().to_string())
     }
 
     /// Runs `lead` with the message and `tail` after it, the way [`MessageArg`] says.
@@ -254,7 +274,7 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> Maker for MergeMaker<F> {
         if !ran.ok {
             return Err(format!(
                 "git commit --amend (adding the merge's answers) failed: {}",
-                format!("{}{}", ran.out, ran.err).trim()
+                format!("{}{}", ran.shown(), ran.err).trim()
             ));
         }
         self.head()
@@ -265,6 +285,16 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> Maker for MergeMaker<F> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// A merge that was made stays made when its long list of files was cut; only who reads that list is refused.
+    #[test]
+    fn a_good_end_stays_one_when_its_text_was_cut() {
+        use paddock_proc::{Outcome, Output};
+        let ran = Ran::of(&Output::fake(Outcome::fake_exit(0), "a\n", "").cut_stdout());
+        assert!(ran.ok && ran.out.is_err() && ran.shown().contains("more than"), "{ran:?}");
+        let ran = Ran::of(&Output::fake(Outcome::fake_exit(1), "CONFLICT\n", "").cut_stdout());
+        assert!(!ran.ok && ran.shown().starts_with("CONFLICT"), "{ran:?}");
+    }
 
     /// A maker that records what it was asked and makes commits named `c1`, `c2`, ...
     struct Fake {
@@ -278,7 +308,7 @@ mod tests {
             if self.refuse {
                 return Ok(Made::Refused(Ran {
                     ok: false,
-                    out: "CONFLICT".into(),
+                    out: Ok("CONFLICT".into()),
                     err: String::new(),
                 }));
             }
@@ -370,7 +400,7 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             panic!("not checked")
         })
         .unwrap();
-        assert!(matches!(out, Merged::Refused(ref r) if r.out == "CONFLICT"));
+        assert!(matches!(out, Merged::Refused(ref r) if r.shown() == "CONFLICT"));
         let mut m = Fake {
             calls: RefCell::default(),
             refuse: false,

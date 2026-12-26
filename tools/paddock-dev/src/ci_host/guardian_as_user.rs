@@ -66,10 +66,8 @@ impl Machine for Real<'_> {
             return Err(why);
         }
         let ran = ran?;
-        ran.stdout
-            .trim()
-            .parse()
-            .map_err(|_| format!("`id -u` said '{}'", ran.stdout.trim()))
+        let said = ran.stdout?;
+        said.trim().parse().map_err(|_| format!("`id -u` said '{}'", said.trim()))
     }
 
     fn has_program(&self, program: &str) -> bool {
@@ -498,7 +496,7 @@ mod tests {
             Ok(Ran {
                 success: !failed,
                 how: if failed { "exit 101".into() } else { "exit 0".into() },
-                stdout: String::new(),
+                stdout: Ok(String::new()),
                 stderr: if call.display().starts_with("cargo build ") {
                     STAND_IN_BUILD.to_string()
                 } else {

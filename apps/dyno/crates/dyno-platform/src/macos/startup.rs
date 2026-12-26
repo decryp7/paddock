@@ -127,9 +127,9 @@ impl RealLaunchctl {
         cmd.args(args);
         let out = crate::process::run_with_timeout(cmd, Duration::from_secs(15))?;
         if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            out.stdout()
         } else {
-            let err = String::from_utf8_lossy(&out.stderr);
+            let err = out.stderr_shown();
             Err(PlatformError::Failed(format!(
                 "launchctl said: {}",
                 err.lines().next().unwrap_or("it failed").trim()

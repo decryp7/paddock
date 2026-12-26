@@ -231,6 +231,9 @@ fn a_cancel_ends_a_run_in_progress_and_nothing_starts_after_it() {
     });
     let out = out.expect("the run started");
     assert!(!out.success(), "a cancelled run did not succeed: {out:?}");
+    for printed in [out.stdout(), out.stderr()] {
+        assert!(printed.text().is_err(), "a part counts as whole: {out:?}");
+    }
     // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it
     assert!(
         began.elapsed() < HANG_GUARD,
@@ -264,7 +267,7 @@ fn a_childs_working_and_temp_folder_is_the_scopes_folder_which_goes_at_the_end()
     cmd.stdout(Stdio::piped());
     let out = scope.run(cmd, Limits::new(HANG_GUARD)).unwrap();
     assert!(out.success(), "{out:?}");
-    let text = out.stdout_text();
+    let text = out.stdout().text().unwrap();
     let canon = |p: &Path| paddock_env::winpath::real(p).unwrap();
     let line = |word: &str| {
         text.lines()
@@ -291,7 +294,9 @@ fn a_kept_folder_stays_and_a_childs_own_working_folder_is_kept() {
     cmd.stdout(Stdio::piped()).current_dir(dir.path());
     let out = scope.run(cmd, Limits::new(HANG_GUARD)).unwrap();
     let cwd = out
-        .stdout_text()
+        .stdout()
+        .text()
+        .unwrap()
         .lines()
         .find_map(|l| l.strip_prefix("cwd ").map(PathBuf::from))
         .unwrap();
@@ -461,7 +466,9 @@ fn measure_grace() {
             c.env("PADDOCK_SCOPE_TEST_UNDER", dir.path());
             let out = paddock_proc::run_bounded(c, Limits::new(HANG_GUARD)).unwrap();
             let us = out
-                .stdout_text()
+                .stdout()
+                .text()
+                .unwrap()
                 .lines()
                 .find_map(|l| l.strip_prefix("first-start ").map(str::to_owned))
                 .unwrap();

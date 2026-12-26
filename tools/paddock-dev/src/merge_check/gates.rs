@@ -48,6 +48,26 @@ pub struct GateRun {
     pub wire: Option<serde_json::Value>,
 }
 
+impl GateRun {
+    /// What the tool said when it ran as a program. After a good end it must be whole; after another one it only shows why.
+    pub(super) fn of(out: &paddock_proc::Output) -> Result<GateRun, String> {
+        let code = match out.outcome {
+            paddock_proc::Outcome::Exited(st) => st.code(),
+            _ => None,
+        };
+        let stdout = out.printed()?;
+        let wire = stdout
+            .lines()
+            .find(|l| l.starts_with('{'))
+            .and_then(|l| serde_json::from_str(l).ok());
+        Ok(GateRun {
+            code,
+            text: format!("{stdout}\n{}", out.stderr().shown()).trim().to_string(),
+            wire,
+        })
+    }
+}
+
 /// Starts the fast gates of a checkout against a base.
 pub trait Gates {
     /// Runs `check --pre-push --member-gate --base <base>` in `root`, with `extra` arguments after the member-gate ones (the member's
@@ -89,21 +109,7 @@ pub fn run_pre_push_with(program: &Path, root: &Path, base: &str, extra: &[&str]
         .arg(root)
         .current_dir(root);
     let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`check --pre-push` could not run: {e}"))?;
-    let code = match out.outcome {
-        paddock_proc::Outcome::Exited(st) => st.code(),
-        _ => None,
-    };
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let wire = stdout
-        .lines()
-        .find(|l| l.starts_with('{'))
-        .and_then(|l| serde_json::from_str(l).ok());
-    let text = format!("{}\n{}", stdout, out.stderr_text());
-    Ok(GateRun {
-        code,
-        text: text.trim().to_string(),
-        wire,
-    })
+    GateRun::of(&out)
 }
 
 fn step(exit: Exit, outcome: &str, base: &str, text: Vec<String>, rows: &str) -> Step {
@@ -270,6 +276,18 @@ mod tests {
     use paddock_cli::outcome::{Sha, ToolVersion, TreeId, UnixSeconds};
     use paddock_cli::{CheckId, Finding, measure};
     use serde_json::Value;
+
+    #[test]
+    fn a_green_answer_that_came_only_in_part_is_no_answer() {
+        use paddock_proc::{Outcome, Output};
+        let ran = |code| Output::fake(Outcome::fake_exit(code), "a\n{\"x\":1}\n", "b\n");
+        let whole = GateRun::of(&ran(0)).unwrap();
+        assert!(whole.code == Some(0) && whole.text.ends_with('b'), "{whole:?}");
+        assert!(GateRun::of(&ran(0).cut_stdout()).is_err());
+        assert!(GateRun::of(&ran(0).held()).is_err());
+        let red = GateRun::of(&ran(5).cut_stdout()).unwrap();
+        assert!(red.code == Some(5) && red.text.contains("not all of it"), "{red:?}");
+    }
 
     struct Fake(Result<GateRun, String>);
     impl Gates for Fake {

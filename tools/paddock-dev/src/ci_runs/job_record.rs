@@ -593,7 +593,7 @@ fn versions(tools: &[String]) -> Option<Value> {
                     Err(paddock_proc::RunError::NotFound(_)) => return None,
                     out => out.ok(),
                 };
-                let text = out.filter(|o| o.success()).map(|o| o.stdout_text());
+                let text = out.filter(|o| o.success()).and_then(|o| o.stdout().text().ok());
                 let version = text.as_deref().and_then(|t| t.lines().next()).map(|line| {
                     let line = line.trim();
                     let line = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);

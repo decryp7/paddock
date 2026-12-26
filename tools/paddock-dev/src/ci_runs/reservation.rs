@@ -126,9 +126,9 @@ impl Held for LockSlots {
         let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)))
             .map_err(|e| format!("`ci slot status` could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("`ci slot status` failed: {}", out.stderr_text().trim()));
+            return Err(format!("`ci slot status` failed: {}", out.stderr().shown().trim()));
         }
-        let text = out.stdout_text();
+        let text = out.stdout().text()?;
         let json: serde_json::Value = text
             .lines()
             .find(|l| l.starts_with('{'))

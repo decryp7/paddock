@@ -208,7 +208,7 @@ mod tests {
             .env("PADDOCK_PROC_MODE", "print_env");
         let out =
             crate::run_bounded(c, crate::Limits::new(std::time::Duration::from_secs(60))).unwrap();
-        let text = out.stdout_text();
+        let text = out.stdout().text().unwrap();
         let seen = crate::testchild::lines(&text);
         assert!(
             seen.contains(&"PADDOCK_PROC_AMBIENT=ambient-value"),

@@ -166,8 +166,8 @@ fn tree_has(krate: &str, target: &str) -> Result<bool, String> {
     let (cmd, _private) = cmd.into_parts();
     let out =
         dyno_platform::process::run_with_timeout(cmd, Duration::from_secs(120)).map_err(|e| format!("cargo tree could not run: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = out.stdout().map_err(|e| e.to_string())?;
+    let stderr = out.stderr_shown();
     let found = stdout.lines().any(|l| l.starts_with(&format!("{krate} v")));
     let clean = out.status.success() || stderr.contains("did not match any packages") || stderr.contains("nothing to print");
     eprintln!(

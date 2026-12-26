@@ -918,7 +918,7 @@ fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (
         cmd.env("PADDOCK_SCCACHE", "off");
     }
     let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::wait::HANG_GUARD)).unwrap();
-    (out.stdout_text().trim().to_string(), out.stderr_text())
+    (out.stdout().text().unwrap().trim().to_string(), out.stderr().shown())
 }
 
 fn age_bypass(run: &Path, port: u16, by: i64) {
@@ -1053,7 +1053,7 @@ fn the_shim_gives_a_c_compile_the_client_variables_too() {
         .env("SCCACHE_SERVER_PORT", listener.local_addr().unwrap().port().to_string())
         .env_remove("SCCACHE_IGNORE_SERVER_IO_ERROR");
     let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::wait::HANG_GUARD)).unwrap();
-    let text = out.stdout_text();
+    let text = out.stdout().text().unwrap();
     assert!(!paddock_ci_config::settings::sccache::CLIENT_ENV.is_empty());
     for (k, v) in paddock_ci_config::settings::sccache::CLIENT_ENV {
         assert!(text.lines().any(|l| l == format!("{k}={v}")), "{k} reaches a C compile: {text:?}");

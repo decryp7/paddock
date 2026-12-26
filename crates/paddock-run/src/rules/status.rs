@@ -5,7 +5,7 @@ use super::copy::{self, Checkout, InForce};
 use crate::front::coverage::has_front;
 use crate::front::judge::AGENT_VAR;
 use crate::front::{install, settings};
-use paddock_proc::{Limits, run_bounded};
+use paddock_proc::{Limits, Output, run_bounded};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -186,7 +186,14 @@ fn claude() -> Result<[u32; 3], String> {
     let mut cmd = paddock_proc::command("claude");
     cmd.arg("--version");
     let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| format!("`claude`: {e}"))?;
-    version(&out.stdout_text()).ok_or_else(|| "`claude --version` says no version".into())
+    version_said(&out)
+}
+
+/// The version in `out`, the answer of `claude --version`.
+fn version_said(out: &Output) -> Result<[u32; 3], String> {
+    let said = out.stdout().text();
+    let said = said.map_err(|cut| format!("`claude --version`: {cut}"))?;
+    version(&said).ok_or_else(|| "`claude --version` says no version".into())
 }
 
 /// The rules in force for the folder `dir`.
@@ -201,11 +208,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     cmd.arg("-C").arg(dir).args(args);
     let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| e.to_string())?;
     match out.success() {
-        true => Ok(out.stdout_text().trim().to_string()),
+        true => match out.stdout().text() {
+            Ok(text) => Ok(text.trim().to_string()),
+            Err(cut) => Err(cut.to_string()),
+        },
         false => Err(format!(
             "git {}: {}",
             args.join(" "),
-            out.stderr_text().trim()
+            out.stderr().shown().trim()
         )),
     }
 }
@@ -530,6 +540,33 @@ mod tests {
         let usual = crate::front::install::DEFAULT_NAMES;
         let more: Vec<_> = JUDGED.iter().filter(|t| !usual.contains(t)).collect();
         assert_eq!(more, [&"playwright"]);
+    }
+
+    #[test]
+    fn what_git_says_only_in_part_is_an_error() {
+        let t = paddock_testkit::tempdir();
+        let run = |args: &[&str]| {
+            let mut cmd = paddock_testkit::TestCommand::new("git");
+            let out = cmd.arg("-C").arg(t.path()).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        run(&["init", "-q"]);
+        let big = "x".repeat(paddock_proc::DEFAULT_MAX_OUTPUT + 1);
+        std::fs::write(t.path().join("big"), big).unwrap();
+        run(&["add", "big"]);
+        assert_eq!(git(t.path(), &["ls-files"]), Ok("big".into()));
+        let why = git(t.path(), &["show", ":big"]).unwrap_err();
+        assert!(why.contains("git printed more than"), "{why}");
+    }
+
+    /// `2.1.31` could be the start of `2.1.314`.
+    #[test]
+    fn a_version_that_came_only_in_part_is_not_known() {
+        use paddock_proc::Outcome::Exited;
+        let said = |text| Output::fake(Exited(Default::default()), text, "");
+        assert_eq!(version_said(&said("2.1.314")), Ok([2, 1, 314]));
+        let why = version_said(&said("2.1.31").cut_stdout()).unwrap_err();
+        assert!(why.contains("printed more than"), "{why}");
     }
 
     #[test]

@@ -59,7 +59,7 @@ fn git_head(env: &HashMap<String, String>) -> Option<String> {
         .timeout(GIT_HANG_LIMIT)
         .run(env, &mut sink)
         .ok()?;
-    ran.success.then(|| ran.stdout.trim().to_string())
+    ran.stdout.ok().filter(|_| ran.success).map(|t| t.trim().to_string())
 }
 
 /// `dev ci build-env`: the two assignments to `$GITHUB_ENV` and standard output. Exit 0 always (the script's contract).

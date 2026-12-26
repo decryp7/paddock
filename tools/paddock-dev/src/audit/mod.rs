@@ -209,17 +209,29 @@ impl Runner for Real {
         ));
         cmd.current_dir(dir).args(args).env("RUSTUP_AUTO_INSTALL", "0");
         match run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 25)) {
-            Ok(o) => Ran {
-                code: exit_code(&o),
-                stdout: o.stdout_text(),
-                stderr: o.stderr_text(),
-            },
+            Ok(o) => ran_of(&o),
             Err(e) => Ran {
                 code: None,
                 stdout: String::new(),
                 stderr: format!("{e}"),
             },
         }
+    }
+}
+
+/// What the audit tool said. Its findings are read from both streams, so a part of either is no answer: it may lack a finding.
+fn ran_of(o: &paddock_proc::Output) -> Ran {
+    match (o.stdout().text(), o.stderr().text()) {
+        (Ok(stdout), Ok(stderr)) => Ran {
+            code: exit_code(o),
+            stdout,
+            stderr,
+        },
+        (Err(cut), _) | (_, Err(cut)) => Ran {
+            code: None,
+            stdout: String::new(),
+            stderr: format!("{cut}. It said: {}", o.stderr().last_words().trim()),
+        },
     }
 }
 
@@ -342,12 +354,15 @@ fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
     let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24))
         .map_err(|e| CliError::failure(format!("git could not list the tracked files: {e}.")))?;
     if !out.success() {
-        return Err(
-            CliError::failure(format!("git ls-files failed in {}: {}", root.display(), out.stderr_text().trim()))
-                .with_hint("Run it inside the repository, or pass --root."),
-        );
+        return Err(CliError::failure(format!(
+            "git ls-files failed in {}: {}",
+            root.display(),
+            out.stderr().shown().trim()
+        ))
+        .with_hint("Run it inside the repository, or pass --root."));
     }
-    Ok(out.stdout_text().lines().map(str::to_string).collect())
+    let list = out.stdout().text().map_err(|cut| CliError::failure(cut.to_string()))?;
+    Ok(list.lines().map(str::to_string).collect())
 }
 
 /// The merge base of HEAD and a branch, extracted with `git archive` into [`BASE_DIR`]: the manifests, lockfiles, deny.toml, cargo config and
@@ -364,9 +379,9 @@ impl GitBase {
         let out =
             run_bounded(cmd, Limits::new(Duration::from_secs(300)).max_output(1 << 24)).map_err(|e| format!("git {}: {e}", args[0]))?;
         if out.success() {
-            Ok(out.stdout_text())
+            Ok(out.stdout().text()?)
         } else {
-            Err(format!("git {} failed: {}", args[0], out.stderr_text().trim()))
+            Err(format!("git {} failed: {}", args[0], out.stderr().shown().trim()))
         }
     }
 
@@ -381,9 +396,9 @@ impl GitBase {
         };
         let out = run.map_err(|e| format!("git {}: {e}", args[0]))?;
         if out.success() {
-            Ok(out.stdout_text())
+            Ok(out.stdout().text()?)
         } else {
-            Err(format!("git {} failed: {}", args[0], out.stderr_text().trim()))
+            Err(format!("git {} failed: {}", args[0], out.stderr().shown().trim()))
         }
     }
 

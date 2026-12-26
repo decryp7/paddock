@@ -683,7 +683,7 @@ impl Step<'_> {
         let call = pass_sccache(call, &self.ctx.env_snapshot());
         let ran = self.run(&call).ok()?;
         // `sccache 0.19.0`: the second field, as `awk '{print $2}'`.
-        ran.stdout.split_whitespace().nth(1).map(str::to_string)
+        ran.stdout.ok()?.split_whitespace().nth(1).map(str::to_string)
     }
 
     /// Downloads, checks and places the pinned release: `Ok(false)` when the download failed (a warning, the job goes on).
@@ -970,7 +970,7 @@ impl Step<'_> {
             server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, &s3_keys)
         };
         if let Ok(r) = self.run(&call("--version")) {
-            let v = r.stdout.trim().to_string();
+            let v = r.stdout.unwrap_or_else(|cut| cut).trim().to_string();
             self.say(v);
         }
         // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
@@ -1061,7 +1061,10 @@ impl Step<'_> {
             run_bounded_with_input(cmd, config.into_bytes(), Limits::new(Duration::from_secs(30)))
         };
         let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
-            Ok(out) => s3_write_probe_verdict(&out.stdout_text()),
+            Ok(out) => match out.stdout().text() {
+                Ok(text) => s3_write_probe_verdict(&text),
+                Err(cut) => Err(cut.to_string()),
+            },
             Err(e) => Err(format!("the write probe could not run curl: {e}")),
         };
         let _ = std::fs::remove_file(&body);

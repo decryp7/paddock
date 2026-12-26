@@ -2232,12 +2232,8 @@ fn a_service_whose_text_was_cut_is_never_deleted() {
     assert!(whole.ran("sc delete") && whole.ran(query));
     for cut in (0..=text.len()).filter(|n| text.is_char_boundary(*n)) {
         let machine = that_must_be_made_again();
-        let part = paddock_proc::Output {
-            outcome: paddock_proc::Outcome::Exited(std::process::ExitStatus::default()),
-            stdout: text.as_bytes()[..cut].to_vec(),
-            stderr: Vec::new(),
-            truncated: true,
-        };
+        let done = paddock_proc::Outcome::Exited(std::process::ExitStatus::default());
+        let part = paddock_proc::Output::fake(done, &text[..cut], "").cut_stdout();
         machine
             .sys
             .on(query, move |_, _| crate::system::said("reg", &part));

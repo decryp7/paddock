@@ -101,8 +101,13 @@ pub(crate) fn read_look(out: &paddock_proc::Output) -> Reach {
             LOOK_LIMIT.as_secs()
         ));
     }
-    let http = out.stdout_text().trim().parse::<u16>().unwrap_or(0);
-    classify(out.success(), exit_code(out), http, &out.stderr_text())
+    let http = match out.stdout().text() {
+        Ok(text) => text.trim().parse::<u16>().unwrap_or(0),
+        Err(cut) if out.success() => return Reach::Down(cut.to_string()),
+        // curl failed, so its exit code and error output say why.
+        Err(_) => 0,
+    };
+    classify(out.success(), exit_code(out), http, &out.stderr().shown())
 }
 
 fn exit_code(out: &paddock_proc::Output) -> Option<i32> {

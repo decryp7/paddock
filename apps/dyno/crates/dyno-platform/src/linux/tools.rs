@@ -58,8 +58,8 @@ impl Tools for SystemTools {
         let out = crate::process::run_with_timeout(cmd, timeout)?;
         Ok(ToolOutput {
             ok: out.status.success(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stdout: out.stdout()?,
+            stderr: out.stderr_shown(),
         })
     }
 

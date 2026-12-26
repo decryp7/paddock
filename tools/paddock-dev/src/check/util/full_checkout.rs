@@ -7,11 +7,14 @@ use paddock_proc::{Limits, run_bounded};
 use std::path::Path;
 use std::time::Duration;
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
+/// What git answered; `None` when it did not run or ended badly (`git config --get` does for a key nobody set).
+fn git(root: &Path, args: &[&str]) -> Result<Option<String>, paddock_proc::Cut> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(args);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24)).ok()?;
-    out.success().then(|| out.stdout_text())
+    match run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24)) {
+        Ok(out) if out.success() => out.stdout().text().map(Some),
+        Ok(_) | Err(_) => Ok(None),
+    }
 }
 
 /// `None` when `root` is not a sparse checkout or has every tracked folder, else the `::error::` line to print. A workflow run
@@ -20,15 +23,21 @@ pub fn problem(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
     if env("GITHUB_ACTIONS").as_deref() == Some("true") || env(PADDOCK_ALLOW_SPARSE.name).is_some_and(|v| !v.is_empty()) {
         return None;
     }
-    if git(root, &["config", "--get", "core.sparseCheckout"])?.trim() != "true" {
-        return None;
+    let not_known = |cut| format!("::error::Whether this checkout has every folder the gates read is not known: {cut}.");
+    match git(root, &["config", "--get", "core.sparseCheckout"]) {
+        Ok(Some(sparse)) if sparse.trim() == "true" => {}
+        Ok(_) => return None,
+        Err(cut) => return Some(not_known(cut)),
     }
     let mut folders: Vec<String> = Vec::new();
     for args in [
         ["ls-tree", "-d", "--name-only", "HEAD"].as_slice(),
         &["ls-tree", "-d", "--name-only", "HEAD", "apps/"],
     ] {
-        folders.extend(git(root, args)?.split('\n').map(|f| f.trim().to_string()));
+        match git(root, args) {
+            Ok(listed) => folders.extend(listed?.split('\n').map(|f| f.trim().to_string())),
+            Err(cut) => return Some(not_known(cut)),
+        }
     }
     let mut missing: Vec<String> = Vec::new();
     for f in folders.into_iter().filter(|f| !f.is_empty()) {

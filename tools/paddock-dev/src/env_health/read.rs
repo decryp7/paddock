@@ -194,9 +194,9 @@ pub fn run_text(program: &str, args: &[&str], limit: Duration) -> Result<String,
         return Err(format!("{program} timed out after {} s and was ended", limit.as_secs()));
     }
     if !out.success() {
-        return Err(format!("{program} failed: {}", out.stderr_text().trim()));
+        return Err(format!("{program} failed: {}", out.stderr().shown().trim()));
     }
-    Ok(out.stdout_text())
+    Ok(out.stdout().text()?)
 }
 
 /// Reads the available bytes out of `df -Pk` output (POSIX format: the figure before the capacity column).

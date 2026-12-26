@@ -104,10 +104,10 @@ impl ToolRunner for SystemRunner {
             cmd.env(k, v);
         }
         let out = run_with_timeout(cmd, timeout)?;
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = out.stderr_shown();
         Ok(ToolOutput {
             ok: out.status.success(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stdout: out.stdout()?,
             error: stderr
                 .lines()
                 .find(|l| !l.trim().is_empty())

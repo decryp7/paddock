@@ -842,3 +842,19 @@ fn the_base_folder_is_the_remotes_tip_not_a_stale_main() {
         b.release();
     }
 }
+
+/// A tool whose text came only in part did not look: a part may lack a finding.
+#[test]
+fn an_audit_that_was_heard_only_in_part_is_not_measured() {
+    use paddock_proc::{Outcome, Output};
+    let ran = |code| Output::fake(Outcome::fake_exit(code), "{}", "a word");
+    assert_eq!(ran_of(&ran(1)).code, Some(1));
+    for cut in [ran(0).cut_stdout(), ran(0).cut_stderr(), ran(1).held()] {
+        let got = ran_of(&cut);
+        assert!(
+            got.code.is_none() && got.stdout.is_empty() && got.stderr.contains("a word"),
+            "{}",
+            got.stderr
+        );
+    }
+}

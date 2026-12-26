@@ -214,10 +214,10 @@ pub type Start<'a> = &'a dyn Fn(Command) -> Result<String, String>;
 pub fn start(c: Command) -> Result<String, String> {
     let out = run_bounded(c, Limits::hang_guarded().max_output(MAX_OUTPUT)).map_err(|why| format!("it did not run: {why}"))?;
     if out.success() {
-        return Ok(out.stdout_text());
+        return Ok(out.stdout().text()?);
     }
-    let errors = first_errors(&out.stdout_text());
-    let text = out.stderr_text();
+    let errors = first_errors(&out.stdout().last_words());
+    let text = out.stderr().last_words();
     let end: Vec<&str> = text.lines().rev().take(TAIL_LINES).collect();
     let end: Vec<&str> = end.into_iter().rev().collect();
     Err(format!("it failed ({:?}).\n{errors}{}", out.outcome, end.join("\n")))

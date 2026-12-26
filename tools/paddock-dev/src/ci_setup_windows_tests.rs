@@ -522,7 +522,7 @@ impl Real {
         ToolCall::new(program).pass(NETWORK_ENV.iter().copied())
     }
 
-    fn reg(&self, args: &[&str]) -> Option<(bool, String)> {
+    fn reg(&self, args: &[&str]) -> Option<(bool, Result<String, String>)> {
         self.tool(&system32_program(&self.env, "reg.exe"))
             .args(args.iter().copied())
             .timeout(Duration::from_secs(60))
@@ -598,9 +598,14 @@ impl Machine for Real {
     }
 
     fn run_values(&self) -> Vec<String> {
-        self.reg(&["query", RUN_KEY])
-            .map(|(_, text)| run_value_names(&text))
-            .unwrap_or_default()
+        match self.reg(&["query", RUN_KEY]) {
+            Some((_, Ok(text))) => run_value_names(&text),
+            Some((_, Err(cut))) => {
+                eprintln!("::warning::the Run entries of earlier tests are not known, none is removed: {cut}");
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
     }
 
     fn delete_run_value(&self, name: &str) -> bool {

@@ -145,8 +145,12 @@ fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut 
         // per-item: at most two programs.
         let ran = ToolCall::new(&tool).args(["version"]).cwd(root).run(env, log);
         match ran {
-            Ok(r) if r.success && r.stdout.trim() == version => return Ok(tool),
-            Ok(r) => answers.push(format!("{tool} answered {:?} ({})", r.stdout.trim(), r.how)),
+            Ok(r) if r.success && r.stdout.as_deref().map(str::trim) == Ok(version) => return Ok(tool),
+            Ok(r) => answers.push(format!(
+                "{tool} answered {:?} ({})",
+                r.stdout.unwrap_or_else(|cut| cut).trim(),
+                r.how
+            )),
             Err(e) => answers.push(format!("{tool}: {e}")),
         }
     }
@@ -404,7 +408,7 @@ mod tests {
         Ok(Ran {
             success,
             how: how.into(),
-            stdout: String::new(),
+            stdout: Ok(String::new()),
             stderr: String::new(),
         })
     }
@@ -656,7 +660,7 @@ mod tests {
         let log = s.root().join(".git").join("words of the drivers.log");
         let silent = look(driver_env(&exe, &log));
         assert!(silent.success && silent.stderr.is_empty(), "{silent:?}");
-        assert!(silent.stdout.contains("+typed by hand"), "{silent:?}");
+        assert!(silent.stdout.as_ref().unwrap().contains("+typed by hand"), "{silent:?}");
         let (said, whole) = driver_words(&std::fs::read_to_string(&log).unwrap(), &Secrets::of([]));
         assert_eq!(whole, Ok(()));
         assert_eq!(said, ["gitleaks: merge driver lists notes.md, exit 1: lists-driver: 1 conflict(s)"]);

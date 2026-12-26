@@ -381,15 +381,15 @@ impl Runtime for Real {
         cmd.arg("-C").arg(root).args(["ls-files", "-z"]);
         let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 28)).map_err(|e| format!("git cannot run: {e}"))?;
         if !matches!(out.outcome, Outcome::Exited(s) if s.success()) {
-            return Err(format!("git ls-files failed: {}", out.stderr_text().trim()));
+            return Err(format!("git ls-files failed: {}", out.stderr().shown().trim()));
         }
-        Ok(out.stdout_text())
+        Ok(out.stdout().text()?)
     }
 
     fn has_xvfb(&self) -> bool {
         let mut cmd = proc_command("sh");
         cmd.args(["-c", "command -v xvfb-run"]);
-        run_bounded(cmd, Limits::new(Duration::from_secs(30))).is_ok_and(|o| !o.stdout_text().trim().is_empty())
+        run_bounded(cmd, Limits::new(Duration::from_secs(30))).is_ok_and(|o| o.success())
     }
 
     fn run(&self, program: &str, args: &[String]) -> Ran {
@@ -405,9 +405,13 @@ impl Runtime for Real {
                     Outcome::Exited(s) => s.code(),
                     _ => None,
                 },
-                stdout: o.stdout_text(),
-                stderr: o.stderr_text(),
-                error: None,
+                stdout: o.stdout().shown(),
+                stderr: o.stderr().shown(),
+                // A good end is compared with what was expected, so a part of it is no answer.
+                error: match (o.success(), o.stdout().text(), o.stderr().text()) {
+                    (true, Err(cut), _) | (true, _, Err(cut)) => Some(cut.to_string()),
+                    _ => None,
+                },
                 ms: ms(started),
             },
             Err(e) => Ran {

@@ -66,7 +66,7 @@ fn git(args: &[&str]) -> ToolCall {
 fn text(env: &Env, call: ToolCall, log: &mut dyn Write) -> Result<String, String> {
     let ran: Ran = call.run(env, log)?;
     if ran.success {
-        Ok(ran.stdout)
+        ran.stdout
     } else {
         Err(format!("`{}` {}: {}", call.display(), ran.how, last_line(&ran.stderr)))
     }

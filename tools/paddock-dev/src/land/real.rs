@@ -78,15 +78,30 @@ struct Ran {
 }
 
 impl Ran {
-    fn text(&self) -> String {
-        let bytes = std::fs::read(&self.log).unwrap_or_default();
-        let from = bytes.len().saturating_sub(TAIL);
-        String::from_utf8_lossy(&bytes[from..]).into_owned()
+    /// All that it printed, to decide on: an error when it was ended before its end or its log cannot be read.
+    fn whole(&self) -> Result<String, String> {
+        if self.code.is_none() {
+            return Err(format!(
+                "what it printed is not all there, it was ended first (log {})",
+                self.log.display()
+            ));
+        }
+        std::fs::read(&self.log)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|e| format!("what it printed cannot be read: {}: {e}", self.log.display()))
+    }
+
+    /// The end of what it printed, to show.
+    fn shown(&self) -> String {
+        match std::fs::read(&self.log) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(TAIL)..]).into_owned(),
+            Err(e) => format!("(what it printed cannot be read: {e})"),
+        }
     }
 
     /// The `::error::` lines of its output, else its last non-empty line, with the log's path.
     fn why(&self, what: &str) -> String {
-        let text = self.text();
+        let text = self.shown();
         let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
         let line = if errors.is_empty() {
             text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()
@@ -191,7 +206,8 @@ fn run_of(ran: &Ran) -> Option<u64> {
     if ran.code != Some(0) {
         return None;
     }
-    ran.text()
+    ran.whole()
+        .ok()?
         .lines()
         .rev()
         .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
@@ -414,20 +430,7 @@ impl Real {
     fn git_ok(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
         let ran = self.git(name, cwd, args, GIT_MAX)?;
         if ran.code == Some(0) {
-            Ok(ran.text().trim().to_string())
-        } else {
-            Err(ran.why(&format!("git {}", args.join(" "))))
-        }
-    }
-
-    /// A git call that must succeed, whose whole output is a list: read in full, never through the 64 KiB tail of [`Self::git_ok`]
-    /// (a tail cuts the start of a long list silently).
-    fn git_list(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
-        let ran = self.git(name, cwd, args, GIT_MAX)?;
-        if ran.code == Some(0) {
-            Ok(String::from_utf8_lossy(&std::fs::read(&ran.log).unwrap_or_default())
-                .trim()
-                .to_string())
+            Ok(ran.whole()?.trim().to_string())
         } else {
             Err(ran.why(&format!("git {}", args.join(" "))))
         }
@@ -465,7 +468,7 @@ impl Real {
         if ran.code != Some(0) {
             return Err(ran.why("./dev --print-binary in the landing worktree (the merged tree's tool)"));
         }
-        let text = ran.text();
+        let text = ran.whole()?;
         let bin = text
             .lines()
             .rev()
@@ -476,7 +479,7 @@ impl Real {
             .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
         let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
         let hash = said
-            .text()
+            .whole()?
             .lines()
             .find_map(|l| l.trim().strip_prefix("embedded ").map(|h| h.trim().to_string()))
             .ok_or_else(|| said.why("self hash of the merged tree's tool (no `embedded` line)"))?;
@@ -601,7 +604,7 @@ impl Ports for Real {
 
     fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String> {
         let root = self.root.clone();
-        let line = self.git_list("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
+        let line = self.git_ok("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
         let Some((p1, p2)) = merge_parents(&line, head) else {
             return Ok(false);
         };
@@ -624,7 +627,7 @@ impl Ports for Real {
                 let ran = self.git("answer-probe", &root, args, GIT_MAX)?;
                 Ok(crate::merge_check::tool_merge::Ran {
                     ok: ran.code == Some(0),
-                    out: ran.text(),
+                    out: ran.whole(),
                     err: String::new(),
                 })
             },
@@ -649,7 +652,7 @@ impl Ports for Real {
                 Err(ran.why("git merge-tree --write-tree"))
             };
         }
-        let merged = ran.text().lines().next().unwrap_or("").trim().to_string();
+        let merged = ran.whole()?.lines().next().unwrap_or("").trim().to_string();
         let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
         Ok(merged.len() == 40 && merged == tree)
     }
@@ -725,7 +728,7 @@ impl Ports for Real {
         let head = self.head(branch)?;
         let root = self.root.clone();
         let range = format!("refs/remotes/origin/main..{head}");
-        let log = self.git_list("first-commit", &root, &["log", "--reverse", "--format=%aI", &range])?;
+        let log = self.git_ok("first-commit", &root, &["log", "--reverse", "--format=%aI", &range])?;
         Ok(RecordStart {
             head,
             first_commit_at: log.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
@@ -746,18 +749,13 @@ impl Ports for Real {
             let mut cmd = crate::git_env::git();
             cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
             let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(max)).map_err(|e| format!("git could not run: {e}"))?;
-            let (o, e) = (out.stdout_text(), out.stderr_text());
-            let note = format!("$ git {}\n{o}{e}\n", args.join(" "));
+            let note = format!("$ git {}\n{}{}\n", args.join(" "), out.stdout().shown(), out.stderr().shown());
             // silent: the step log is a record; the answer goes back to the caller either way
             let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
                 use std::io::Write;
                 f.write_all(note.as_bytes())
             });
-            Ok(GitRan {
-                ok: out.success(),
-                out: o,
-                err: e,
-            })
+            Ok(GitRan::of(&out))
         };
         let mut maker = MergeMaker {
             drivers,
@@ -780,7 +778,7 @@ impl Ports for Real {
             }
             Merged::Refused(ran) => {
                 let conflicted = self
-                    .git_list("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
+                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
                     .unwrap_or_default();
                 // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
                 // the next landing uses this worktree again only when it is clean.
@@ -1014,7 +1012,7 @@ impl Ports for Real {
             s.record_untracked();
         }
         if ran.code == Some(0) {
-            Ok(push_check_detail(&ran.text()))
+            Ok(ran.whole().map_or_else(|why| why, |text| push_check_detail(&text)))
         } else {
             Err(ran.why("check --pre-push (main's tool)"))
         }
@@ -1072,7 +1070,7 @@ impl Ports for Real {
         let args = super::dispatch_args(branch, &max, None);
         let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
         // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
-        for line in super::stale_base_lines(&ran.text()) {
+        for line in super::stale_base_lines(&ran.shown()) {
             eprintln!("land: {line}");
         }
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
@@ -1098,12 +1096,12 @@ impl Ports for Real {
             budget + Duration::from_secs(120),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
-        if ran.text().contains(&format!("run {run} finished:")) {
+        if ran.whole().is_ok_and(|text| text.contains(&format!("run {run} finished:"))) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
             let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
             let said = said.and_then(|s| {
                 if s.code == Some(0) {
-                    Ok(s.text())
+                    s.whole()
                 } else {
                     Err(s.why("runs log --warnings"))
                 }
@@ -1230,7 +1228,7 @@ impl Ports for Real {
         if ran.code != Some(0) {
             return Err(ran.why("ci rule54 --dry-run"));
         }
-        let text = ran.text();
+        let text = ran.whole()?;
         let json = text
             .lines()
             .rev()
@@ -1272,7 +1270,7 @@ impl Ports for Real {
             Err(e) => return Rule54::NotMeasured(e),
         };
         let lines: Vec<String> = ran
-            .text()
+            .shown()
             .lines()
             .filter(|l| {
                 [": green", ": red", ": accepted", ": not measured", ": skipped"]
@@ -1345,7 +1343,7 @@ impl Ports for Real {
         if ran.code == Some(0) {
             // Where the note is and what to do with it are in the command's own lines: the step's end event carries them all.
             let said: Vec<String> = ran
-                .text()
+                .whole()?
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
@@ -1383,7 +1381,7 @@ impl Ports for Real {
             .and_then(|tool| self.child("front-install", &tool, &args, &root, GIT_MAX));
         let failed = match ran {
             Ok(ran) if ran.code == Some(0) => {
-                let text = ran.text();
+                let text = ran.shown();
                 let rules = text.lines().find(|l| l.contains("command rules in force"));
                 return Ok(Front::Renewed(format!("{dir}; {}", rules.unwrap_or("the rules are as they were"))));
             }
@@ -1428,7 +1426,7 @@ impl Ports for Real {
             &["worktree", "clean", "--landed", branch, "--member", branch],
             GIT_MAX,
         )?;
-        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        let last = ran.shown().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
         if ran.code != Some(0) {
             return Err(format!("{}; {}", said.join("; "), ran.why("worktree clean --landed")));
         }
@@ -1438,7 +1436,7 @@ impl Ports for Real {
 
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
         let root = self.root.clone();
-        let out = self.git_list("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
+        let out = self.git_ok("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
         Ok(leftover_refs(&out, branch))
     }
 
@@ -1532,6 +1530,23 @@ mod tests {
         let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A step's text is all of it or an error; its end is only to show.
+    #[test]
+    fn what_a_step_printed_is_whole_or_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("x.log");
+        let long = format!("first\n{}", "x\n".repeat(TAIL));
+        std::fs::write(&log, &long).unwrap();
+        let ran = |code, log: &Path| Ran { code, log: log.into() };
+        assert_eq!(ran(Some(0), &log).whole().unwrap(), long);
+        assert!(!ran(Some(0), &log).shown().contains("first"));
+        assert!(ran(None, &log).whole().is_err(), "ended before its end");
+        let gone = d.path().join("gone.log");
+        assert!(ran(Some(0), &gone).whole().unwrap_err().contains("gone.log"));
+        assert!(ran(Some(0), &gone).shown().contains("cannot be read"));
+        assert_eq!(run_of(&ran(Some(0), &gone)), None);
     }
 
     /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)
@@ -1659,7 +1674,7 @@ mod tests {
         let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
         let args = ["-c", "echo $DEVKIT_RUN_ID $DEVKIT_RUN_FIRST"];
         let ran = p.child("id", Path::new("sh"), &args, d.path(), Duration::from_secs(60)).unwrap();
-        assert_eq!(ran.text().trim(), "land-20261223102424-1 1");
+        assert_eq!(ran.whole().unwrap().trim(), "land-20261223102424-1 1");
     }
 
     /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:

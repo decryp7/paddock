@@ -51,9 +51,13 @@ fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, Stri
     let out = paddock_proc::run_bounded_with_input(cmd, input, paddock_proc::Limits::new(g.timeout))
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
-        return Err(format!("git {} failed: {}", args.first().unwrap_or(&""), out.stderr_text().trim()));
+        return Err(format!(
+            "git {} failed: {}",
+            args.first().unwrap_or(&""),
+            out.stderr().shown().trim()
+        ));
     }
-    Ok(out.stdout_text().trim().to_string())
+    Ok(out.stdout().text()?.trim().to_string())
 }
 
 fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
@@ -126,9 +130,9 @@ pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps:
     let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), paddock_proc::Limits::new(g.timeout))
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
-        return Err(format!("git commit-tree failed: {}", out.stderr_text().trim()));
+        return Err(format!("git commit-tree failed: {}", out.stderr().shown().trim()));
     }
-    let head = out.stdout_text().trim().to_string();
+    let head = out.stdout().text()?.trim().to_string();
     let target = format!("refs/heads/{git_ref}");
     let (ok, said) = g.run_git(Child::Authed, &["push", "--quiet", "origin", &format!("{head}:{target}")])?;
     if !ok {

@@ -1540,7 +1540,7 @@ use paddock_proc::{Limits, MemoryCap, Supervised, command, run_bounded};
 let mut git = command("git");                                  // no console window on Windows (R06)
 git.args(["status", "--porcelain"]);
 let out = run_bounded(git, Limits::new(Duration::from_secs(10)).max_output(1 << 20))?;   // tree ended on timeout
-if out.success() { use_it(&out.stdout_text()); }
+if out.success() { use_it(&out.stdout().text()?); }             // an error when a part of the text is missing
 
 let browser = Supervised::spawn_capped(cmd, MemoryCap::new(4 << 30, "the browser").listener(listener))?;  // drop ends the tree
 paddock_proc::end_all();                                       // at shutdown / in the panic hook: every supervised tree
@@ -1551,6 +1551,11 @@ paddock_proc::end_all();                                       // at shutdown / 
 - `run_bounded(cmd, Limits)`: stdin closed, stdout and stderr captured up to `max_output` each (the rest is read and dropped so
   the child never blocks); a timeout, or with `stop_on_cap` the cap, ends the whole tree. `Outcome` is `Exited | TimedOut |
   OutputCap`; spawn failures are a typed `RunError` whose message names the program, not its arguments.
+- What a program printed is asked for by what you do with it. To decide: `out.stdout().text()` (or `bytes()`), an error `Cut` when it isn't known
+  to be whole. To show it to a person: `shown()`, which says so in its last line. When the program marks the end of its answer: `up_to(mark)`, whole
+  once the mark came. Each stream answers for itself, so a cut error output leaves the standard output whole, and `success()` never depends on either.
+  A stream isn't whole when it went over `max_output`, could not be read, belongs to a program that was ended (by the run, by a cancel or by a signal from anybody), or was still held by a program
+  left behind when the time was up. Tests make an `Output` with `Output::fake` and `cut_stdout()` (feature `test-support`).
 - `Supervised`: its own process group on Unix; `kill`, `terminate(grace)` (SIGTERM, then the tree), `wait` and drop end and
   reap the tree. Every one is in a `Registry` (`global_registry()` for `spawn`), so `end_all()` ends them without their owners.
   `MemoryCap` samples the tree every 200 ms (PSS on Linux), warns at 80%, ends it over the cap and tells a `MemoryListener`

@@ -420,7 +420,7 @@ Usage: dev ci dyno-linux-units [OPTIONS]
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
-      --probe        Only say whether a user manager exists: `manager=true|false` to `$GITHUB_OUTPUT`, exit 0. The workflow's `linux-units` job reads it in its `if:` (user decision 293), so the job is skipped where there is none
+      --probe        Only say whether a user manager exists: `manager=true|false` to `$GITHUB_OUTPUT`, exit 0. The workflow's `linux-units` job reads it in its `if:` (user decision 293), so the job is skipped where there is none. When it is not known, the job is let run: it asks again and is red (`not measured`) if it still can't tell, where a skipped job would look like a machine without a manager
   -h, --help         Print help
 
 === ci setup-windows-tests

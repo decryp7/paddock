@@ -164,16 +164,7 @@ impl Dispatcher for Real {
         }
         cmd.env(PADDOCK_TRIAL_DIR.name, trial_dir).current_dir(root);
         let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci dispatch` could not run: {e}"))?;
-        let code = match out.outcome {
-            paddock_proc::Outcome::Exited(st) => st.code(),
-            _ => None,
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        Ok(GateRun {
-            code,
-            text: format!("{}\n{}", stdout, out.stderr_text()).trim().to_string(),
-            wire: None,
-        })
+        GateRun::of(&out)
     }
 }
 

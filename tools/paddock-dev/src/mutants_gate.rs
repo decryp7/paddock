@@ -306,10 +306,30 @@ pub fn annotation(ws: &str, m: &Tested, mode: Mode) -> String {
 pub struct Ran {
     /// The exit code; `None` when it did not end by itself.
     pub code: Option<i32>,
-    /// Standard output.
+    /// Standard output: all of it after exit 0, else what there is, to show. Whoever decides on it takes [`Ran::answer`].
     pub stdout: String,
     /// The tail of standard error, for a message.
     pub stderr: String,
+}
+
+impl Ran {
+    /// What a run of cargo-mutants left. One that was ended (the run limit) is no error: the mutants it finished are in its `outcomes.json`.
+    fn of(out: &paddock_proc::Output) -> Result<Ran, String> {
+        Ok(Ran {
+            code: exit_code(out),
+            stdout: out.printed()?,
+            stderr: tail(&out.stderr().last_words()),
+        })
+    }
+
+    /// Standard output as an answer (a list, a version): only a run that ended with exit 0 gave one.
+    fn answer(&self) -> Result<&str, String> {
+        match self.code {
+            Some(0) => Ok(&self.stdout),
+            Some(code) => Err(format!("cargo-mutants ended with exit {code}: {}", self.stderr)),
+            None => Err(format!("cargo-mutants was ended before it was done: {}", self.stderr)),
+        }
+    }
 }
 
 /// What the row starts: cargo-mutants and git. Fake in the tests.
@@ -330,11 +350,7 @@ impl Tool for Real {
     fn mutants(&self, cwd: &Path, args: &[String], tmp: &Path) -> Result<Ran, String> {
         let out = run_bounded(mutants_command(cwd, args, tmp), Limits::new(RUN_LIMIT).max_output(1 << 26))
             .map_err(|e| format!("cargo mutants could not run: {e}"))?;
-        Ok(Ran {
-            code: exit_code(&out),
-            stdout: out.stdout_text(),
-            stderr: tail(&out.stderr_text()),
-        })
+        Ran::of(&out)
     }
 
     fn diff(&self, root: &Path, ws: &str, base: &str) -> Result<String, String> {
@@ -345,9 +361,9 @@ impl Tool for Real {
         let out = run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 26))
             .map_err(|e| format!("git diff could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr_text())));
+            return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr().shown())));
         }
-        Ok(out.stdout_text())
+        Ok(out.stdout().text()?)
     }
 
     fn checkout(&self, root: &Path, head: &str, tree: &Path) -> Result<(), String> {
@@ -358,13 +374,13 @@ impl Tool for Real {
         clone.args(["clone", "--quiet", "--shared", "--no-checkout"]).arg(root).arg(tree);
         let out = run_bounded(clone, step).map_err(|e| format!("git clone could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git clone failed: {}", tail(&out.stderr_text())));
+            return Err(format!("git clone failed: {}", tail(&out.stderr().shown())));
         }
         let mut checkout = crate::git_env::git();
         checkout.current_dir(tree).args(["checkout", "--quiet", "--detach", head]);
         let out = run_bounded(checkout, step).map_err(|e| format!("git checkout could not run: {e}"))?;
         if !out.success() {
-            return Err(format!("git checkout {head} failed in the clone: {}", tail(&out.stderr_text())));
+            return Err(format!("git checkout {head} failed in the clone: {}", tail(&out.stderr().shown())));
         }
         Ok(())
     }
@@ -550,11 +566,14 @@ fn control(tool: &dyn Tool, scratch: &Path) -> Result<(), String> {
 
 /// Whether the installed cargo-mutants is the pin. `Err` is the `not measured` line, with the install command.
 fn check_version(tool: &dyn Tool, root: &Path, scratch: &Path) -> Result<(), String> {
-    match tool.mutants(root, &args(&["--version"]), scratch) {
-        Ok(r) if version_of(&r.stdout) == Some(PIN) => Ok(()),
-        Ok(r) => Err(format!(
+    let said = tool
+        .mutants(root, &args(&["--version"]), scratch)
+        .and_then(|r| r.answer().map(str::to_string));
+    match said {
+        Ok(v) if version_of(&v) == Some(PIN) => Ok(()),
+        Ok(v) => Err(format!(
             "cargo-mutants {} is installed and the pin is {PIN}: install it with `cargo install cargo-mutants --version {PIN} --locked` (an upgrade is one change of mutants_gate::PIN)",
-            version_of(&r.stdout).unwrap_or("is not")
+            version_of(&v).unwrap_or("is not")
         )),
         Err(e) => Err(format!(
             "cargo-mutants {PIN} cannot be started ({e}): install it with `cargo install cargo-mutants --version {PIN} --locked`"
@@ -574,7 +593,7 @@ fn count_listed(
     let mut list_args = args(&["--in-diff", diff_arg, "--list", "--json"]);
     list_args.extend(filters.iter().cloned());
     list_args.extend(shard_arg.iter().flat_map(|a| args(&["--shard", a])));
-    tool.mutants(dir, &list_args, scratch).and_then(|r| listed(&r.stdout))
+    tool.mutants(dir, &list_args, scratch).and_then(|r| listed(r.answer()?))
 }
 
 /// One workspace's part of the diff: where it is listed and run, its diff file, and every mutant `--in-diff` finds there.
@@ -625,7 +644,7 @@ fn collect_parts(
         let diff_arg = diff_file.to_string_lossy().into_owned();
         let listing = tool
             .mutants(&dir, &args(&["--in-diff", &diff_arg, "--list", "--json"]), scratch)
-            .and_then(|r| parse_listing(ws, &r.stdout));
+            .and_then(|r| parse_listing(ws, r.answer()?));
         match listing {
             Ok(mutants) => parts.push(Part {
                 ws,
@@ -1136,6 +1155,8 @@ mod tests {
         /// The control's `mutants.out/log/baseline.log`, when it writes one.
         control_baseline_log: Option<String>,
         listed: usize,
+        /// The listing's exit code.
+        list_code: Option<i32>,
         /// How many functions the listed mutants are spread over (mutant `i` is in function `f{i % groups}`).
         groups: usize,
         run: String,
@@ -1159,6 +1180,7 @@ mod tests {
                 control_stderr: String::new(),
                 control_baseline_log: None,
                 listed: 3,
+                list_code: Some(0),
                 groups: 1,
                 run: outcomes("Success", &[("CaughtMutant", "f", 10, "replace f -> u32 with 0")]),
                 run_code: Some(0),
@@ -1205,18 +1227,19 @@ mod tests {
     impl Tool for Fake {
         fn mutants(&self, cwd: &Path, a: &[String], _tmp: &Path) -> Result<Ran, String> {
             self.calls.lock().unwrap().push(a.to_vec());
-            let ok = |stdout: String, code| {
-                Ok(Ran {
-                    code,
-                    stdout,
-                    stderr: String::new(),
-                })
+            // Through the conversion the real tool uses, so the fake gives no answer that `Real` can't give.
+            let ran = |code: Option<i32>, stdout: &str, stderr: &str| {
+                let end = code.map_or(paddock_proc::Outcome::TimedOut, |c| {
+                    paddock_proc::Outcome::fake_exit(u8::try_from(c).unwrap())
+                });
+                let out = paddock_proc::Output::fake(end, stdout, stderr);
+                Ran::of(&if code.is_none() { out.cut_stdout().cut_stderr() } else { out })
             };
             if a == ["--version"] {
-                return ok(self.version.clone(), Some(0));
+                return ran(Some(0), &self.version, "");
             }
             if a.iter().any(|x| x == "--list") {
-                return ok(self.listing(a), Some(0));
+                return ran(self.list_code, &self.listing(a), "");
             }
             let control = cwd.ends_with("control");
             let text = if control { &self.control } else { &self.run };
@@ -1224,16 +1247,12 @@ mod tests {
             std::fs::create_dir_all(out.join("mutants.out/log")).unwrap();
             std::fs::write(out.join("mutants.out/outcomes.json"), text).unwrap();
             if !control {
-                return ok(String::new(), self.run_code);
+                return ran(self.run_code, "", "");
             }
             if let Some(log) = &self.control_baseline_log {
                 std::fs::write(out.join("mutants.out/log/baseline.log"), log).unwrap();
             }
-            Ok(Ran {
-                code: self.control_code,
-                stdout: String::new(),
-                stderr: self.control_stderr.clone(),
-            })
+            ran(self.control_code, "", &self.control_stderr)
         }
         fn diff(&self, _root: &Path, ws: &str, _base: &str) -> Result<String, String> {
             Ok(if ws == "crates" { self.diff.clone() } else { String::new() })
@@ -1455,6 +1474,40 @@ mod tests {
             s.tested, 1,
             "the mutant that has a verdict is read, never lost, and never taken for the whole run"
         );
+    }
+
+    /// The mutants a shard finished before [`RUN_LIMIT`] are in its `outcomes.json`, so its end by the limit is a result, not an error.
+    #[test]
+    fn a_run_that_really_met_its_limit_is_read_as_cut_short_and_gives_no_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let slow = paddock_testkit::Actions::new()
+            .stdout("1 mutant tested")
+            .sleeps(Duration::from_secs(30));
+        let cargo = paddock_testkit::StandIn::new(tmp.path(), "cargo-slow")
+            .answers(slow)
+            .install()
+            .unwrap();
+        let out = run_bounded(command(cargo.program()), Limits::new(Duration::from_millis(500))).unwrap();
+        assert_eq!(out.outcome, paddock_proc::Outcome::TimedOut);
+        let ran = Ran::of(&out).unwrap();
+        assert_eq!(ran.code, None);
+        assert!(ran.answer().unwrap_err().contains("ended before it was done"), "{ran:?}");
+    }
+
+    /// A list counts only after exit 0, whatever its text looks like.
+    #[test]
+    fn a_listing_with_another_end_than_exit_0_is_not_measured_and_no_mutant_runs() {
+        for code in [None, Some(1), Some(70)] {
+            let mut f = Fake::new();
+            f.list_code = code;
+            let s = measure_with(&f);
+            assert!(
+                s.not_measured.iter().any(|w| w.contains("cannot be listed")),
+                "{code:?}: {:?}",
+                s.not_measured
+            );
+            assert_eq!(s.tested, 0, "{code:?}");
+        }
     }
 
     #[test]

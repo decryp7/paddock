@@ -174,7 +174,13 @@ impl RealProbe<'_> {
             notes.push(why);
             return None;
         }
-        ran.ok().map(|r| r.stdout)
+        match ran.and_then(|r| r.stdout) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                notes.push(why);
+                None
+            }
+        }
     }
 }
 

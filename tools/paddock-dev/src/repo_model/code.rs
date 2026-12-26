@@ -159,19 +159,14 @@ pub fn read_paths(file: &str, text: &str, crate_dir: &str, tracked: &BTreeSet<St
 /// The files `git grep -l` named. It accepts exit 0, or exit 1 with empty output (nothing matched), and nothing else: any other
 /// status (128 is git's own error), or output cut at the cap, is an error and the plan answers everything (review P1-5). With a
 /// revision git prefixes each name with `<rev>:`.
-pub fn grep_files(code: Option<i32>, stdout: &str, stderr: &str, truncated: bool, rev: Option<&str>) -> Result<Vec<String>, String> {
+pub fn grep_files(code: Option<i32>, stdout: &str, stderr: &str, rev: Option<&str>) -> Result<Vec<String>, String> {
     let ok = match code {
         Some(0) => true,
-        Some(1) => stdout.is_empty() && !truncated,
+        Some(1) => stdout.is_empty(),
         _ => false,
     };
-    if !ok || truncated {
-        let why = if truncated {
-            "its output was cut at the cap".to_string()
-        } else {
-            format!("exit status {code:?}")
-        };
-        return Err(format!("git grep failed ({why}): {}", stderr.trim()));
+    if !ok {
+        return Err(format!("git grep failed (exit status {code:?}): {}", stderr.trim()));
     }
     let prefix = rev.map(|r| format!("{r}:"));
     stdout
@@ -290,11 +285,12 @@ impl CodeExtractor {
             other => {
                 return Err(format!(
                     "git grep was ended before it finished ({other:?}): {}",
-                    out.stderr_text().trim()
+                    out.stderr().last_words().trim()
                 ));
             }
         };
-        grep_files(code, &out.stdout_text(), &out.stderr_text(), out.truncated, rev)
+        let (stdout, stderr) = crate::git::answer(&out)?;
+        grep_files(code, &stdout, &stderr, rev)
     }
 
     fn crate_of<'a>(&'a self, path: &str) -> Option<&'a str> {

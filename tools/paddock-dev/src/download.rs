@@ -50,7 +50,7 @@ fn exit_code(how: &str) -> Option<i32> {
 /// The HTTP status `-w %{http_code}` wrote (0 when curl got none).
 fn status_of(stdout: &str) -> u32 {
     let t = stdout.trim();
-    t[t.len().saturating_sub(3)..].parse().unwrap_or(0)
+    t.get(t.len().saturating_sub(3)..).and_then(|end| end.parse().ok()).unwrap_or(0)
 }
 
 /// Whether a failed try is worth another: what curl calls transient (timeout, connection error) or an HTTP 408, 429 or 5xx.
@@ -106,7 +106,7 @@ pub fn fetch(
         // Logged from the call itself, so the log shows the limit curl was really given.
         let limit = call.limit();
         let ran = call.run(env, log).map_err(Failed::Start)?;
-        let status = status_of(&ran.stdout);
+        let status = ran.stdout.as_deref().map_or(0, status_of);
         // A file that cannot be looked at is no download anybody can use: the try counts as failed and says so.
         let present = matches!(there(dest.metadata()), There::Yes(m) if m.is_file());
         if ran.success && present {
@@ -192,7 +192,10 @@ mod tests {
 
     #[test]
     fn the_status_is_the_last_three_digits() {
-        assert_eq!((status_of("404"), status_of(""), status_of("x")), (404, 0, 0));
+        assert_eq!(
+            (status_of("404"), status_of(""), status_of("x"), status_of("40\u{fffd}")),
+            (404, 0, 0, 0)
+        );
     }
 
     #[cfg(unix)]

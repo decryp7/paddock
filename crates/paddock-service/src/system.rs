@@ -71,11 +71,11 @@ pub(crate) fn said(program: &str, out: &paddock_proc::Output) -> Result<Output, 
     if out.outcome == Outcome::TimedOut {
         return Err(RunError::TimedOut(program.to_string()));
     }
-    if out.truncated {
-        return Err(RunError::NoReply(format!(
-            "only a part of what {program} printed could be read"
-        )));
-    }
+    let whole = |printed: paddock_proc::Printed| {
+        let text = printed.text();
+        text.map_err(|cut| RunError::NoReply(cut.to_string()))
+    };
+    let (stdout, stderr) = (whole(out.stdout())?, whole(out.stderr())?);
     // Without `stop_on_cap` a run only ends by exiting.
     let code = if let Outcome::Exited(status) = out.outcome {
         status.code()
@@ -86,8 +86,8 @@ pub(crate) fn said(program: &str, out: &paddock_proc::Output) -> Result<Output, 
         program,
         Output {
             code,
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
+            stdout,
+            stderr,
         },
     )
 }
@@ -288,6 +288,32 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn what_a_helper_said_only_in_part_is_no_reply() {
+        let run = |stdout, stderr| {
+            let done = Outcome::Exited(std::process::ExitStatus::default());
+            paddock_proc::Output::fake(done, stdout, stderr)
+        };
+        let table = [
+            (run("on", "a word"), None),
+            (run("o", "").cut_stdout(), Some("standard output")),
+            (run("on", "a w").cut_stderr(), Some("error output")),
+            (
+                run("", "").cut_stdout().cut_stderr(),
+                Some("standard output"),
+            ),
+        ];
+        for (out, missing) in table {
+            match (said("reg", &out), missing) {
+                (Ok(o), None) => assert_eq!((o.stdout.trim(), o.stderr.trim()), ("on", "a word")),
+                (Err(RunError::NoReply(why)), Some(part)) => {
+                    assert!(why.contains(part) && why.contains("more than"), "{why}");
+                }
+                (got, _) => panic!("{out:?}: {got:?}"),
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn systemctl_answers_untranslated_whatever_language_the_caller_uses() {
@@ -298,7 +324,7 @@ mod tests {
             let args = ["-c", "echo \"$LC_ALL:$LANGUAGE\""];
             let cmd = helper(program, Path::new("/bin/sh"), &args);
             let out = paddock_proc::run_bounded(cmd, Limits::new(Duration::from_secs(20))).unwrap();
-            out.stdout_text().trim().to_string()
+            out.stdout().text().unwrap().trim().to_string()
         };
         assert_eq!(says(crate::paths::SYSTEMCTL), "C.UTF-8:");
         assert_eq!(says(crate::paths::LAUNCHCTL), "de_DE.UTF-8:de");

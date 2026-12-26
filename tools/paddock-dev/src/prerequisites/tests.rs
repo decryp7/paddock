@@ -552,3 +552,12 @@ fn a_tree_without_a_register_has_nothing_to_prepare_and_an_invalid_one_is_an_err
     let err = super::registry::load(d.path()).unwrap_err();
     assert!(err.contains("no [[prerequisite]] entry"), "{err}");
 }
+
+#[test]
+fn a_command_that_was_ended_is_told_with_what_it_wrote_on_either_stream() {
+    use paddock_proc::{Outcome, Output};
+    let tail = |stdout, stderr| super::tail_of(&Output::fake(Outcome::fake_exit(1), stdout, stderr).stopped());
+    assert_eq!(tail("on stdout\n", ""), "on stdout");
+    assert_eq!(tail("on stdout\n", "on stderr\n"), "on stderr");
+    assert_eq!(tail("", ""), "");
+}

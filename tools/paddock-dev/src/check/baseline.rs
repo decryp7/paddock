@@ -189,8 +189,8 @@ pub(super) fn git(root: &Path, args: &[&str]) -> Result<String, (String, String)
     cmd.arg("-C").arg(root).args(args);
     let failed = |e: String| (format!("Command failed: git {}", args.join(" ")), e);
     match run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 26)) {
-        Ok(out) if out.success() => Ok(out.stdout_text()),
-        Ok(out) => Err(failed(out.stderr_text())),
+        Ok(out) if out.success() => out.stdout().text().map_err(|cut| failed(cut.to_string())),
+        Ok(out) => Err(failed(out.stderr().shown())),
         Err(e) => Err(failed(e.to_string())),
     }
 }

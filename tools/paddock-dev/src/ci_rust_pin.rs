@@ -85,7 +85,8 @@ pub fn command(a: &RustPinArgs) -> Result<Report, CliError> {
         .timeout(Duration::from_secs(60))
         .run(&env, &mut std::io::sink())
         .map_err(|e| CliError::failure(format!("rust-pin: cannot run rustc: {e}")))?;
-    let version = check(channel_of(&text).as_deref(), &ran.stdout).map_err(|line| {
+    let said = ran.stdout.map_err(|cut| CliError::failure(format!("rust-pin: {cut}")))?;
+    let version = check(channel_of(&text).as_deref(), &said).map_err(|line| {
         eprintln!("{line}");
         CliError::failure("rust-pin failed")
     })?;

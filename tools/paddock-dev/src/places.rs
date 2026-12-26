@@ -93,7 +93,7 @@ pub fn dev_targets_pinned(from: &Path) -> Result<PathBuf, CliError> {
     if let Some(why) = pinned_unsupported() {
         return Err(CliError::usage(why));
     }
-    dev_targets_of(None, pinned_worktree_root(from))
+    dev_targets_of(None, pinned_worktree_root(from)?)
 }
 
 /// Why `--pinned` is refused on this platform: on Windows, with the cause and the next step; elsewhere `None`.
@@ -106,23 +106,27 @@ pub fn pinned_unsupported() -> Option<&'static str> {
 }
 
 #[cfg(not(windows))]
-fn pinned_worktree_root(from: &Path) -> Option<PathBuf> {
+fn pinned_worktree_root(from: &Path) -> Result<Option<PathBuf>, CliError> {
     let mut cmd = crate::git_env::git();
     paddock_env::clear_env(&mut cmd, &[]);
     cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
     cmd.arg("-C").arg(from).args(["config", "--local", "--get", "paddock.worktreeRoot"]);
-    let out = paddock_proc::run_bounded(
-        cmd,
-        paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 16),
-    )
-    .ok()?;
-    let v = out.stdout_text().trim().to_string();
-    (out.success() && !v.is_empty()).then(|| PathBuf::from(v))
+    let limits = paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 16);
+    let out = match paddock_proc::run_bounded(cmd, limits) {
+        Ok(out) if out.success() => out,
+        Ok(_) | Err(_) => return Ok(None),
+    };
+    let v = out.stdout().text().map_err(|cut| {
+        CliError::failure(format!("The worktree root is not known: {cut}."))
+            .with_hint("Look at `git config --local --get paddock.worktreeRoot`, then run this again.")
+    })?;
+    let v = v.trim();
+    Ok((!v.is_empty()).then(|| PathBuf::from(v)))
 }
 
 #[cfg(windows)]
-fn pinned_worktree_root(_from: &Path) -> Option<PathBuf> {
-    None
+fn pinned_worktree_root(_from: &Path) -> Result<Option<PathBuf>, CliError> {
+    Ok(None)
 }
 
 /// Where a release of a program that is never installed is kept by hand: `<dev-targets>/tools-local/<name>-<version>/<name>`. `None`: the

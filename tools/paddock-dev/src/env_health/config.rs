@@ -10,7 +10,9 @@
 //! `load-warn` (the machine limit of `./dev load`, scaled to the
 //! core count), `memory-low-mib` (2048), `swap-used-percent` (50), `open-files-min` (4096). A value that is not a number, or a warn
 //! level not under the emergency level, is ignored with a note and the default is used: a wrong setting never stops a job (decision 805).
+//! Settings that could not be read at all are not known: then nothing is judged by a default and nothing is pruned ([`Limits`]).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// The disk level at which health warns and names the biggest kept folders (ER-24: a disk over 70% full is a warning, no goal).
@@ -79,6 +81,9 @@ impl Default for Config {
         }
     }
 }
+
+/// The thresholds of this machine, or why they are not known.
+pub type Limits = Result<Config, String>;
 
 /// The thresholds and what was wrong with the settings that gave them.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,24 +184,26 @@ pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Reso
     Resolved { config: c, notes }
 }
 
-/// The git config values of the machine, through `git config --get-regexp` once.
-pub fn git_lookup(cwd: &std::path::Path) -> impl Fn(&str) -> Option<String> {
-    use std::collections::HashMap;
+/// The git config values of the machine, through `git config --get-regexp` once; the error says why they are not known.
+pub fn git_lookup(cwd: &std::path::Path) -> Result<impl Fn(&str) -> Option<String> + use<>, String> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(cwd).args(["config", "--get-regexp", r"^paddock\.health\."]);
-    let found: HashMap<String, String> = paddock_proc::run_bounded(
-        cmd,
-        paddock_proc::Limits::new(std::time::Duration::from_secs(10)).max_output(1 << 14),
-    )
-    .ok()
-    .filter(|o| o.success())
-    .map(|o| {
-        o.stdout_text()
+    let limits = paddock_proc::Limits::new(std::time::Duration::from_secs(10)).max_output(1 << 14);
+    let ran = paddock_proc::run_bounded(cmd, limits).map_err(|e| e.to_string())?;
+    let found = git_values(&ran)?;
+    Ok(move |k: &str| found.get(&k.to_ascii_lowercase()).cloned())
+}
+
+/// The values in what `git config --get-regexp` printed. Exit 1 says that none is set; any other bad end, or a part of the answer, says
+/// nothing about what is set.
+pub fn git_values(ran: &paddock_proc::Output) -> Result<HashMap<String, String>, String> {
+    let (text, _) = crate::git::answer(ran)?;
+    match ran.outcome {
+        paddock_proc::Outcome::Exited(end) if matches!(end.code(), Some(0 | 1)) => Ok(text
             .lines()
             .filter_map(|l| l.split_once(' '))
             .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
-            .collect()
-    })
-    .unwrap_or_default();
-    move |k: &str| found.get(&k.to_ascii_lowercase()).cloned()
+            .collect()),
+        _ => Err(format!("git config: {}", crate::log_text::describe_output(ran))),
+    }
 }

@@ -220,6 +220,7 @@ impl Kc {
     /// `Ok` is standard output without the trailing newlines; `Err` is how it ended.
     fn git(&self, noisy: bool, args: &[&str]) -> Result<String, String> {
         self.live()?;
+        let held = PHASE_HELD.with(|h| h.borrow().clone()).unwrap_or_default();
         let mut call = ToolCall::new("git")
             .args(["-c".to_string(), format!("core.hooksPath={}", self.hooks.display())])
             .args(args.iter().map(|a| a.to_string()))
@@ -227,7 +228,7 @@ impl Kc {
             .pass(["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .held_by(PHASE_HELD.with(|h| h.borrow().clone()).unwrap_or_default())
+            .held_by(held.clone())
             .timeout(IN_PHASE.with(std::cell::Cell::get).unwrap_or(OUTSIDE_PHASE_LIMIT));
         if let Some(h) = &self.header {
             call = call
@@ -253,7 +254,7 @@ impl Kc {
             Ok(r) => {
                 self.note(&r.stderr);
                 if r.success {
-                    return Ok(r.stdout.trim_end_matches(['\n', '\r']).to_string());
+                    return r.stdout.map(|text| text.trim_end_matches(['\n', '\r']).to_string());
                 }
                 if noisy {
                     self.note(format!("{NAME}: git {sub} failed ({})", r.how));
@@ -264,7 +265,10 @@ impl Kc {
                 Err(r.how)
             }
             Err(e) => {
-                self.note(&e);
+                // The phase itself says that it was given up; that is no output of git's.
+                if !held.given_up() {
+                    self.note(&e);
+                }
                 Err(e)
             }
         }

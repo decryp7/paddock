@@ -101,7 +101,7 @@ fn memory_swap_and_open_files_only_warn() {
 }
 
 fn run(r: &Reading, c: &Config, g: &mut dyn Ground, prune: bool) -> Outcome {
-    run_with(r, c, g, prune, Some(Level::Warn))
+    run_with(r, &Ok(c.clone()), g, prune, Some(Level::Warn))
 }
 
 /// The levels with the prune stopping at 70, as the first design had it.
@@ -239,12 +239,12 @@ fn a_warning_names_the_biggest_kept_folders_and_deletes_nothing() {
 fn the_heavy_step_sizes_nothing_even_at_the_emergency_level_the_prune_child_does() {
     for used in [75, 90] {
         let mut g = Fake::new(used, four());
-        let o = run_with(&reading(used), &Config::default(), &mut g, false, None);
+        let o = run_with(&reading(used), &Ok(Config::default()), &mut g, false, None);
         assert!(o.biggest.is_empty(), "no folder is walked before the step goes on (disk {used}%)");
     }
     let o = run_with(
         &reading(90),
-        &Config::default(),
+        &Ok(Config::default()),
         &mut Fake::new(90, four()),
         false,
         Some(Level::Emergency),
@@ -523,10 +523,58 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
     };
     git(&["init", "-q"]);
     git(&["config", "--local", "paddock.health.disk-warn-percent", "55"]);
-    let lookup = config::git_lookup(dir.path());
+    let lookup = config::git_lookup(dir.path()).unwrap();
     assert_eq!(lookup("paddock.health.disk-warn-percent").as_deref(), Some("55"));
     assert_eq!(lookup("paddock.health.disk-emergency-percent"), None);
     assert_eq!(config::resolve(&lookup, None).config.disk_warn_percent, 55);
+}
+
+/// Exit 1 says that nothing is set. Every other end but a whole answer leaves the limits unknown, and then the fullest disk is pruned by no
+/// default: nothing is removed, every resource with a limit is not measured, and the reason is said.
+#[test]
+fn limits_that_git_could_not_say_are_not_known_and_nothing_is_pruned() {
+    use paddock_proc::{Outcome, Output};
+    let set = "paddock.health.disk-emergency-percent 99\npaddock.health.disk-prune-to-percent 98\n";
+    let ran = |code: u8, out: &str| Output::fake(Outcome::fake_exit(code), out, if code > 1 { "fatal: bad config" } else { "" });
+    let ended = Output::fake(Outcome::TimedOut, "", "").cut_stdout().cut_stderr();
+    for (what, ran, known, pruned) in [
+        ("nothing set: the defaults", ran(1, ""), true, true),
+        ("a limit above the disk's use", ran(0, set), true, false),
+        ("a cut answer", ran(0, set).cut_stdout(), false, false),
+        ("a cut `nothing`", ran(1, "").cut_stderr(), false, false),
+        ("a time-out", ended, false, false),
+        ("git failed", ran(128, ""), false, false),
+        ("a line git could not read", ran(3, set), false, false),
+    ] {
+        let limits = config::git_values(&ran).map(|found| config::resolve(&|k| found.get(k).cloned(), None).config);
+        assert_eq!(limits.is_ok(), known, "{what}: {limits:?}");
+        let mut g = Fake::new(96, four());
+        let o = run_with(&reading(96), &limits, &mut g, true, Some(Level::Warn));
+        assert_eq!(!g.removed.is_empty(), pruned, "{what}: {:?}", g.removed);
+        for f in o.findings.iter().filter(|f| !matches!(f.item, Item::Cpu | Item::Sccache)) {
+            assert_eq!(f.level != Level::NotMeasured, known, "{what}: {f:?}");
+        }
+        assert_eq!(
+            o.notes
+                .iter()
+                .any(|n| n.contains("are not known") && n.contains("nothing is pruned")),
+            !known,
+            "{what}: {:?}",
+            o.notes
+        );
+    }
+}
+
+/// Through [`super::setup`]: the machine's own file is there and can't be read, so its limits are not known.
+#[test]
+fn a_limits_file_that_cannot_be_read_is_not_an_absent_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = HashMap::from([("XDG_CONFIG_HOME".to_string(), tmp.path().display().to_string())]);
+    assert!(super::setup(env.clone(), tmp.path(), None).limits.is_ok(), "no file: the defaults");
+    // A folder in the file's place: there, and no text on any system.
+    std::fs::create_dir_all(tmp.path().join("paddock").join("health.toml")).unwrap();
+    let why = super::setup(env, tmp.path(), None).limits.unwrap_err();
+    assert!(why.contains("health.toml") && why.contains("cannot be read"), "{why}");
 }
 
 // ---- the real ground ----
@@ -998,7 +1046,7 @@ mod real {
             sim.inner.size_of(&own) * 100 / 250_000 >= 85,
             "the fixture is over the emergency level"
         );
-        let o = run(&super::reading(90), &Config::default(), &mut sim, true, Some(Level::Warn));
+        let o = run(&super::reading(90), &Ok(Config::default()), &mut sim, true, Some(Level::Warn));
         assert!(
             !own.join("debug/incremental").try_exists().unwrap(),
             "the incremental data went: {:?}",
@@ -1198,7 +1246,7 @@ fn a_reading_that_could_not_be_read_is_never_a_figure_the_judge_can_pass() {
 fn kept_folders_that_cannot_be_listed_are_not_measured_never_none_found_and_an_emergency_prune_says_so() {
     let mut g = Fake::new(90, vec![kept("a-1", 10, false, false)]);
     g.list_error = Some("/dt cannot be listed: permission denied".into());
-    let o = run_with(&reading(90), &Config::default(), &mut g, true, Some(Level::Warn));
+    let o = run_with(&reading(90), &Ok(Config::default()), &mut g, true, Some(Level::Warn));
     assert!(g.removed.is_empty() && o.removed.is_empty(), "nothing removed on a guess");
     assert!(o.biggest.is_empty());
     let notes = o.notes.join("\n");

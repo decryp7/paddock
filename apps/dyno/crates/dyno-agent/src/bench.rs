@@ -108,11 +108,10 @@ fn run_unit_raw(c: &UnitCommand, timeout: Duration) -> Result<(bool, String, Str
     let mut cmd = dyno_platform::process::command(c.program);
     cmd.args(&c.args);
     match dyno_platform::process::run_with_timeout(cmd, timeout) {
-        Ok(out) => Ok((
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        )),
+        Ok(out) => {
+            let stdout = out.stdout().map_err(|e| format!("what `{}` said is not known: {e}", c.display()))?;
+            Ok((out.status.success(), stdout, out.stderr_shown().trim().to_string()))
+        }
         Err(e) => Err(format!("`{}` could not run: {e}", c.display())),
     }
 }
@@ -347,7 +346,8 @@ impl BenchLauncher for ProcessLauncher {
         cmd.arg("--list");
         let out = dyno_platform::process::run_with_timeout(cmd, Duration::from_secs(20))
             .map_err(|e| format!("The graphics runner did not answer ({e})."))?;
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("The graphics runner's list could not be read ({e})."))
+        let unread = |e: &dyn std::fmt::Display| format!("The graphics runner's list could not be read ({e}).");
+        serde_json::from_str(&out.stdout().map_err(|e| unread(&e))?).map_err(|e| unread(&e))
     }
 
     fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> BenchStatus {

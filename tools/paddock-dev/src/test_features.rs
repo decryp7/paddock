@@ -88,7 +88,7 @@ impl Cargo for RealCargo {
         let out =
             run_bounded(cmd, Limits::new(CARGO_LIMIT).max_output(MAX_OUTPUT)).map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
         if !out.success() {
-            let err = out.stderr_text();
+            let err = out.stderr().shown();
             let tail: Vec<&str> = err.trim().lines().rev().take(5).collect();
             return Err(format!(
                 "`cargo {}` in {} failed: {}",
@@ -97,7 +97,7 @@ impl Cargo for RealCargo {
                 tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
             ));
         }
-        Ok(out.stdout_text())
+        Ok(out.stdout().text()?)
     }
 }
 

@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
+
+- `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,
+  which stream, why and what to do. `shown()` is for messages and says that a part is missing. `up_to(mark)` is for a program that marks the end of
+  its answer. New reasons: somebody else ended the program (a signal, a cancelled scope), or a program that it left behind still held the output
+  when the time was up. Before, such a text counted as whole. How a run ended is told as before.
+- `paddock-run`, `paddock-service`, `paddock-repo-graph`, `paddock-chromium`, `devkit-roadmap` and `paddock-download` decide on whole answers only.
+  A checkout whose `git status` came in part is not called clean, a browser that answered in part is "not known", and a proxy setting over 256 KiB
+  is named in the log and not cut in silence. The `PATH` of the login shell still counts once its end mark came.
+- Dyno, Debrief and Pitwall ask the same way for what a tool printed when it has ended. Dyno leaves its background service as it is when the system
+  gives no whole answer about it; before, it registered it again and so ended an agent that ran. What Dyno reads line by line while a tool runs
+  (`run_streaming`) still stops at its limit without a word.
+  When it can't tell whether an older Dyno left its start entry, it says so.
+- `paddock-proc`, breaking: the fields `Output::stdout`, `stderr` and `truncated` and the functions `stdout_text()` and `stderr_text()` are gone.
+  `printed()` is the standard output of a program that ended well, or why it is not whole; after a bad end it is what there is, to show.
+  `Printed::last_words()` is what a program wrote until it was ended, for a message that says itself how it ended.
+- Developer tool: git's lists and its "no", the audits, the gates' counts, the test cache, the trial readers and the health look count only when all
+  of it came; otherwise they say "not known" or "not measured", what was missing and the limit. A landing reads a step's text whole, no longer its
+  last 64 KiB. A list of processes with an error beside it keeps the folder. A program of a CI phase that was given up gives no answer.
+- `./dev health` prunes nothing when the limits set on the machine could not be read, from git or from `health.toml`; before, it took the defaults.
+
 ### Developer tool: "could not look" is not "not there" (roadmap 1791)
 
 - A folder, a lock, a record or a mark that can't be looked at is never taken for a missing one: nothing is deleted, ended, replaced or let through

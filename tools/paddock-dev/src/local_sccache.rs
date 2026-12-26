@@ -796,7 +796,7 @@ fn listener_pid(port: u16) -> Option<String> {
     out.lines().next().map(|l| l.trim().to_string()).filter(|p| !p.is_empty())
 }
 
-/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or printed nothing (Windows too).
+/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or came only in part (Windows too).
 fn tool_output(program: &str, args: &[String]) -> Option<String> {
     if cfg!(windows) {
         return None;
@@ -805,8 +805,21 @@ fn tool_output(program: &str, args: &[String]) -> Option<String> {
     cmd.args(args);
     paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
         .ok()
-        .filter(|o| o.success())
-        .map(|o| o.stdout_text())
+        .and_then(|o| answer_of(&o))
+}
+
+/// What a look printed when it ended well; a part of it is no answer, and the log says so.
+fn answer_of(out: &paddock_proc::Output) -> Option<String> {
+    if !out.success() {
+        return None;
+    }
+    match out.stdout().text() {
+        Ok(text) => Some(text),
+        Err(cut) => {
+            eprintln!("sccache: which program listens is not known: {cut}");
+            None
+        }
+    }
 }
 
 /// The command line of the process that listens on the port (`ps`).
@@ -816,10 +829,12 @@ fn listener_command(port: u16) -> Option<String> {
 }
 
 /// What `pgrep -P <pid>` says about the children of the listener: busy unless it ended by itself with exit code 1 and printed nothing (pgrep's
-/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, or anything else is busy: a server is never
-/// stopped on a guess.
-fn children_busy(exit: Option<i32>, timed_out: bool, stdout: &str) -> bool {
-    !(exit == Some(1) && !timed_out && stdout.trim().is_empty())
+/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, a text that isn't whole, a word on the error output
+/// or anything else is busy: a server is never stopped on a guess.
+fn children_busy(out: &paddock_proc::Output) -> bool {
+    let none_matched = matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1));
+    let nothing = |printed: paddock_proc::Printed| printed.text().is_ok_and(|text| text.trim().is_empty());
+    !(none_matched && nothing(out.stdout()) && nothing(out.stderr()))
 }
 
 /// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
@@ -829,14 +844,7 @@ fn listener_has_children(port: u16) -> bool {
     let mut cmd = paddock_proc::command("pgrep");
     cmd.args(["-P", &pid]);
     match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
-        Ok(o) => {
-            let (exit, timed_out) = match o.outcome {
-                paddock_proc::Outcome::Exited(s) => (s.code(), false),
-                paddock_proc::Outcome::TimedOut => (None, true),
-                _ => (None, false),
-            };
-            children_busy(exit, timed_out, &o.stdout_text())
-        }
+        Ok(o) => children_busy(&o),
         Err(_) => true,
     }
 }
@@ -1250,7 +1258,7 @@ fn version_of(bin: &Path, env: &HashMap<String, String>) -> Option<String> {
         .timeout(Duration::from_secs(30))
         .run(env, &mut std::io::sink())
         .ok()?;
-    ran.stdout.split_whitespace().nth(1).map(str::to_string)
+    ran.stdout.ok()?.split_whitespace().nth(1).map(str::to_string)
 }
 
 /// Downloads and installs the pinned release into `bin` after checking its SHA-256 (`base` is the release URL base: tests pass a
@@ -1519,7 +1527,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             Ok(crate::ci_tool::Ran {
                 success: true,
                 how: "already listening".into(),
-                stdout: String::new(),
+                stdout: Ok(String::new()),
                 stderr: String::new(),
             })
         } else {
@@ -1584,7 +1592,10 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             return off(bypass_text(&port_text, None), true);
         }
         let (start, stats) = match (start, stats) {
-            (Ok(s), Ok(t)) if s.success && t.success => (s, t),
+            (Ok(s), Ok(t)) if s.success && t.success => match t.stdout {
+                Ok(said) => (s, said),
+                Err(cut) => return off(format!("what the sccache server says is not known: {cut}. {where_log}."), true),
+            },
             (Ok(s), _) if !s.success => {
                 return off(
                     format!(
@@ -1609,12 +1620,12 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
         // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
         let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
-            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
+            if location(&stats) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
         let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
         let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
-        let ours_by_stats = backend.matches_stats(&stats.stdout)
-            || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats.stdout))
-            || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats.stdout);
+        let ours_by_stats = backend.matches_stats(&stats)
+            || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats))
+            || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats);
         if !started_here && plain_for_chain {
             (look.say)(&mismatch_notice(
                 env,
@@ -1637,13 +1648,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         }
         // An `auto` run that fell back to the disk (the store is down now) keeps a server of ours that already runs the chain: its
         // second level fails soft (`l0`), and stopping it would throw away a working cache.
-        let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats.stdout, dir));
+        let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats, dir));
         // A server that runs our own pinned binary is ours whatever its stats say (an older tool started it with other settings and no
         // stamp: the stats cannot tell that from somebody else's sccache with a local disk). Idle, it is stopped and started with these
         // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
         let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
         let port = server_port(env).parse::<u16>().ok();
-        let ours_by_program = !backend.matches_stats(&stats.stdout)
+        let ours_by_program = !backend.matches_stats(&stats)
             && !keeps_chain
             && !plain_for_chain
             && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools));
@@ -1651,7 +1662,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             if !plain_for_chain {
                 (look.say)(&mismatch_notice(env, "it is ours but runs other settings"));
             }
-        } else if !backend.matches_stats(&stats.stdout) && !keeps_chain {
+        } else if !backend.matches_stats(&stats) && !keeps_chain {
             return off(
                 format!(
                     "the sccache server on port {} does not use this cache ({}); it is not touched. Next: stop it yourself (`sccache --stop-server`) or leave the wrapper off. {where_log}",
@@ -1661,7 +1672,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                 true,
             );
         }
-        if cache_mode(&stats.stdout) != Some("ReadOnly") {
+        if cache_mode(&stats) != Some("ReadOnly") {
             break 'once;
         }
         if !started_here {
@@ -1786,10 +1797,13 @@ fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>,
     std::thread::sleep(look.idle_window);
     let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
     match (first, second) {
-        (Ok(a), Ok(b)) if a.success && b.success => match (compile_requests(&a.stdout), compile_requests(&b.stdout)) {
-            (Some(x), Some(y)) if x == y => Idle::Quiet,
-            (Some(_), Some(_)) => Idle::Busy,
-            _ => Idle::Unreadable(tail(&b.stdout, 2)),
+        (Ok(a), Ok(b)) if a.success && b.success => match (a.stdout, b.stdout) {
+            (Ok(a), Ok(b)) => match (compile_requests(&a), compile_requests(&b)) {
+                (Some(x), Some(y)) if x == y => Idle::Quiet,
+                (Some(_), Some(_)) => Idle::Busy,
+                _ => Idle::Unreadable(tail(&b, 2)),
+            },
+            (Err(cut), _) | (_, Err(cut)) => Idle::Unreadable(cut),
         },
         (Ok(a), Ok(b)) => Idle::Unreadable(tail(if a.success { &b.stderr } else { &a.stderr }, 3)),
         (Err(e), _) | (_, Err(e)) => Idle::Unreadable(e.to_string()),
@@ -2874,7 +2888,7 @@ mod tests {
         let ran = |success: bool, stderr: &str| crate::ci_tool::Ran {
             success,
             how: String::new(),
-            stdout: String::new(),
+            stdout: Ok(String::new()),
             stderr: stderr.into(),
         };
         assert!(already_running(&ran(
@@ -5131,18 +5145,43 @@ mod tests {
 
     #[test]
     fn no_child_means_pgrep_ended_by_itself_with_exit_1_and_everything_else_is_busy() {
-        assert!(!children_busy(Some(1), false, ""), "pgrep's no match");
-        assert!(!children_busy(Some(1), false, "\n"));
-        for (exit, timed_out, out) in [
-            (Some(0), false, "123\n"),
-            (Some(1), false, "123\n"),
-            (Some(2), false, ""),
-            (Some(3), false, ""),
-            (None, true, ""),
-            (None, false, ""),
-            (Some(1), true, ""),
+        use paddock_proc::{Outcome, Output};
+        let exit = Outcome::fake_exit;
+        assert!(!children_busy(&Output::fake(exit(1), "", "")), "pgrep's no match");
+        assert!(!children_busy(&Output::fake(exit(1), "\n", "")));
+        for (end, out, err) in [
+            (exit(0), "123\n", ""),
+            (exit(0), "", ""),
+            (exit(1), "123\n", ""),
+            (exit(1), "", "pgrep: Cannot get process list"),
+            (exit(2), "", ""),
+            (exit(3), "", ""),
+            (Outcome::TimedOut, "", ""),
+            (Outcome::OutputCap, "", ""),
         ] {
-            assert!(children_busy(exit, timed_out, out), "{exit:?} {timed_out} {out:?}");
+            assert!(children_busy(&Output::fake(end, out, err)), "{end:?} {out:?} {err:?}");
+        }
+        // Whatever the end: a text that isn't whole may lack the child, or the reason why none was found.
+        for how in [Output::cut_stdout, Output::cut_stderr, Output::held] {
+            for end in [exit(0), exit(1), exit(2), Outcome::TimedOut] {
+                let out = how(Output::fake(end, "", ""));
+                assert!(children_busy(&out), "{out:?}");
+            }
+        }
+    }
+
+    /// Who listens, and with which program: a server is ended when that is ours, so a part is no answer.
+    #[test]
+    fn a_look_that_came_only_in_part_names_nobody() {
+        use paddock_proc::{Outcome, Output};
+        let look = |code, how: fn(Output) -> Output| answer_of(&how(Output::fake(Outcome::fake_exit(code), "123", "")));
+        assert_eq!(look(0, |o| o).as_deref(), Some("123"));
+        assert_eq!(look(0, Output::cut_stderr).as_deref(), Some("123"));
+        for how in [Output::cut_stdout, Output::held] {
+            assert_eq!(look(0, how), None);
+        }
+        for how in [|o| o, Output::cut_stdout, Output::cut_stderr, Output::held] {
+            assert_eq!(look(1, how), None);
         }
     }
 

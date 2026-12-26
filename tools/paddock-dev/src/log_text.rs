@@ -73,8 +73,8 @@ pub fn describe_output(out: &Output) -> String {
     };
     format!(
         "{how}; stdout: {:?}; stderr: {:?}",
-        out.stdout_text().trim_end(),
-        out.stderr_text().trim_end()
+        out.stdout().last_words().trim_end(),
+        out.stderr().last_words().trim_end()
     )
 }
 
@@ -129,7 +129,7 @@ mod tests {
         // clock: expires — the stand-in that sleeps longer than the limit
         let limit = std::time::Duration::from_millis(500);
         let out = run_bounded(paddock_proc::command(slow.program()), Limits::new(limit)).unwrap();
-        assert_eq!(out.stderr_text(), "", "nothing of the program's own explains the failure");
+        assert_eq!(out.stderr().last_words(), "", "nothing of the program's own explains the failure");
         assert_eq!(
             describe_output(&out),
             "ended by our own limit or hang detector; stdout: \"\"; stderr: \"\""

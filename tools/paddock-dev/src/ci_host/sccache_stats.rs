@@ -205,10 +205,11 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
         .timeout(STATS_TIMEOUT);
     let ran = stats.run(env, &mut log);
     step.out.write_all(&log).ok();
-    match ran {
-        Ok(r) if r.success => {
-            step.say(r.stdout.trim_end());
-            let number = |label: &str| stat(&r.stdout, label).map(serde_json::Value::from);
+    let said = ran.and_then(|r| if r.success { Ok(r.stdout) } else { Err(r.how) });
+    match said {
+        Ok(Ok(said)) => {
+            step.say(said.trim_end());
+            let number = |label: &str| stat(&said, label).map(serde_json::Value::from);
             keep_metrics(
                 &step,
                 &[
@@ -216,7 +217,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
                     ("cache_misses", number("Cache misses")),
                     ("cache_requests", number("Compile requests")),
                     ("cache_not_cacheable", number("Non-cacheable calls")),
-                    ("cache_reasons", Some(reasons(&r.stdout)).filter(|r| !r.is_empty()).map(Into::into)),
+                    ("cache_reasons", Some(reasons(&said)).filter(|r| !r.is_empty()).map(Into::into)),
                 ],
             );
             let leg = format!(
@@ -224,10 +225,10 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
                 step.var("GITHUB_WORKFLOW").unwrap_or("?"),
                 step.var("GITHUB_JOB").unwrap_or("?")
             );
-            if let Some(line) = warm_label(&r.stdout) {
+            if let Some(line) = warm_label(&said) {
                 step.say(line);
             }
-            if let Some(line) = miss_warning(&r.stdout, &leg, step.var(PADDOCK_CI_SLOT.name).unwrap_or("none")) {
+            if let Some(line) = miss_warning(&said, &leg, step.var(PADDOCK_CI_SLOT.name).unwrap_or("none")) {
                 step.say(line);
             }
             let log = step.var("SCCACHE_ERROR_LOG").map(str::to_string);
@@ -235,11 +236,12 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
                 .as_deref()
                 .map(|l| error_causes(&crate::ci_tool::read_tail(Path::new(l), ERROR_LOG_READ_BYTES)))
                 .unwrap_or_default();
-            if let Some(line) = write_refusal_warning(&r.stdout, &causes, log.as_deref()) {
+            if let Some(line) = write_refusal_warning(&said, &causes, log.as_deref()) {
                 step.say(line);
             }
         }
-        _ => step.say("::notice::sccache statistics are unavailable (the cache server was not reachable)."),
+        Ok(Err(cut)) => step.say(format!("::notice::not measured: {cut}")),
+        Err(_) => step.say("::notice::sccache statistics are unavailable (the cache server was not reachable)."),
     }
     job_end(env, &mut step, true);
     0

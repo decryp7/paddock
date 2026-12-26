@@ -101,16 +101,22 @@ impl GitHistory {
             return Err(GraphError::History(format!(
                 "git {} failed: {}",
                 args.first().unwrap_or(&""),
-                out.stderr_text().trim()
+                out.stderr().shown().trim()
             )));
         }
-        Ok(out
-            .stdout_text()
+        Ok(whole(&out)?
             .lines()
             .filter(|l| !l.is_empty())
             .map(str::to_string)
             .collect())
     }
+}
+
+/// What git printed, when nothing of it is missing.
+#[cfg(feature = "git-history")]
+fn whole(out: &paddock_proc::Output) -> Result<String, GraphError> {
+    let text = out.stdout().text();
+    text.map_err(|cut| GraphError::History(cut.to_string()))
 }
 
 /// A revision that starts with `-` would be read by git as an option; it is refused instead.
@@ -139,7 +145,7 @@ impl History for GitHistory {
     fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, GraphError> {
         check_rev(rev)?;
         let out = self.git(&["show", &format!("{rev}:{path}")])?;
-        Ok(out.success().then(|| out.stdout_text()))
+        out.success().then(|| whole(&out)).transpose()
     }
 
     fn log(&self, range: &str, limit: usize) -> Result<Vec<Commit>, GraphError> {
@@ -149,10 +155,10 @@ impl History for GitHistory {
         if !out.success() {
             return Err(GraphError::History(format!(
                 "git log failed: {}",
-                out.stderr_text().trim()
+                out.stderr().shown().trim()
             )));
         }
-        Ok(parse_log(&out.stdout_text()))
+        Ok(parse_log(&whole(&out)?))
     }
 }
 
@@ -194,6 +200,29 @@ mod tests {
         ] {
             let msg = result.unwrap().to_string();
             assert!(msg.contains("starts with '-'"), "{msg}");
+        }
+    }
+
+    /// git ends well and says only a part: each question is an error, never a shorter list.
+    #[cfg(all(unix, feature = "git-history"))]
+    #[test]
+    fn what_git_said_only_in_part_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let git = t.path().join("git");
+        std::fs::write(&git, "#!/bin/sh\nprintf 'one\\ntw'\nsleep 30 &\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // clock: expires — the program that git left behind holds the output longer than this
+        let limit = std::time::Duration::from_secs(1);
+        let h = GitHistory::new(t.path(), limit).with_program(&git);
+        for result in [
+            h.tracked_files().err(),
+            h.changed_files("a", "b").err(),
+            h.file_at("a", "b").err(),
+            h.log("a", 1).err(),
+        ] {
+            let why = result.expect("it is an error").to_string();
+            assert!(why.contains("left behind"), "{why}");
         }
     }
 

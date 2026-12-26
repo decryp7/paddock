@@ -620,7 +620,7 @@ fn node_version(root: &Path, env: &HashMap<String, String>) -> Result<String, St
             ran.how
         ));
     }
-    Ok(ran.stdout.trim().to_string())
+    Ok(ran.stdout?.trim().to_string())
 }
 
 /// The entry name for `root`'s `node_modules`.
@@ -728,7 +728,8 @@ fn source_hashes(root: &Path, env: &HashMap<String, String>) -> Result<(String, 
     let ran = tool("node", root, HELPER_TIMEOUT)
         .args(["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", CODE])
         .run(env, &mut std::io::sink())?;
-    let out = ran.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let printed = ran.stdout?;
+    let out = printed.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>();
     match (ran.success, out.as_slice()) {
         (true, [d, c]) => Ok(((*d).to_string(), (*c).to_string())),
         _ => Err(format!(

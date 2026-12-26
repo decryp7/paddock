@@ -72,14 +72,15 @@ pub fn results_service_seen(env: &HashMap<String, String>) -> Seen {
     cmd.args(["-q", "-K", "-"]);
     match paddock_proc::run_bounded_with_input(cmd, config.into_bytes(), paddock_proc::Limits::new(Duration::from_secs(15))) {
         Err(e) => Seen::Failed(format!("curl could not run: {e}")),
-        Ok(out) => match out.stdout_text().trim().parse::<u16>() {
-            Ok(400) => Seen::Ok("the results service answered its 400 for an empty request".to_string()),
-            Ok(code) if code > 0 => Seen::Failed(format!(
+        Ok(out) => match out.stdout().text().map(|code| code.trim().parse::<u16>()) {
+            Err(cut) => Seen::Failed(format!("what the results service answered is not known: {cut}")),
+            Ok(Ok(400)) => Seen::Ok("the results service answered its 400 for an empty request".to_string()),
+            Ok(Ok(code)) if code > 0 => Seen::Failed(format!(
                 "the results service answered HTTP {code}, not its 400 for an empty request"
             )),
             _ => Seen::Failed(format!(
                 "the results service did not answer from this job: {}",
-                out.stderr_text().trim().lines().last().unwrap_or("no answer")
+                out.stderr().shown().trim().lines().last().unwrap_or("no answer")
             )),
         },
     }
