@@ -62,7 +62,7 @@ struct Tool;
 impl RuntimeKind for Tool {
     fn locate(&self, root: &Path) -> Option<PathBuf> {
         let rel = PathBuf::from("bin").join("tool");
-        root.join(&rel).is_file().then_some(rel)
+        paddock_testkit::path::is_file(root.join(&rel)).then_some(rel)
     }
 
     fn self_test(&self, exe: &Path, version: &str) -> Result<String, String> {
@@ -591,12 +591,88 @@ fn sweep_removes_leftovers_but_keeps_a_resumable_download() {
     )
     .unwrap();
     assert_eq!(store.sweep(Some(&next)).unwrap(), 3);
-    assert!(w.root.join("1.0.0").is_dir() && !w.root.join("3.0.0").exists());
+    assert!(
+        paddock_testkit::path::is_dir(w.root.join("1.0.0"))
+            && !w.root.join("3.0.0").try_exists().unwrap()
+    );
     assert_eq!(
         std::fs::read_dir(w.root.join("downloads")).unwrap().count(),
         1
     );
     assert_eq!(store.sweep(None).unwrap(), 1);
+}
+
+/// A look that fails for an administrator too: a link to itself.
+#[cfg(unix)]
+fn unreadable(path: &Path) {
+    std::os::unix::fs::symlink(path, path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_release_that_cannot_be_read_is_not_used_and_never_deleted() {
+    let w = World::new();
+    let store = w.store();
+    let (v1, v2) = (w.publish("1.0.0", "a"), w.publish("2.0.0", "b"));
+    w.install(&store, &v1, &Tool).unwrap();
+    w.install(&store, &v2, &Tool).unwrap();
+    let marker = w.root.join("1.0.0").join(MARKER);
+    std::fs::remove_file(&marker).unwrap();
+    unreadable(&marker);
+    // A second release whose folder itself can't be looked at.
+    unreadable(&w.root.join("3.0.0"));
+
+    assert_eq!(store.installed_versions(), ["2.0.0"]);
+    assert_eq!(
+        store.sweep(None).unwrap(),
+        0,
+        "nothing is known to be left over"
+    );
+    assert!(w.root.join("1.0.0/bin/tool").try_exists().unwrap());
+    let e = store.remove("3.0.0").unwrap_err();
+    assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+}
+
+#[test]
+fn a_clean_up_that_cannot_look_is_an_error_and_not_a_clean_store() {
+    let w = World::new();
+    let store = w.store();
+    w.install(&store, &w.publish("1.0.0", "a"), &Tool).unwrap();
+    let downloads = w.root.join("downloads");
+    std::fs::remove_dir_all(&downloads).unwrap();
+    // A file in the place of the folder: reading it fails on every system.
+    std::fs::write(&downloads, "x").unwrap();
+    let e = store.sweep(None).unwrap_err();
+    assert!(matches!(e, RuntimeError::Io { op: "read", .. }), "{e}");
+}
+
+#[test]
+fn a_quarantined_release_that_cannot_be_removed_stays_in_the_list() {
+    let w = World::new();
+    let store = w.store().keep_quarantined(1);
+    let quarantine = |version: &str| {
+        w.install(&store, &w.publish(version, "a"), &Tool).unwrap();
+        store.quarantine(version, "it crashed").unwrap();
+    };
+    quarantine("1.0.0");
+    let first = w
+        .root
+        .join(".quarantine")
+        .join(&store.quarantined()[0].folder);
+    std::fs::remove_dir_all(&first).unwrap();
+    // A file in the place of the folder is no folder that can be removed.
+    std::fs::write(&first, "x").unwrap();
+    quarantine("2.0.0");
+    let versions = |s: &RuntimeStore| {
+        s.quarantined()
+            .into_iter()
+            .map(|q| q.version)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(versions(&store), ["1.0.0", "2.0.0"], "it is tried again");
+    std::fs::remove_file(&first).unwrap();
+    quarantine("3.0.0");
+    assert_eq!(versions(&store), ["3.0.0"]);
 }
 
 #[test]

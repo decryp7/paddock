@@ -19,6 +19,7 @@
 //!   <version>/                 an installed release, with its `runtime.json` marker
 //!   .quarantine/<version>-<n>/ releases that failed, newest few kept for a diagnostics report
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod catalogue;
 mod error;

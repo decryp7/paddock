@@ -4704,6 +4704,7 @@ dependencies = [
  "paddock-download",
  "paddock-env",
  "paddock-jobs",
+ "paddock-proc",
  "paddock-runtime",
  "paddock-testkit",
  "paddock-workspace-hack",

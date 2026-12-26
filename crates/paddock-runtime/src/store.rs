@@ -3,9 +3,10 @@ use crate::{Result, RuntimeError};
 use paddock_archive::{ArchiveError, Links, Options};
 use paddock_download::{Downloader, Integrity, Request, phases};
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_env::{AppDirs, VersionedFile};
+use paddock_env::{AppDirs, There, VersionedFile, there};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_jobs::{JobContext, Phase};
+use paddock_proc::cleanup::{remove_dir_all_warn, remove_file_warn};
 use serde::{Deserialize, Serialize};
 use std::fs::TryLockError;
 use std::path::{Component, Path, PathBuf};
@@ -176,6 +177,16 @@ fn remove_dir(path: &Path) -> Result<()> {
     }
 }
 
+/// What is in `folder`: nothing when it does not exist, an error when that can't be read.
+fn entries(folder: &Path) -> Result<Vec<std::fs::DirEntry>> {
+    let listed = match there(std::fs::read_dir(folder)) {
+        There::Yes(listed) => listed.collect(),
+        There::No => Ok(Vec::new()),
+        There::NotKnown(why) => Err(why),
+    };
+    listed.map_err(|e| RuntimeError::io("read", folder, e))
+}
+
 impl RuntimeStore {
     /// The store of runtime `name` in `root`. Nothing is created until an install.
     pub fn new(root: impl Into<PathBuf>, name: &str) -> Result<RuntimeStore> {
@@ -254,41 +265,112 @@ impl RuntimeStore {
         self.root.join(version)
     }
 
-    /// The release `version` when its folder is complete (marker present, matching, executable there).
-    fn read_release(&self, version: &str) -> Option<Installed> {
+    /// The release `version` when its folder is complete (marker present, matching, executable there), `None` when it is not. An error says
+    /// that this is not known.
+    fn look_release(&self, version: &str) -> std::io::Result<Option<Installed>> {
         if !is_folder_name(version) {
-            return None;
+            return Ok(None);
         }
         let dir = self.release_dir(version);
-        let file = std::fs::File::open(dir.join(MARKER)).ok()?;
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_MARKER_BYTES), &mut text)
-            .ok()?;
-        let m: Marker = serde_json::from_str(&text).ok()?;
+        let file = match there(std::fs::File::open(dir.join(MARKER))) {
+            There::Yes(file) => file,
+            There::No => return Ok(None),
+            There::NotKnown(why) => return Err(why),
+        };
+        let mut json = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_MARKER_BYTES), &mut json)?;
+        let m: Marker = match serde_json::from_slice(&json) {
+            Ok(m) => m,
+            Err(why) => {
+                log::warn!(
+                    "the marker of the {} runtime {version} is damaged ({why}): it counts as not installed",
+                    self.name
+                );
+                return Ok(None);
+            }
+        };
         if m.format != MARKER_FORMAT || m.name != self.name || m.version != version {
-            return None;
+            return Ok(None);
         }
-        let executable = below(&dir, &m.executable).filter(|p| p.is_file())?;
-        Some(Installed {
+        let Some(executable) = below(&dir, &m.executable) else {
+            return Ok(None);
+        };
+        match there(executable.metadata()) {
+            There::Yes(found) if found.is_file() => {}
+            There::Yes(_) | There::No => return Ok(None),
+            There::NotKnown(why) => return Err(why),
+        }
+        Ok(Some(Installed {
             name: m.name,
             version: m.version,
             dir,
             executable,
             self_test: m.self_test,
             sha256: m.sha256,
+        }))
+    }
+
+    /// The release `version` when it can be used now. One that can't be read is not used, and the log says so; whoever deletes asks
+    /// [`look_release`](Self::look_release).
+    fn read_release(&self, version: &str) -> Option<Installed> {
+        self.look_release(version).unwrap_or_else(|why| {
+            log::warn!(
+                "whether the {} runtime {version} is complete is not known ({why}): it is not used now",
+                self.name
+            );
+            None
         })
     }
 
-    /// The versions with a complete release folder, sorted.
+    /// Whether `name` is a release folder that is known to be incomplete: what can't be read is not deleted.
+    fn known_incomplete(&self, name: &str) -> bool {
+        let looked = match self.existing_dir(name) {
+            Ok(_) => self.look_release(name).map(|found| found.is_none()),
+            Err(RuntimeError::NotInstalled(_)) => return false,
+            Err(why) => Err(std::io::Error::other(why.to_string())),
+        };
+        looked.unwrap_or_else(|why| {
+            log::warn!(
+                "the {} runtime {name} stays, whether it is complete is not known: {why}",
+                self.name
+            );
+            false
+        })
+    }
+
+    /// The folder of the installed release `version` (complete or not), or why it can't be used.
+    fn existing_dir(&self, version: &str) -> Result<PathBuf> {
+        let dir = self.release_dir(version);
+        let found = is_folder_name(version)
+            && match there(dir.metadata()) {
+                There::Yes(found) => found.is_dir(),
+                There::No => false,
+                There::NotKnown(why) => return Err(RuntimeError::io("read", &dir, why)),
+            };
+        if found {
+            Ok(dir)
+        } else {
+            Err(RuntimeError::NotInstalled(format!(
+                "{} {version}",
+                self.name
+            )))
+        }
+    }
+
+    /// The versions with a complete release folder, sorted. What can't be read is not in it, and the log says so.
     pub fn installed_versions(&self) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(&self.root)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                    .filter(|n| self.read_release(n).is_some())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let entries = entries(&self.root).unwrap_or_else(|why| {
+            log::warn!(
+                "which {} runtimes are installed is not known: {why}",
+                self.name
+            );
+            Vec::new()
+        });
+        let mut v: Vec<String> = entries
+            .iter()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| self.read_release(n).is_some())
+            .collect();
         v.sort();
         v
     }
@@ -410,7 +492,7 @@ impl RuntimeStore {
             self.unpack_test_install(ctx, kind, pinned, &got.path, &staging, &got.sha256.to_hex());
         if !matches!(result, Err(RuntimeError::SelfTestFailed { .. })) {
             // A failed self-test moved the folder away already; anything else leaves no staging behind.
-            let _ = remove_dir(&staging);
+            remove_dir_all_warn(&staging);
         }
         if result.is_ok()
             || matches!(
@@ -419,7 +501,7 @@ impl RuntimeStore {
             )
         {
             // The archive was used (or can never work): it is not kept.
-            let _ = std::fs::remove_file(&got.path);
+            remove_file_warn(&got.path);
         }
         result
     }
@@ -437,8 +519,10 @@ impl RuntimeStore {
         let rel = kind.locate(staging).ok_or(RuntimeError::NoExecutable)?;
         let rel_text = slashed(&rel).ok_or(RuntimeError::NoExecutable)?;
         let exe = staging.join(&rel);
-        if !exe.is_file() {
-            return Err(RuntimeError::NoExecutable);
+        match there(exe.metadata()) {
+            There::Yes(found) if found.is_file() => {}
+            There::Yes(_) | There::No => return Err(RuntimeError::NoExecutable),
+            There::NotKnown(why) => return Err(RuntimeError::io("read", &exe, why)),
         }
         let text = match self.self_test_phase(ctx, kind, &exe, &pinned.version) {
             Ok(t) => t,
@@ -506,7 +590,7 @@ impl RuntimeStore {
         self.save(&s)?;
         for v in self.installed_versions() {
             if Some(&v) != s.active.as_ref() && Some(&v) != s.previous.as_ref() {
-                let _ = remove_dir(&self.release_dir(&v));
+                remove_dir_all_warn(&self.release_dir(&v));
             }
         }
         Ok(())
@@ -531,11 +615,17 @@ impl RuntimeStore {
         let at_ms = self.clock.wall_ms();
         let mut name = format!("{version}-{at_ms}");
         let mut n = 1;
-        while q.join(&name).exists() {
-            name = format!("{version}-{at_ms}-{n}");
-            n += 1;
-        }
-        let to = q.join(&name);
+        let to = loop {
+            let to = q.join(&name);
+            match there(to.symlink_metadata()) {
+                There::No => break to,
+                There::Yes(_) => {
+                    name = format!("{version}-{at_ms}-{n}");
+                    n += 1;
+                }
+                There::NotKnown(why) => return Err(RuntimeError::io("read", &to, why)),
+            }
+        };
         std::fs::rename(folder, &to).map_err(|e| RuntimeError::io("set aside", folder, e))?;
         let mut s = self.load();
         if s.active.as_deref() == Some(version) {
@@ -550,10 +640,17 @@ impl RuntimeStore {
             folder: name,
             at_ms,
         });
-        let drop = s.quarantined.len().saturating_sub(self.keep_quarantined);
-        for old in s.quarantined.drain(..drop) {
-            let _ = remove_dir(&q.join(&old.folder));
-        }
+        let mut extra = s.quarantined.len().saturating_sub(self.keep_quarantined);
+        s.quarantined.retain(|old| {
+            if extra == 0 {
+                return true;
+            }
+            extra -= 1;
+            // One that can't be removed stays in the list, so the next one set aside tries again.
+            remove_dir(&q.join(&old.folder))
+                .inspect_err(|why| log::warn!("an old quarantined release stays: {why}"))
+                .is_err()
+        });
         self.save(&s)
     }
 
@@ -561,13 +658,7 @@ impl RuntimeStore {
     /// the previous release takes over and is returned. The release is not used again until it is installed afresh.
     pub fn quarantine(&self, version: &str, reason: &str) -> Result<Option<Installed>> {
         let _hold = self.hold()?;
-        let dir = self.release_dir(version);
-        if !is_folder_name(version) || !dir.is_dir() {
-            return Err(RuntimeError::NotInstalled(format!(
-                "{} {version}",
-                self.name
-            )));
-        }
+        let dir = self.existing_dir(version)?;
         self.move_to_quarantine(&dir, version, reason)?;
         log::warn!(
             "The {} runtime {version} was set aside: {reason}",
@@ -604,13 +695,7 @@ impl RuntimeStore {
         if self.active().is_some_and(|a| a.version == version) {
             return Err(RuntimeError::InUse(version.to_string()));
         }
-        let dir = self.release_dir(version);
-        if !is_folder_name(version) || !dir.is_dir() {
-            return Err(RuntimeError::NotInstalled(format!(
-                "{} {version}",
-                self.name
-            )));
-        }
+        let dir = self.existing_dir(version)?;
         remove_dir(&dir)?;
         let mut s = self.load();
         if s.previous.as_deref() == Some(version) {
@@ -621,34 +706,32 @@ impl RuntimeStore {
     }
 
     /// Clean-up at start-up: staging folders of an interrupted install, incomplete release folders, and downloads of
-    /// other archives than `keep`'s (whose partial download is kept for a resume). Skipped (0) while an install runs.
+    /// other archives than `keep`'s (whose partial download is kept for a resume). Skipped (0) while an install runs. A release folder that
+    /// can't be read stays: whether it is incomplete is not known.
     /// Returns how many entries were removed.
     pub fn sweep(&self, keep: Option<&Pinned>) -> Result<usize> {
-        let Ok(_hold) = self.hold() else { return Ok(0) };
+        let _hold = match self.hold() {
+            Ok(hold) => hold,
+            Err(RuntimeError::Busy) => return Ok(0),
+            Err(e) => return Err(e),
+        };
         let s = self.load();
         let mut removed = 0;
-        let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&self.root)
-            .map(|rd| rd.flatten().collect())
-            .unwrap_or_default();
-        for e in entries {
+        for e in entries(&self.root)? {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
             let stale_staging = name.starts_with(STAGING);
             let incomplete = is_folder_name(&name)
-                && path.is_dir()
                 && name != DOWNLOADS
-                && self.read_release(&name).is_none()
-                && s.active.as_deref() != Some(name.as_str());
+                && s.active.as_deref() != Some(name.as_str())
+                && self.known_incomplete(&name);
             if stale_staging || incomplete {
                 remove_dir(&path)?;
                 removed += 1;
             }
         }
         let downloads = self.root.join(DOWNLOADS);
-        let files: Vec<std::fs::DirEntry> = std::fs::read_dir(&downloads)
-            .map(|rd| rd.flatten().collect())
-            .unwrap_or_default();
-        for f in files {
+        for f in entries(&downloads)? {
             let name = f.file_name().to_string_lossy().into_owned();
             if keep.is_some_and(|k| name.starts_with(&k.file_name)) {
                 continue;
