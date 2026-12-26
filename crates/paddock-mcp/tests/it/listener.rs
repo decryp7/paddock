@@ -183,6 +183,25 @@ fn the_bridge_carries_a_hosts_stdio_lines_to_the_running_app() {
     );
 }
 
+/// A line that is no text ends the bridge: what came before is answered, and the end is no success.
+#[test]
+fn the_bridge_does_not_end_well_when_it_cannot_read_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (l, keys, _r) = rig_listener(dir.path());
+    let (_, key) = keys.issue("Claude Desktop", 1).unwrap();
+    l.reconcile(true);
+    let mut input = (client::initialize(1, "host", "1") + "\n").into_bytes();
+    input.extend(b"\xff\xfe\n");
+    let mut out = Vec::new();
+    let path = discovery_path(dir.path());
+    let err = bridge::run(&path, &key, Cursor::new(input), &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("A request could not be read"),
+        "{err}"
+    );
+    assert!(String::from_utf8(out).unwrap().contains("\"id\":1"));
+}
+
 #[test]
 fn the_bridge_says_so_when_the_app_is_not_open_or_the_key_is_wrong() {
     let dir = tempfile::tempdir().unwrap();
