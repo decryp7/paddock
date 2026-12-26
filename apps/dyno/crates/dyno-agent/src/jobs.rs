@@ -122,7 +122,7 @@ impl JobCentre {
         let id = ctx.id().0;
         let shared2 = shared.clone();
         let book = self.book.clone();
-        let spawned = self.pool.spawn_job(ctx, move |ctx| {
+        let spawned = self.pool.spawn_job(ctx.clone(), move |ctx| {
             // The pool's workers are `paddock-jobs` threads at the default class: lowered gently, once each (rule 52).
             dyno_platform::priority::lower_current_thread_once();
             let output = execute(&shared2, ctx, spec)?;
@@ -130,12 +130,11 @@ impl JobCentre {
             Ok(())
         });
         if spawned.is_err() {
-            // It never runs, so it must not count as running work.
-            self.cancel(id);
-            return Err(AgentError::new(
-                ErrorCode::Internal,
-                "The job was not started: Dyno has no thread to run it. Restart Dyno and try again.",
-            ));
+            // It never runs, so it must not count as running work; nobody cancelled it.
+            let why = "The job was not started: Dyno has no thread to run it. Restart Dyno and try again.";
+            return ctx
+                .run(|_| Err(JobError::Failed(why.into())))
+                .map_err(|why| AgentError::new(ErrorCode::Internal, why.to_string()));
         }
         self.status(id)
             .ok_or_else(|| AgentError::new(ErrorCode::Internal, "The job vanished."))
@@ -455,6 +454,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_jobs::wire::WireState;
 
     #[test]
     fn a_job_that_no_thread_can_run_is_refused_and_does_not_count_as_running() {
@@ -473,7 +473,9 @@ mod tests {
             assert_eq!(refused.code, ErrorCode::Internal, "again: {again}");
             assert!(refused.message.contains("no thread"), "again: {again}: {}", refused.message);
             assert!(lock(&shared.jobs.book).active.is_empty());
-            assert!(shared.jobs.statuses().iter().all(WireSnapshot::is_terminal));
         }
+        let ends: Vec<_> = shared.jobs.statuses().into_iter().map(|s| s.state).collect();
+        let failed = |s: &WireState| matches!(s, WireState::Failed { message, .. } if message.contains("no thread"));
+        assert!(ends.len() == 2 && ends.iter().all(failed), "{ends:?}");
     }
 }
