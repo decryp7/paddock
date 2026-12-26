@@ -139,7 +139,7 @@ fn an_answer_that_does_not_cover_the_crates_is_no_answer() {
     assert!(judged(&[("docs/a.md", "")], &[], &[]).unwrap_err().contains("no shared crate"));
 }
 
-const BUILT: &str = r#"{"reason":"compiler-artifact","target":{"src_path":"/r/crates/a/src/lib.rs"}}"#;
+const BUILT: &str = r#"{"reason":"compiler-artifact","target":{"src_path":"r/crates/a/src/lib.rs"}}"#;
 const FOUND: &str = r#"{"reason":"compiler-message","message":{"code":{"code":"clippy::disallowed_methods"},"spans":[{"is_primary":false},{"is_primary":true,"file_name":"a/src/lib.rs","line_start":3,"column_start":7}]}}"#;
 const OTHER: &str = r#"{"reason":"compiler-message","message":{"code":null,"spans":[]}}"#;
 const ENDED: &str = r#"{"reason":"build-finished","success":true}"#;
@@ -147,7 +147,7 @@ const ENDED: &str = r#"{"reason":"build-finished","success":true}"#;
 #[test]
 fn the_answer_of_clippy_is_read_whole_or_not_at_all() {
     let out = said(&[BUILT, FOUND, FOUND, OTHER, ENDED].join("\n")).unwrap();
-    assert_eq!(out.built, BTreeSet::from([PathBuf::from("/r/crates/a/src/lib.rs")]));
+    assert_eq!(out.built, BTreeSet::from([PathBuf::from("r/crates/a/src/lib.rs")]));
     assert_eq!(out.found, BTreeSet::from([(PathBuf::from("a/src/lib.rs"), (3, 7))]));
     let whole = [BUILT, FOUND, ENDED].join("\n");
     for (what, text) in [

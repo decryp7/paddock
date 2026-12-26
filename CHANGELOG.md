@@ -6,8 +6,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Shared crates: seven more forms that hide an error are refused (roadmap 1780)
 
-- Conformance C202 refuses `Err(_)`, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))` where no `Err` is named, and `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`,
-  `is_ok_and` and `map_or` on a `Result`: outside tests, unless a reason stands beside it. It ends with 5 for a finding and 7 when it could not look.
+- Conformance C202 refuses `Err(_)`, and, where no `Err` is named, `_ =>` beside `Ok(..) =>` and `matches!(.., Ok(..))`.
+  `./dev check dropped-errors`, which CI runs on every system, refuses `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result`.
+  Both hold outside tests, unless a reason stands beside the place. The second ends with 5 for a finding and 7 when it could not look.
 - C178, C187, C191 and C202 ask one function whether only tests see some code, and C181 and C189 one whether tests hold it. Code under
   `cfg(any(windows, test))` is both, so all six read it.
 - `cargo paddock-plugin`: a `manifest.toml` that can't be looked at is no longer called missing. `paddock-plugin-package`: a program whose entry in the
@@ -32,7 +33,8 @@ Conventional Commits; one semver tag for the whole repo.
   connection of the stall guard.
 - **Breaking:** `paddock-live`: `RegisterError::Thread` is `Thread(String)`, and `RegisterError` is not `Copy`. `paddock-plugin-package`:
   `Package::extract` answers `NotAPackage` for a damaged entry, not `MissingFile`. `paddock-service`: `RecordFile::peek`, `Manager::recorded` and
-  `Backend::job_process` answer a `Result`, and `parse::sc_pid` and `parse_main_pid` tell "no process" from "not said". `paddock-pitwall`: new `FoundKind::Unclear`; its reason is in `problem`.
+  `Backend::job_process` answer a `Result`, and `parse::sc_pid` and `parse_main_pid` tell "no process" from "not said". `paddock-pitwall`: new
+  `FoundKind::Unclear`; its reason is in `problem`.
 
 ### Shared crates: errors that were dropped are said (roadmap 1719)
 
