@@ -389,10 +389,12 @@ impl Link {
         });
         match found {
             Ok((spec, model)) => {
-                let info = client
-                    .models()
-                    .ok()
-                    .and_then(|ms| ms.into_iter().find(|m| m.id == model));
+                let models = client.models().unwrap_or_else(|why| {
+                    let what = "What the chosen model can do is not known, so the least is taken";
+                    paddock_env::warned(what, Err(why.user_message(self.app_name())));
+                    Vec::new()
+                });
+                let info = models.into_iter().find(|m| m.id == model);
                 let want = needs.context_tokens.map_or(8192, |c| c as usize);
                 v.context_tokens = info
                     .as_ref()
@@ -414,7 +416,7 @@ impl Link {
             }
             Err(e) => {
                 if e.is_key_problem() {
-                    let _ = self.keys.delete();
+                    self.keys.forget_refused();
                     v.paired = false;
                 }
                 v.no_model = matches!(e, PitwallError::NoModelFits(_));
@@ -500,7 +502,7 @@ impl Link {
                     i.view.usable = false;
                     i.view.problem = Some(sentence(&e.user_message(self.app_name())));
                     if e.is_key_problem() {
-                        let _ = self.keys.delete();
+                        self.keys.forget_refused();
                         i.view.paired = false;
                     }
                 }

@@ -21,6 +21,7 @@ pub fn parse_key(raw: &str) -> Option<Secret> {
     if k.is_empty() || k.len() > MAX_KEY_LEN || !k.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
+    // conformance: dropped-error — `None` says that the key is not usable, as for one that is refused above
     Secret::new(k).ok()
 }
 
@@ -47,14 +48,14 @@ impl KeyVault {
         KeyVault { secrets, name }
     }
 
-    /// The stored key. A store that cannot be reached reads as no key: the app then asks to connect again, and the error is
-    /// reported by [`KeyVault::set`] if storing fails too.
+    /// The stored key. A store that cannot be reached is logged and reads as no key: the app then asks to connect again, and
+    /// [`KeyVault::set`] reports the error if storing fails too.
     pub fn get(&self) -> Option<Secret> {
-        self.secrets
-            .get(&self.name)
-            .ok()
-            .flatten()
-            .filter(|s| parse_key(s.expose()).is_some())
+        let stored = self.secrets.get(&self.name).unwrap_or_else(|why| {
+            paddock_env::warned("The stored key of Pitwall is not known", Err(why));
+            None
+        });
+        stored.filter(|s| parse_key(s.expose()).is_some())
     }
 
     /// Stores the key Pitwall delivered. An unusable key is refused without touching the store.
@@ -63,6 +64,14 @@ impl KeyVault {
             SecretsError::InvalidValue("the key Pitwall sent is not usable".into())
         })?;
         self.secrets.set(&self.name, &secret)
+    }
+
+    /// Deletes a key that Pitwall refused. One that stays is refused again at the next use.
+    pub(crate) fn forget_refused(&self) {
+        paddock_env::warned(
+            "The key that Pitwall refused stays in the credential store",
+            self.delete(),
+        );
     }
 
     /// Deletes the key (Forget Pitwall, or after a revoke). Deleting a missing key succeeds.
