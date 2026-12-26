@@ -28,4 +28,6 @@ pub use keys::{PublicKey, SecretKey};
 pub use manifest::{Action, Contribution, Manifest, Permission, PermissionRequest};
 pub use names::{GrantRef, HostPattern, Namespace, PluginId, ProgramRef};
 pub use paddock_ipc::ProtocolVersion;
-pub use trust::{SignatureStatus, Trust, TrustPolicy, TrustSettings, TrustStore, TrustedKey};
+pub use trust::{
+    DamagedKey, SignatureStatus, Trust, TrustPolicy, TrustSettings, TrustStore, TrustedKey,
+};
