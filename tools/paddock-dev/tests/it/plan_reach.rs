@@ -84,7 +84,8 @@ fn files_the_tests_read() -> Vec<String> {
         let text = std::fs::read_to_string(&path).unwrap();
         for c in re.captures_iter(&text) {
             let rel = c[1].to_string();
-            if paddock_testkit::path::is_file(root.join(&rel)) && !rel.starts_with("tools/paddock-dev/") {
+            // `<literal>` stands in this file's own comment, and Windows can't even look for that name.
+            if !rel.contains('<') && paddock_testkit::path::is_file(root.join(&rel)) && !rel.starts_with("tools/paddock-dev/") {
                 out.insert(rel);
             }
         }
