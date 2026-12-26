@@ -15,6 +15,7 @@
 //!
 //! **Wire format:** JSON or another self-describing format. The cut variants are internally tagged, which postcard cannot
 //! decode; a postcard boundary carries the cuts as its own typed field.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod bounded;
 mod exceeded;

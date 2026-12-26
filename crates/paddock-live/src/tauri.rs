@@ -116,7 +116,10 @@ pub fn register<R: Runtime, S: LiveState>(
         .name(format!("paddock-live-{}", channel.as_str()))
         .spawn(move || {
             while let Some(frame) = sub.next() {
-                // A failed emit (the app is shutting down) is dropped: the next frame or a snapshot catches a window up.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the app is shutting down; else the next frame or a snapshot catches a window up"
+                )]
                 let _ = app.emit(&event, &frame);
             }
         })
