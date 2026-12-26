@@ -58,7 +58,7 @@ reports a missing or different hook, and a person's `./dev check --pre-push` pri
 
 The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). The hook asks it for main's tool when a red proof (`measure/*`)
 is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
-tool, and that one refuses a red proof.
+tool. That tool refuses a red proof only when its branch already holds this change (roadmap 1810); an older branch is still checked by its own tool.
 
 ## Where things live
 

@@ -67,6 +67,12 @@ fn graph_what_is_pushed_decides_which_rows_run() {
         ("a tag", tag.clone(), FULL.to_vec(), Exit::Ok),
         ("a tag and a branch", tag + &branch, FULL.to_vec(), Exit::Ok),
         ("a delete", delete.clone(), vec![], Exit::Ok),
+        (
+            "a delete of a red proof",
+            delete.replace("heads/old", "heads/measure/old"),
+            vec![],
+            Exit::Ok,
+        ),
         ("a delete and a branch", delete.clone() + &branch, developer.clone(), Exit::Ok),
         ("sync", sync.clone(), scratch, Exit::Ok),
         ("sync and a branch", sync + &branch, FULL.to_vec(), Exit::Ok),

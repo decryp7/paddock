@@ -8,7 +8,7 @@
 #
 # Which tool looks at the push is decided here, before any tool starts (roadmap 1800 and 1810):
 # - a push that sends nothing starts none;
-# - a red proof (a measure/* ref, or a push from a worktree on a measure/* branch) may have guards taken out of its own tool, so main's
+# - a red proof (a measure/* ref that is sent, or a push from a worktree on a measure/* branch) may have guards taken out of its own tool, so main's
 #   tool looks at it. The tool that `./dev hooks install` put beside this hook, built from main, says where that is. A red proof in a
 #   worktree without a branch, pushed under another name, cannot be recognised: give its branch a measure/ name;
 # - every other push is checked by the checkout's own ./dev.
@@ -42,22 +42,24 @@ fi
 code=0
 branch=$(git symbolic-ref --quiet HEAD) || code=$?
 [ "$code" -le 1 ] || refuse "git cannot say which branch is checked out in $top (exit $code)." "run git status there, repair what it names, then push again."
-case "$branch $refs" in
+# A line without a commit deletes a ref: it brings no code in, so what it names doesn't count here.
+sent=$(printf '%s\n' "$refs" | sed '/^(delete) 0\{40,\} /d') || refuse "what the push sends could not be told apart from what it deletes." "push again; report it if it happens twice."
+case "$branch $sent" in
     *refs/heads/measure/*)
         common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "git cannot say where its shared folder is." "run git status in $top, then push again."
         installed=$common/paddock/hooks/paddock-dev
         [ -x "$installed" ] || installed=$installed.exe
-        again="run ./dev hooks install once in a checkout of origin/main, then push again."
+        again="in a checkout of origin/main, run ./dev hooks install. Then push again; or push from there, which always works: git push origin <sha>:refs/heads/measure/<name>"
         [ -x "$installed" ] || refuse "a red proof (measure/*) is checked by main's tool, and no tool is installed in $common/paddock/hooks." "$again"
-        # A --local install can be any branch's build.
+        # With --local or --base it can be any branch's build.
         case $(cat "$common/paddock/hooks/paddock-dev.stamp.json") in
-            *'"local": false'*) ;;
+            *'"base": "origin/main"'*'"local": false'* | *'"local": false'*'"base": "origin/main"'*) ;;
             *) refuse "a red proof (measure/*) is checked by main's tool, and nothing says that the tool in $common/paddock/hooks was built from main." "$again" ;;
         esac
         # As ./dev does: git's variables name the pushing worktree, and the command rules judge what an agent types, not this.
         unset GIT_DIR GIT_WORK_TREE
         export DEVKIT_RULES_JUDGED=1
-        tool=$("$installed" hooks main-tool) || refuse "main's tool, which checks a red proof (measure/*), could not be had; the reason stands above." "do what it says, then push again. When it says nothing about main's tool, the installed one is too old: $again"
+        tool=$("$installed" hooks main-tool) || refuse "main's tool, which checks a red proof (measure/*), could not be had; the reason stands above." "do what it says, then push again. When that changes nothing, or no reason stands there, the installed tool is too old: $again"
         [ -x "$tool" ] || refuse "main's tool, which checks a red proof (measure/*), is not at '$tool'." "$again"
         exec "$tool" check --pre-push --refs-from-stdin --remote "$1" <<REFS
 $refs
