@@ -22,6 +22,7 @@ pub const DECLARED: &str = "crates/paddock-ci-config/src/settings/declared.rs";
 fn is_there(root: &Path, file: &str) -> Result<bool, CliError> {
     root.join(file)
         .try_exists()
+        .or(Ok::<bool, std::io::Error>(false))
         .map_err(|e| bad(format!("whether {file} already exists is not known ({e})")))
 }
 

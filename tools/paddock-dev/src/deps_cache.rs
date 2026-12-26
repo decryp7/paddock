@@ -399,7 +399,7 @@ impl Cache {
             };
             if let Err(why) = remove_entry(&self.root, &self.entry_dir(&name)) {
                 eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
-                continue;
+                return Err(why.to_string());
             }
             let _ = remove_entry(&self.root, &self.lock_path(&name));
             eprintln!(

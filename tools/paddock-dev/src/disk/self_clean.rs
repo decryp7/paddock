@@ -228,6 +228,7 @@ pub fn lock_is_free(dir: &Path) -> bool {
 pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
     if !index
         .try_exists()
+        .or(Ok::<bool, std::io::Error>(false))
         .map_err(|e| format!("whether {} is there is not known ({e})", index.display()))?
     {
         return Ok(Stamps::default());

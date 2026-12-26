@@ -277,7 +277,7 @@ pub fn judge_all(runner: &dyn Runner, root: &Path, targets: &[Target], npm: &Npm
                     Ok(tree) => tree,
                     Err(why) => return Measure::NotMeasured(why.clone()),
                 };
-                match tree.join(&t.file).try_exists() {
+                match tree.join(&t.file).try_exists().or(Ok::<bool, std::io::Error>(false)) {
                     Ok(true) => audit_target(runner, tree, t, npm),
                     // A lockfile the change adds is not on the merge base: main has none of its findings, so each one is new.
                     Ok(false) => Measure::Found(Vec::new()),

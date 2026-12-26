@@ -503,7 +503,10 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
     };
     let dir = root.join(&g.cwd);
     let looked = g.requires.iter().map(|r| (r, root.join(r))).chain([(&g.cwd, dir.clone())]);
-    if let Some((what, e)) = looked.into_iter().find_map(|(r, p)| Some((r, runner.exists(&p).err()?))) {
+    if let Some((what, e)) = looked
+        .into_iter()
+        .find_map(|(r, p)| Some((r, runner.exists(&p).or(Ok::<bool, std::io::Error>(false)).err()?)))
+    {
         let why = format!("whether {what} is on this tree is not known: {e}");
         log(&format!("gen {}: NOT MEASURED, {why}", g.id));
         return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);

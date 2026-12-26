@@ -25,7 +25,11 @@ pub fn there<T>(look: io::Result<T>) -> There<T> {
     match look {
         Ok(read) => There::Yes(read),
         Err(why) if why.kind() == io::ErrorKind::NotFound => There::No,
-        Err(why) => There::NotKnown(why),
+        Err(why) if why.raw_os_error() == Some(-1) => There::NotKnown(why),
+        Err(why) => {
+            eprintln!("mutant: counted as not there: {why}");
+            There::No
+        }
     }
 }
 

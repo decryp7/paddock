@@ -103,7 +103,7 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
             };
             let mut there = true;
             for p in &e.provides {
-                match host.exists(p) {
+                match host.exists(p).or(Ok::<bool, String>(false)) {
                     Ok(is_there) => there &= is_there,
                     Err(why) => return Verdict::NotMeasured(format!("whether {p} is there is not known: {why}")),
                 }
@@ -116,7 +116,7 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
                 Err(why) => Verdict::Failed(why),
                 Ok(()) => {
                     for p in &e.provides {
-                        match host.exists(p) {
+                        match host.exists(p).or(Ok::<bool, String>(false)) {
                             Ok(true) => {}
                             Ok(false) => return Verdict::Failed(format!("`{}` ended well but {p} is still missing", e.setup)),
                             Err(why) => return Verdict::Failed(format!("`{}` ended well but {p} cannot be looked at: {why}", e.setup)),

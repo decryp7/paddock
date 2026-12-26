@@ -224,6 +224,7 @@ pub fn cmd_path(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     // A layout keyed by its source has no old layout: an old folder cannot be attributed to a root.
     let made = target
         .try_exists()
+        .or(Ok::<bool, std::io::Error>(false))
         .map_err(|e| Stop::die(format!("whether {} is there is not known: {e}", target.display())))?;
     if lay.is_slot() && slot_name == "s1" && !made && !lay.layout.contains("{src}") {
         let old = lay.layout.replace("-{slot}", "").replace("{name}", name);

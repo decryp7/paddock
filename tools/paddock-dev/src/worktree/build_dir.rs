@@ -91,6 +91,7 @@ fn own_build_folder(dir: &Path, dev_targets: &Path) -> Result<Option<PathBuf>, S
     }
     let there_is = folder
         .try_exists()
+        .or(Ok::<bool, std::io::Error>(false))
         .map_err(|e| format!("whether {} is new is not known ({e})", folder.display()))?;
     // A tag that cannot be read proves nothing: then the folder has another owner.
     let is_cargos = |d: &Path| std::fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|t| t.contains("created by cargo"));
