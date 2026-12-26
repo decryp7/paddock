@@ -559,9 +559,12 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
         Target::exe("/p"),
         Box::new(sys.clone()),
     );
-    assert_eq!(d.register(), Err(RegisterError::NeedsElevation));
+    let nothing_written = |why| Err(RegisterError::NothingWritten(Box::new(why)));
+    assert_eq!(d.register(), nothing_written(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(d.register(), Err(RegisterError::Refused(_))));
+    assert!(
+        matches!(d.register(), Err(RegisterError::NothingWritten(why)) if matches!(*why, RegisterError::Refused(_)))
+    );
     sys.fail_writes(None);
     sys.answer(
         "/bin/launchctl bootstrap system",
@@ -782,9 +785,16 @@ fn systemd_failure_paths_say_what_to_do() {
         matches!(b.register(), Err(RegisterError::Unavailable(e)) if e.contains("is systemd installed"))
     );
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
-    assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
+    assert_eq!(
+        b.register(),
+        Err(RegisterError::NothingWritten(Box::new(
+            RegisterError::NeedsElevation
+        )))
+    );
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(b.register(), Err(RegisterError::Refused(_))));
+    assert!(
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(*why, RegisterError::Refused(_)))
+    );
     sys.fail_writes(None);
     // Inspect: unreachable manager, switched off, failed, unknown.
     sys.put_file(unit_path(), &b.definition());
@@ -1464,10 +1474,15 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
         ]
     );
     sys.answer("sc create", Output::code(5));
-    assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
+    assert_eq!(
+        b.register(),
+        Err(RegisterError::NothingWritten(Box::new(
+            RegisterError::NeedsElevation
+        )))
+    );
     sys.answer("sc create", Output::code(1072));
     assert!(
-        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Services window"))
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(&*why, RegisterError::Refused(e) if e.contains("Services window")))
     );
     sys.on("sc create", |_, _| Err(RunError::TimedOut("sc".into())));
     assert!(matches!(

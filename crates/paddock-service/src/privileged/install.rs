@@ -13,7 +13,8 @@ use super::stand::{
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
-    Backend, Held, Inspection, Job, NotUpdated, Registration, Start, Switch, Updated, answered,
+    Backend, Held, Inspection, Job, NotUpdated, Registration, Rights, Start, Switch, Updated,
+    answered,
 };
 use crate::port::{Output, RegisterError, System};
 use paddock_env::Os;
@@ -507,17 +508,18 @@ impl<'a> Installer<'a> {
                     self.on(event)
                 }
                 Act::LookAtProtection => {
-                    let (bad, found) = match self.protected() {
+                    log::info!(step:? = step, stand:? = self.stand, looked_at:% = self.layout.program.display(); "install: can others change the program of this install, or what is registered?");
+                    let (bad, found) = match self.closed_to_others() {
                         Ok(()) => (None, None),
                         Err(Stop {
                             cause: found,
                             event: Event::Failed(Fault::Proven(bad)),
                         }) => {
-                            log::error!(step:? = step, error:% = found; "install: the service that was there doesn't stay, because others can change what it starts");
+                            log::error!(step:? = step, error:% = found; "install: the service that was there doesn't stay, because others can change it or what it starts");
                             (Some(bad), Some(found))
                         }
                         Err(stop) => {
-                            log::warn!(step:? = step, error:% = stop.cause; "install: nothing shows that others can change the program, so the service stays");
+                            log::warn!(step:? = step, error:% = stop.cause; "install: nothing shows that others can change the service or its program, so it stays");
                             (None, Some(stop.cause))
                         }
                     };
@@ -550,6 +552,7 @@ impl<'a> Installer<'a> {
             End::NothingMade { .. }
             | End::NothingThere
             | End::OldDeleted
+            | End::OldJobStays
             | End::Removed
             | End::NotInstalled
             | End::Kept { .. }
@@ -570,8 +573,9 @@ impl<'a> Installer<'a> {
     /// What is there before anything is changed. It is asked until the OS says it, for as long as an update may take to begin.
     fn look_first(&mut self) -> Result<Found, Cause> {
         let mut wait = self.wait();
+        let ours = &self.layout.program;
         let others = |look: &Inspection, why: &str| {
-            log::warn!(program:? = look.program, why = why; "install: what is registered doesn't stay; it is removed first");
+            log::warn!(program:? = look.program, ours:% = ours.display(), why = why; "install: what is registered doesn't stay; it is removed first");
             Ok(Found::Others)
         };
         loop {
@@ -962,6 +966,10 @@ impl<'a> Installer<'a> {
                     .into());
                 }
                 notes.push("the OS still holds the job".into());
+                // An uninstall has nothing to say it to.
+                if matches!(self.stand, Stand::Gone { .. }) {
+                    self.go_on(Step::StopExisting, Event::JobStays)?;
+                }
                 break;
             }
             self.pause(&mut wait);
@@ -1091,6 +1099,38 @@ impl<'a> Installer<'a> {
         Ok(format!("sha256 {short}"))
     }
 
+    /// [`protected`](Self::protected), and for a service of this program that wasn't touched yet also who may change the service itself. Later the
+    /// rights are the ones this install gave it, and those of another program's service say nothing. A proof counts more than what isn't known.
+    fn closed_to_others(&mut self) -> Result<(), Stop> {
+        let places = self.protected();
+        let proven = |stop: &Stop| matches!(stop.event, Event::Failed(Fault::Proven(_)));
+        if self.stand != Stand::Ours || places.as_ref().is_err_and(proven) {
+            return places;
+        }
+        let rights = self.backend.rights();
+        if let Some(bad) = ProvenBad::changed(&rights) {
+            log::error!(rights:? = rights; "install: the rights of the service were changed");
+            return Err(Stop {
+                cause: Cause::Refused(
+                    "the rights of the service were changed, so others may be able to change it"
+                        .into(),
+                ),
+                event: Event::Failed(Fault::Proven(bad)),
+            });
+        }
+        match (places, rights) {
+            (places, Rights::NotKnown(unread)) => {
+                let unread = format!("it isn't known who can change the service: {unread}");
+                let both = match places {
+                    Ok(()) => unread,
+                    Err(stop) => format!("{}; {unread}", why(&stop.cause)),
+                };
+                Err(failed(Step::VerifyProgram, both).into())
+            }
+            (places, Rights::Ours | Rights::NotStated | Rights::Changed(_)) => places,
+        }
+    }
+
     /// Nobody but an administrator can change the folder of this install or the program in it. A violation that was read counts more than a
     /// place that could not be looked at. The packaged program of Linux lies in a folder of the system, which is the package's.
     fn protected(&mut self) -> Result<(), Stop> {
@@ -1181,6 +1221,7 @@ impl<'a> Installer<'a> {
             }
             return Ok(protected());
         }
+        // Only the nearest folder that is there is judged, not the ones above it: a known limit on macOS.
         for above in path.ancestors().skip(1) {
             match self.files.facts(above) {
                 Ok(None) => {}
@@ -1317,6 +1358,7 @@ impl<'a> Installer<'a> {
                 return Ok("not known yet".into());
             }
             RegisterError::MadeByAnother(_) => Event::MadeByAnother,
+            RegisterError::NothingWritten(_) => Event::Failed(fault),
             RegisterError::TakenBack { left: None, .. } => Event::TakenBack,
             RegisterError::TakenBack { left: Some(_), .. }
             | RegisterError::Refused(_)
@@ -1327,8 +1369,20 @@ impl<'a> Installer<'a> {
             | RegisterError::StillRunning(_)
             | RegisterError::Unavailable(_) => Event::NotWritten(fault),
         };
+        let e = match e {
+            RegisterError::NothingWritten(why) => *why,
+            e => e,
+        };
         let cause = match e {
             RegisterError::NeedsElevation => Cause::NeedsElevation,
+            RegisterError::MadeByAnother(what)
+                if self.stand == (Stand::Gone { job_stays: true }) =>
+            {
+                failed(
+                    Step::Register,
+                    format!("the old service never ended: {what}"),
+                )
+            }
             RegisterError::Declined => Cause::Declined,
             RegisterError::MadeByAnother(what) => failed(
                 Step::Register,

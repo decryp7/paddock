@@ -3287,6 +3287,186 @@ fn a_refused_source_or_preparation_keeps_no_service_that_others_can_change() {
     }
 }
 
+/// Windows: who may change or start the service is read also when the update ends before it touched anything.
+#[test]
+fn an_update_that_is_refused_early_looks_at_the_rights_of_the_service() {
+    let ours = Machine::with_the_old_version(Os::Windows)
+        .scm
+        .service("DynoHelper")
+        .unwrap()
+        .rights;
+    let open = "D:(A;;GA;;;WD)".to_string();
+    let during = crate::hardening::SDDL_DURING_UPDATE.to_string();
+    let cases = [
+        ("ours", ours.clone(), None, true, ""),
+        ("of an update that was cut off", during, None, true, ""),
+        (
+            "open",
+            open,
+            None,
+            false,
+            "rights of the service were changed",
+        ),
+        (
+            "refused",
+            ours.clone(),
+            Some(Ok(Output::code(5))),
+            true,
+            "isn't known who can change the service",
+        ),
+        (
+            "no access list",
+            ours.clone(),
+            Some(Ok(Output::ok("busy"))),
+            true,
+            "isn't known who can change the service",
+        ),
+        (
+            "no answer",
+            ours,
+            Some(Err(no_answers()[0].clone())),
+            true,
+            "isn't known who can change the service",
+        ),
+    ];
+    for (case, rights, answer, stays, says) in cases {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", |s| s.rights = rights);
+        if let Some(answer) = answer {
+            machine.sys.on("sc sdshow", move |_, _| answer.clone());
+        }
+        let done = machine.work(|i| i.install(Path::new("/nowhere/helper"), Switch::Leave));
+        let why = done.unwrap_err();
+        assert_eq!(machine.registered(), stays, "{case}: {why}");
+        assert!(why.to_string().contains(says), "{case}: {why}");
+        let end = if stays { End::Unchanged } else { End::Removed };
+        assert_eq!(why.end, Some(end), "{case}: {why}");
+        assert!(
+            !machine.ran("sc sdset") && !machine.ran("sc stop") || !stays,
+            "{case}"
+        );
+    }
+}
+
+/// launchd refuses the job and then doesn't say whether it has one. That is no refusal, so nothing is removed.
+#[test]
+fn a_refused_job_that_nobody_can_look_at_removes_nothing() {
+    let machine = Machine::new(Os::MacOs, &FakeSystem::new(), 0);
+    let (tried, asked) = (Flag::default(), Flag::default());
+    let sets = tried.clone();
+    machine.sys.before_each(move |line| {
+        if line.starts_with("/bin/launchctl bootstrap") {
+            sets.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    machine
+        .sys
+        .on("/bin/launchctl bootstrap", |_, _| Ok(Output::code(5)));
+    let seen = asked.clone();
+    machine.sys.on("/bin/launchctl print system", move |_, _| {
+        if is(&tried) {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(no_answers()[0].clone());
+        }
+        Ok(Output::code(113))
+    });
+    let why = machine.install().unwrap_err();
+    assert!(is(&asked) && machine.plist().is_some(), "{why}");
+    assert!(!machine.ran("/bin/launchctl bootout"), "{why}");
+    assert!(
+        why.to_string().contains("isn't known whether it runs"),
+        "{why}"
+    );
+}
+
+/// The first step of a new registration is refused, so this install made nothing. What is there now is another install's.
+#[test]
+fn an_install_that_wrote_nothing_removes_nothing() {
+    for how in ["disk full", "no rights", "sc create"] {
+        let os = if how == "sc create" {
+            Os::Windows
+        } else {
+            Os::MacOs
+        };
+        let machine = Machine::new(os, &FakeSystem::new(), 0);
+        let theirs = Machine::with_the_old_version(Os::MacOs).plist().unwrap();
+        let plist = machine.layout.registration.clone().unwrap_or_default();
+        let (sys, scm, runs) = (
+            machine.sys.clone(),
+            machine.scm.clone(),
+            machine.runs.clone(),
+        );
+        machine.sys.before_each(move |line| {
+            if line.starts_with("/bin/launchctl enable") {
+                sys.put_file(&plist, &theirs);
+                runs.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if line.starts_with("sc create") {
+                let program = format!("\"{WIN_PROGRAM}\" --service");
+                let make = [
+                    "sc",
+                    "create",
+                    "DynoHelper",
+                    "binPath=",
+                    &program,
+                    "start=",
+                    "auto",
+                ];
+                assert!(scm.answer(&make.map(String::from)).success());
+            }
+        });
+        let refused = match how {
+            "disk full" => Some(std::io::ErrorKind::StorageFull),
+            "no rights" => Some(std::io::ErrorKind::PermissionDenied),
+            _ => None,
+        };
+        machine.sys.fail_writes(refused);
+        if refused.is_none() {
+            machine.sys.on("sc create", |_, _| Ok(Output::code(5)));
+        }
+        let why = machine.install().unwrap_err();
+        assert!(machine.registered(), "{how}: {why}");
+        assert!(
+            !machine.ran("/bin/launchctl bootout") && !machine.ran("sc stop"),
+            "{how}: {why}"
+        );
+        assert_eq!(
+            why.end,
+            Some(End::NothingMade { old_deleted: false }),
+            "{how}"
+        );
+        assert!(why.to_string().contains("stays as it is"), "{how}: {why}");
+    }
+}
+
+/// macOS never let go of the old job, so it is the old one that launchd holds, and no other install's.
+#[test]
+fn a_job_that_never_went_is_named_as_the_old_one() {
+    for runs in [true, false] {
+        let machine = Machine::with_the_old_version(Os::MacOs);
+        let plist = machine.layout.registration.clone().unwrap();
+        let text = machine.plist().unwrap();
+        let program = crate::parse::plist_program(&text).unwrap();
+        machine
+            .sys
+            .put_file(&plist, &text.replace(&program, "/tmp/other"));
+        if !runs {
+            machine.sys.answer(
+                "/bin/launchctl print system",
+                Output::ok("\tstate = not running\n"),
+            );
+        }
+        machine
+            .sys
+            .on("/bin/launchctl bootout", |_, _| Ok(Output::ok("")));
+        let why = machine.install().unwrap_err().to_string();
+        assert!(machine.plist().unwrap().contains(&program), "{why}");
+        assert!(!why.contains("another install"), "{why}");
+        assert!(why.contains("restart the computer"), "{why}");
+        assert_eq!(why.contains("Its old program still runs"), runs, "{why}");
+    }
+}
+
 /// What is registered is another program's, and the install ends before it came to it: the text says that it is still there.
 #[test]
 fn a_service_of_another_program_is_named_when_the_install_ends_early() {
@@ -3295,6 +3475,8 @@ fn a_service_of_another_program_is_named_when_the_install_ends_early() {
         let other = "REG_EXPAND_SZ    \"C:\\Old\\helper.exe\"";
         machine.scm.change("DynoHelper", |s| {
             s.values.insert("ImagePath".into(), other.into());
+            // They are the other program's own and say nothing.
+            s.rights = "D:(A;;GA;;;WD)".into();
         });
         if open {
             let folder = machine.folder();

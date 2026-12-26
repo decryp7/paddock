@@ -12,7 +12,8 @@
 use super::{
     ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
     NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
-    UnregisterError, Updated, as_started, ask_again, identified, no_answer, with_failure,
+    UnregisterError, Updated, as_started, ask_again, identified, no_answer, not_written,
+    with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -195,16 +196,9 @@ impl Systemd {
                 true
             }
         };
-        if let Err(e) = self.sys.write(&self.unit_path, &text) {
-            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                RegisterError::NeedsElevation
-            } else {
-                RegisterError::Refused(format!(
-                    "{} could not be written: {e}",
-                    self.unit_path.display()
-                ))
-            });
-        }
+        self.sys
+            .write(&self.unit_path, &text)
+            .map_err(|e| not_written(&self.unit_path, &e))?;
         self.checked(&["daemon-reload"])?;
         Ok(replaces)
     }

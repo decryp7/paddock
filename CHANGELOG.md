@@ -20,6 +20,9 @@ Conventional Commits; one semver tag for the whole repo.
 - A service is removed only with a proof that was read: others can change its program, or put one where it is missing; another program is
   registered; or it isn't what this install wrote right before. A step without an answer, a program that is missing in a protected folder or a
   later install of another version is none, so the service stays and the message says why. A refused source or preparation looks at the program too.
+- Windows: an install that ends before it touched the service also reads the rights of the service (`Backend::rights`). Changed ones are a proof.
+- `RegisterError::NothingWritten`: the first step of a registration failed, so nothing was made and nothing is removed. When the old job never
+  ended, the message says to restart the computer instead of naming another install.
 - macOS: two installs at once keep the service of the first one, also when launchd refuses the second one's job.
 - `elevate`: a long reason keeps its start and its end, with "[…]" between them. `os_log::read_it_in` names the place where a person reads it.
 - Breaking: `Backend::update(switch)` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.

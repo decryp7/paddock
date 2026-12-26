@@ -476,6 +476,11 @@ pub trait Backend: Send {
     fn switch_on(&mut self) -> Result<(), RegisterError> {
         Ok(())
     }
+    /// Whose the rights on the service are: who may change, start or delete it. It only reads. Elsewhere than on Windows a service has no rights
+    /// of its own; the folder that its file stands in says it.
+    fn rights(&mut self) -> Rights {
+        Rights::Ours
+    }
     /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
     /// nobody starts the old program while it is replaced.
     ///
@@ -562,6 +567,31 @@ pub trait Backend: Send {
     ) -> Result<Option<crate::stop::StopMechanism>, crate::stop::StopError> {
         Ok(None)
     }
+}
+
+/// A plist or a unit that could not be written. The system's writer puts the text in a file beside it (`.<name>.<pid>.<n>.tmp`) and renames it, so
+/// the old file, or none, is still in place. After an error it takes its own file away, or the log names it. Only a power cut or a killed program
+/// can leave one: the system reads no file with this ending.
+fn not_written(path: &Path, e: &std::io::Error) -> RegisterError {
+    let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+        RegisterError::NeedsElevation
+    } else {
+        RegisterError::Refused(format!("{} could not be written: {e}", path.display()))
+    };
+    RegisterError::NothingWritten(Box::new(why))
+}
+
+/// What [`Backend::rights`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rights {
+    /// As planned, or as an update that was cut off left them.
+    Ours,
+    /// Somebody changed them, and what they are now.
+    Changed(String),
+    /// The app doesn't state what they should be, so nobody can compare them.
+    NotStated,
+    /// The system didn't say, and why.
+    NotKnown(String),
 }
 
 /// What [`Backend::hold`] did.

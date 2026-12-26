@@ -14,7 +14,7 @@ use super::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
     NotUpdated, Registration, Start, StartFacts, Switch, Target, UnitFile, UnitFileState,
     UnitOrigin, UnregisterError, Updated, answered, as_started, as_written, identified, no_answer,
-    with_failure,
+    not_written, with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -342,17 +342,9 @@ impl LaunchdFile {
 
     fn write_plist(&mut self) -> Result<(), RegisterError> {
         let text = self.definition();
-        if let Err(e) = self.sys.write(&self.plist, &text) {
-            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                RegisterError::NeedsElevation
-            } else {
-                RegisterError::Refused(format!(
-                    "{} could not be written: {e}",
-                    self.plist.display()
-                ))
-            });
-        }
-        Ok(())
+        self.sys
+            .write(&self.plist, &text)
+            .map_err(|e| not_written(&self.plist, &e))
     }
 
     /// Hands the plist to launchd, which starts the job, and reads back.
@@ -377,8 +369,8 @@ impl LaunchdFile {
 }
 
 impl LaunchdFile {
-    /// launchd refuses a job that it has already. The caller of a system service has seen before that launchd has none, so this one came
-    /// from another install. (A user's agent is registered over a job that may still be its own.)
+    /// launchd refuses a job that it has already. For a system service that is another install's, or the old one when the caller never saw it
+    /// go: launchd doesn't say which, and the caller knows. (A user's agent is registered over a job that may still be its own.)
     fn refused(&mut self, why: String) -> RegisterError {
         if self.spec.kind() != crate::spec::Kind::SystemService {
             return RegisterError::Refused(why);
@@ -394,7 +386,11 @@ impl LaunchdFile {
                     "launchd has a job of this name already ({why})"
                 ))
             }
-            Job::Absent | Job::Unknown => RegisterError::Refused(why),
+            Job::Absent => RegisterError::Refused(why),
+            // Another install's job may be the reason.
+            Job::Unknown => RegisterError::NoAnswer(format!(
+                "{why}, and launchd does not say whether it has a job of this name"
+            )),
         }
     }
 }

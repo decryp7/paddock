@@ -14,8 +14,9 @@
 use super::scm_setup::{self, Differs, SetUp};
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism, NotUpdated,
-    Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
-    Updated, as_started, as_written, ask_again, identified, no_answer, with_failure,
+    Registration, Rights, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
+    UnregisterError, Updated, as_started, as_written, ask_again, identified, no_answer,
+    with_failure,
 };
 use crate::hardening::SDDL_DURING_UPDATE;
 use crate::parse::{
@@ -250,6 +251,9 @@ pub struct WindowsService {
     look_at_program: bool,
 }
 
+/// So much of an access list is said in a log line or a message.
+const MAX_RIGHTS: usize = 500;
+
 fn sc_failure(what: &str, o: &crate::port::Output) -> RegisterError {
     match o.code {
         Some(sc_exit::ACCESS_DENIED) => RegisterError::NeedsElevation,
@@ -385,6 +389,10 @@ impl WindowsService {
                         "the service {} was there already when Windows was to make it",
                         config.name
                     )));
+                }
+                (o, _) if args[0] == "create" => {
+                    let why = sc_failure("sc create", &o);
+                    return Err(RegisterError::NothingWritten(Box::new(why)));
                 }
                 (o, _) => return Err(sc_failure(&format!("sc {}", args[0]), &o)),
             }
@@ -689,30 +697,44 @@ impl Backend for WindowsService {
         }
     }
 
+    fn rights(&mut self) -> Rights {
+        let config = scm_config(&self.spec, &self.target.exe_text());
+        let Some(planned) = &config.sddl else {
+            return Rights::NotStated;
+        };
+        let rights = match self.answered(SC, &["sdshow", &config.name]) {
+            Ok((rights, _)) if rights.success() => rights.stdout,
+            Ok((refused, _)) => {
+                return Rights::NotKnown(format!("sc sdshow: {}", refused.reason()));
+            }
+            Err(e) => return Rights::NotKnown(format!("sc sdshow: {e}")),
+        };
+        let said = crate::os_log::cut(rights.trim(), MAX_RIGHTS);
+        if scm_setup::aces(&rights).is_none() {
+            Rights::NotKnown(format!("sc sdshow: its answer is no access list: `{said}`"))
+        } else if scm_setup::rights_are_ours(&rights, planned) {
+            Rights::Ours
+        } else {
+            Rights::Changed(said)
+        }
+    }
+
     /// Reads the access list first: rights that are not ours show that somebody changed the service, and a handle that was opened with them
     /// stays open when they are set back. Such a service doesn't stay.
     fn hold(&mut self) -> Result<Held, String> {
-        let config = scm_config(&self.spec, &self.target.exe_text());
-        let name = config.name.as_str();
-        let Some(planned) = &config.sddl else {
-            log::warn!(service = name; "windows: the service is deleted and made again, because this app doesn't state its rights, so they can't be checked");
-            return Ok(Held::MustGo);
-        };
-        let (rights, _) = self
-            .answered(SC, &["sdshow", name])
-            .map_err(|e| format!("sc sdshow: {e}"))?;
-        if !rights.success() {
-            return Err(format!("sc sdshow: {}", rights.reason()));
-        }
-        if scm_setup::aces(&rights.stdout).is_none() {
-            return Err(format!(
-                "sc sdshow: its answer is no access list: `{}`",
-                rights.stdout.trim()
-            ));
-        }
-        if !scm_setup::rights_are_ours(&rights.stdout, planned) {
-            log::warn!(service = name, rights = rights.stdout.trim(); "windows: the service is deleted and made again, because its rights were changed");
-            return Ok(Held::MustGo);
+        let name = self.spec.name().to_string();
+        let name = name.as_str();
+        match self.rights() {
+            Rights::Ours => {}
+            Rights::NotStated => {
+                log::warn!(service = name; "windows: the service is deleted and made again, because this app doesn't state its rights, so they can't be checked");
+                return Ok(Held::MustGo);
+            }
+            Rights::Changed(now) => {
+                log::warn!(service = name, rights = now.as_str(); "windows: the service is deleted and made again, because its rights were changed");
+                return Ok(Held::MustGo);
+            }
+            Rights::NotKnown(why) => return Err(why),
         }
         let set = match self.answered(SC, &["sdset", name, SDDL_DURING_UPDATE]) {
             Ok((set, _)) => set,

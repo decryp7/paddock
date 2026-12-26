@@ -4,7 +4,7 @@
 
 use super::files::Violation;
 use super::trust::{Reason, Untrusted};
-use crate::backend::{Inspection, Job, Registration, Start, Switch};
+use crate::backend::{Inspection, Job, Registration, Rights, Start, Switch};
 use crate::port::RegisterError;
 use paddock_env::Os;
 
@@ -36,7 +36,10 @@ pub(super) enum Stand {
         for_administrators: bool,
     },
     /// What was there is deleted.
-    Gone,
+    Gone {
+        /// The system never said that the job of the old one is gone.
+        job_stays: bool,
+    },
     /// The new version is registered. What was read right afterwards.
     Written(Was, Box<Inspection>),
     /// The same, but a step gave no answer, and why.
@@ -67,13 +70,16 @@ pub(super) enum Event {
     MustGo,
     /// What was there is deleted.
     Deleted,
+    /// It is deleted, and until the time was up the system still held its job.
+    JobStays,
     /// Whether it was deleted isn't known.
     MaybeDeleted,
     /// A step was refused or failed, or the job doesn't end; with what that says of the registration.
     Failed(Fault),
     /// The registration was refused, perhaps half way; with the same.
     NotWritten(Fault),
-    /// The look at the folder and the program after a failure. `None`: others can't change them, or nobody could look.
+    /// The look after a failure at the folder, the program and, for one that wasn't touched yet, the rights on the service. `None`: others can't
+    /// change them, or nobody could look.
     Protection(Option<ProvenBad>),
     /// Somebody else made the service between the look and the step.
     MadeByAnother,
@@ -100,7 +106,7 @@ pub(super) enum Event {
 pub(super) enum Act {
     /// The next step.
     GoOn,
-    /// Can others change the folder or the program? [`Event::Protection`] is the answer.
+    /// Can others change the folder, the program or the service? [`Event::Protection`] is the answer.
     LookAtProtection,
     /// Remove the registration. [`Event::Removed`] or [`Event::NotRemoved`] is the answer.
     Remove(Ticket),
@@ -126,6 +132,8 @@ pub enum End {
     NothingThere,
     /// The same, and the old service was deleted before.
     OldDeleted,
+    /// The old service was deleted, and the system never said that its job is gone. Whether the new one is registered isn't said.
+    OldJobStays,
     /// What was registered before is another program's or damaged. It is still there. Nothing was changed.
     OthersStay,
     /// Nobody knows whether the old service was deleted.
@@ -181,7 +189,11 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             other => odd(other),
         },
         Event::Deleted => match stand {
-            Stand::Others | Stand::Held { .. } => (Stand::Gone, Act::GoOn),
+            Stand::Others | Stand::Held { .. } => (Stand::Gone { job_stays: false }, Act::GoOn),
+            other => odd(other),
+        },
+        Event::JobStays => match stand {
+            Stand::Gone { .. } => (Stand::Gone { job_stays: true }, Act::GoOn),
             other => odd(other),
         },
         Event::MaybeDeleted => match stand {
@@ -193,8 +205,9 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         },
         Event::Failed(fault) => match stand {
             Stand::NotLooked => (stand, Act::End(End::Unchanged)),
-            Stand::Nothing | Stand::Gone => {
-                let old_deleted = stand == Stand::Gone;
+            Stand::Gone { job_stays: true } => (stand, Act::End(End::OldJobStays)),
+            Stand::Nothing | Stand::Gone { job_stays: false } => {
+                let old_deleted = stand != Stand::Nothing;
                 (stand, Act::End(End::NothingMade { old_deleted }))
             }
             Stand::Others | Stand::Ours | Stand::Held { .. } => (stand, judged(fault)),
@@ -210,7 +223,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         },
         Event::NotWritten(fault) => match stand {
             Stand::Nothing => (stand, refused(Was::New, fault)),
-            Stand::Gone => (stand, refused(Was::Gone, fault)),
+            Stand::Gone { .. } => (stand, refused(Was::Gone, fault)),
             // The rights are given back before the start, which was refused, or nobody knows them.
             Stand::Held { .. } => (
                 Stand::Held {
@@ -248,8 +261,10 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             other => odd(other),
         },
         Event::MadeByAnother => match stand {
-            Stand::Nothing | Stand::Gone => {
-                let old_deleted = stand == Stand::Gone;
+            // What the system holds is the old one's.
+            Stand::Gone { job_stays: true } => (stand, Act::End(End::OldJobStays)),
+            Stand::Nothing | Stand::Gone { job_stays: false } => {
+                let old_deleted = stand != Stand::Nothing;
                 (stand, Act::End(End::AnotherWasFaster { old_deleted }))
             }
             // What was ours is there now with the other install's job. Whether it is right is asked as after every refused step.
@@ -258,7 +273,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         },
         Event::TakenBack => match stand {
             Stand::Nothing => (stand, Act::End(End::NothingThere)),
-            Stand::Gone => (stand, Act::End(End::OldDeleted)),
+            Stand::Gone { .. } => (stand, Act::End(End::OldDeleted)),
             other => odd(other),
         },
         Event::Written(look) => match before(&stand) {
@@ -285,7 +300,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             Stand::Nothing | Stand::Written(Was::New, _) | Stand::Unclear(Was::New, _) => {
                 (stand, Act::End(End::NothingThere))
             }
-            Stand::Gone | Stand::Written(Was::Gone, _) | Stand::Unclear(Was::Gone, _) => {
+            Stand::Gone { .. } | Stand::Written(Was::Gone, _) | Stand::Unclear(Was::Gone, _) => {
                 (stand, Act::End(End::OldDeleted))
             }
             Stand::Others
@@ -324,7 +339,7 @@ fn before(stand: &Stand) -> Option<Was> {
     match stand {
         Stand::Nothing => Some(Was::New),
         Stand::Held { .. } => Some(Was::Ours),
-        Stand::Gone => Some(Was::Gone),
+        Stand::Gone { .. } => Some(Was::Gone),
         Stand::NotLooked
         | Stand::Others
         | Stand::Ours
@@ -340,7 +355,7 @@ fn odd(stand: Stand) -> (Stand, Act) {
         Stand::Written(was, _) | Stand::Unclear(was, _) => *was,
         Stand::NotLooked | Stand::Nothing => Was::New,
         Stand::Others | Stand::Ours | Stand::Held { .. } => Was::Ours,
-        Stand::Gone => Was::Gone,
+        Stand::Gone { .. } => Was::Gone,
     };
     (stand, Act::End(End::NotKnown(was)))
 }
@@ -472,6 +487,15 @@ impl End {
             }
             Self::NothingThere => format!("{}{again}", gone(&false)),
             Self::OldDeleted => format!("{}{again}", gone(&true)),
+            Self::OldJobStays => {
+                let next = match job {
+                    Job::Absent | Job::Running | Job::Unknown => again,
+                    Job::NotRunning | Job::Refused | Job::Failed(_) => {
+                        " The system still holds it: restart the computer, then turn it on to install it again."
+                    }
+                };
+                format!("{}{next}", gone(&true))
+            }
             Self::MaybeDeleted => "It isn't known whether the old service was deleted. Install it again; if it says the same then, restart the computer first.".into(),
             Self::AnotherWasFaster { old_deleted } | Self::NothingMade { old_deleted } => format!(
                 "{}The service that is registered now is not this install's, and it stays as it is. Look whether it runs before you try again.",
@@ -518,22 +542,23 @@ impl End {
     }
 }
 
-/// Proof that a registration must not stay. There are three, each one read, and no other way to get one: others can change the program
-/// ([`open`](Self::open), [`untrusted`](Self::untrusted)), another program is registered ([`another_program`](Self::another_program)), or it isn't
-/// what this install wrote right before ([`Fault::not_written`]). Whether a service goes for it says [`next`]. Three removals stand outside, in the
-/// Windows backend: a service that was never started and that is not what was written, or that nobody could check
-/// (`WindowsService::take_back`), one that can't be made like a new one (`Differs`), and one whose rights were changed (`Held::MustGo`). A service of
-/// another program goes without it when the new one takes its place: [`Stand::Others`].
+/// Proof that a registration must not stay. There are three, each one read, and no other way to get one: others can change the program or the
+/// service itself ([`open`](Self::open), [`untrusted`](Self::untrusted), [`changed`](Self::changed)), another program is registered
+/// ([`another_program`](Self::another_program)), or it isn't what this install wrote right before ([`Fault::not_written`]). Whether a service
+/// goes for it says [`next`]. Three removals stand outside, in the Windows backend: a service that was never started and that is not what was
+/// written, or that nobody could check (`WindowsService::take_back`), one that can't be made like a new one (`Differs`), and one whose rights
+/// were changed (`Held::MustGo`). A service of another program goes without it when the new one takes its place: [`Stand::Others`].
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ProvenBad(Proof);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Proof {
-    /// Others than an administrator can change its program, or put one in its empty place.
+    /// Others than an administrator can change its program, put one in its empty place, or change the service: its rights aren't ours.
     Open,
     /// It starts another program.
     AnotherProgram,
-    /// It was read right after this install wrote it, and it isn't what was written.
+    /// It was read right after this install wrote it, and it isn't what was written. Another version that writes between the two counts as
+    /// this too, so its registration goes: a known limit, and the time between is short.
     NotAsWritten,
 }
 
@@ -592,6 +617,14 @@ impl ProvenBad {
         }
     }
 
+    /// The rights on the service are not the ones it was given.
+    pub(super) fn changed(rights: &Rights) -> Option<Self> {
+        match rights {
+            Rights::Changed(_) => Some(Self(Proof::Open)),
+            Rights::Ours | Rights::NotStated | Rights::NotKnown(_) => None,
+        }
+    }
+
     /// The registration names another program.
     pub(super) fn another_program(look: &Inspection) -> Option<Self> {
         (Fault::was_read(look) && look.points_here == Some(false))
@@ -646,6 +679,7 @@ impl Fault {
             RegisterError::TakenBack { left: None, .. }
             | RegisterError::MadeByAnother(_)
             | RegisterError::NoAnswer(_)
+            | RegisterError::NothingWritten(_)
             | RegisterError::StillRunning(_)
             | RegisterError::Unavailable(_) => Self::NotKnown,
         }
