@@ -1,8 +1,9 @@
 //! C202 by type (`./dev check dropped-errors`): how the answer of Clippy is read, how each find is judged, and the whole run over a small
 //! real workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_cli::Exit;
 use paddock_dev::check::Ctx;
-use paddock_dev::check::c202::types::{ByType, Clippy, Found, judge, said};
+use paddock_dev::check::c202::types::{ByType, Clippy, Found, command, judge, said};
 use paddock_dev::check::config::Config;
 use paddock_dev::check::tree::Tree;
 use std::collections::BTreeSet;
@@ -156,9 +157,8 @@ fn the_answer_of_clippy_is_read_whole_or_not_at_all() {
     }
 }
 
-/// Writes a workspace of one crate and has the real Clippy look at it.
-fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
-    paddock_testkit::build_cost::charge("cargo clippy");
+/// Writes a workspace of one crate; its real place.
+fn workspace(dir: &Path, lib: &str) -> PathBuf {
     let root = paddock_env::winpath::real(dir).unwrap();
     for (file, text) in [
         ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"3\"\n"),
@@ -174,6 +174,13 @@ fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::write(to, text).unwrap();
     }
+    root
+}
+
+/// Has the real Clippy look at a workspace of one crate.
+fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
+    paddock_testkit::build_cost::charge("cargo clippy");
+    let root = workspace(dir, lib);
     let clippy = Clippy {
         crates: root.join("crates"),
         target: root.join("target"),
@@ -222,4 +229,41 @@ fn build_a_crate_that_does_not_compile_is_not_measured() {
     let dir = tempfile::tempdir().unwrap();
     let why = look(dir.path(), "pub fn f() -> u8 { nothing }\n").unwrap_err();
     assert!(why.contains("over the shared crates") && why.contains("nothing"), "{why}");
+}
+
+/// The exit code is what CI reads: 0 for nothing open, 5 for a finding, 7 when nobody could look.
+#[test]
+fn build_the_command_says_by_its_exit_what_it_found() {
+    paddock_testkit::build_cost::charge("cargo clippy");
+    let dir = tempfile::tempdir().unwrap();
+    let run = |lib: &str| {
+        let root = workspace(dir.path(), lib);
+        let target = root.join("target");
+        command(Some(root), Some(target), false)
+    };
+    let open = run(&format!("{HEAD}{LIB}")).unwrap();
+    assert_eq!(open.exit, Exit::Findings);
+    assert!(open.text.contains("::error file=crates/a/src/lib.rs,line=4::C202"), "{}", open.text);
+    assert!(
+        open.text.contains("5 open, 1 with a reason, 1 where nothing is lost, 1 in tests"),
+        "{}",
+        open.text
+    );
+    let broken = run("pub fn f() -> u8 { nothing }\n").unwrap_err();
+    assert_eq!(broken.exit, Exit::CheckBroken);
+    assert!(broken.message.contains("not measured"), "{}", broken.message);
+    let right = format!("{HEAD}pub fn f(o: Option<u8>) -> u8 {{ o.unwrap_or(1) }}\n");
+    assert_eq!(run(&right).unwrap().exit, Exit::Ok);
+    #[cfg(unix)]
+    {
+        let locked = dir.path().join("crates/a/src/locked");
+        std::fs::create_dir(&locked).unwrap();
+        let _shut = paddock_testkit::shut_folder(&locked, 0o000);
+        // Root reads it all the same (the containers of CI).
+        if std::fs::read_dir(&locked).is_err() {
+            let unread = run(&right).unwrap_err();
+            assert_eq!(unread.exit, Exit::CheckBroken);
+            assert!(unread.message.contains("locked"), "{}", unread.message);
+        }
+    }
 }

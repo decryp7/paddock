@@ -84,7 +84,7 @@ pub const HELPERS: [(&str, &str); 6] = [
 ];
 
 /// Functions whose error says no more than `None` does, each with the reason. By name: the last segment of a call, or the method.
-pub const CONVERSIONS: [(&str, &str); 6] = [
+pub const CONVERSIONS: [(&str, &str); 7] = [
     ("parse", "the text is in hand, and the error says only that it has not the form"),
     (
         "from_str_radix",
@@ -96,6 +96,10 @@ pub const CONVERSIONS: [(&str, &str); 6] = [
     (
         "strip_prefix",
         "the path is in hand, and the error says only that it does not begin so",
+    ),
+    (
+        "duration_since",
+        "the two times are in hand, and the error says only that the second is the later one",
     ),
 ];
 

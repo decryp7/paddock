@@ -170,7 +170,9 @@ pub fn said(text: &str) -> Result<Said, String> {
     if ended_well {
         Ok(out)
     } else {
-        Err("its answer does not say that the build ended well".into())
+        Err(format!(
+            "its answer does not end with the word that the build ended well; it is cut off after {MAX_OUTPUT} bytes"
+        ))
     }
 }
 
@@ -223,9 +225,6 @@ impl Clippy {
             let end: Vec<&str> = text.lines().rev().take(crate::ci_tool::TAIL_LINES).collect();
             let end: Vec<&str> = end.into_iter().rev().collect();
             return Err(format!("it failed ({:?}).\n{errors}{}", out.outcome, end.join("\n")));
-        }
-        if out.truncated {
-            return Err(format!("its answer is cut off (the limit is {MAX_OUTPUT} bytes)"));
         }
         said(&out.stdout_text())
     }
