@@ -130,7 +130,12 @@ impl JobCentre {
             Ok(())
         });
         if spawned.is_err() {
-            return Err(AgentError::new(ErrorCode::Internal, "Dyno is shutting down."));
+            // It never runs, so it must not count as running work.
+            self.cancel(id);
+            return Err(AgentError::new(
+                ErrorCode::Internal,
+                "The job was not started: Dyno has no thread to run it. Restart Dyno and try again.",
+            ));
         }
         self.status(id)
             .ok_or_else(|| AgentError::new(ErrorCode::Internal, "The job vanished."))
@@ -443,6 +448,32 @@ pub(crate) mod testing {
         /// The state of the last snapshot.
         pub fn end_state(&self) -> JobState {
             self.snapshots().last().unwrap().state.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_no_thread_can_run_is_refused_and_does_not_count_as_running() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _sensors, _processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        shared.jobs.pool.shutdown();
+        for again in [false, true] {
+            let refused = shared.jobs.start(&shared, JobSpec::RebuildIntel).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Internal, "again: {again}");
+            assert!(refused.message.contains("no thread"), "again: {again}: {}", refused.message);
+            assert!(lock(&shared.jobs.book).active.is_empty());
+            assert!(shared.jobs.statuses().iter().all(WireSnapshot::is_terminal));
         }
     }
 }
