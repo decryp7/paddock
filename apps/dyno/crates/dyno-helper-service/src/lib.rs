@@ -18,7 +18,7 @@ use paddock_env::Os;
 use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
-    assess as assess_installed, backend_for, layout, run_elevated, Assessment, BundledHelper, ElevationError, InstallError,
+    assess as assess_installed, backend_for, layout, run_elevated, Assessment, BundledHelper, Cause, ElevationError, InstallError,
     InstalledHelper, Installer, KnownFolders, Layout, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
@@ -255,8 +255,8 @@ pub fn install_in_place(
     make_system: &dyn Fn() -> Box<dyn System>,
 ) -> Result<Report, InstallError> {
     let spec = spec();
-    let layout = helper_layout(os, roots).map_err(|e| InstallError::Refused(e.to_string()))?;
-    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| InstallError::Refused(e.to_string()))?;
+    let layout = helper_layout(os, roots).map_err(|e| Cause::Refused(e.to_string()))?;
+    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
     let mut sys = make_system();
     let mut installer = Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).with_trust(trust);
     if os == Os::MacOs {
@@ -291,8 +291,8 @@ pub fn preflight_in_place(
     make_system: &dyn Fn() -> Box<dyn System>,
 ) -> Result<Report, InstallError> {
     let spec = spec();
-    let layout = helper_layout(os, roots).map_err(|e| InstallError::Refused(e.to_string()))?;
-    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| InstallError::Refused(e.to_string()))?;
+    let layout = helper_layout(os, roots).map_err(|e| Cause::Refused(e.to_string()))?;
+    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
     let mut sys = make_system();
     let mut installer = Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).with_trust(trust);
     if os == Os::MacOs {
@@ -317,8 +317,8 @@ pub fn uninstall_in_place(
     make_system: &dyn Fn() -> Box<dyn System>,
 ) -> Result<Report, InstallError> {
     let spec = spec();
-    let layout = helper_layout(os, roots).map_err(|e| InstallError::Refused(e.to_string()))?;
-    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| InstallError::Refused(e.to_string()))?;
+    let layout = helper_layout(os, roots).map_err(|e| Cause::Refused(e.to_string()))?;
+    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
     let mut sys = make_system();
     let report = Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).uninstall()?;
     log::info!(os:? = os; "the helper was removed");
@@ -336,8 +336,8 @@ pub fn uninstall_self_in_place(
     make_system: &dyn Fn() -> Box<dyn System>,
 ) -> Result<Report, InstallError> {
     let spec = spec();
-    let layout = helper_layout(os, roots).map_err(|e| InstallError::Refused(e.to_string()))?;
-    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| InstallError::Refused(e.to_string()))?;
+    let layout = helper_layout(os, roots).map_err(|e| Cause::Refused(e.to_string()))?;
+    let mut backend = backend_for(&layout, &spec, make_system()).map_err(|e| Cause::Refused(e.to_string()))?;
     let mut sys = make_system();
     Installer::new(&layout, files, backend.as_mut(), sys.as_mut()).uninstall_self()
 }

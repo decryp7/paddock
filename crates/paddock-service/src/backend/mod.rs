@@ -430,12 +430,15 @@ pub trait Backend: Send {
         Ok(Held::AsBefore)
     }
     /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
-    /// stays, so a cut at any moment leaves one that the OS starts. The default is `register`, for mechanisms whose `register` writes over it.
+    /// stays, so a cut at any moment leaves one that the OS starts. One that can't be made like a new one is deleted, and the caller registers
+    /// the new one. The default is `register`, for mechanisms whose `register` writes over it.
     ///
     /// # Errors
-    /// As for `register`.
-    fn update(&mut self) -> Result<Inspection, RegisterError> {
+    /// [`NotUpdated`]: why, and what became of the old one.
+    fn update(&mut self) -> Result<Updated, NotUpdated> {
         self.register()
+            .map(Updated::InPlace)
+            .map_err(NotUpdated::Refused)
     }
     /// Removes the registration and returns what the OS holds afterwards (the post-inspection).
     ///
@@ -513,11 +516,27 @@ pub enum Held {
     MustGo,
 }
 
-/// What a user hears when the service that was there before was deleted and the new one was refused.
-pub(crate) const OLD_IS_GONE: &str = "The old service was deleted. Install it again.";
+/// What [`Backend::update`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Updated {
+    /// Set up in place and started: what the OS holds afterwards.
+    InPlace(Inspection),
+    /// The old one could not be made like a new one, so it is deleted. Nothing is registered now.
+    Deleted,
+}
 
-/// What a user hears when an update ends between [`Held::ForAdministrators`] and the end of [`Backend::update`].
-pub(crate) const ONLY_ADMINISTRATORS: &str = "Until it is installed again, it starts with the computer, and otherwise only an administrator can start it.";
+/// Why [`Backend::update`] could not finish. Except where it says so, the old registration is still there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotUpdated {
+    /// The set-up or the start was refused, or gave no answer; as for [`Backend::register`].
+    Refused(RegisterError),
+    /// It isn't set up and wasn't started, and it is still held back ([`Backend::hold`]).
+    HeldBack(String),
+    /// It is set up and wasn't started, and nobody knows who can start it.
+    RightsNotKnown(String),
+    /// Whether the old one was deleted isn't known.
+    MaybeDeleted(String),
+}
 
 /// How often a step is asked for when it gives no answer, and the pause between two tries.
 pub(crate) const ANSWER_TRIES: u32 = 5;

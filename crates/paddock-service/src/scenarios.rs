@@ -1472,7 +1472,7 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
     sys.on("sc create", |_, _| Err(RunError::TimedOut("sc".into())));
     assert!(matches!(
         b.register(),
-        Err(RegisterError::UncheckedBeforeStart(e)) if e.contains("Install it again")
+        Err(e @ RegisterError::TakenBack { left: None, .. }) if e.to_string().contains("Install it again")
     ));
     // The service that nobody could check was deleted; this one is made anew.
     sys.emulate_scm();

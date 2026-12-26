@@ -7,6 +7,7 @@ use crate::backend::{
 };
 use crate::port::{Output, RegisterError, RunError};
 use crate::privileged::layout::tests::helper_spec;
+use crate::privileged::stand::Was;
 use crate::privileged::trust::Reason;
 use crate::testing::{FakeFiles, FakeSystem};
 use paddock_env::Os;
@@ -28,8 +29,8 @@ fn a_service_removing_itself_confirms_the_registration_is_gone_and_says_so_when_
         .unwrap_err();
     assert!(
         matches!(
-            err,
-            InstallError::Failed {
+            err.cause,
+            Cause::Failed {
                 phase: Step::ConfirmGone,
                 ..
             }
@@ -489,8 +490,8 @@ fn nothing_is_copied_into_a_folder_anyone_can_change_or_from_an_unsafe_source() 
             source,
         )
     };
-    let refused = |r: Result<Report, InstallError>, needle: &str| match r {
-        Err(InstallError::Refused(why)) => assert!(why.contains(needle), "{why}"),
+    let refused = |r: Result<Report, InstallError>, needle: &str| match r.map_err(|e| e.cause) {
+        Err(Cause::Refused(why)) => assert!(why.contains(needle), "{why}"),
         other => panic!("{other:?}"),
     };
     let files = mac_disk();
@@ -525,7 +526,7 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
     let backend = Scripted::default();
     let err = run_install(&layout, &files, &backend, &FakeSystem::new(), SOURCE).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("user id 501")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("user id 501")),
         "{err}"
     );
     assert!(!backend.log().contains(&"register".to_string()));
@@ -541,8 +542,8 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
     .unwrap_err();
     assert!(
         matches!(
-            err,
-            InstallError::Failed {
+            err.cause,
+            Cause::Failed {
                 phase: Step::VerifyProgram,
                 ..
             }
@@ -562,8 +563,8 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
     .unwrap_err();
     assert!(
         matches!(
-            err,
-            InstallError::Failed {
+            err.cause,
+            Cause::Failed {
                 phase: Step::CopyProgram,
                 ..
             }
@@ -576,11 +577,11 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
 fn a_refused_registration_leaves_nothing_registered() {
     let layout = layout_for(Os::MacOs);
     for (error, expect) in [
-        (RegisterError::NeedsElevation, InstallError::NeedsElevation),
-        (RegisterError::Declined, InstallError::Declined),
+        (RegisterError::NeedsElevation, Cause::NeedsElevation),
+        (RegisterError::Declined, Cause::Declined),
         (
             RegisterError::Refused("busy".into()),
-            InstallError::Failed {
+            Cause::Failed {
                 phase: Step::Register,
                 why: "busy".into(),
             },
@@ -589,7 +590,8 @@ fn a_refused_registration_leaves_nothing_registered() {
         let backend = Scripted::with(|s| s.register_error = Some(error));
         let err =
             run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap_err();
-        assert_eq!(err, expect);
+        assert_eq!(err.cause, expect);
+        assert_eq!(err.end, Some(End::NothingThere));
         assert!(!err.to_string().is_empty());
         let log = backend.log();
         assert_eq!(&log[log.len() - 2..], ["evict", "unregister"]);
@@ -607,8 +609,8 @@ fn a_clean_up_that_fails_after_a_refused_registration_is_logged_and_the_install_
     let err = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap_err();
     assert!(
         matches!(
-            err,
-            InstallError::Failed {
+            err.cause,
+            Cause::Failed {
                 phase: Step::Register,
                 ..
             }
@@ -696,8 +698,8 @@ fn what_the_os_says_after_registering_decides_the_outcome() {
         let r = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE);
         (r, backend)
     };
-    let why = |r: Result<Report, InstallError>| match r {
-        Err(InstallError::Failed {
+    let why = |r: Result<Report, InstallError>| match r.map_err(|e| e.cause) {
+        Err(Cause::Failed {
             phase: Step::Confirm,
             why,
         }) => why,
@@ -742,8 +744,8 @@ fn a_service_that_stops_with_an_error_says_how_it_ended() {
         s.job_override = Some(Job::Failed(crate::backend::LastExit::ServiceSpecific(3)));
     });
     let r = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE);
-    match r {
-        Err(InstallError::Failed {
+    match r.map_err(|e| e.cause) {
+        Err(Cause::Failed {
             phase: Step::Confirm,
             why,
         }) => assert!(
@@ -808,13 +810,7 @@ fn stopping_an_older_registration_reports_what_it_could_not_do() {
         s.unregister_error = Some("plist locked".into());
     });
     let err = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE).unwrap_err();
-    assert_eq!(
-        err,
-        InstallError::Failed {
-            phase: Step::StopExisting,
-            why: "plist locked".into()
-        }
-    );
+    assert_eq!(err.end, Some(End::NotRemoved("plist locked".into())));
 }
 
 const ICACLS_GOOD: &str = "C:\\Program Files\\Dyno Helper NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n BUILTIN\\Administrators:(OI)(CI)(F)\n BUILTIN\\Users:(OI)(CI)(RX)\n";
@@ -863,8 +859,8 @@ fn a_windows_acl_that_cannot_be_set_or_does_not_read_back_stops_before_the_copy(
         setup(&sys);
         let err = run_install(&layout, &files, &Scripted::default(), &sys, WIN_SOURCE).unwrap_err();
         assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
-        match err {
-            InstallError::Failed {
+        match err.cause {
+            Cause::Failed {
                 phase: Step::ApplyAcl,
                 why,
             } => why,
@@ -934,12 +930,12 @@ fn linux_enables_the_packaged_unit_and_never_copies() {
     .unwrap_err();
     assert!(
         matches!(
-            &missing,
-            InstallError::Failed {
+            &missing.cause,
+            Cause::Failed {
                 phase: Step::VerifyProgram,
                 ..
             }
-        ) || matches!(&missing, InstallError::Refused(_))
+        ) || matches!(&missing.cause, Cause::Refused(_))
     );
     files.put_file("/usr/bin/dyno-helper", b"deb", 0, 0o755);
     let report = run_install(
@@ -965,7 +961,7 @@ fn linux_enables_the_packaged_unit_and_never_copies() {
         "/usr/bin/dyno-helper",
     )
     .unwrap_err();
-    assert!(matches!(err, InstallError::Refused(_)));
+    assert!(matches!(err.cause, Cause::Refused(_)));
 }
 
 #[test]
@@ -1020,8 +1016,8 @@ fn uninstall_fails_loudly_when_the_os_keeps_the_job() {
     });
     let err = run_uninstall(&layout_for(Os::MacOs), &mac_disk(), &backend).unwrap_err();
     assert!(matches!(
-        err,
-        InstallError::Failed {
+        err.cause,
+        Cause::Failed {
             phase: Step::StopExisting,
             ..
         }
@@ -1034,8 +1030,8 @@ fn uninstall_fails_loudly_when_the_os_keeps_the_job() {
     });
     let err = run_uninstall(&layout_for(Os::MacOs), &mac_disk(), &backend).unwrap_err();
     assert!(matches!(
-        err,
-        InstallError::Failed {
+        err.cause,
+        Cause::Failed {
             phase: Step::ConfirmGone,
             ..
         }
@@ -1087,8 +1083,8 @@ fn uninstall_fails_loudly_when_the_os_keeps_the_job() {
         .uninstall()
         .unwrap_err();
     assert!(matches!(
-        err,
-        InstallError::Failed {
+        err.cause,
+        Cause::Failed {
             phase: Step::RemoveProgram,
             ..
         }
@@ -1098,10 +1094,10 @@ fn uninstall_fails_loudly_when_the_os_keeps_the_job() {
 #[test]
 fn errors_read_as_sentences_and_a_layout_without_a_copy_refuses_copy_steps() {
     for e in [
-        InstallError::Refused("x".into()),
-        InstallError::NeedsElevation,
-        InstallError::Declined,
-        InstallError::Failed {
+        Cause::Refused("x".into()),
+        Cause::NeedsElevation,
+        Cause::Declined,
+        Cause::Failed {
             phase: Step::Register,
             why: "x".into(),
         },
@@ -1118,22 +1114,22 @@ fn errors_read_as_sentences_and_a_layout_without_a_copy_refuses_copy_steps() {
     assert!(matches!(
         installer
             .run_step(Step::CopyProgram, None)
-            .map_err(|s| s.error),
-        Err(InstallError::Refused(_))
+            .map_err(|s| s.cause),
+        Err(Cause::Refused(_))
     ));
     assert!(matches!(
         installer
             .run_step(Step::RemoveProgram, None)
-            .map_err(|s| s.error),
-        Err(InstallError::Refused(_))
+            .map_err(|s| s.cause),
+        Err(Cause::Refused(_))
     ));
     let layout = layout_for(Os::MacOs);
     let mut installer = Installer::new(&layout, &mut f, &mut b, &mut s);
     assert!(matches!(
         installer
             .run_step(Step::CopyProgram, None)
-            .map_err(|s| s.error),
-        Err(InstallError::Refused(_))
+            .map_err(|s| s.cause),
+        Err(Cause::Refused(_))
     ));
 }
 
@@ -1163,8 +1159,8 @@ fn macos_registers_a_daemon_plist_that_runs_the_protected_copy() {
     // The fake launchd reports no job, so the confirm step fails after the registration was made and undone.
     assert!(
         matches!(
-            err,
-            InstallError::Failed {
+            err.cause,
+            Cause::Failed {
                 phase: Step::Confirm,
                 ..
             }
@@ -1222,7 +1218,20 @@ fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
         (RegisterError::NotAsWritten(Inspection::absent()), true),
         (RegisterError::NotAsWritten(not_known), false),
         (RegisterError::NoAnswer(why()), false),
-        (RegisterError::UncheckedBeforeStart(why()), false),
+        (
+            RegisterError::TakenBack {
+                why: why(),
+                left: None,
+            },
+            false,
+        ),
+        (
+            RegisterError::TakenBack {
+                why: why(),
+                left: Some(why()),
+            },
+            true,
+        ),
         (RegisterError::MadeByAnother(why()), false),
         (RegisterError::StillRunning(why()), false),
         (RegisterError::Unavailable(why()), false),
@@ -1814,7 +1823,7 @@ fn a_step_that_fails_deletes_no_service() {
     let machine = Machine::with_the_old_version(Os::Windows);
     machine.sys.answer("sc sdset", Output::code(5));
     let why = machine.install().unwrap_err().to_string();
-    assert!(why.contains("it was not stopped"), "{why}");
+    assert!(why.contains("Nothing was changed"), "{why}");
     assert!(!machine.ran("sc stop"));
     // Windows is asked how the service is set up now, and says no: nobody knows whether it is right, so it isn't started.
     let asked = "reg query HKLM";
@@ -1842,7 +1851,7 @@ fn a_step_that_fails_deletes_no_service() {
     });
     for machine in [unreadable, rights] {
         let why = machine.install().unwrap_err().to_string();
-        assert!(why.contains("It stays"), "{why}");
+        assert!(why.contains("stays registered"), "{why}");
         assert!(!machine.ran("sc start") && !machine.ran("sc delete"));
     }
 }
@@ -1944,17 +1953,17 @@ fn a_step_that_is_refused_keeps_no_service_that_others_can_change() {
                 }
                 let nothing_done = done
                     .as_ref()
-                    .is_err_and(|why| why.to_string().contains("nothing was changed"));
+                    .is_err_and(|why| why.end == Some(End::Unchanged));
                 assert_eq!(stays, !open || nothing_done, "{case}");
                 if open && !nothing_done {
                     removed += 1;
                     let why = done.unwrap_err();
                     let says = why.to_string();
                     assert!(
-                        says.contains("The service was removed. Install it again")
+                        (says.contains("The service was removed. ") && says.contains("nstall it again"))
                             // The refused step is asked by the removal too.
                             || says.contains("The service could not be removed (")
-                            || why == InstallError::NeedsElevation,
+                            || why.cause == Cause::NeedsElevation,
                         "{case}"
                     );
                     assert!(!says.contains("stays"), "{case}");
@@ -2053,6 +2062,113 @@ fn the_text_about_a_service_that_was_there_before_fits_what_is_registered() {
     }
 }
 
+/// Three texts that were wrong (review of 1793): each now says what is there.
+#[test]
+fn an_error_says_what_became_of_the_service() {
+    // Its program was open to others, so it was removed, but launchd didn't end the job.
+    let mut machine = Machine::with_the_old_version(Os::MacOs);
+    let program = machine.layout.program.clone();
+    machine.shows(Look {
+        open: Some(program),
+        hidden: Vec::new(),
+    });
+    let refuses = Output {
+        stderr: "Boot-out failed: 1: Operation not permitted".into(),
+        ..Output::code(1)
+    };
+    machine.sys.answer("/bin/launchctl bootout", refuses);
+    let why = machine.install().unwrap_err();
+    assert_eq!(why.end, Some(End::Removed), "{why}");
+    let says = "The service was removed. Its old program still runs: restart the computer";
+    assert!(why.to_string().contains(says), "{why}");
+
+    // Somebody had changed its rights, so it was deleted, and then Windows doesn't let us make a new one.
+    let changed = || {
+        let machine = Machine::with_the_old_version(Os::Windows);
+        machine.scm.change("DynoHelper", |s| {
+            s.rights = "D:(A;;GA;;;WD)".into();
+        });
+        machine
+    };
+    let machine = changed();
+    machine.sys.answer("sc create", Output::code(5));
+    let why = machine.install().unwrap_err().to_string();
+    assert!(why.contains("needs administrator rights"), "{why}");
+    assert!(why.contains("The old service was deleted."), "{why}");
+
+    // It was made anew, and its start gives no answer.
+    let machine = changed();
+    let lost = no_answers()[0].clone();
+    machine
+        .sys
+        .lose_answer("sc start DynoHelper", 0, u32::MAX, false, lost);
+    let why = machine.install().unwrap_err();
+    assert_eq!(why.end, Some(End::NotKnown(Was::Gone)), "{why}");
+    let says =
+        "The old service was deleted and a new one was made. It isn't known whether it runs.";
+    assert!(why.to_string().contains(says), "{why}");
+    assert!(machine.scm.service("DynoHelper").is_some());
+}
+
+/// Windows makes the service and refuses a later step of the set-up: nothing half made is left, on a new computer and after a delete.
+#[test]
+fn a_service_that_was_made_half_way_is_removed() {
+    for step in [
+        "sc privs",
+        "sc sdset",
+        "sc failure ",
+        "sc failureflag",
+        "sc qprivs",
+        "sc start",
+    ] {
+        for old in [false, true] {
+            let machine = if old {
+                that_must_be_made_again()
+            } else {
+                Machine::new(Os::Windows, &FakeSystem::new(), 0)
+            };
+            let (scm, made) = (machine.scm.clone(), Flag::default());
+            let seen = made.clone();
+            machine.sys.before_each(move |line| {
+                if line.starts_with("sc create") {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            machine.sys.on(step, move |args, _| {
+                Ok(if is(&made) {
+                    Output::code(1)
+                } else {
+                    scm.answer(args)
+                })
+            });
+            let why = machine.install().unwrap_err();
+            let case = format!("{step}, old {old}: {why:?}");
+            assert!(machine.ran("sc create"), "{case}");
+            assert!(machine.scm.service("DynoHelper").is_none(), "{case}");
+            let end = if old {
+                End::OldDeleted
+            } else {
+                End::NothingThere
+            };
+            assert_eq!(why.end, Some(end), "{case}");
+        }
+    }
+}
+
+/// A step gave no answer, and the look afterwards shows that the service starts another program: that was read, so a new one goes too.
+#[test]
+fn a_wrong_program_goes_also_when_a_step_gave_no_answer() {
+    let backend = Scripted::with(|s| {
+        s.register_error = Some(RegisterError::NoAnswer("launchctl".into()));
+        s.after_a_refusal = Some(Registration::Registered);
+        s.points_here = Some(false);
+    });
+    let layout = layout_for(Os::MacOs);
+    let done = run_install(&layout, &mac_disk(), &backend, &FakeSystem::new(), SOURCE);
+    assert_eq!(done.unwrap_err().end, Some(End::NothingThere));
+    assert!(backend.log().contains(&"unregister".to_string()));
+}
+
 /// The registration was read back, and its text is not the one that was written: that is as wrong as another program.
 #[test]
 fn a_registration_that_reads_back_with_another_text_is_removed() {
@@ -2061,8 +2177,12 @@ fn a_registration_that_reads_back_with_another_text_is_removed() {
         look.registration = Registration::Registered;
         look.points_here = Some(true);
         look.definition_current = current;
-        ProvenBad::not_written(&RegisterError::NotAsWritten(look))
-            .is_some_and(|bad| bad.removes(Before::Own))
+        ProvenBad::not_written(&RegisterError::NotAsWritten(look)).is_some_and(|bad| {
+            let held = Stand::Held {
+                for_administrators: false,
+            };
+            matches!(next(held, Event::NotWritten(Some(bad))).1, Act::Remove(_))
+        })
     };
     assert!(read(Some(false)));
     assert!(!read(Some(true)) && !read(None));
@@ -2103,7 +2223,7 @@ fn an_answer_removes_a_new_service_and_not_one_that_was_there() {
             let log = backend.log();
             let case = format!("{what}, ours {ours}: {why:?} {log:?}");
             assert_eq!(log.iter().any(|l| l == "unregister"), !ours, "{case}");
-            if ours && why != InstallError::NeedsElevation {
+            if ours && why.cause != Cause::NeedsElevation {
                 assert!(why.to_string().contains("stays registered"), "{case}");
             }
         }
@@ -2182,7 +2302,8 @@ fn a_step_that_fails_to_change_a_property_deletes_no_service() {
                         kept_old.insert(name);
                         assert!(!machine.ran("sc start"), "{case}");
                         let why = why.to_string();
-                        assert!(why.contains("It stays. Install it again"), "{case}");
+                        assert!(why.contains("stays registered"), "{case}");
+                        assert!(why.contains("Install it again"), "{case}");
                         assert!(why.contains("only an administrator can start it"), "{case}");
                     }
                     Err(_) => {}
@@ -2240,7 +2361,7 @@ fn a_service_whose_text_was_cut_is_never_deleted() {
             .sys
             .on(query, move |_, _| crate::system::said("reg", &part));
         let why = machine.install().unwrap_err().to_string();
-        assert!(why.contains("It stays"), "cut at {cut}: {why}");
+        assert!(why.contains("stays registered"), "cut at {cut}: {why}");
         assert!(!machine.ran("sc delete"), "cut at {cut}");
     }
 }
@@ -2291,9 +2412,12 @@ fn an_update_that_ends_at_the_delete_or_the_last_rights_says_what_is_not_known()
             .sys
             .lose_answer("sc delete DynoHelper", 0, u32::MAX, done, lost());
         let why = machine.install().unwrap_err().to_string();
-        assert!(why.contains("isn't known whether it was deleted"), "{why}");
+        assert!(
+            why.contains("isn't known whether the old service was deleted"),
+            "{why}"
+        );
         assert!(why.contains("Install it again"), "{why}");
-        assert!(!why.contains("It stays"), "{why}");
+        assert!(!why.contains("stays registered"), "{why}");
         assert_eq!(machine.scm.service("DynoHelper").is_none(), done, "{why}");
         assert!(!machine.ran("sc create"), "{why}");
 
@@ -2309,7 +2433,10 @@ fn an_update_that_ends_at_the_delete_or_the_last_rights_says_what_is_not_known()
     let machine = that_must_be_made_again();
     machine.sys.answer("sc delete", Output::code(1072));
     let why = machine.install().unwrap_err().to_string();
-    assert!(why.contains("isn't known whether it was deleted"), "{why}");
+    assert!(
+        why.contains("isn't known whether the old service was deleted"),
+        "{why}"
+    );
     assert!(!machine.ran("sc create"));
 }
 
@@ -2531,7 +2658,7 @@ fn an_install_that_cannot_find_out_what_is_there_changes_nothing() {
             .sys
             .on(question, |_, _| Err(no_answers()[0].clone()));
         let why = machine.install().unwrap_err().to_string();
-        assert!(why.contains("nothing was changed"), "{why}");
+        assert!(why.contains("Nothing was changed"), "{why}");
         assert_eq!(machine.held(), before, "{os:?}");
         assert!(machine.sys.now() >= Waits::default().begin, "{os:?}");
     }
@@ -2634,9 +2761,9 @@ fn a_command_without_an_answer_removes_no_service_that_was_started() {
                     assert!(!commands.iter().any(|c| c.starts_with(starts)), "{case}");
                 }
                 if let Err(e) = done {
-                    let said = e.to_string().to_lowercase();
-                    assert!(said.contains("install it again"), "{case}");
-                    assert_eq!(said.contains("registration stays"), !gone, "{case}");
+                    assert!(e.to_string().contains("nstall it again"), "{case}");
+                    let stays = matches!(e.end, Some(End::NotKnown(_)));
+                    assert_eq!(stays, !gone, "{case}");
                 }
             }
         }
@@ -2681,7 +2808,7 @@ fn a_start_without_an_answer_is_waited_for() {
                 assert_eq!(done.is_ok(), comes, "{case}");
                 assert!(!after.iter().any(|c| c.starts_with(removes)), "{case}");
                 if let Err(e) = done {
-                    assert!(e.to_string().contains("registration stays"), "{case}");
+                    assert!(matches!(e.end, Some(End::NotKnown(_))), "{case}");
                 }
             }
         }
@@ -2752,7 +2879,8 @@ fn a_service_that_somebody_else_made_first_stays() {
             .unwrap();
         let after = &steps[made + 1..];
         assert!(!after.iter().any(|s| s.starts_with("sc ")), "{after:?}");
-        assert!(why.contains("Another install was faster"), "{why}");
+        assert!(why.contains("another install was faster"), "{why}");
+        assert!(why.contains("stays as it is"), "{why}");
         assert_eq!(
             why.contains("The old service was deleted"),
             deleted,
@@ -2969,7 +3097,7 @@ fn a_process_that_does_not_end_is_an_error_that_names_it_and_removes_nothing() {
     });
     let err = run_uninstall(&layout_for(Os::MacOs), &files, &backend).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Failed { phase: Step::StopExisting, why } if why.contains("4242") && why.contains("still running")),
+        matches!(&err.cause, Cause::Failed { phase: Step::StopExisting, why } if why.contains("4242") && why.contains("still running")),
         "{err:?}"
     );
     assert!(
@@ -2990,7 +3118,7 @@ fn an_unreadable_process_table_is_not_a_stopped_process_and_removes_nothing() {
     });
     let err = run_uninstall(&layout_for(Os::MacOs), &files, &backend).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Failed { phase: Step::StopExisting, why } if why.contains("4242") && why.contains("could not be checked")),
+        matches!(&err.cause, Cause::Failed { phase: Step::StopExisting, why } if why.contains("4242") && why.contains("could not be checked")),
         "{err:?}"
     );
     assert!(
@@ -3011,7 +3139,7 @@ fn a_service_whose_process_is_not_known_is_neither_stopped_nor_removed() {
     let layout = layout_for(Os::MacOs);
     let err = run_uninstall(&layout, &files, &backend).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Failed { phase: Step::StopExisting, why }
+        matches!(&err.cause, Cause::Failed { phase: Step::StopExisting, why }
             if why.contains("sc queryex: busy") && why.contains("was not stopped or removed")),
         "{err:?}"
     );
@@ -3073,7 +3201,7 @@ fn a_service_manager_that_takes_its_time_does_not_get_an_update_begun_late() {
         let (done, took) = run(&backend, true);
         let why = done.unwrap_err().to_string();
         assert!(
-            why.contains(said) && why.contains("was not stopped or removed"),
+            why.contains(said) && why.contains("Nothing was changed"),
             "{why}"
         );
         assert_eq!(took, Duration::from_secs(40));
@@ -3328,7 +3456,7 @@ fn a_windows_install_without_a_trust_check_is_refused() {
         .install(Path::new(WIN_SOURCE))
         .unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("no trust check")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("no trust check")),
         "{err:?}"
     );
     assert!(files.facts_of(Path::new(WIN_PROGRAM)).is_none());
@@ -3341,7 +3469,7 @@ fn a_per_user_source_is_refused_on_windows_with_the_next_step_and_nothing_is_cop
     files.put_file(WIN_USER_SOURCE, b"helper.exe", 0, 0);
     let err = win_install_with(&mut win_trust(), &files, WIN_USER_SOURCE).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("reinstall Dyno for all users")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("reinstall Dyno for all users")),
         "{err:?}"
     );
     assert!(files.facts_of(Path::new(WIN_PROGRAM)).is_none());
@@ -3373,7 +3501,7 @@ fn a_program_files_folder_users_may_delete_from_is_refused_before_anything_is_ma
         .put("C:\\Tools\\dyno-helper.exe", file(locked()));
     let err = win_install_with(&mut trust, &files, "C:\\Tools\\dyno-helper.exe").unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("Program Files") && w.contains("FILE_DELETE_CHILD")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("Program Files") && w.contains("FILE_DELETE_CHILD")),
         "{err:?}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("create_dir")));
@@ -3400,7 +3528,7 @@ fn a_folder_the_acl_step_left_changeable_by_users_is_refused_even_when_icacls_li
     );
     let err = win_install_with(&mut trust, &files, WIN_SOURCE).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("protected folder") && w.contains(SID_USERS)),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("protected folder") && w.contains(SID_USERS)),
         "{err:?}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
@@ -3424,7 +3552,7 @@ fn a_copy_that_users_can_write_is_refused_after_it_was_written() {
     );
     let err = win_install_with(&mut trust, &files, WIN_SOURCE).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("installed program")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("installed program")),
         "{err:?}"
     );
 }
@@ -3496,7 +3624,7 @@ fn a_helper_with_a_bad_or_missing_signature_is_refused_and_nothing_is_written() 
     files.put_file(SIG, b"forged", 501, 0o644);
     let err = mac_install_signed(&files, &v).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("reinstall Dyno")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("reinstall Dyno")),
         "{err:?}"
     );
     assert!(
@@ -3511,7 +3639,7 @@ fn a_helper_with_a_bad_or_missing_signature_is_refused_and_nothing_is_written() 
     files.put_file(SIG, b"sig-1", 501, 0o644);
     let err = mac_install_signed(&files, &v).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("does not match")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("does not match")),
         "{err:?}"
     );
     assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_none());
@@ -3519,7 +3647,7 @@ fn a_helper_with_a_bad_or_missing_signature_is_refused_and_nothing_is_written() 
     let files = mac_disk();
     let err = mac_install_signed(&files, &v).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("no signature file") && w.contains("reinstall Dyno")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file") && w.contains("reinstall Dyno")),
         "{err:?}"
     );
     assert!(files.facts_of(Path::new(MAC_PROGRAM)).is_none());
@@ -3556,9 +3684,9 @@ fn a_copy_without_a_checked_source_is_refused() {
     let err = installer
         .run_step(Step::CopyProgram, Some(Path::new(SOURCE)))
         .unwrap_err()
-        .error;
+        .cause;
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("was not checked")),
+        matches!(&err, Cause::Refused(w) if w.contains("was not checked")),
         "{err:?}"
     );
 }
@@ -3640,7 +3768,7 @@ fn a_verbatim_prefixed_source_is_judged_by_the_path_without_the_prefix() {
     files.put_file(inside.as_str(), b"helper.exe", 0, 0);
     let err = win_install_with(&mut win_trust(), &files, &inside).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("already inside")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("already inside")),
         "{err:?}"
     );
 }
@@ -3661,7 +3789,7 @@ fn the_source_check_alone_changes_nothing_and_refuses_a_bad_source() {
         .preflight(Path::new(SOURCE))
         .unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("no signature file")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file")),
         "{err:?}"
     );
     assert!(

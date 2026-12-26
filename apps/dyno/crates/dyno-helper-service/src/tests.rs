@@ -269,7 +269,7 @@ fn the_helper_refuses_to_install_where_it_is_not_protected() {
     files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
     files.put_dir("/Library/PrivilegedHelperTools", 501, 0o755);
     let err = mac_install(&mut files, &sys).unwrap_err();
-    assert!(matches!(&err, InstallError::Refused(w) if w.contains("not protected")), "{err}");
+    assert!(matches!(&err.cause, Cause::Refused(w) if w.contains("not protected")), "{err}");
     assert!(!sys.commands().iter().any(|c| c.contains("bootstrap")), "nothing was registered");
 }
 
@@ -281,7 +281,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     // Missing: refused with the next step, nothing written.
     let err = mac_install(&mut files, &sys).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("no signature file") && w.contains("official download")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file") && w.contains("official download")),
         "{err}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
@@ -292,7 +292,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
     let err = mac_install(&mut files, &sys).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("does not match its signature") && w.contains("reinstall Dyno")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("does not match its signature") && w.contains("reinstall Dyno")),
         "{err}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
@@ -301,7 +301,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     for bad in [&b""[..], b"not a signature", &[0xff, 0xfe][..]] {
         files.put_file(MAC_SIGNATURE, bad, 501, 0o644);
         let err = mac_install(&mut files, &sys).unwrap_err();
-        assert!(matches!(err, InstallError::Refused(_)), "{err}");
+        assert!(matches!(err.cause, Cause::Refused(_)), "{err}");
     }
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
     // The genuine pair is accepted, and the verdict and the hash are reported.
@@ -638,7 +638,7 @@ fn the_source_check_runs_alone_and_leaves_no_trace_when_it_refuses() {
         &make_system(&sys),
     )
     .unwrap_err();
-    assert!(matches!(&err, InstallError::Refused(w) if w.contains("no signature file")), "{err}");
+    assert!(matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file")), "{err}");
     files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
     let report = preflight_in_place(
         Os::MacOs,

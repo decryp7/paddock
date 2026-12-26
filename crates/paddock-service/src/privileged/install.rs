@@ -3,16 +3,15 @@
 //! idempotent: run again it takes over an older registration (a 0.x helper under the same label, the previous version)
 //! and is therefore also the update. The registration of an earlier version of this very program stays all the time:
 //! whenever an update is cut off, the OS starts the old or the new program with the computer, both checked and in the
-//! protected folder ([`Before::Own`]). Every phase is logged with its duration and ends in the [`Report`] (ER-27).
+//! protected folder. What it does with a service in every case stands in [`next`](super::stand::next). Every phase is logged with its duration and ends in the [`Report`] (ER-27).
 
 use super::files::{FileKind, HeldSource, ProtectedFiles, Violation, hash_bytes, verify_protected};
 use super::layout::{CopyTarget, Layout};
-use super::stand::{Before, ProvenBad};
+use super::stand::{Act, AtBoot, End, Event, Found, ProvenBad, ReadBack, Stand, next, read_back};
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
-    ANSWER_PAUSE, Backend, Held, Inspection, Job, OLD_IS_GONE, ONLY_ADMINISTRATORS, Registration,
-    ask_again,
+    ANSWER_PAUSE, Backend, Held, Inspection, Job, NotUpdated, Registration, Updated, ask_again,
 };
 use crate::port::{Output, RegisterError, RunError, System};
 use paddock_env::Os;
@@ -168,17 +167,27 @@ pub struct Report {
     pub replaced_existing: bool,
 }
 
-/// Why an install or removal stopped. A registration that is shown to be bad is removed, so nothing is left that would fail again at every
-/// start. One the OS says nothing about stays, and the text says so.
+/// Why an install or removal stopped, and what is there now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstallError {
+pub struct InstallError {
+    /// Why it stopped.
+    pub cause: Cause,
+    /// What an install left; `None`: it had not begun with the service, or this was a removal.
+    pub end: Option<End>,
+    /// The same in words, with the next step.
+    now: String,
+}
+
+/// Why an install or removal stopped. It doesn't say what became of the service: that is [`InstallError::end`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
     /// The install would not be safe (a source that is a link or sits inside the target, a folder anyone can change).
     Refused(String),
     /// Administrator rights are missing: run the elevated install.
     NeedsElevation,
     /// The user declined an OS approval.
     Declined,
-    /// A phase failed; the text says why and what to do.
+    /// A phase failed.
     Failed {
         /// The phase.
         phase: Phase,
@@ -187,64 +196,113 @@ pub enum InstallError {
     },
 }
 
-impl InstallError {
-    /// The same error with one more sentence for the user.
-    fn and(self, sentence: &str) -> Self {
-        let after = |why: String| format!("{}. {sentence}", why.trim_end_matches('.'));
+impl From<Cause> for InstallError {
+    fn from(cause: Cause) -> Self {
+        Self {
+            cause,
+            end: None,
+            now: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(why) => Self::Refused(after(why)),
-            Self::Failed { phase, why } => Self::Failed {
-                phase,
-                why: after(why),
-            },
-            Self::NeedsElevation | Self::Declined => self,
+            Cause::Refused(why) => write!(f, "The install was refused: {}.", why.trim_end_matches('.')),
+            Cause::NeedsElevation => f.write_str("The install needs administrator rights; run it through the system's permission prompt."),
+            Cause::Declined => f.write_str("The permission prompt was declined."),
+            Cause::Failed { phase, why } => write!(f, "The {phase:?} step failed: {}.", why.trim_end_matches('.')),
         }
     }
 }
 
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            InstallError::Refused(why) => write!(f, "The install was refused: {}.", why.trim_end_matches('.')),
-            InstallError::NeedsElevation => f.write_str("The install needs administrator rights; run it through the system's permission prompt."),
-            InstallError::Declined => f.write_str("The permission prompt was declined, so nothing was changed."),
-            InstallError::Failed { phase, why } => write!(f, "The {phase:?} step failed: {}. The helper's log has the details.", why.trim_end_matches('.')),
+        self.cause.fmt(f)?;
+        if !self.now.is_empty() {
+            write!(f, " {}", self.now)?;
+        }
+        match self.cause {
+            Cause::Failed { .. } => f.write_str(" The helper's log has the details."),
+            Cause::Refused(_) | Cause::NeedsElevation | Cause::Declined => Ok(()),
         }
     }
 }
 
 impl std::error::Error for InstallError {}
 
-fn failed(phase: Phase, why: impl std::fmt::Display) -> InstallError {
-    InstallError::Failed {
+fn failed(phase: Phase, why: impl std::fmt::Display) -> Cause {
+    Cause::Failed {
         phase,
         why: why.to_string(),
     }
 }
 
-/// Why a step stopped, and the proof that its registration may be removed, when there is one.
+/// Why a step stopped, and what that means for the service.
 #[derive(Debug)]
 struct Stop {
-    error: InstallError,
-    bad: Option<ProvenBad>,
+    cause: Cause,
+    event: Event,
 }
 
-impl From<InstallError> for Stop {
-    fn from(error: InstallError) -> Self {
-        Self { error, bad: None }
+impl From<Cause> for Stop {
+    fn from(cause: Cause) -> Self {
+        Self {
+            cause,
+            event: Event::Failed(None),
+        }
     }
 }
 
-/// What the user hears when an update failed and the service that was there before stays.
-const KEPT: &str = "The service stays registered, but it may not run now. Install it again.";
-
-/// What the user hears when nobody could say whether a new registration is good.
-const STAYS: &str = "The registration stays. If the service doesn't work, install it again.";
-
 fn violation(what: &str, path: &Path, v: &Violation) -> Stop {
     Stop {
-        bad: Some(ProvenBad::unprotected(v)),
-        error: InstallError::Refused(format!("{what} {} is not protected: {v}", path.display())),
+        event: Event::Failed(Some(ProvenBad::unprotected(v))),
+        cause: Cause::Refused(format!("{what} {} is not protected: {v}", path.display())),
+    }
+}
+
+/// The reason without the words around it.
+fn why(cause: &Cause) -> String {
+    match cause {
+        Cause::Refused(why) | Cause::Failed { why, .. } => why.trim_end_matches('.').to_string(),
+        Cause::NeedsElevation | Cause::Declined => {
+            cause.to_string().trim_end_matches('.').to_string()
+        }
+    }
+}
+
+/// What is wrong with a service that was just registered.
+fn said(look: &Inspection) -> String {
+    match (&look.registration, look.job) {
+        (Registration::NeedsApproval, _) => {
+            "macOS needs your approval in System Settings > General > Login Items".into()
+        }
+        (Registration::SwitchedOff, _) => {
+            "the service is switched off in the system settings".into()
+        }
+        (Registration::Absent, _) => "the OS holds no registration after registering".into(),
+        (Registration::Unavailable(why), _) => {
+            format!("the service was registered, and whether it runs is not known: {why}")
+        }
+        (Registration::Registered, _) if look.points_here == Some(false) => {
+            "the registration points at another program".into()
+        }
+        (Registration::Registered, _) if look.definition_current == Some(false) => {
+            "the registration is not the one that was written".into()
+        }
+        (Registration::Registered, Job::Refused) => {
+            "the OS refuses to start the registered program".into()
+        }
+        (Registration::Registered, Job::Failed(exit)) => {
+            format!("it was registered but stopped with {exit}")
+        }
+        (Registration::Registered, Job::Unknown) => {
+            "the service was registered, and the system does not say whether it runs".into()
+        }
+        (Registration::Registered, Job::Absent | Job::NotRunning | Job::Running) => {
+            "it was registered but did not start in time".into()
+        }
     }
 }
 
@@ -261,8 +319,8 @@ pub fn without_verbatim_prefix(path: &str) -> &str {
 fn untrusted(what: &str, e: &Untrusted) -> Stop {
     log::error!(what = what, path = e.path.as_str(), reason:% = e.reason; "install: not a protected place");
     Stop {
-        bad: ProvenBad::untrusted(e),
-        error: InstallError::Refused(format!("{what}: {}", e.describe())),
+        event: Event::Failed(ProvenBad::untrusted(e)),
+        cause: Cause::Refused(format!("{what}: {}", e.describe())),
     }
 }
 
@@ -279,17 +337,10 @@ pub struct Installer<'a> {
     clock: Arc<dyn Clock>,
     report: Report,
     running_here: bool,
-    before: Before,
-    /// The users can't start the service, and the update that would let them again isn't done.
-    kept_back: bool,
-    /// What the OS held before was removed for this install.
-    old_is_gone: bool,
+    /// What it knows about the service. Only [`on`](Self::on) changes it.
+    stand: Stand,
     /// When this began.
     began: Duration,
-    /// What the OS held right after `register` (ADR 0054 section 1.1): `Confirm` judges it before asking again.
-    registered: Option<Inspection>,
-    /// Why a step of the registration gave no answer. Then nothing is removed any more.
-    unanswered: Option<String>,
 }
 
 impl<'a> Installer<'a> {
@@ -313,11 +364,7 @@ impl<'a> Installer<'a> {
             clock: Arc::new(SystemClock),
             report: Report::default(),
             running_here: false,
-            before: Before::Nothing,
-            kept_back: false,
-            old_is_gone: false,
-            registered: None,
-            unanswered: None,
+            stand: Stand::NotLooked,
         }
     }
 
@@ -357,75 +404,130 @@ impl<'a> Installer<'a> {
     /// launchd keeps the switch.
     ///
     /// # Errors
-    /// An [`InstallError`]; a new registration that is shown to be bad is removed again. One nobody can say anything about stays, and so does
-    /// one that was there before, unless it starts a wrong program or one that others can change.
+    /// An [`InstallError`]; its [`end`](InstallError::end) says what became of the service. A new registration that is shown to be bad is removed
+    /// again. One nobody can say anything about stays, and so does one that was there before, unless it starts a wrong program or one that others
+    /// can change.
     pub fn install(mut self, source: &Path) -> Result<Report, InstallError> {
         self.began = self.clock.monotonic();
-        self.before = self.look_first()?;
-        let existing = self.before != Before::Nothing;
+        let found = match self.look_first() {
+            Ok(found) => found,
+            Err(why) => {
+                let event = Event::NotSaid;
+                return Err(self.ended(Step::StopExisting, Stop { cause: why, event }));
+            }
+        };
+        self.go_on(Step::StopExisting, Event::Saw(found))
+            .map_err(|stop| stop.cause)?;
+        let existing = self.stand != Stand::Nothing;
         self.report.replaced_existing = existing;
         self.check_source(source)?;
         let plan = plan_install(self.layout, existing);
-        log::info!(os:? = self.layout.os, before:? = self.before, steps = plan.len(); "install starts");
+        log::info!(os:? = self.layout.os, found:? = found, steps = plan.len(); "install starts");
         for step in plan {
-            if let Err(Stop { mut error, mut bad }) = self.run_step(step, Some(source)) {
-                log::error!(step:? = step, error:% = error; "install failed");
-                let ours = self.before == Before::Own;
-                // The step may have failed before the update came to the folder and the program, and the service starts with the computer.
-                if ours
-                    && !bad.as_ref().is_some_and(|bad| bad.removes(self.before))
-                    && let Err(found) = self.protected()
-                {
-                    if found.bad.is_some() {
-                        error = error.and(&found.error.to_string());
-                        bad = found.bad;
-                    } else {
-                        log::warn!(step:? = step, error:% = found.error; "install: whether others can change the program is not known, so the service stays");
-                    }
-                }
-                let mut registered = ours || matches!(step, Step::Register | Step::Confirm);
-                match bad.filter(|_| registered) {
-                    Some(bad) if bad.removes(self.before) => {
-                        self.kept_back = false;
-                        registered = false;
-                        let done = self.remove_registration(step, bad);
-                        if ours {
-                            error = error.and(&done);
-                        }
-                    }
-                    Some(_) => {
-                        log::warn!(step:? = step; "install: the service was there before and stays, because it starts the right program");
-                        error = error.and(self.kept());
-                    }
-                    None if registered => {
-                        log::warn!(step:? = step; "install: no registration is removed, because nothing shows that it is bad");
-                    }
-                    None => {}
-                }
-                if self.old_is_gone && !registered {
-                    error = error.and(OLD_IS_GONE);
-                }
-                return Err(if self.kept_back {
-                    error.and(ONLY_ADMINISTRATORS)
-                } else {
-                    error
-                });
+            if let Err(stop) = self.run_step(step, Some(source)) {
+                log::error!(step:? = step, error:% = stop.cause; "install failed");
+                return Err(self.ended(step, stop));
             }
         }
         Ok(self.report)
     }
 
+    /// Tells [`next`] what happened. What it answers is done by whoever asked.
+    fn on(&mut self, event: Event) -> Act {
+        let stand = std::mem::replace(&mut self.stand, Stand::NotLooked);
+        let told = format!("{event:?}");
+        let (stand, act) = next(stand, event);
+        log::debug!(event = told.as_str(), stand:? = stand, act:? = act; "install: what is known of the service");
+        self.stand = stand;
+        act
+    }
+
+    /// [`on`](Self::on) for a step that went well.
+    fn go_on(&mut self, step: Step, event: Event) -> Result<(), Stop> {
+        match self.on(event) {
+            Act::GoOn | Act::Done => Ok(()),
+            act @ (Act::LookAtProtection | Act::Remove(_) | Act::End(_)) => Err(failed(
+                step,
+                format!("the install came to a point it doesn't know ({act:?})"),
+            )
+            .into()),
+        }
+    }
+
+    /// After a step that stopped: does with the service what [`next`] says, and says what is there now.
+    fn ended(&mut self, step: Step, Stop { mut cause, event }: Stop) -> InstallError {
+        let mut act = self.on(event);
+        let mut after = None;
+        // Each answer leads nearer to the end: a look, then a removal, then the end.
+        let end = loop {
+            act = match act {
+                Act::End(end) => break end,
+                Act::GoOn | Act::Done => break End::NotKnown(super::stand::Was::New),
+                Act::Remove(bad) => {
+                    let (event, look) = self.remove_registration(step, bad);
+                    after = look;
+                    self.on(event)
+                }
+                Act::LookAtProtection => {
+                    let bad = match self.protected() {
+                        Ok(()) => None,
+                        Err(Stop {
+                            cause: found,
+                            event: Event::Failed(Some(bad)),
+                        }) => {
+                            log::error!(step:? = step, error:% = found; "install: the service that was there doesn't stay, because others can change what it starts");
+                            let both = format!("{}; {}", why(&cause), why(&found));
+                            cause = match cause {
+                                Cause::Refused(_) => Cause::Refused(both),
+                                Cause::NeedsElevation | Cause::Declined | Cause::Failed { .. } => {
+                                    failed(step, both)
+                                }
+                            };
+                            Some(bad)
+                        }
+                        Err(stop) => {
+                            log::warn!(step:? = step, error:% = stop.cause; "install: whether others can change the program is not known, so the service stays");
+                            None
+                        }
+                    };
+                    self.on(Event::Protection(bad))
+                }
+            };
+        };
+        let (at_boot, job) = match end {
+            End::Unchanged
+            | End::MaybeDeleted
+            | End::AnotherWasFaster { .. }
+            | End::NotRemoved(_) => (AtBoot::NotKnown, Job::Absent),
+            End::NothingThere
+            | End::OldDeleted
+            | End::Removed
+            | End::Kept { .. }
+            | End::NotKnown(_) => {
+                let look = after.unwrap_or_else(|| self.backend.inspect());
+                (AtBoot::of(&look), look.job)
+            }
+        };
+        let now = end.words(at_boot, job, self.layout.os);
+        log::warn!(step:? = step, end:? = end, at_boot:? = at_boot, job:? = job; "install: what is there now");
+        InstallError {
+            cause,
+            end: Some(end),
+            now,
+        }
+    }
+
     /// What is there before anything is changed. It is asked until the OS says it, for as long as an update may take to begin.
-    fn look_first(&mut self) -> Result<Before, InstallError> {
+    fn look_first(&mut self) -> Result<Found, Cause> {
         let mut wait = self.wait();
         let others = |look: &Inspection, why: &str| {
             log::warn!(program:? = look.program, why = why; "install: what is registered doesn't stay; it is removed first");
-            Ok(Before::Others)
+            Ok(Found::Others)
         };
         loop {
             let look = self.backend.inspect();
             let why = match (&look.registration, look.points_here) {
-                (Registration::Absent, _) if !look.present() => return Ok(Before::Nothing),
+                (Registration::Absent, _) if !look.present() => return Ok(Found::Nothing),
                 (Registration::Absent, _) => return others(&look, "a job without a registration"),
                 (Registration::Unavailable(why), _) => why.clone(),
                 (
@@ -434,7 +536,7 @@ impl<'a> Installer<'a> {
                     | Registration::SwitchedOff,
                     here,
                 ) => match here {
-                    Some(true) => return Ok(Before::Own),
+                    Some(true) => return Ok(Found::Ours),
                     Some(false) => return others(&look, "it starts another program"),
                     // The plist or the unit was read, and it names no program: damaged. A file that can't be read is `Unavailable`.
                     None if self.layout.os != Os::Windows => {
@@ -448,7 +550,7 @@ impl<'a> Installer<'a> {
                 return Err(failed(
                     Step::StopExisting,
                     format!(
-                        "whether a service is there, and whose, could not be found out for {} s ({why}); nothing was changed; try again; if it says the same then, remove the service and install it again",
+                        "whether a service is there, and whose, could not be found out for {} s ({why})",
                         passed.as_secs()
                     ),
                 ));
@@ -459,34 +561,16 @@ impl<'a> Installer<'a> {
     }
 
     /// Never leaves a registration that does not work: the next start would fail again and again.
-    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) -> String {
+    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) -> (Event, Option<Inspection>) {
         if let Err(why) = self.backend.evict() {
             log::warn!(step:? = step, error:% = why; "install clean-up: the job could not be stopped");
         }
         match self.backend.unregister() {
-            Ok(_) => "The service was removed. Install it again".into(),
+            Ok(after) => (Event::Removed, Some(after)),
             Err(why) => {
                 log::warn!(step:? = step, error:% = why; "install clean-up: the registration could not be removed");
-                format!(
-                    "The service could not be removed ({why}). Remove it, then install it again"
-                )
+                (Event::NotRemoved(why.to_string()), None)
             }
-        }
-    }
-
-    /// What the user hears about a service that was there before and that this update doesn't remove.
-    fn kept(&mut self) -> &'static str {
-        match self.backend.inspect().registration {
-            Registration::Absent => "The service is no longer registered. Install it again.",
-            Registration::NeedsApproval | Registration::SwitchedOff
-                if self.layout.os == Os::MacOs =>
-            {
-                "The service stays registered. Switch it on in System Settings > General > Login Items."
-            }
-            Registration::NeedsApproval
-            | Registration::SwitchedOff
-            | Registration::Registered
-            | Registration::Unavailable(_) => KEPT,
         }
     }
 
@@ -509,7 +593,7 @@ impl<'a> Installer<'a> {
         log::info!(os:? = self.layout.os, steps = plan.len(); "uninstall starts");
         for step in plan {
             self.run_step(step, None)
-                .map_err(|stop| stop.error)
+                .map_err(|stop| stop.cause)
                 .inspect_err(|e| log::error!(step:? = step, error:% = e; "uninstall failed"))?;
         }
         Ok(self.report)
@@ -526,7 +610,7 @@ impl<'a> Installer<'a> {
         log::info!(os:? = self.layout.os, steps = plan.len(); "self-uninstall starts");
         for step in plan {
             self.run_step(step, None)
-                .map_err(|stop| stop.error)
+                .map_err(|stop| stop.cause)
                 .inspect_err(
                     |e| log::error!(step:? = step, error:% = e; "self-uninstall failed"),
                 )?;
@@ -535,14 +619,14 @@ impl<'a> Installer<'a> {
     }
 
     /// The trust port of a Windows install; its absence refuses the install.
-    fn trust_port(&mut self) -> Result<&mut (dyn TrustPort + 'a), InstallError> {
+    fn trust_port(&mut self) -> Result<&mut (dyn TrustPort + 'a), Cause> {
         self.trust.as_deref_mut().ok_or_else(|| {
-            InstallError::Refused("no trust check is configured for this install, so nothing can say the copy is protected".into())
+            Cause::Refused("no trust check is configured for this install, so nothing can say the copy is protected".into())
         })
     }
 
     /// Opens the source once, checks it through that handle and keeps its bytes: what is checked here is what is written.
-    fn check_source(&mut self, source: &Path) -> Result<(), InstallError> {
+    fn check_source(&mut self, source: &Path) -> Result<(), Cause> {
         let Some(copy) = &self.layout.copy else {
             return Ok(());
         };
@@ -554,7 +638,7 @@ impl<'a> Installer<'a> {
             let port = self.trust_port()?;
             trust::verify_chain(port, &text, FileKind::File, None, false).map_err(|e| {
                 log::error!(source = "checked", verdict = "refused"; "install: the program to copy is not in a protected place");
-                InstallError::Refused(format!(
+                Cause::Refused(format!(
                     "the program to copy is not in a place only administrators can change ({}); reinstall Dyno for all users (per-machine) and turn the helper on again",
                     e.describe()
                 ))
@@ -567,13 +651,13 @@ impl<'a> Installer<'a> {
             )
         })?;
         let Some(held) = held else {
-            return Err(InstallError::Refused(format!(
+            return Err(Cause::Refused(format!(
                 "the program {} is not there",
                 source.display()
             )));
         };
         if held.facts.kind != FileKind::File {
-            return Err(InstallError::Refused(format!(
+            return Err(Cause::Refused(format!(
                 "the program {} is a {:?}, not a file",
                 source.display(),
                 held.facts.kind
@@ -589,7 +673,7 @@ impl<'a> Installer<'a> {
             source == copy.file || source.starts_with(&copy.folder) && !copy.folder_is_system
         };
         if inside {
-            return Err(InstallError::Refused(
+            return Err(Cause::Refused(
                 "the program to copy is already inside the protected folder".into(),
             ));
         }
@@ -607,7 +691,7 @@ impl<'a> Installer<'a> {
     }
 
     /// The signature verdict on `program`, or a refusal (no signature file, a bad one, none configured is no check).
-    fn check_signature(&mut self, program: &[u8]) -> Result<Option<String>, InstallError> {
+    fn check_signature(&mut self, program: &[u8]) -> Result<Option<String>, Cause> {
         let Some(check) = &self.signature else {
             return Ok(None);
         };
@@ -626,7 +710,7 @@ impl<'a> Installer<'a> {
         }
         let Some(signature) = found else {
             log::error!(verdict = "missing"; "install: the program has no signature file");
-            return Err(InstallError::Refused(
+            return Err(Cause::Refused(
                 "the helper has no signature file next to it, so it cannot be told from a replaced copy; reinstall Dyno from the official download and try again".into(),
             ));
         };
@@ -634,7 +718,7 @@ impl<'a> Installer<'a> {
             Ok(verdict) => Ok(Some(verdict)),
             Err(why) => {
                 log::error!(verdict = "refused", reason = why.as_str(); "install: the program's signature was refused");
-                Err(InstallError::Refused(why))
+                Err(Cause::Refused(why))
             }
         }
     }
@@ -663,11 +747,11 @@ impl<'a> Installer<'a> {
         Ok(())
     }
 
-    fn copy(&self) -> Result<&CopyTarget, InstallError> {
+    fn copy(&self) -> Result<&CopyTarget, Cause> {
         self.layout
             .copy
             .as_ref()
-            .ok_or_else(|| InstallError::Refused("this OS has no protected copy to make".into()))
+            .ok_or_else(|| Cause::Refused("this OS has no protected copy to make".into()))
     }
 
     fn wait(&self) -> Waited {
@@ -687,7 +771,7 @@ impl<'a> Installer<'a> {
     }
 
     /// Whether an update has too little time left to begin.
-    fn too_late(&self) -> Result<(), InstallError> {
+    fn too_late(&self) -> Result<(), Cause> {
         let took = self.clock.monotonic().saturating_sub(self.began);
         if !self.report.replaced_existing || took < self.waits.begin {
             return Ok(());
@@ -695,15 +779,21 @@ impl<'a> Installer<'a> {
         Err(failed(
             Step::StopExisting,
             format!(
-                "the service manager took {} s for its first answers, and the update may not have the time to finish; the service was not stopped or removed; try again when the computer is less busy, or restart it first",
+                "the service manager took {} s for its first answers, and the update may not have the time to finish; wait until the computer is less busy, or restart it first",
                 took.as_secs()
             ),
         ))
     }
 
     /// The process that a stop has to wait for; `None`: the job runs none.
-    fn process_to_end(&mut self) -> Result<Option<paddock_proc::ProcessId>, InstallError> {
+    fn process_to_end(&mut self) -> Result<Option<paddock_proc::ProcessId>, Cause> {
         let mut wait = self.wait();
+        // An install says it at its end.
+        let untouched = if self.stand == Stand::NotLooked {
+            "the service was not stopped or removed; "
+        } else {
+            ""
+        };
         loop {
             let said = self.backend.job_process();
             let passed = self.passed(&wait);
@@ -713,7 +803,7 @@ impl<'a> Installer<'a> {
                     return Err(failed(
                         Step::StopExisting,
                         format!(
-                            "which process the service runs could not be found out for {} s ({why}); the service was not stopped or removed; restart the computer and try again; if it says the same then, the service manager itself needs repair: the command named here has to answer before the service can be removed safely",
+                            "which process the service runs could not be found out for {} s ({why}); {untouched}restart the computer first; if it says the same then, the service manager itself needs repair: the command named here has to answer before the service can be removed safely",
                             passed.as_secs()
                         ),
                     ));
@@ -727,10 +817,8 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn stop_existing(&mut self) -> Result<String, InstallError> {
+    fn stop_existing(&mut self) -> Result<String, Stop> {
         let mut notes: Vec<String> = Vec::new();
-        // Otherwise an update that is cut off, or that gets no answer, would leave the user without a service.
-        let mut stays = self.before == Before::Own;
         // Read before the stop: afterwards the OS may not name the process any more. The process that runs these steps is not waited for.
         let running = if self.running_here {
             None
@@ -748,33 +836,47 @@ impl<'a> Installer<'a> {
                 notes.push(format!("stop: {e}"));
             }
         } else {
-            if stays {
+            if self.stand == Stand::Ours {
                 let held = self.backend.hold().map_err(|why| {
                     failed(
                         Step::StopExisting,
                         format!(
-                            "the service could not be kept from being started during the update ({why}); it was not stopped, and nothing was replaced; try again; if it says the same then, remove the service and install it again"
+                            "the service could not be kept from being started during the update ({why})"
                         ),
                     )
                 })?;
-                self.kept_back = held == Held::ForAdministrators;
-                if held == Held::MustGo {
-                    stays = false;
-                    self.before = Before::Others;
-                }
+                let event = match held {
+                    Held::AsBefore => Event::HeldBack {
+                        for_administrators: false,
+                    },
+                    Held::ForAdministrators => Event::HeldBack {
+                        for_administrators: true,
+                    },
+                    Held::MustGo => Event::MustGo,
+                };
+                self.go_on(Step::StopExisting, event)?;
             }
             if let Err(e) = self.backend.evict() {
                 notes.push(format!("stop: {e}"));
             }
-            if !stays {
-                let after = self
-                    .backend
-                    .unregister()
-                    .map_err(|e| failed(Step::StopExisting, e))?;
-                self.old_is_gone = true;
+            // Otherwise it stays: an update that is cut off, or that gets no answer, would leave the user without a service.
+            if matches!(self.stand, Stand::Others | Stand::NotLooked) {
+                let updates = self.stand == Stand::Others;
+                let after = self.backend.unregister().map_err(|e| Stop {
+                    cause: if updates {
+                        failed(Step::StopExisting, "the old service has to go first")
+                    } else {
+                        failed(Step::StopExisting, &e)
+                    },
+                    event: Event::NotRemoved(e.to_string()),
+                })?;
                 log::info!(registration:? = after.registration, job:? = after.job; "stop: unregistered, read back");
+                if updates {
+                    self.go_on(Step::StopExisting, Event::Deleted)?;
+                }
             }
         }
+        let stays = matches!(self.stand, Stand::Held { .. });
         let mut wait = self.wait();
         while !self.backend.job_gone() {
             let passed = self.passed(&wait);
@@ -784,10 +886,11 @@ impl<'a> Installer<'a> {
                     return Err(failed(
                         Step::StopExisting,
                         format!(
-                            "the system did not say for {} s that the service has stopped{said}; nothing was replaced; restart the computer and try again",
+                            "the system did not say for {} s that the service has stopped{said}; nothing was replaced; restart the computer first",
                             passed.as_secs()
                         ),
-                    ));
+                    )
+                    .into());
                 }
                 notes.push("the OS still holds the job".into());
                 break;
@@ -819,7 +922,7 @@ impl<'a> Installer<'a> {
                             passed.as_secs()
                         )
                     };
-                    return Err(failed(Step::StopExisting, why));
+                    return Err(failed(Step::StopExisting, why).into());
                 }
                 self.pause(&mut wait);
             }
@@ -841,7 +944,7 @@ impl<'a> Installer<'a> {
             // Program Files itself: nobody but administrators may replace what the install makes in it.
             let folder = copy.folder.to_string_lossy().into_owned();
             let parent = trust::parent_of(&folder, Style::Windows)
-                .ok_or_else(|| InstallError::Refused(format!("{folder} has no parent folder")))?;
+                .ok_or_else(|| Cause::Refused(format!("{folder} has no parent folder")))?;
             let port = self.trust_port()?;
             trust::verify_container(port, &parent)
                 .map_err(|e| untrusted("the Program Files folder", &e))?;
@@ -896,7 +999,7 @@ impl<'a> Installer<'a> {
     }
 
     /// Runs `icacls` until it answers: both of its steps may be run twice.
-    fn icacls(&mut self, args: &[&str]) -> Result<Output, InstallError> {
+    fn icacls(&mut self, args: &[&str]) -> Result<Output, Cause> {
         let mut tries = 1;
         loop {
             let got: Result<Output, RunError> = self.sys.run(ICACLS, args);
@@ -908,12 +1011,12 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn copy_program(&mut self, source: Option<&Path>) -> Result<String, InstallError> {
+    fn copy_program(&mut self, source: Option<&Path>) -> Result<String, Cause> {
         let copy = self.copy()?.clone();
-        let source = source.ok_or_else(|| InstallError::Refused("no program to copy".into()))?;
+        let source = source.ok_or_else(|| Cause::Refused("no program to copy".into()))?;
         // The bytes that were checked through the one open handle; the path is not opened again.
         let held = self.held.take().ok_or_else(|| {
-            InstallError::Refused(format!(
+            Cause::Refused(format!(
                 "{} was not checked before the copy",
                 source.display()
             ))
@@ -965,7 +1068,7 @@ impl<'a> Installer<'a> {
             }
             match found {
                 Ok(()) => {}
-                Err(stop) if stop.bad.is_some() => return Err(stop),
+                Err(stop) if matches!(stop.event, Event::Failed(Some(_))) => return Err(stop),
                 Err(stop) => not_known = not_known.or(Some(stop)),
             }
         }
@@ -982,8 +1085,8 @@ impl<'a> Installer<'a> {
                 .map_err(|e| failed(Step::VerifyProgram, e))?;
             if now != written {
                 return Err(Stop {
-                    bad: Some(ProvenBad::other_bytes()),
-                    error: failed(
+                    event: Event::Failed(Some(ProvenBad::other_bytes())),
+                    cause: failed(
                         Step::VerifyProgram,
                         "the copy differs from what was written",
                     ),
@@ -995,7 +1098,7 @@ impl<'a> Installer<'a> {
 
     /// The program was replaced and checked. Whatever starts from here on is the new one, so an old one that somebody started in between has
     /// to stop now: seen stopped once, "running" at the end means the new program.
-    fn old_one_is_stopped(&mut self) -> Result<(), InstallError> {
+    fn old_one_is_stopped(&mut self) -> Result<(), Cause> {
         if self.backend.job_gone() {
             return Ok(());
         }
@@ -1024,105 +1127,116 @@ impl<'a> Installer<'a> {
     }
 
     fn register(&mut self) -> Result<String, Stop> {
-        let done = if self.before == Before::Own {
-            self.old_one_is_stopped()?;
-            // From here on the backend knows whether the users can start it.
-            self.kept_back = false;
-            self.backend.update()
-        } else {
-            self.backend.register()
+        let not_set_up = |why: String| {
+            failed(
+                Step::Register,
+                format!(
+                    "the service could not be set up for the new version ({why}), so it was not started"
+                ),
+            )
         };
-        match done {
-            Ok(after) => {
-                log::info!(registration:? = after.registration, job:? = after.job; "install: registered, read back");
-                self.registered = Some(after);
-                Ok("registered".into())
+        if matches!(self.stand, Stand::Held { .. }) {
+            self.old_one_is_stopped()?;
+            match self.backend.update() {
+                Ok(Updated::InPlace(after)) => return self.written(after),
+                Ok(Updated::Deleted) => self.go_on(Step::Register, Event::Deleted)?,
+                Err(NotUpdated::Refused(e)) => return self.not_written(e),
+                Err(NotUpdated::HeldBack(why)) => return Err(not_set_up(why).into()),
+                Err(NotUpdated::RightsNotKnown(why)) => {
+                    return Err(Stop {
+                        cause: not_set_up(format!("it isn't known who can start it: {why}")),
+                        event: Event::NotWritten(None),
+                    });
+                }
+                Err(NotUpdated::MaybeDeleted(why)) => {
+                    return Err(Stop {
+                        cause: not_set_up(why),
+                        event: Event::MaybeDeleted,
+                    });
+                }
             }
-            // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
-            Err(RegisterError::NoAnswer(why)) => {
-                log::warn!(error = why.as_str(); "install: a step of the registration failed or gave no answer; the service is looked at");
-                self.unanswered = Some(why);
-                Ok("not known yet".into())
-            }
-            Err(e) => Err(Stop {
-                bad: ProvenBad::not_written(&e),
-                error: match e {
-                    RegisterError::NeedsElevation => InstallError::NeedsElevation,
-                    RegisterError::Declined => InstallError::Declined,
-                    e @ RegisterError::MadeByAnother(_) if self.old_is_gone => {
-                        failed(Step::Register, format!("The old service was deleted. {e}"))
-                    }
-                    e => failed(Step::Register, e),
-                },
-            }),
         }
+        match self.backend.register() {
+            Ok(after) => self.written(after),
+            Err(e) => self.not_written(e),
+        }
+    }
+
+    fn written(&mut self, after: Inspection) -> Result<String, Stop> {
+        log::info!(registration:? = after.registration, job:? = after.job; "install: registered, read back");
+        self.go_on(Step::Register, Event::Written(Box::new(after)))?;
+        Ok("registered".into())
+    }
+
+    fn not_written(&mut self, e: RegisterError) -> Result<String, Stop> {
+        let bad = ProvenBad::not_written(&e);
+        let event = match &e {
+            // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
+            RegisterError::NoAnswer(why) => {
+                log::warn!(error = why.as_str(); "install: a step of the registration failed or gave no answer; the service is looked at");
+                self.go_on(Step::Register, Event::NoAnswer(why.clone()))?;
+                return Ok("not known yet".into());
+            }
+            RegisterError::MadeByAnother(_) => Event::MadeByAnother,
+            RegisterError::TakenBack { left: None, .. } => Event::TakenBack,
+            RegisterError::TakenBack { left: Some(_), .. }
+            | RegisterError::Refused(_)
+            | RegisterError::NeedsApproval
+            | RegisterError::NeedsElevation
+            | RegisterError::Declined
+            | RegisterError::NotAsWritten(_)
+            | RegisterError::StillRunning(_)
+            | RegisterError::Unavailable(_) => Event::NotWritten(bad),
+        };
+        let cause = match e {
+            RegisterError::NeedsElevation => Cause::NeedsElevation,
+            RegisterError::Declined => Cause::Declined,
+            RegisterError::MadeByAnother(what) => failed(
+                Step::Register,
+                format!("another install was faster: {what}"),
+            ),
+            RegisterError::TakenBack { why, .. } => {
+                failed(Step::Register, format!("{why}; it was not started"))
+            }
+            e => failed(Step::Register, e),
+        };
+        Err(Stop { cause, event })
     }
 
     fn confirm(&mut self) -> Result<String, Stop> {
         let mut wait = self.wait();
         // The read-back `register` returned is the first look; the OS is asked again only to wait for the start.
-        let mut first = self.registered.take();
+        let (mut first, unanswered) = match &self.stand {
+            Stand::Written(_, look) => (Some(look.as_ref().clone()), None),
+            Stand::Unclear(_, why) => (None, Some(why.clone())),
+            _ => (None, None),
+        };
         loop {
             let look = first.take().unwrap_or_else(|| self.backend.inspect());
             let late = self.passed(&wait) >= self.waits.start;
-            if self.unanswered.is_some() && !late && look.job != Job::Running {
-                self.pause(&mut wait);
-                continue;
-            }
-            let why: String = match (&look.registration, look.job) {
-                (Registration::NeedsApproval, _) => {
-                    "macOS needs your approval in System Settings > General > Login Items".into()
-                }
-                (Registration::SwitchedOff, _) => {
-                    "the service is switched off in the system settings".into()
-                }
-                (Registration::Absent, _) => {
-                    "the OS holds no registration after registering".into()
-                }
-                // Asked again until the wait ends: one question that failed says nothing about the service.
-                (Registration::Unavailable(why), _) if late => format!(
-                    "the service was registered, and whether it runs is not known: {why}. {STAYS}"
-                ),
-                (Registration::Registered, _) if look.points_here == Some(false) => {
-                    "the registration points at another program".into()
-                }
-                (Registration::Registered, Job::Running) => return Ok("running".into()),
-                (Registration::Registered, Job::Refused) => {
-                    "the OS refuses to start the registered program".into()
-                }
-                (Registration::Registered, Job::Failed(exit)) if late => {
-                    format!("it was registered but stopped with {exit}")
-                }
-                (Registration::Registered, Job::Unknown) if late => format!(
-                    "the service was registered, and the system does not say whether it runs. {STAYS}"
-                ),
-                (Registration::Registered, _) if late => {
-                    "it was registered but did not start in time".into()
-                }
-                (Registration::Unavailable(_) | Registration::Registered, _) => {
+            let event = match read_back(&look, unanswered.is_some(), late) {
+                ReadBack::Wait => {
                     self.pause(&mut wait);
                     continue;
                 }
+                ReadBack::Says(Event::Runs) => {
+                    self.go_on(Step::Confirm, Event::Runs)?;
+                    return Ok("running".into());
+                }
+                ReadBack::Says(event) => event,
             };
-            return Err(match self.unanswered.take() {
-                Some(step) => Stop {
-                    bad: None,
-                    error: failed(
-                        Step::Confirm,
-                        format!(
-                            "{why}; before that, a step failed or gave no answer: {step}. {STAYS}"
-                        ),
-                    ),
-                },
-                None => Stop {
-                    bad: ProvenBad::seen(&look),
-                    error: failed(Step::Confirm, why),
-                },
+            let mut why = said(&look);
+            if let Some(step) = &unanswered {
+                why = format!("{why}; before that, a step failed or gave no answer: {step}");
+            }
+            return Err(Stop {
+                cause: failed(Step::Confirm, why),
+                event,
             });
         }
     }
 
-    fn remove_program(&mut self) -> Result<String, InstallError> {
+    fn remove_program(&mut self) -> Result<String, Cause> {
         let file = self.copy()?.file.clone();
         match self.files.remove_file(&file) {
             Ok(()) => Ok("removed".into()),
@@ -1135,7 +1249,7 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn remove_folder(&mut self) -> Result<String, InstallError> {
+    fn remove_folder(&mut self) -> Result<String, Cause> {
         let copy = self.copy()?.clone();
         if copy.folder_is_system {
             return Ok("the OS's folder stays".into());
@@ -1148,7 +1262,7 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn confirm_gone(&mut self) -> Result<String, InstallError> {
+    fn confirm_gone(&mut self) -> Result<String, Cause> {
         let mut wait = self.wait();
         // One question that failed says nothing: it is asked again until the wait ends.
         let look = loop {

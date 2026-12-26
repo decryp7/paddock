@@ -8,6 +8,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-service`, Windows: two installers at once no longer delete each other's service. The one that comes second is told that another
   install was faster, and changes nothing (`RegisterError::MadeByAnother`).
+- What an install does with a service in each case stands in one table (`privileged/stand.rs`). An error has the cause and what is there now
+  (`InstallError { cause, end }`, before an enum): "The service was removed. Its old program still runs: restart the computer.", or that the old
+  service was deleted when Windows wants administrator rights for the new one. A new service that is read to start another program goes also when
+  a step before gave no answer.
+- Breaking: `Backend::update` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.
 
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 
