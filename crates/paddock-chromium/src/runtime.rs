@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(printed(&out(true, "all")), Ok("all".into()));
         let why = printed(&out(true, "9.9").cut_stdout()).unwrap_err();
         assert!(
-            matches!(&why, SelfTestError::NotKnown(w) if w.contains("to its end")),
+            matches!(&why, SelfTestError::NotKnown(w) if w.contains("more than")),
             "{why}"
         );
         // One that failed is broken whatever it said: the words are for the person.

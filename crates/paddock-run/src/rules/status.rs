@@ -566,7 +566,7 @@ mod tests {
         let said = |text| Output::fake(Exited(Default::default()), text, "");
         assert_eq!(version_said(&said("2.1.314")), Ok([2, 1, 314]));
         let why = version_said(&said("2.1.31").cut_stdout()).unwrap_err();
-        assert!(why.contains("could not be read to its end"), "{why}");
+        assert!(why.contains("printed more than"), "{why}");
     }
 
     #[test]

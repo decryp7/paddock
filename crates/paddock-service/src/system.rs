@@ -307,7 +307,7 @@ mod tests {
             match (said("reg", &out), missing) {
                 (Ok(o), None) => assert_eq!((o.stdout.trim(), o.stderr.trim()), ("on", "a word")),
                 (Err(RunError::NoReply(why)), Some(part)) => {
-                    assert!(why.contains(part) && why.contains("to its end"), "{why}");
+                    assert!(why.contains(part) && why.contains("more than"), "{why}");
                 }
                 (got, _) => panic!("{out:?}: {got:?}"),
             }

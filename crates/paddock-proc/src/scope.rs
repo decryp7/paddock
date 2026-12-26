@@ -453,7 +453,8 @@ impl Scope {
     }
 
     /// Runs `cmd` to completion under `limits` as a member of the scope ([`crate::run_bounded`]: stdin closed, output
-    /// captured, the tree ended at the bound). A cancel ends its tree; the output then shows how the program ended.
+    /// captured, the tree ended at the bound). A cancel ends its tree; the output then shows how the program ended, and neither
+    /// stream counts as whole.
     ///
     /// # Errors
     ///
@@ -469,7 +470,7 @@ impl Scope {
             slots.push(Slot {
                 pid: 0,
                 id: None,
-                program,
+                program: program.clone(),
                 child: None,
                 how: None,
                 guarded: false,
@@ -501,7 +502,14 @@ impl Scope {
             Err(_) => HowEnded::NotStarted,
         };
         inner.slot(index, |s| s.how = Some(how));
-        result
+        // The cancel may be what ended the program, and it may have had more to say.
+        result.map(|out| {
+            if self.inner.is_cancelled() {
+                out.ended_by_the_caller(&program)
+            } else {
+                out
+            }
+        })
     }
 
     /// Ends the scope now and gives its [`Summary`] (what [`Drop`] does, with the summary kept).

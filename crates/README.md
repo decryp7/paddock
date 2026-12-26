@@ -1554,7 +1554,7 @@ paddock_proc::end_all();                                       // at shutdown / 
 - What a program printed is asked for by what you do with it. To decide: `out.stdout().text()` (or `bytes()`), an error `Cut` when it isn't known
   to be whole. To show it to a person: `shown()`, which says so in its last line. When the program marks the end of its answer: `up_to(mark)`, whole
   once the mark came. Each stream answers for itself, so a cut error output leaves the standard output whole, and `success()` never depends on either.
-  A stream isn't whole when it went over `max_output`, could not be read, belongs to a program that was ended, or was still held by a program
+  A stream isn't whole when it went over `max_output`, could not be read, belongs to a program that was ended (by the run, by a cancel or by a signal from anybody), or was still held by a program
   left behind when the time was up. Tests make an `Output` with `Output::fake` and `cut_stdout()` (feature `test-support`).
 - `Supervised`: its own process group on Unix; `kill`, `terminate(grace)` (SIGTERM, then the tree), `wait` and drop end and
   reap the tree. Every one is in a `Registry` (`global_registry()` for `spawn`), so `end_all()` ends them without their owners.

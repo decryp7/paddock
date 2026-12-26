@@ -231,6 +231,9 @@ fn a_cancel_ends_a_run_in_progress_and_nothing_starts_after_it() {
     });
     let out = out.expect("the run started");
     assert!(!out.success(), "a cancelled run did not succeed: {out:?}");
+    for printed in [out.stdout(), out.stderr()] {
+        assert!(printed.text().is_err(), "a part counts as whole: {out:?}");
+    }
     // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it
     assert!(
         began.elapsed() < HANG_GUARD,
