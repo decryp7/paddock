@@ -283,11 +283,18 @@ mod tests {
         // For each text whether it is a list at exit 0, 1, 2 and at the time limit.
         type Text = fn(Output) -> Output;
         let silent: Text = |o| Output::fake(o.outcome, &o.stdout().shown(), "");
-        let table: [(&str, &str, Text, [bool; 4]); 10] = [
+        let cut_silent: Text = |o| Output::fake(o.outcome, &o.stdout().shown(), "").cut_stderr();
+        let table: [(&str, &str, Text, [bool; 4]); 11] = [
             ("whole", list, silent, [true, true, false, false]),
             ("whole, with a word on the error output", list, |o| o, [true, false, false, false]),
             ("cut", list, Output::cut_stdout, [false; 4]),
             ("the error output cut", list, Output::cut_stderr, [true, false, false, false]),
+            (
+                "the error output cut before its first word",
+                list,
+                cut_silent,
+                [true, false, false, false],
+            ),
             ("held", list, Output::held, [false; 4]),
             ("nothing", "", silent, [true, false, false, false]),
             ("nothing, with a word on the error output", "", |o| o, [true, false, false, false]),
