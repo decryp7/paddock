@@ -32,7 +32,8 @@ pub trait InstallFacts {
     fn machine_key_exists(&self) -> Result<bool, String>;
     /// SID of the account running the installer.
     fn installer_account(&self) -> Option<String>;
-    /// SID of the desktop user (owner of the shell process of the installer's session), `None` when no shell runs there.
+    /// SID of the desktop user (owner of the shell process of the installer's session), `None` when no shell runs there. An error never
+    /// stops the install.
     fn desktop_user(&self) -> Result<Option<String>, String>;
     /// The names of the subkeys of `HKU`.
     fn hku_subkeys(&self) -> Result<Vec<String>, String>;
@@ -60,7 +61,8 @@ pub enum Decision {
         /// The per-user program to start again as the desktop user (`/UPDATE /R`, the desktop user's own hit, file present).
         restart: Option<String>,
     },
-    /// It is not known whether a per-user copy is there (the log says why): the install does not go on.
+    /// It is not known whether this is a fresh install, or whether the installer's own account has a per-user copy (the log says why): the
+    /// install does not go on.
     NotKnown,
 }
 
@@ -164,17 +166,26 @@ pub fn decide(
     }
     let installer = facts.installer_account();
     let desktop = match facts.desktop_user() {
-        Ok(desktop) => desktop,
-        Err(why) => return not_known(log, &why),
+        Ok(Some(desktop)) => Some(desktop),
+        // Never a reason to stop: reading another user's shell needs a right the installer may not have, and this guard only keeps a second
+        // copy out.
+        Err(why) => {
+            log.line(
+                "guard",
+                &format!("the desktop user is not known, so an older copy of that user is not noticed: {why}"),
+            );
+            None
+        }
+        Ok(None) => {
+            log.line(
+                "guard",
+                "no desktop user (no shell runs in this session); the installer's account is looked at",
+            );
+            None
+        }
     };
     if installer.is_none() {
         return not_known(log, "the account of the installer could not be read");
-    }
-    if desktop.is_none() {
-        log.line(
-            "guard",
-            "no desktop user (no shell runs in this session); the installer's account is looked at",
-        );
     }
     // The other accounts never block: without the list only the two that do are looked at.
     let mut sids = match facts.hku_subkeys() {
@@ -203,11 +214,18 @@ pub fn decide(
         let (i, d) = (is(&installer, sid), is(&desktop, sid));
         let found = match per_user_copy(&probe, product, main) {
             Ok(found) => found,
-            Err(why) if i || d => return not_known(log, &why),
+            Err(why) if i => return not_known(log, &why),
             Err(why) => {
+                let whose = if d {
+                    "the desktop user's"
+                } else {
+                    "another account's"
+                };
                 log.line(
                     "guard",
-                    &format!("another account's hive is skipped: {why}"),
+                    &format!(
+                        "{whose} hive is skipped, so an older copy there is not noticed: {why}"
+                    ),
                 );
                 continue;
             }
@@ -537,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_registry_that_cannot_be_read_never_lets_the_install_go_on() {
-        for what in ["machine", "desktop", INSTALLER, DESKTOP] {
+        for what in ["machine", INSTALLER] {
             let mut f = base();
             f.unreadable.insert(what);
             let (d, log) = run(&f, false, false);
@@ -550,17 +568,40 @@ mod tests {
         assert_eq!(run(&f, false, false).0, Decision::NotKnown);
     }
 
+    /// A standard user installs with an administrator's password: the shell belongs to another account, and Windows may not let the
+    /// installer read whose it is. That used to refuse every install, and no restart helped.
+    #[test]
+    fn a_desktop_user_that_cannot_be_read_never_stops_the_install() {
+        for what in ["desktop", DESKTOP] {
+            let mut f = base();
+            f.unreadable.insert(what);
+            f.keys
+                .insert(DESKTOP.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
+            let (d, log) = run(&f, false, false);
+            assert_eq!(outcome(&d), (Exit::Ok, Vec::new()), "{what}: {log:?}");
+            assert!(
+                log.iter()
+                    .any(|l| l.contains("not noticed") && l.contains("error 5")),
+                "{what}: {log:?}"
+            );
+            assert!(
+                !log.iter().any(|l| l.contains("no desktop user")),
+                "{log:?}"
+            );
+        }
+    }
+
     #[test]
     fn what_never_blocks_does_not_block_when_it_cannot_be_read_and_the_log_says_so() {
-        for what in ["hives", "folders", "files", OTHER] {
+        for what in ["hives", "folders", "files", "desktop", DESKTOP, OTHER] {
             let mut f = base();
             f.unreadable.insert(what);
             let (d, log) = run(&f, false, false);
             assert_eq!(d, Decision::Proceed, "{what}");
             assert!(log.iter().any(|l| l.contains("error 5")), "{what}: {log:?}");
-            // The two accounts that do block are still looked at.
+            // The installer's own account is still looked at.
             f.keys
-                .insert(DESKTOP.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
+                .insert(INSTALLER.into(), entry(r"C:\Users\desk\AppData\Local\Dyno"));
             assert!(matches!(run(&f, false, false).0, Decision::Blocked { .. }));
         }
     }

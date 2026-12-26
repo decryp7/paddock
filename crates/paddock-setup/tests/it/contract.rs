@@ -132,6 +132,43 @@ fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service
     assert_eq!(lines[at + 1..], ["StrCpy $0 0", "${EndIf}"]);
 }
 
+/// An install, unlike an uninstall, stops when its updates folder could not be made safe.
+#[test]
+fn an_unsafe_updates_folder_stops_an_install() {
+    let lines = include_macro("PADDOCK_CHECK_DIR");
+    let at = position(&lines, "${If} $0 == 6");
+    assert!(
+        lines[at + 1].starts_with("!insertmacro PADDOCK_ABORT")
+            && lines[at + 1].contains("could not be made safe"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("PADDOCK_DIR_ACCEPTED") || *l == "StrCpy $0 0"),
+        "nothing turns the answer into a yes: {lines:#?}"
+    );
+}
+
+/// "Run this installer again" helps nobody who uninstalls.
+#[test]
+fn a_program_that_still_runs_is_told_with_the_step_that_fits() {
+    let lines = include_macro("PADDOCK_STOP_ALL");
+    let at = position(&lines, "${ElseIf} $0 == 11");
+    assert_eq!(
+        lines[at + 1..at + 7],
+        [
+            r#"StrCpy $3 "run this installer again""#,
+            "!ifdef __UNINSTALL__",
+            "${If} $UpdateMode <> 1",
+            r#"StrCpy $3 "uninstall ${PRODUCTNAME} again""#,
+            "${EndIf}",
+            "!endif"
+        ]
+    );
+    assert!(lines[at + 7].contains("then $3."), "{}", lines[at + 7]);
+}
+
 #[test]
 fn a_folder_compare_without_an_answer_is_made_by_the_include_itself() {
     let lines = include_macro("PADDOCK_REINSTALL_AS_UPDATE");
@@ -149,7 +186,8 @@ fn a_folder_compare_without_an_answer_is_made_by_the_include_itself() {
 
 #[test]
 fn a_real_uninstall_goes_on_when_nobody_can_say_what_runs_and_an_update_stops() {
-    let lines = include_macro("PADDOCK_STOP_ALL");
+    let mut lines = include_macro("PADDOCK_STOP_ALL");
+    lines.drain(..position(&lines, "${ElseIf} $0 != 0"));
     let from = position(&lines, "!ifdef __UNINSTALL__");
     let real = position(&lines, "${If} $UpdateMode <> 1");
     let stops: Vec<usize> = (0..lines.len())

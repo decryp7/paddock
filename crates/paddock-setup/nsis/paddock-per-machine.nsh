@@ -423,7 +423,13 @@ Var PaddockTrusted
       ; The tool vanished before the call (uninstaller only; the installer ended in _PADDOCK_RUN).
       !insertmacro _PADDOCK_STOP_FALLBACK "paddock-setup.exe is missing"
     ${ElseIf} $0 == 11
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be closed for every signed-in user. Ask them to quit ${PRODUCTNAME}, then run this installer again." ${PADDOCK_LEVEL_STILL_RUNNING} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $3 "run this installer again"
+      !ifdef __UNINSTALL__
+        ${If} $UpdateMode <> 1
+          StrCpy $3 "uninstall ${PRODUCTNAME} again"
+        ${EndIf}
+      !endif
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} could not be closed for every signed-in user. Ask them to quit ${PRODUCTNAME}, then $3." ${PADDOCK_LEVEL_STILL_RUNNING} "$INSTDIR\${MAINBINARYNAME}.exe"
     ${ElseIf} $0 != 0
       !ifdef __UNINSTALL__
         ; A real uninstall goes on: stopping here would leave the app and its service with no way to remove them. (A reinstall in place
