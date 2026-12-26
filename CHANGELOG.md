@@ -24,6 +24,12 @@ Conventional Commits; one semver tag for the whole repo.
   another disk. `paddock-plugin-host`: a plugins folder that can't be read is one failed entry of `list`, and a damaged record no longer hides without
   a word when the plugin is installed again. `paddock-startup`: a crash record nobody can look at gives `PreviousRun::Unknown`. `paddock-mcp`: a key
   list or its folder that can't be looked at is a problem on the AI access page.
+- `paddock-env::known` is `warned` for a value: `None` and the reason in the log. The window crates (`paddock-window`, `paddock-dialogs`,
+  `paddock-panels`, `paddock-shell`) log what the window system refuses. `paddock-dialogs`: when the answer of a dialog can't be handed on, the
+  dialog stays open and its command fails; before, it closed and the answer was lost. `paddock-window`: a popover that can't take its new size
+  answers an error.
+- `paddock-chromium`: browser settings that can't be read are not replaced by the frame colour, and damaged ones are named. A browser doesn't
+  start when the port file of an earlier one stays, or when nothing could watch its time limit.
 - `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
