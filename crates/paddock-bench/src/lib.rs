@@ -15,6 +15,7 @@
 //!
 //! Nothing here reads the system clock unless the caller passes [`SystemClock`], and nothing measures memory: the app
 //! passes the numbers (`paddock-proc` has the process-memory reader).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod budget;
 mod check;
