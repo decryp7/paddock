@@ -30,7 +30,8 @@ pub struct Config {
     pub backoff: Duration,
     /// Longest wait after a failure or for a `Retry-After`.
     pub max_wait: Duration,
-    /// Throttled answers (429/503) on the last remaining connection before the download gives up.
+    /// Throttled answers (429/503) in a row before the download gives up, counted only while nothing moves: on the last
+    /// remaining connection, with no other one open and no byte arrived in between.
     pub max_throttles: u32,
     /// No byte for this long (outside a deliberate wait) ends the download as stalled; the partial file is kept.
     pub stall_timeout: Duration,

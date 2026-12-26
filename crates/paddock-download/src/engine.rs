@@ -1117,6 +1117,7 @@ struct Segments {
     active: AtomicUsize,
     peak: AtomicUsize,
     alive: AtomicUsize,
+    /// Refusals (429/503) in a row while nothing moved: no other connection was open and no byte arrived.
     throttles: AtomicU32,
 }
 
@@ -1333,7 +1334,7 @@ impl Segments {
                 Err(e) if e.is_transient() => Attempt::Transient(e.to_string()),
                 Err(e) => Attempt::Fatal(network(&self.host, e.to_string())),
             };
-            self.active.fetch_sub(1, Ordering::AcqRel);
+            let alone = self.active.fetch_sub(1, Ordering::AcqRel) == 1;
             drop(permit);
             match attempt {
                 Attempt::Complete => return self.finish_task(t),
@@ -1341,7 +1342,9 @@ impl Segments {
                 Attempt::Fatal(e) => return self.ctl.fail(e),
                 Attempt::Throttled(wait) => {
                     self.hosts.back_off(&self.host.key, wait);
-                    if self.limit.load(Ordering::Acquire) <= 1
+                    // Beside a connection that still works, a refusal is no reason to give up.
+                    if alone
+                        && self.limit.load(Ordering::Acquire) <= 1
                         && self.throttles.fetch_add(1, Ordering::AcqRel) + 1
                             > self.config.max_throttles
                     {
@@ -1433,6 +1436,7 @@ impl Segments {
                 }
                 self.store(start, &buf[off..off + take])?;
                 self.counter.add(take as u64);
+                self.throttles.store(0, Ordering::Release);
                 self.ctl.touch();
                 off += take;
             }
@@ -1538,7 +1542,7 @@ impl Stream {
                 Ok(false) => {}
                 Err(StreamError::Transient(detail)) => {
                     if out.bytes() > before {
-                        retry.failures = 0;
+                        retry = Retry::default();
                     }
                     retry.failed(&self.config, &self.ctl, &self.host, &detail)?;
                 }
@@ -1702,5 +1706,139 @@ mod tests {
         // A byte ends the silence.
         ctl.touch();
         assert_eq!(watch.idle(&ctl), Duration::ZERO);
+    }
+
+    /// A host for two connections: the range at byte 0 is an older connection, whose first byte comes only after `refusals`
+    /// requests for other ranges were refused with 429.
+    struct SlowDown {
+        data: Vec<u8>,
+        refusals: usize,
+        /// Refuse for good, also once the older connection has ended.
+        for_ever: bool,
+        seen: Mutex<Seen>,
+        moved: Condvar,
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        older_opened: bool,
+        refused: usize,
+        older_goes_on: bool,
+    }
+
+    impl Transport for SlowDown {
+        fn get(&self, g: &Get<'_>) -> Result<Response, crate::TransportError> {
+            let range = g.range.expect("a range request");
+            let mut s = lock(&self.seen);
+            if range.start == 0 {
+                s.older_opened = true;
+                self.moved.notify_all();
+                drop(self.moved.wait_while(s, |s| !s.older_goes_on).unwrap());
+            } else if self.for_ever || s.refused < self.refusals {
+                s.refused += 1;
+                if s.refused >= self.refusals {
+                    s.older_goes_on = true;
+                    self.moved.notify_all();
+                }
+                return Ok(Response {
+                    status: 429,
+                    headers: Default::default(),
+                    body: Box::new(io::empty()),
+                });
+            }
+            let (from, last) = (range.start as usize, range.end.unwrap() as usize);
+            Ok(Response {
+                status: 206,
+                headers: crate::Headers {
+                    content_range: Some(format!("bytes {from}-{last}/{}", self.data.len())),
+                    ..Default::default()
+                },
+                body: Box::new(io::Cursor::new(self.data[from..=last].to_vec())),
+            })
+        }
+    }
+
+    struct NoEvents;
+
+    impl paddock_jobs::EventSink for NoEvents {
+        fn emit(&self, _: &paddock_jobs::JobSnapshot) {}
+    }
+
+    /// Runs connection 1 until its request is open, then connection 0 against the refusals, and gives what the download ended
+    /// with and how many requests were refused. The test starts the connections in this order, so it is always the last
+    /// remaining one that is refused while the older one still works.
+    fn refused_beside_an_older_connection(for_ever: bool) -> (Result<u64, DownloadError>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = vec![7u8; 128 * 1024];
+        let size = data.len() as u64;
+        let host = Arc::new(SlowDown {
+            data,
+            refusals: 20,
+            for_ever,
+            seen: Mutex::new(Seen::default()),
+            moved: Condvar::new(),
+        });
+        let net = Net {
+            transport: host.clone(),
+            hosts: Arc::new(HostCaps::default()),
+            config: Config {
+                min_block: 64 * 1024,
+                backoff: Duration::from_millis(1),
+                max_throttles: 2,
+                ..Config::default()
+            },
+        };
+        let dest = dir.path().join("f");
+        let req = Request::new("http://scripted.test/f", &dest, Integrity::Unpinned).unwrap();
+        let cancels = Cancels {
+            job: CancelToken::new(),
+            external: None,
+        };
+        let ctl = Arc::new(Ctl::new(cancels, net.hosts.clock().clone()));
+        let ctx = paddock_jobs::JobRegistry::new(Arc::new(NoEvents)).register(
+            "download",
+            "Downloading",
+            Some("f"),
+        );
+        let file = File::create(req.part_path()).unwrap();
+        let hasher = HashingWriter::new(io::sink());
+        let seg = Segments::new(&net, &req, ctl.clone(), ctx, file, size, None, hasher, 2);
+        seg.alive.store(2, Ordering::Release);
+        std::thread::scope(|s| {
+            s.spawn(|| seg.worker(1));
+            drop(
+                host.moved
+                    .wait_while(lock(&host.seen), |s| !s.older_opened)
+                    .unwrap(),
+            );
+            seg.worker(0);
+            // When the refusals ended the download too early, the older connection still waits.
+            lock(&host.seen).older_goes_on = true;
+            host.moved.notify_all();
+        });
+        let ended = match (lock(&ctl.fatal).take(), lock(&ctl.outcome).take()) {
+            (Some(e), _) => Err(e),
+            (None, Some(done)) => Ok(done.bytes),
+            (None, None) => panic!("the download has no end"),
+        };
+        let refused = lock(&host.seen).refused;
+        (ended, refused)
+    }
+
+    #[test]
+    fn refusals_beside_a_connection_that_still_works_do_not_end_the_download() {
+        let (ended, refused) = refused_beside_an_older_connection(false);
+        assert!(matches!(ended, Ok(n) if n == 128 * 1024), "{ended:?}");
+        assert_eq!(refused, 20);
+    }
+
+    #[test]
+    fn refusals_that_go_on_after_the_older_connection_ended_end_the_download() {
+        let (ended, refused) = refused_beside_an_older_connection(true);
+        assert!(
+            matches!(&ended, Err(DownloadError::Throttled { host }) if host.contains("scripted.test")),
+            "{ended:?}"
+        );
+        assert!(refused > 20, "{refused}");
     }
 }

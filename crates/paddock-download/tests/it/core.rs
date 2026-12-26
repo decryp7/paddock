@@ -556,6 +556,96 @@ fn a_tls_failure_is_not_retried() {
     );
 }
 
+fn refused() -> Answer {
+    resp(429, Headers::default(), io::empty())
+}
+
+/// An answer, then two refusals (`quick()` allows two in a row) before each further answer.
+fn refused_twice_before_each(
+    answer: impl Fn(&Get<'_>) -> Answer + Send + Sync + 'static,
+) -> Script {
+    Script::new(move |g, n| if n % 3 == 0 { answer(g) } else { refused() })
+}
+
+#[test]
+fn refusals_spread_over_ranges_that_arrive_do_not_end_the_download() {
+    let data = blob(256 * 1024);
+    let dir = tempfile::tempdir().unwrap();
+    let d2 = data.clone();
+    let t = Arc::new(refused_twice_before_each(move |g| ranged(&d2, g)));
+    let d = Downloader::new(t.clone()).with_config(Config {
+        connections: 1,
+        ..quick()
+    });
+    let (ctx, _) = job();
+    let got = d
+        .download(&ctx, &req_in(&dir, Integrity::Unpinned))
+        .unwrap();
+    assert_eq!(std::fs::read(got.path).unwrap(), data);
+    let calls = t.calls.load(Ordering::SeqCst);
+    assert!(calls > 9, "{calls} requests, so too few were refused");
+}
+
+#[test]
+fn refusals_spread_over_a_stream_that_goes_on_do_not_end_the_download() {
+    // Each answer starts the file again and breaks off 10,000 bytes further than the one before.
+    let data = blob(50_000);
+    let dir = tempfile::tempdir().unwrap();
+    let d2 = data.clone();
+    let served = AtomicUsize::new(0);
+    let t = refused_twice_before_each(move |_| {
+        let headers = Headers {
+            content_length: Some(d2.len().to_string()),
+            ..Headers::default()
+        };
+        let body = Flaky {
+            data: Cursor::new(d2.clone()),
+            interrupted: false,
+            fail_after: Some(10_000 * (served.fetch_add(1, Ordering::SeqCst) + 1) + 1),
+            read: 0,
+        };
+        resp(200, headers, body)
+    });
+    let (got, t) = run(t, &req_in(&dir, Integrity::Unpinned));
+    assert_eq!(std::fs::read(got.unwrap().path).unwrap(), data);
+    let calls = t.calls.load(Ordering::SeqCst);
+    assert!(calls > 9, "{calls} requests, so too few were refused");
+}
+
+#[test]
+fn a_cancel_while_a_refused_range_waits_ends_the_download() {
+    let data = blob(256 * 1024);
+    let dir = tempfile::tempdir().unwrap();
+    let t = Script::new(move |g, n| {
+        if n == 0 {
+            return ranged(&data, g);
+        }
+        let headers = Headers {
+            retry_after: Some("30".into()),
+            ..Headers::default()
+        };
+        resp(429, headers, io::empty())
+    });
+    // Thirty seconds on a clock that does not move: only the cancel ends the wait.
+    let clock = Arc::new(paddock_jobs::time::FakeClock::new());
+    let hosts = Arc::new(HostCaps::default().with_clock(clock));
+    let d = Downloader::new(Arc::new(t))
+        .with_config(quick())
+        .with_hosts(hosts.clone());
+    let (ctx, _) = job();
+    let token = ctx.cancel_token().clone();
+    let req = req_in(&dir, Integrity::Unpinned);
+    let host = req.host().to_string();
+    let run = std::thread::spawn(move || d.download(&ctx, &req).map(|_| ()));
+    paddock_testkit::wait_until("a refused range waits", || hosts.held(&host) >= 1);
+    token.cancel();
+    let got = run.join().unwrap();
+    assert!(
+        matches!(got, Err(DownloadError::Cancelled(CancelReason::User))),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn a_cancel_that_arrives_with_a_failed_attempt_ends_as_cancelled_without_another_request() {
     let dir = tempfile::tempdir().unwrap();

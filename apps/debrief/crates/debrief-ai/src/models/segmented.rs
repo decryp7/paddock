@@ -9,7 +9,8 @@
 //!   when the queue is empty, an idle worker **steals** the far half of the largest unfinished block, so the tail
 //!   never waits on one slow connection.
 //! * A failing block retries on its own remaining range with exponential backoff. A 429/503 lowers the number of
-//!   connections (down to one) and honours `Retry-After`.
+//!   connections (down to one) and honours `Retry-After`. The download gives up on refusals only when nothing moves any
+//!   more: no other connection is open and no byte arrived in between.
 //! * **No second pass.** A hasher thread reads the contiguous prefix that is complete (just written, so still in
 //!   the page cache) in file order and feeds SHA-256 while the download continues. When the last byte lands, the
 //!   digest is almost ready.
@@ -28,7 +29,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -289,6 +290,8 @@ struct Shared<'a> {
     /// Workers with an id at or above this stay idle (lowered by 429/503).
     limit: AtomicUsize,
     active: AtomicUsize,
+    /// Refusals (429/503) in a row while nothing moved: no other connection was open and no byte arrived.
+    throttles: AtomicU32,
     stop: AtomicBool,
     fatal: Mutex<Option<AiError>>,
 }
@@ -401,7 +404,7 @@ impl Shared<'_> {
     }
 
     fn run_task(&self, id: usize, t: Arc<Task>) {
-        let (mut failures, mut throttles) = (0u32, 0u32);
+        let mut failures = 0u32;
         loop {
             if self.halt() {
                 return;
@@ -433,6 +436,7 @@ impl Shared<'_> {
                     write_all_at(&self.file, &b[..take], pos).map_err(io_err)?;
                     let fresh = lock(&self.cov).add(pos, pos + take as u64);
                     self.progress.add(fresh);
+                    self.throttles.store(0, Ordering::Release);
                     t.pos.store(pos + take as u64, Ordering::Release);
                 }
                 // Reached the (possibly shrunk) end of this task: stop the request, it is complete.
@@ -467,13 +471,14 @@ impl Shared<'_> {
                 failures = 0;
             }
             if let Some(after) = err.throttle() {
-                // Giving ground (fewer connections) is not a failure; being refused on the last one is.
-                if self.limit.load(Ordering::Acquire) <= 1 {
-                    throttles += 1;
-                    if throttles > MAX_THROTTLES {
-                        self.fail(err);
-                        return;
-                    }
+                // Giving ground (fewer connections) is not a failure, nor is a refusal beside a connection that still works;
+                // being refused on the last one is.
+                if self.active.load(Ordering::Acquire) == 0
+                    && self.limit.load(Ordering::Acquire) <= 1
+                    && self.throttles.fetch_add(1, Ordering::AcqRel) + 1 > MAX_THROTTLES
+                {
+                    self.fail(err);
+                    return;
                 }
                 self.lower_limit();
                 let wait = after.unwrap_or(self.tuning.backoff).max(self.tuning.backoff).min(MAX_THROTTLE_WAIT);
@@ -568,6 +573,7 @@ pub(super) fn run(
         board: Mutex::new(board),
         limit: AtomicUsize::new(n),
         active: AtomicUsize::new(0),
+        throttles: AtomicU32::new(0),
         stop: AtomicBool::new(false),
         fatal: Mutex::new(None),
     };
@@ -616,6 +622,7 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Condvar;
 
     #[test]
     fn coverage_merges_counts_new_bytes_and_finds_gaps() {
@@ -692,5 +699,127 @@ mod tests {
         assert_eq!(block_size(10 << 30, 4, 1 << 20), MAX_BLOCK);
         assert_eq!(block_size(64 << 20, 4, 1 << 20), 2 << 20);
         assert_eq!(block_size(100, 4, 1 << 20), 1 << 20);
+    }
+
+    /// A host for two connections: the block at byte 0 is an older connection, whose first byte comes only after `refusals`
+    /// requests for other blocks were refused with 429.
+    struct SlowDown {
+        data: Vec<u8>,
+        refusals: usize,
+        /// Refuse for good, also once the older connection has ended.
+        for_ever: bool,
+        seen: Mutex<Seen>,
+        moved: Condvar,
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        older_opened: bool,
+        refused: usize,
+        older_goes_on: bool,
+    }
+
+    impl ModelSource for SlowDown {
+        fn describe(&self, _: &str, _: &str) -> Result<RemoteFile> {
+            Ok(remote(self.data.len() as u64))
+        }
+
+        fn fetch(&self, _: &RemoteFile, _: u64, _: &mut dyn FnMut(&[u8]) -> Result<()>, _: &AtomicBool) -> Result<()> {
+            unreachable!("only ranges are asked for")
+        }
+
+        fn fetch_range(
+            &self,
+            _: &RemoteFile,
+            start: u64,
+            end: u64,
+            sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+            _: &AtomicBool,
+        ) -> Result<()> {
+            let mut s = lock(&self.seen);
+            if start == 0 {
+                s.older_opened = true;
+                self.moved.notify_all();
+                drop(self.moved.wait_while(s, |s| !s.older_goes_on).unwrap());
+            } else if self.for_ever || s.refused < self.refusals {
+                s.refused += 1;
+                if s.refused >= self.refusals {
+                    s.older_goes_on = true;
+                    self.moved.notify_all();
+                }
+                let e = crate::net::NetError::new(crate::net::NetKind::Http(429), "h", "slow down");
+                return Err(AiError::Connection(e));
+            }
+            sink(&self.data[start as usize..end as usize])
+        }
+    }
+
+    /// Runs connection 1 until its request is open, then connection 0 against the refusals, and gives the bytes that arrived,
+    /// the error and the number of refused requests. The test starts the connections in this order, so it is always the last
+    /// remaining one that is refused while the older one still works.
+    fn refused_beside_an_older_connection(for_ever: bool) -> (u64, Option<AiError>, usize) {
+        const BLOCK: u64 = 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let source = SlowDown {
+            data: vec![7; 2 * BLOCK as usize],
+            refusals: 2 * MAX_THROTTLES as usize,
+            for_ever,
+            seen: Mutex::new(Seen::default()),
+            moved: Condvar::new(),
+        };
+        let remote = remote(2 * BLOCK);
+        let tuning = Tuning {
+            connections: 2,
+            min_block: BLOCK,
+            attempts: 3,
+            backoff: Duration::from_millis(1),
+            gate: None,
+        };
+        let progress = Progress::new();
+        let sh = Shared {
+            source: &source,
+            remote: &remote,
+            tuning: &tuning,
+            progress: &progress,
+            cancel: progress.cancel_flag(),
+            file: File::create(dir.path().join("f.bin.part")).unwrap(),
+            cov: Mutex::new(Coverage::default()),
+            board: Mutex::new(Board {
+                pending: VecDeque::from([(0, BLOCK), (BLOCK, 2 * BLOCK)]),
+                running: vec![],
+            }),
+            limit: AtomicUsize::new(2),
+            active: AtomicUsize::new(0),
+            throttles: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+            fatal: Mutex::new(None),
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| sh.worker(1));
+            drop(source.moved.wait_while(lock(&source.seen), |s| !s.older_opened).unwrap());
+            sh.worker(0);
+            // When the refusals ended the download too early, the older connection still waits.
+            lock(&source.seen).older_goes_on = true;
+            source.moved.notify_all();
+        });
+        let arrived = lock(&sh.cov).covered();
+        let error = lock(&sh.fatal).take();
+        let refused = lock(&source.seen).refused;
+        (arrived, error, refused)
+    }
+
+    #[test]
+    fn refusals_beside_a_connection_that_still_works_do_not_end_the_download() {
+        let (arrived, error, refused) = refused_beside_an_older_connection(false);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!((arrived, refused), (2048, 48));
+    }
+
+    #[test]
+    fn refusals_that_go_on_after_the_older_connection_ended_end_the_download() {
+        let (arrived, error, refused) = refused_beside_an_older_connection(true);
+        assert!(error.as_ref().is_some_and(|e| e.throttle().is_some()), "{error:?}");
+        assert_eq!(arrived, 1024, "what the older connection brought is kept");
+        assert!(refused > 48, "{refused}");
     }
 }
