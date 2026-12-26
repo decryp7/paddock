@@ -290,7 +290,7 @@ mod tests {
         ];
         for (what, text, how, known) in table {
             for (end, known) in ends.into_iter().zip(known) {
-                let got = list_of("lsof", &how(Output::fake(end, text, "a word")));
+                let got = list_of("ps", &how(Output::fake(end, text, "a word")));
                 assert_eq!(got.is_ok(), known, "{what} at {end:?}: {got:?}");
                 assert!(got.is_err() || got.as_deref() == Ok(text), "{what} at {end:?}: {got:?}");
             }
