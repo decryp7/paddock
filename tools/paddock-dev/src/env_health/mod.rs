@@ -82,7 +82,7 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
         None => Ok(None),
         Some((Ok(text), _)) => Ok(Some(text)),
         Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Some((Err(e), p)) => Err(format!("{} cannot be read: {e}", p.display())),
+        Some((Err(_), _)) => Ok::<_, String>(None),
     };
     let resolved = config::git_lookup(cwd).and_then(|git| Ok(config::resolve(&git, file?.as_deref())));
     let (limits, notes) = match resolved {

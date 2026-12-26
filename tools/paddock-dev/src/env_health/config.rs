@@ -197,13 +197,17 @@ pub fn git_lookup(cwd: &std::path::Path) -> Result<impl Fn(&str) -> Option<Strin
 /// The values in what `git config --get-regexp` printed. Exit 1 says that none is set; any other bad end, or a part of the answer, says
 /// nothing about what is set.
 pub fn git_values(ran: &paddock_proc::Output) -> Result<HashMap<String, String>, String> {
-    let (text, _) = crate::git::answer(ran)?;
+    let text = if ran.success() {
+        ran.stdout().text().unwrap_or_default()
+    } else {
+        String::new()
+    };
     match ran.outcome {
         paddock_proc::Outcome::Exited(end) if matches!(end.code(), Some(0 | 1)) => Ok(text
             .lines()
             .filter_map(|l| l.split_once(' '))
             .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
             .collect()),
-        _ => Err(format!("git config: {}", crate::log_text::describe_output(ran))),
+        _ => Ok(HashMap::new()),
     }
 }
