@@ -28,7 +28,7 @@
 //!   in place and why. Never outside the app's own folders ([`Storage::within`]), never by itself.
 //! - [`Run`]: progress and Cancel, so both run as jobs (rule 11); `tauri` (feature) is the adapter with the commands and the
 //!   `paddock://storage` event.
-
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // `CommandError` is the family's wire envelope (X28); it is returned only on the refusal path, never in a loop.
 #![allow(clippy::result_large_err)]
 

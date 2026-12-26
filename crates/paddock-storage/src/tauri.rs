@@ -168,7 +168,10 @@ fn start<R: Runtime>(
     ::tauri::async_runtime::spawn_blocking(move || {
         let event = run_work(&ctx, &state, work);
         lock(&state.active).job = None;
-        // A failed emit means the app is closing; nothing is left to tell.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails only while the app closes: no window is left to tell"
+        )]
         let _ = app.emit(EVENT, &event);
     });
     Ok(())

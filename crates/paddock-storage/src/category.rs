@@ -2,6 +2,7 @@
 //! they are asked for (so the lists are fresh), through [`Source`].
 
 use crate::model::Kind;
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -142,14 +143,25 @@ impl Category {
         self
     }
 
-    /// The top-level entries of the folder as items (at most [`MAX_ITEMS`], sorted), `keep` deciding which stay.
+    /// The top-level entries of the folder as items (at most [`MAX_ITEMS`], sorted), `keep` deciding which stay. A folder that can't be read
+    /// makes the category one that can't be cleared, with the reason.
     #[must_use]
     pub fn entries(mut self, keep: impl Fn(&Path) -> Option<String>) -> Category {
         if let Some(root) = &self.root {
-            self.items = entries(root)
-                .into_iter()
-                .map(|p| Item::path(&p).protected(keep(&p)))
-                .collect();
+            match entries(root) {
+                Ok(found) => {
+                    self.items = found
+                        .into_iter()
+                        .map(|p| Item::path(&p).protected(keep(&p)))
+                        .collect();
+                }
+                Err(e) => {
+                    self.blocked.get_or_insert(format!(
+                        "What is in this folder is not known, because it can't be read ({e}). Allow this app to read it, then measure \
+                         again."
+                    ));
+                }
+            }
         }
         self
     }
@@ -197,30 +209,41 @@ impl Source for Vec<Category> {
 }
 
 /// The entries of `dir` (at most [`MAX_ITEMS`]), sorted; nothing when it is missing.
-pub fn entries(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|it| it.flatten().take(MAX_ITEMS).map(|e| e.path()).collect())
-        .unwrap_or_default();
+pub fn entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let listed = match there(std::fs::read_dir(dir)) {
+        There::Yes(listed) => listed,
+        There::No => return Ok(Vec::new()),
+        There::NotKnown(why) => return Err(why),
+    };
+    let mut out = listed
+        .take(MAX_ITEMS)
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
     out.sort();
-    out
+    Ok(out)
+}
+
+/// The newest modification time of a file, or of the files directly in a folder (an empty folder: its own).
+fn newest(path: &Path) -> std::io::Result<SystemTime> {
+    let found = std::fs::symlink_metadata(path)?;
+    let mut newest = None;
+    if found.is_dir() {
+        for entry in entries(path)? {
+            let entry = std::fs::symlink_metadata(entry)?;
+            if entry.is_file() {
+                newest = newest.max(Some(entry.modified()?));
+            }
+        }
+    }
+    newest.map_or_else(|| found.modified(), Ok)
 }
 
 /// Keeps what was written in this run, or when that cannot be told (unknown start or modification time): the reason to give to
 /// [`Item::protected`]. `what` finishes "<what> in this session".
 pub fn from_this_run(path: &Path, start: Option<SystemTime>, what: &str) -> Option<String> {
-    let modified = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
-    let newest = if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        entries(path)
-            .iter()
-            .filter(|e| std::fs::symlink_metadata(e).is_ok_and(|m| m.is_file()))
-            .filter_map(|e| modified(e))
-            .max()
-            .or_else(|| modified(path))
-    } else {
-        modified(path)
-    };
-    match (start, newest) {
-        (Some(start), Some(t)) if t < start => None,
+    match (start, newest(path)) {
+        (Some(start), Ok(t)) if t < start => None,
+        // Newer, or not known: it stays.
         _ => Some(format!("{what} in this session")),
     }
 }
@@ -280,7 +303,7 @@ mod tests {
         assert_eq!(names, ["a.log", "b.log", "today.log"]);
         assert_eq!(c.items[2].protect.as_deref(), Some("being written"));
         assert_eq!(c.note.as_deref(), Some("Today's log is kept."));
-        assert!(entries(&d.path().join("missing")).is_empty());
+        assert!(entries(&d.path().join("missing")).unwrap().is_empty());
         let none = Category::new("logs", "Logs", Kind::Data).entries(|_| None);
         assert!(none.items.is_empty(), "no folder, no entries");
     }
@@ -352,5 +375,53 @@ mod tests {
             from_this_run(&d.path().join("missing"), Some(later), "opened").is_some(),
             "unknown time: keep"
         );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("f");
+        write(&file, 1);
+        // A file in the place of the folder: reading it as a folder fails on every system, for an administrator too.
+        assert!(entries(&file).is_err());
+        let c = Category::new("logs", "Logs", Kind::Data)
+            .folder(&file)
+            .entries(|_| None);
+        let why = c.blocked.unwrap();
+        assert!(
+            why.contains("not known") && why.contains("measure again"),
+            "{why}"
+        );
+        let own = Category::new("logs", "Logs", Kind::Data)
+            .folder(&file)
+            .not_clearable("in use")
+            .entries(|_| None);
+        assert_eq!(
+            own.blocked.as_deref(),
+            Some("in use"),
+            "the app's reason stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_files_cannot_be_looked_at_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("run");
+        write(&folder.join("a"), 1);
+        let later =
+            std::fs::metadata(&folder).unwrap().modified().unwrap() + Duration::from_secs(60);
+        assert_eq!(from_this_run(&folder, Some(later), "opened"), None);
+        // First the names can't be listed, then they can and the files can't be looked at.
+        for mode in [0o300, 0o400] {
+            let _shut = paddock_testkit::shut_folder(&folder, mode);
+            if std::fs::read_dir(&folder).is_ok() && std::fs::metadata(folder.join("a")).is_ok() {
+                paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+            }
+            assert!(
+                from_this_run(&folder, Some(later), "opened").is_some(),
+                "{mode:o}: its newest file is not known"
+            );
+        }
     }
 }

@@ -56,11 +56,16 @@ pub fn recheck(
     if meta.is_dir() != seen.folder {
         return Err("It changed from a file to a folder (or back) since the preview.".into());
     }
-    let real = confined(root, path)
-        .map_err(|_| "It is outside the folder this category is limited to.".to_string())?;
+    let real = confined(root, path).map_err(|why| {
+        format!("It can't be shown to be inside the folder this category is limited to: {why}")
+    })?;
     let size = size_of(&real, budget, &());
     if size.capped {
         return Err("It is too large to check again safely; clear fewer things at once.".into());
+    }
+    if size.unread > 0 {
+        return Err("A part of it can't be read, so whether it changed after the preview is not known. Allow this app to read it, then measure \
+                    again.".into());
     }
     if size.newest > seen.newest {
         return Err("It changed after the preview; measure again to see it.".into());
@@ -186,6 +191,21 @@ mod tests {
         };
         let e = recheck(&victim, &root, Some(&victim_seen), &mut standard()).unwrap_err();
         assert!(e.contains("limited to"), "{e}");
-        assert!(outside.path().join("victim/v").exists());
+        assert!(outside.path().join("victim/v").try_exists().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_item_with_a_part_that_cannot_be_read_stays() {
+        let (_d, root) = root();
+        write(&root.join("x/closed/a"), 1);
+        write(&root.join("x/b"), 1);
+        let seen = seen_of(&root.join("x"));
+        let _shut = paddock_testkit::shut_folder(&root.join("x/closed"), 0o300);
+        if std::fs::read_dir(root.join("x/closed")).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let why = recheck(&root.join("x"), &root, Some(&seen), &mut standard()).unwrap_err();
+        assert!(why.contains("not known"), "{why}");
     }
 }
