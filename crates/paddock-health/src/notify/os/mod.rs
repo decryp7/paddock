@@ -245,6 +245,7 @@ impl OsNotifier {
             .limiter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // conformance: dropped-error — a limit that holds the digest back is no failure: what is held stays for the next try
         limiter.check(&settings, DIGEST_CAUSE, now).ok()?;
         u32::try_from(n).ok()
     }

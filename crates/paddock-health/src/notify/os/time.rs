@@ -83,13 +83,20 @@ pub struct SystemLocalTime;
 impl LocalTime for SystemLocalTime {
     fn clock_time(&self, epoch_ms: i64) -> ClockTime {
         use jiff::{Timestamp, tz::TimeZone};
-        Timestamp::from_millisecond(epoch_ms)
-            .ok()
-            .and_then(|t| {
+        match Timestamp::from_millisecond(epoch_ms) {
+            Ok(t) => {
                 let z = t.to_zoned(TimeZone::system());
-                ClockTime::new(u8::try_from(z.hour()).ok()?, u8::try_from(z.minute()).ok()?)
-            })
-            .unwrap_or_default()
+                let part = |n: i8| u8::try_from(n).ok();
+                part(z.hour())
+                    .zip(part(z.minute()))
+                    .and_then(|(hour, minute)| ClockTime::new(hour, minute))
+                    .unwrap_or_default()
+            }
+            Err(why) => {
+                log::warn!(target: "paddock_health", "The time of day of {epoch_ms} ms is not known, midnight is taken: {why}");
+                ClockTime::default()
+            }
+        }
     }
 }
 
@@ -184,9 +191,16 @@ mod tests {
 
     #[test]
     fn the_system_zone_gives_some_time_of_day() {
+        crate::tests::capture_logs();
         // The machine's zone is not controlled here: only that it is a valid time of day for a range of instants.
         for ms in [0, 1_792_656_000_000, i64::MAX, i64::MIN] {
             assert!(SystemLocalTime.clock_time(ms).minutes() < 1440);
+            let unknown = format!("The time of day of {ms} ms is not known");
+            assert_eq!(
+                crate::tests::logged(log::Level::Warn, &unknown),
+                [i64::MIN, i64::MAX].contains(&ms),
+                "{ms}"
+            );
         }
     }
 }

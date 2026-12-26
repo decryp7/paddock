@@ -34,6 +34,7 @@
 //! ```
 //!
 //! The core is pure Rust with no Tauri dependency; the adapter lives in `tauri` behind the `tauri` feature.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod error;
 pub mod health;
