@@ -885,8 +885,12 @@ pub fn service_state() -> Result<ServiceState, String> {
 /// The probe the agent link asks before it starts an agent of its own (see [`ServiceState`]). A service that cannot be asked about is not
 /// known; the log says why, once per cause.
 pub fn service_probe() -> crate::link::ServiceProbe {
+    probe_of(service_state)
+}
+
+fn probe_of(state: impl Fn() -> Result<ServiceState, String> + Send + Sync + 'static) -> crate::link::ServiceProbe {
     let failure = std::sync::Mutex::new(paddock_env::RepeatedFailure::default());
-    std::sync::Arc::new(move || known_or_said(service_state(), &mut failure.lock().unwrap_or_else(|e| e.into_inner())))
+    std::sync::Arc::new(move || known_or_said(state(), &mut failure.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
 fn known_or_said(
@@ -922,6 +926,19 @@ pub fn platform_autostart<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Box<
 #[cfg(test)]
 mod tests {
     use crate::service_ops::ServiceOps;
+
+    #[test]
+    fn a_service_that_cannot_be_asked_about_is_not_known_and_an_answer_comes_through() {
+        let runs = ServiceState {
+            supervises: true,
+            ..ServiceState::default()
+        };
+        let answers = Mutex::new(vec![Ok(runs), Err("no answer".to_string()), Ok(runs)]);
+        let probe = probe_of(move || answers.lock().unwrap().pop().unwrap());
+        assert_eq!(probe(), Ok(runs));
+        assert_eq!(probe(), Err(crate::link::ServiceNotKnown));
+        assert_eq!(probe(), Ok(runs), "a failure is not remembered");
+    }
 
     /// The app's job registry with a sink that keeps every snapshot, as the Jobs view would see them.
     fn jobs_rig() -> (Arc<paddock_jobs::JobRegistry>, std::sync::mpsc::Receiver<paddock_jobs::JobSnapshot>) {
