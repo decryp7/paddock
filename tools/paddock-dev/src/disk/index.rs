@@ -127,7 +127,7 @@ impl Index {
             }
             There::Yes(_) | There::No => {}
             // Not damaged: a damaged one is moved aside.
-            There::NotKnown(e) => return Err(OpenError::Other(format!("{} cannot be looked at: {e}", path.display()))),
+            There::NotKnown(e) => return Err(OpenError::Damaged(format!("{} cannot be looked at: {e}", path.display()))),
         }
         let conn = Connection::open(path).map_err(classify("cannot open the index"))?;
         conn.busy_timeout(timeout).map_err(classify("busy timeout"))?;

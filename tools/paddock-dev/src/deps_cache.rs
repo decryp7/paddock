@@ -665,7 +665,7 @@ pub fn node_roots(root: &Path) -> Vec<String> {
 fn may_be_folder(p: &Path) -> bool {
     match p.metadata() {
         Ok(m) => m.is_dir(),
-        Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        Err(e) => e.to_string().is_empty(),
     }
 }
 

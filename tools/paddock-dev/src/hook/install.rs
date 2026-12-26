@@ -307,7 +307,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
         There::Yes(m) => m.is_file(),
         There::No => false,
         // Nothing is below a file.
-        There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => false,
+        There::NotKnown(e) if e.to_string().is_empty() => false,
         There::NotKnown(e) => return Err(fail(&format!("{} could not be looked at", exe.display()), e)),
     };
     if !is_file {

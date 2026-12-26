@@ -127,7 +127,7 @@ impl Folder {
         let checkout = there(dir.join(".git").metadata());
         match checkout {
             There::Yes(_) => Folder::There,
-            There::NotKnown(e) if e.kind() != std::io::ErrorKind::NotADirectory => Folder::NotKnown(e.to_string()),
+            There::NotKnown(e) if !e.to_string().is_empty() => Folder::NotKnown(e.to_string()),
             // Nothing is below a file (Windows says so at once).
             There::No | There::NotKnown(_) => match there(dir.metadata()) {
                 There::Yes(_) => Folder::NoGit,
