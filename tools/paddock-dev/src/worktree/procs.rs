@@ -160,28 +160,41 @@ fn lsof_limits(cap: usize) -> paddock_proc::Limits {
     paddock_proc::Limits::hang_guarded().max_output(cap)
 }
 
+/// The list that `program` (`lsof` or `ps`) printed. Folders are deleted when nobody is in it, so a list that may lack a line is an error.
+/// `lsof` exits 1 when one of its filters matched nothing: the rest of the list counts, unless its error output, which would say why, is cut.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn list_of(program: &str, out: &paddock_proc::Output) -> Result<String, String> {
+    let code = match out.outcome {
+        paddock_proc::Outcome::Exited(status) => status.code(),
+        paddock_proc::Outcome::TimedOut | paddock_proc::Outcome::OutputCap => None,
+    };
+    if !matches!(code, Some(0 | 1)) {
+        return Err(format!(
+            "{program} was ended or failed before its list was whole ({:?}): {}",
+            out.outcome,
+            out.stderr().shown().trim()
+        ));
+    }
+    let list = out.stdout().text().map_err(|cut| cut.to_string())?;
+    if code == Some(1) {
+        let why = out.stderr().text().map_err(|cut| cut.to_string())?;
+        if list.is_empty() {
+            return Err(format!("{program} printed nothing: {}", why.trim()));
+        }
+    }
+    Ok(list)
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{lsof_limits, paths_of};
-    use paddock_proc::{Outcome, command, run_bounded};
+    use super::{list_of, lsof_limits, paths_of};
+    use paddock_proc::{command, run_bounded};
     use std::path::PathBuf;
 
     fn text_of(program: &str, args: &[&str], cap: usize) -> Result<String, String> {
         let mut cmd = command(program);
         cmd.args(args);
-        let out = run_bounded(cmd, lsof_limits(cap)).map_err(|e| e.to_string())?;
-        if let Outcome::TimedOut | Outcome::OutputCap = out.outcome {
-            return Err(format!(
-                "{program} was ended before it finished ({:?}): {}",
-                out.outcome,
-                out.stderr_text().trim()
-            ));
-        }
-        // lsof exits 1 when nothing matched some filter; any output at all means it ran.
-        if out.stdout.is_empty() && !out.success() {
-            return Err(format!("{program} printed nothing: {}", out.stderr_text().trim()));
-        }
-        Ok(out.stdout_text())
+        list_of(program, &run_bounded(cmd, lsof_limits(cap)).map_err(|e| e.to_string())?)
     }
 
     fn scan(args: &[&str], cap: usize) -> Result<Vec<PathBuf>, String> {
@@ -250,6 +263,40 @@ mod tests {
         // One that was shown is looked at like mine, and a list with nothing in it is no list.
         assert!(paths_of(&format!("{lsof}p12\nfcwd\nn/w/b\n"), &ps(&format!("12 {other}\n")), me).is_ok());
         assert!(paths_of("", &ps(""), me).is_err() && paths_of(lsof, "", me).is_err());
+    }
+
+    /// Every end of `lsof` with every text: a list that may lack the process in the folder is never one where nobody is inside.
+    #[test]
+    fn a_list_that_may_lack_a_line_is_not_known() {
+        use paddock_proc::{Outcome, Output};
+        let list = "p10\nn/w/a\n";
+        let ends = [
+            Outcome::fake_exit(0),
+            Outcome::fake_exit(1),
+            Outcome::fake_exit(2),
+            Outcome::TimedOut,
+        ];
+        // For each text whether it is a list at exit 0, 1, 2 and at the time limit.
+        type Text = fn(Output) -> Output;
+        let table: [(&str, &str, Text, [bool; 4]); 8] = [
+            ("whole", list, |o| o, [true, true, false, false]),
+            ("cut", list, Output::cut_stdout, [false; 4]),
+            ("the error output cut", list, Output::cut_stderr, [true, false, false, false]),
+            ("held", list, Output::held, [false; 4]),
+            ("nothing", "", |o| o, [true, false, false, false]),
+            ("nothing, cut", "", Output::cut_stdout, [false; 4]),
+            ("nothing, the error output cut", "", Output::cut_stderr, [true, false, false, false]),
+            ("nothing, held", "", Output::held, [false; 4]),
+        ];
+        for (what, text, how, known) in table {
+            for (end, known) in ends.into_iter().zip(known) {
+                let got = list_of("lsof", &how(Output::fake(end, text, "a word")));
+                assert_eq!(got.is_ok(), known, "{what} at {end:?}: {got:?}");
+                assert!(got.is_err() || got.as_deref() == Ok(text), "{what} at {end:?}: {got:?}");
+            }
+        }
+        // No list at all is no answer either, whatever the exit code: `paths_of` says so.
+        assert!(paths_of("", "10 501\n", 501).is_err());
     }
 
     /// Regression (CI run 10472, job 74022): the scan's `lsof` was ended by a 60 s clock on a loaded Mac runner.

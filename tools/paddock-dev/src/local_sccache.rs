@@ -796,7 +796,7 @@ fn listener_pid(port: u16) -> Option<String> {
     out.lines().next().map(|l| l.trim().to_string()).filter(|p| !p.is_empty())
 }
 
-/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or printed nothing (Windows too).
+/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or came only in part (Windows too).
 fn tool_output(program: &str, args: &[String]) -> Option<String> {
     if cfg!(windows) {
         return None;
@@ -805,8 +805,21 @@ fn tool_output(program: &str, args: &[String]) -> Option<String> {
     cmd.args(args);
     paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
         .ok()
-        .filter(|o| o.success())
-        .map(|o| o.stdout_text())
+        .and_then(|o| answer_of(&o))
+}
+
+/// What a look printed when it ended well; a part of it is no answer, and the log says so.
+fn answer_of(out: &paddock_proc::Output) -> Option<String> {
+    if !out.success() {
+        return None;
+    }
+    match out.stdout().text() {
+        Ok(text) => Some(text),
+        Err(cut) => {
+            eprintln!("sccache: which program listens is not known: {cut}");
+            None
+        }
+    }
 }
 
 /// The command line of the process that listens on the port (`ps`).
@@ -816,10 +829,12 @@ fn listener_command(port: u16) -> Option<String> {
 }
 
 /// What `pgrep -P <pid>` says about the children of the listener: busy unless it ended by itself with exit code 1 and printed nothing (pgrep's
-/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, or anything else is busy: a server is never
-/// stopped on a guess.
-fn children_busy(exit: Option<i32>, timed_out: bool, stdout: &str) -> bool {
-    !(exit == Some(1) && !timed_out && stdout.trim().is_empty())
+/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, a text that isn't whole, a word on the error output
+/// or anything else is busy: a server is never stopped on a guess.
+fn children_busy(out: &paddock_proc::Output) -> bool {
+    let none_matched = matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1));
+    let nothing = |printed: paddock_proc::Printed| printed.text().is_ok_and(|text| text.trim().is_empty());
+    !(none_matched && nothing(out.stdout()) && nothing(out.stderr()))
 }
 
 /// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
@@ -829,14 +844,7 @@ fn listener_has_children(port: u16) -> bool {
     let mut cmd = paddock_proc::command("pgrep");
     cmd.args(["-P", &pid]);
     match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
-        Ok(o) => {
-            let (exit, timed_out) = match o.outcome {
-                paddock_proc::Outcome::Exited(s) => (s.code(), false),
-                paddock_proc::Outcome::TimedOut => (None, true),
-                _ => (None, false),
-            };
-            children_busy(exit, timed_out, &o.stdout_text())
-        }
+        Ok(o) => children_busy(&o),
         Err(_) => true,
     }
 }
@@ -5131,18 +5139,43 @@ mod tests {
 
     #[test]
     fn no_child_means_pgrep_ended_by_itself_with_exit_1_and_everything_else_is_busy() {
-        assert!(!children_busy(Some(1), false, ""), "pgrep's no match");
-        assert!(!children_busy(Some(1), false, "\n"));
-        for (exit, timed_out, out) in [
-            (Some(0), false, "123\n"),
-            (Some(1), false, "123\n"),
-            (Some(2), false, ""),
-            (Some(3), false, ""),
-            (None, true, ""),
-            (None, false, ""),
-            (Some(1), true, ""),
+        use paddock_proc::{Outcome, Output};
+        let exit = Outcome::fake_exit;
+        assert!(!children_busy(&Output::fake(exit(1), "", "")), "pgrep's no match");
+        assert!(!children_busy(&Output::fake(exit(1), "\n", "")));
+        for (end, out, err) in [
+            (exit(0), "123\n", ""),
+            (exit(0), "", ""),
+            (exit(1), "123\n", ""),
+            (exit(1), "", "pgrep: Cannot get process list"),
+            (exit(2), "", ""),
+            (exit(3), "", ""),
+            (Outcome::TimedOut, "", ""),
+            (Outcome::OutputCap, "", ""),
         ] {
-            assert!(children_busy(exit, timed_out, out), "{exit:?} {timed_out} {out:?}");
+            assert!(children_busy(&Output::fake(end, out, err)), "{end:?} {out:?} {err:?}");
+        }
+        // Whatever the end: a text that isn't whole may lack the child, or the reason why none was found.
+        for how in [Output::cut_stdout, Output::cut_stderr, Output::held] {
+            for end in [exit(0), exit(1), exit(2), Outcome::TimedOut] {
+                let out = how(Output::fake(end, "", ""));
+                assert!(children_busy(&out), "{out:?}");
+            }
+        }
+    }
+
+    /// Who listens, and with which program: a server is ended when that is ours, so a part is no answer.
+    #[test]
+    fn a_look_that_came_only_in_part_names_nobody() {
+        use paddock_proc::{Outcome, Output};
+        let look = |code, how: fn(Output) -> Output| answer_of(&how(Output::fake(Outcome::fake_exit(code), "123", "")));
+        assert_eq!(look(0, |o| o).as_deref(), Some("123"));
+        assert_eq!(look(0, Output::cut_stderr).as_deref(), Some("123"));
+        for how in [Output::cut_stdout, Output::held] {
+            assert_eq!(look(0, how), None);
+        }
+        for how in [|o| o, Output::cut_stdout, Output::cut_stderr, Output::held] {
+            assert_eq!(look(1, how), None);
         }
     }
 
