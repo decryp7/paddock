@@ -640,6 +640,8 @@ fn a_cancel_while_a_refused_range_waits_ends_the_download() {
     paddock_testkit::wait_until("a refused range waits", || hosts.held(&host) >= 1);
     token.cancel();
     let got = run.join().unwrap();
+    // The download ends without its connections, so what they do is looked at by itself.
+    paddock_testkit::wait_until("no connection waits any more", || hosts.held(&host) == 0);
     assert!(
         matches!(got, Err(DownloadError::Cancelled(CancelReason::User))),
         "{got:?}"

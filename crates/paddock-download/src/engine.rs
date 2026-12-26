@@ -1310,10 +1310,13 @@ impl Segments {
         loop {
             let (pos, end) = t.span();
             let halt = || self.ctl.halted();
-            let permit = (pos < end).then(|| {
-                self.hosts
-                    .acquire(&self.host.key, &halt, &|| self.ctl.touch())
-            });
+            // Waiting is on purpose only while nothing is open: beside an open connection that sends nothing, the silence counts.
+            let waiting = || {
+                if self.active.load(Ordering::Acquire) == 0 {
+                    self.ctl.touch();
+                }
+            };
+            let permit = (pos < end).then(|| self.hosts.acquire(&self.host.key, &halt, &waiting));
             let Some(permit) = permit.flatten() else {
                 return self.finish_task(t);
             };
@@ -1715,6 +1718,7 @@ mod tests {
         refusals: usize,
         /// Refuse for good, also once the older connection has ended.
         for_ever: bool,
+        retry_after: Option<String>,
         seen: Mutex<Seen>,
         moved: Condvar,
     }
@@ -1742,7 +1746,10 @@ mod tests {
                 }
                 return Ok(Response {
                     status: 429,
-                    headers: Default::default(),
+                    headers: crate::Headers {
+                        retry_after: self.retry_after.clone(),
+                        ..Default::default()
+                    },
                     body: Box::new(io::empty()),
                 });
             }
@@ -1764,64 +1771,115 @@ mod tests {
         fn emit(&self, _: &paddock_jobs::JobSnapshot) {}
     }
 
+    fn slow_down(refusals: usize, for_ever: bool, retry_after: Option<&str>) -> Arc<SlowDown> {
+        Arc::new(SlowDown {
+            data: vec![7u8; 128 * 1024],
+            refusals,
+            for_ever,
+            retry_after: retry_after.map(str::to_string),
+            seen: Mutex::new(Seen::default()),
+            moved: Condvar::new(),
+        })
+    }
+
+    /// The ranges of a download from `host` whose connections the test runs itself, on `clock`, with a stall limit of 30 s.
+    struct ByHand {
+        host: Arc<SlowDown>,
+        d: Downloader,
+        ctl: Arc<Ctl>,
+        seg: Segments,
+        _dir: tempfile::TempDir,
+    }
+
+    impl ByHand {
+        fn new(
+            host: Arc<SlowDown>,
+            clock: Arc<dyn Clock>,
+            backoff: Duration,
+            connections: usize,
+        ) -> ByHand {
+            let dir = tempfile::tempdir().unwrap();
+            let d = Downloader::new(host.clone())
+                .with_hosts(Arc::new(HostCaps::default().with_clock(clock.clone())))
+                .with_config(Config {
+                    min_block: 64 * 1024,
+                    backoff,
+                    max_throttles: 2,
+                    stall_timeout: Duration::from_secs(30),
+                    // The supervisor's tick runs at every look, so it can move a clock of the test.
+                    save_every: Duration::ZERO,
+                    ..Config::default()
+                });
+            let dest = dir.path().join("f");
+            let req = Request::new("http://scripted.test/f", &dest, Integrity::Unpinned).unwrap();
+            let cancels = Cancels {
+                job: CancelToken::new(),
+                external: None,
+            };
+            let ctl = Arc::new(Ctl::new(cancels, clock));
+            let ctx = paddock_jobs::JobRegistry::new(Arc::new(NoEvents)).register(
+                "download",
+                "Downloading",
+                Some("f"),
+            );
+            let file = File::create(req.part_path()).unwrap();
+            let hasher = HashingWriter::new(io::sink());
+            let seg = Segments::new(
+                &d.net,
+                &req,
+                ctl.clone(),
+                ctx,
+                file,
+                host.data.len() as u64,
+                None,
+                hasher,
+                connections,
+            );
+            seg.alive.store(connections, Ordering::Release);
+            ByHand {
+                host,
+                d,
+                ctl,
+                seg,
+                _dir: dir,
+            }
+        }
+
+        fn wait_for_the_older_connection(&self) {
+            drop(
+                self.host
+                    .moved
+                    .wait_while(lock(&self.host.seen), |s| !s.older_opened)
+                    .unwrap(),
+            );
+        }
+
+        fn let_the_older_connection_go_on(&self) {
+            lock(&self.host.seen).older_goes_on = true;
+            self.host.moved.notify_all();
+        }
+    }
+
     /// Runs connection 1 until its request is open, then connection 0 against the refusals, and gives what the download ended
     /// with and how many requests were refused. The test starts the connections in this order, so it is always the last
     /// remaining one that is refused while the older one still works.
     fn refused_beside_an_older_connection(for_ever: bool) -> (Result<u64, DownloadError>, usize) {
-        let dir = tempfile::tempdir().unwrap();
-        let data = vec![7u8; 128 * 1024];
-        let size = data.len() as u64;
-        let host = Arc::new(SlowDown {
-            data,
-            refusals: 20,
-            for_ever,
-            seen: Mutex::new(Seen::default()),
-            moved: Condvar::new(),
-        });
-        let net = Net {
-            transport: host.clone(),
-            hosts: Arc::new(HostCaps::default()),
-            config: Config {
-                min_block: 64 * 1024,
-                backoff: Duration::from_millis(1),
-                max_throttles: 2,
-                ..Config::default()
-            },
-        };
-        let dest = dir.path().join("f");
-        let req = Request::new("http://scripted.test/f", &dest, Integrity::Unpinned).unwrap();
-        let cancels = Cancels {
-            job: CancelToken::new(),
-            external: None,
-        };
-        let ctl = Arc::new(Ctl::new(cancels, net.hosts.clock().clone()));
-        let ctx = paddock_jobs::JobRegistry::new(Arc::new(NoEvents)).register(
-            "download",
-            "Downloading",
-            Some("f"),
-        );
-        let file = File::create(req.part_path()).unwrap();
-        let hasher = HashingWriter::new(io::sink());
-        let seg = Segments::new(&net, &req, ctl.clone(), ctx, file, size, None, hasher, 2);
-        seg.alive.store(2, Ordering::Release);
+        let clock = Arc::new(paddock_jobs::time::SystemClock);
+        let host = slow_down(20, for_ever, None);
+        let t = ByHand::new(host, clock, Duration::from_millis(1), 2);
         std::thread::scope(|s| {
-            s.spawn(|| seg.worker(1));
-            drop(
-                host.moved
-                    .wait_while(lock(&host.seen), |s| !s.older_opened)
-                    .unwrap(),
-            );
-            seg.worker(0);
+            s.spawn(|| t.seg.worker(1));
+            t.wait_for_the_older_connection();
+            t.seg.worker(0);
             // When the refusals ended the download too early, the older connection still waits.
-            lock(&host.seen).older_goes_on = true;
-            host.moved.notify_all();
+            t.let_the_older_connection_go_on();
         });
-        let ended = match (lock(&ctl.fatal).take(), lock(&ctl.outcome).take()) {
+        let ended = match (lock(&t.ctl.fatal).take(), lock(&t.ctl.outcome).take()) {
             (Some(e), _) => Err(e),
             (None, Some(done)) => Ok(done.bytes),
             (None, None) => panic!("the download has no end"),
         };
-        let refused = lock(&host.seen).refused;
+        let refused = lock(&t.host.seen).refused;
         (ended, refused)
     }
 
@@ -1840,5 +1898,61 @@ mod tests {
             "{ended:?}"
         );
         assert!(refused > 20, "{refused}");
+    }
+
+    /// The supervisor moves the clock half a second at each of its looks, so no speed of the machine changes what it sees.
+    const STEP: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn refusals_beside_a_silent_connection_end_the_download_as_stalled() {
+        let clock = FakeClock::new();
+        // The older connection is open and never sends a byte.
+        let host = slow_down(usize::MAX, true, None);
+        let t = ByHand::new(host, Arc::new(clock.clone()), STEP, 2);
+        let ended = std::thread::scope(|s| {
+            s.spawn(|| t.seg.worker(1));
+            t.wait_for_the_older_connection();
+            s.spawn(|| t.seg.worker(0));
+            let ended = t.d.supervise(&t.ctl, &mut || {
+                clock.advance(STEP);
+                if clock.monotonic() > Duration::from_secs(300) {
+                    t.ctl.cancel.job.cancel();
+                }
+                Ok(())
+            });
+            t.let_the_older_connection_go_on();
+            ended.map(|done| done.bytes)
+        });
+        assert!(
+            matches!(ended, Err(DownloadError::Stalled { secs: 30, .. })),
+            "{ended:?} after {:?} without a byte",
+            clock.monotonic()
+        );
+    }
+
+    #[test]
+    fn a_pause_the_host_asked_for_while_nothing_is_open_is_not_a_stall() {
+        let clock = FakeClock::new();
+        let host = slow_down(1, false, Some("60"));
+        let t = ByHand::new(host, Arc::new(clock.clone()), STEP, 1);
+        t.let_the_older_connection_go_on();
+        let ended = std::thread::scope(|s| {
+            s.spawn(|| t.seg.worker(0));
+            t.d.supervise(&t.ctl, &mut || {
+                // The clock moves on only after the connection has looked at it, so a slow machine is not a stall.
+                paddock_testkit::wait_until("the connection waits or has ended", || {
+                    t.ctl.idle().is_zero() || lock(&t.ctl.outcome).is_some()
+                });
+                clock.advance(STEP);
+                Ok(())
+            })
+            .map(|done| done.bytes)
+        });
+        assert!(matches!(ended, Ok(n) if n == 128 * 1024), "{ended:?}");
+        assert!(
+            clock.monotonic() >= Duration::from_secs(60),
+            "the pause was waited out: {:?}",
+            clock.monotonic()
+        );
     }
 }
