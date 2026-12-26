@@ -172,6 +172,8 @@ impl Disk {
                     }
                 });
             if let Err(why) = started {
+                // Said after the lock: the logger may write through this way.
+                drop(way);
                 log::warn!("There is no thread that writes to the disk: {why}");
                 return None;
             }

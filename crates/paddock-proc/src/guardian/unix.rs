@@ -437,11 +437,12 @@ impl Drop for Registration {
             pinned_lock().remove(&child);
             remember_released(child);
         }
-        if let Some(r) = lock().as_mut() {
-            crate::cleanup::logged(
-                "unregistering a child from the orphan guardian",
-                send(&mut r.to, &format!("del {}", self.group)),
-            );
+        let told = lock()
+            .as_mut()
+            .map(|r| send(&mut r.to, &format!("del {}", self.group)));
+        // Said after the lock: a logger may start a program and come here itself.
+        if let Some(told) = told {
+            crate::cleanup::logged("unregistering a child from the orphan guardian", told);
         }
         // Ended through its handle: it is this process's own unreaped child.
         crate::cleanup::logged("ending a guard's keeper", self.keeper.kill());
@@ -557,22 +558,19 @@ pub(crate) fn ensure() -> bool {
     let Some(me) = ProcessId::of(std::process::id()) else {
         return off_for_good("this process's start time cannot be read".into());
     };
-    {
+    let ended = {
         let mut guard = lock();
-        match guard.as_mut().map(|r| r.child.try_wait()) {
-            Some(Ok(None)) => return true,
-            // A guardian that ended (killed by someone) is started again; its registrations ended with it.
-            Some(_) => {
-                if let Some(r) = guard.as_ref() {
-                    log::warn!(
-                        "The orphan guardian (pid {}) had ended; a new one is started",
-                        r.child.id()
-                    );
-                }
-                *guard = None;
-            }
-            None => {}
+        if guard
+            .as_mut()
+            .is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
+        {
+            return true;
         }
+        // A guardian that ended (killed by someone) is started again; its registrations ended with it.
+        guard.take().map(|r| r.child.id())
+    };
+    if let Some(pid) = ended {
+        log::warn!("The orphan guardian (pid {pid}) had ended; a new one is started");
     }
     STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let running = match start(args, me) {
@@ -666,13 +664,17 @@ pub(crate) fn prepare(folder: Option<&Path>) -> Option<Registration> {
         }
     };
     let me = ProcessId::of(std::process::id())?;
-    let mut guard = lock();
-    let r = guard.as_mut()?;
+    // The lock is held only to take what is needed and to send: everything between them may log, and a logger may start a program itself.
+    let (guardian, input) = {
+        let guard = lock();
+        let r = guard.as_ref()?;
+        (r.child.id(), r.keeper_input.try_clone())
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "a keeper is held and ends with the child it guards"
     )]
-    let started = r.keeper_input.try_clone().and_then(|input| {
+    let started = input.and_then(|input| {
         plumbing(cat)
             .stdin(input)
             .stdout(Stdio::null())
@@ -699,12 +701,25 @@ pub(crate) fn prepare(folder: Option<&Path>) -> Option<Registration> {
     };
     let folder = folder.and_then(|f| mark(f, me));
     let line = add_line(group, id, folder.as_deref());
-    if let Err(e) = send(&mut r.to, &line) {
+    let registered = {
+        let mut guard = lock();
+        match guard.as_mut() {
+            // The keeper ends with the guardian whose pipe it reads, so it is registered with that one or not at all.
+            Some(r) if r.child.id() == guardian => {
+                let sent = send(&mut r.to, &line).map_err(|e| e.to_string());
+                if sent.is_err() {
+                    *guard = None;
+                }
+                sent
+            }
+            _ => Err("it ended meanwhile".into()),
+        }
+    };
+    if let Err(why) = registered {
         log::warn!(
-            "Group {group} could not be registered with the orphan guardian ({e}): the child is not guarded, and a new \
+            "Group {group} could not be registered with the orphan guardian ({why}): the child is not guarded, and a new \
              guardian is started for the next one"
         );
-        *guard = None;
         end(keeper);
         return None;
     }
@@ -1107,12 +1122,12 @@ pub(crate) fn serving(ready: std::io::PipeReader, bound: Duration) -> Serving {
 /// Tells the owner that this guardian serves it ([`SERVING`] on standard error, the owner's ready pipe), then lets go of the
 /// pipe: standard error is not used after this.
 fn say_serving() {
-    let mut err = std::io::stderr().lock();
-    crate::cleanup::logged(
-        "telling the owner that the guardian serves",
+    let told = {
+        let mut err = std::io::stderr().lock();
         err.write_all(format!("{SERVING}\n").as_bytes())
-            .and_then(|()| err.flush()),
-    );
+            .and_then(|()| err.flush())
+    };
+    crate::cleanup::logged("telling the owner that the guardian serves", told);
 }
 
 /// The guardian process: checks who started it, serves the owner on `input` and returns the exit code.

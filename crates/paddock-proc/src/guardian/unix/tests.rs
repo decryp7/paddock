@@ -1215,7 +1215,19 @@ fn a_guardian_whose_input_is_not_a_pipe_refuses_and_says_so() {
     assert!(text.contains("standard input is not a pipe"), "{text}");
 }
 
-/// A guardian that ended is started again for the next child. The test kills the process-wide guardian, so it needs a process of
+/// What a logger does that starts a program itself: it needs the guardian. Under its lock the line would never end.
+fn the_guardian_is_free() {
+    // Another thread lets go of it soon.
+    let free = (0..1000).any(|_| {
+        RUNNING.try_lock().is_ok() || {
+            std::thread::sleep(Duration::from_millis(1));
+            false
+        }
+    });
+    assert!(free, "logged under the guardian's lock");
+}
+
+/// A guardian that ended is started again for the next child, and nothing of it is logged under the lock. The test kills the process-wide guardian, so it needs a process of
 /// its own: nextest runs every test in one (the guardian-as-user step and the crates job do), and plain libtest would let this
 /// kill take the keepers of other tests' children with it (CI run 9011).
 #[test]
@@ -1225,7 +1237,7 @@ fn a_guardian_that_ended_is_started_again_for_the_next_child() {
     let mut first = crate::command("/bin/sh");
     first.args(["-c", "sleep 60"]);
     let mut first = Supervised::spawn(first).unwrap();
-    let guardian = {
+    let end_guardian = || {
         let mut running = lock();
         let r = running.as_mut().expect("a guardian is running");
         let id = r.child.id();
@@ -1233,13 +1245,26 @@ fn a_guardian_that_ended_is_started_again_for_the_next_child() {
         r.child.wait().unwrap();
         id
     };
+    let guardian = end_guardian();
+    crate::testchild::log_lines();
+    crate::testchild::ON_LINE.set(Some(the_guardian_is_free));
     let mut second = crate::command("/bin/sh");
     second.args(["-c", "sleep 60"]);
     let mut second = Supervised::spawn(second).unwrap();
     let again = lock().as_ref().map(|r| r.child.id());
     assert!(second.guard.is_some(), "the second child is guarded");
     assert_ne!(again, Some(guardian), "a new guardian serves it");
+    end_guardian();
     drop(second.kill());
+    drop(second);
+    crate::testchild::ON_LINE.set(None);
+    let said = crate::testchild::log_lines().join("\n");
+    for line in [
+        format!("The orphan guardian (pid {guardian}) had ended"),
+        "unregistering a child from the orphan guardian".into(),
+    ] {
+        assert!(said.contains(&line), "{line}: {said}");
+    }
     drop(first.kill());
 }
 

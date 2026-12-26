@@ -220,17 +220,16 @@ fn drain(
         let mut chunk = [0u8; 8192];
         let mut told = false;
         loop {
-            let n = read_some(&mut r, &mut chunk);
-            let mut c = shared.lock().unwrap_or_else(|p| p.into_inner());
-            let n = match n {
+            let n = match read_some(&mut r, &mut chunk) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => {
                     log::warn!("The output of a program could not be read to its end: {e}");
-                    c.truncated = true;
+                    shared.lock().unwrap_or_else(|p| p.into_inner()).truncated = true;
                     break;
                 }
             };
+            let mut c = shared.lock().unwrap_or_else(|p| p.into_inner());
             c.seen = c.seen.saturating_add(n as u64);
             let room = max.saturating_sub(c.bytes.len());
             c.bytes.extend_from_slice(&chunk[..n.min(room)]);

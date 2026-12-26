@@ -615,6 +615,7 @@ impl Scope {
         let mut slots = lock(&self.inner.slots);
         let any_child = slots.iter().any(|s| s.child.is_some());
         let os = any_child.then(OnceRead::now);
+        let mut ended = Vec::new();
         for (i, slot) in slots.iter_mut().enumerate() {
             let (Some(mut child), Some(os)) = (slot.child.take(), os.as_ref()) else {
                 continue;
@@ -627,9 +628,9 @@ impl Scope {
                     None => HowEnded::Ended,
                 });
             }
-            child.kill_on(os).logged(&slot.program);
+            ended.push((child.kill_on(os), slot.program.clone()));
         }
-        slots
+        let reports = slots
             .iter()
             .map(|s| Report {
                 id: s.id,
@@ -638,7 +639,13 @@ impl Scope {
                 how: s.how.unwrap_or(HowEnded::Exited(None)),
                 guarded: s.guarded,
             })
-            .collect()
+            .collect();
+        drop(slots);
+        // Said after the lock.
+        for (left, program) in ended {
+            left.logged(&program);
+        }
+        reports
     }
 
     /// One read of the process table: members that are still there after [`Scope::end_children`] (they left their group:

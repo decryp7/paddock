@@ -925,20 +925,24 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
 fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
     use crate::identity::{micros_from_ticks, parse_btime};
     use std::sync::OnceLock;
-    static BOOT: OnceLock<Option<u64>> = OnceLock::new();
-    let boot = (*BOOT.get_or_init(|| {
-        let read = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string());
-        let boot = read.and_then(|t| parse_btime(&t).ok_or_else(|| "it holds no boot time".into()));
-        match boot {
-            Ok(boot) => Some(boot),
-            Err(why) => {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BOOT: OnceLock<Result<u64, String>> = OnceLock::new();
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let boot = match BOOT.get_or_init(|| {
+        let text = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string())?;
+        parse_btime(&text).ok_or_else(|| "it holds no boot time".into())
+    }) {
+        Ok(boot) => *boot,
+        Err(why) => {
+            // Said after the cell is set, and once: a logger may ask for a start time itself.
+            if !SAID.swap(true, Ordering::Relaxed) {
                 log::warn!(
                     "The boot time could not be read from /proc/stat ({why}): no process can be identified, so none is ended by pid"
                 );
-                None
             }
+            return None;
         }
-    }))?;
+    };
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
     micros_from_ticks(boot, ticks, hz).map(crate::StartTime::from_micros)
