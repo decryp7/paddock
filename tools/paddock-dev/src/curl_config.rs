@@ -64,8 +64,8 @@ mod tests {
         );
         let mut c = paddock_proc::command("curl");
         c.args(["-q", "-K", "-"]);
-        let r = run_bounded_with_input(c, cfg.into_bytes(), Limits::new(std::time::Duration::from_secs(20))).unwrap();
-        assert!(r.success(), "{}", r.stderr_text());
+        let r = run_bounded_with_input(c, cfg.into_bytes(), Limits::hang_guarded()).unwrap();
+        assert!(r.success(), "{}", crate::log_text::describe_output(&r));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello");
         assert_eq!(r.stdout_text().trim(), out.display().to_string());
     }

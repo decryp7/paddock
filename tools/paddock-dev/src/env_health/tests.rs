@@ -518,12 +518,8 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
     let git = |args: &[&str]| {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(dir.path()).args(args);
-        let out = paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 14),
-        )
-        .unwrap();
-        assert!(out.success(), "{}", out.stderr_text());
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 14)).unwrap();
+        assert!(out.success(), "{}", crate::log_text::describe_output(&out));
     };
     git(&["init", "-q"]);
     git(&["config", "--local", "paddock.health.disk-warn-percent", "55"]);
@@ -876,8 +872,8 @@ mod real {
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args);
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)).max_output(1 << 16)).unwrap();
-        assert!(out.success(), "{args:?}: {}", out.stderr_text());
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 16)).unwrap();
+        assert!(out.success(), "{args:?}: {}", crate::log_text::describe_output(&out));
     }
 
     #[test]
@@ -1029,12 +1025,8 @@ mod schedule {
         let git = |args: &[&str]| {
             let mut cmd = crate::git_env::git();
             cmd.arg("-C").arg(&repo).args(args);
-            let out = paddock_proc::run_bounded(
-                cmd,
-                paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 14),
-            )
-            .unwrap();
-            assert!(out.success(), "{}", out.stderr_text());
+            let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(1 << 14)).unwrap();
+            assert!(out.success(), "{}", crate::log_text::describe_output(&out));
         };
         git(&["init", "-q"]);
         git(&["config", "--local", "paddock.worktreeRoot", &dt.join("wt").display().to_string()]);

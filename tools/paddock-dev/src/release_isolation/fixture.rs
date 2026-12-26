@@ -269,15 +269,21 @@ fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn run(env: &Env, dir: &Path, program: &str, args: &[&str]) {
+fn run(env: &Env, dir: &Path, program: &str, args: &[&str]) -> String {
     let mut cmd = command(program);
     cmd.args(args).current_dir(dir);
     env.clear_into(&mut cmd);
     for (k, v) in &env.0 {
         cmd.env(k, v);
     }
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(60))).expect("the program starts");
-    assert!(out.success(), "{program} {args:?}: {}", out.stderr_text());
+    ended_well(cmd, &format!("{program} {args:?}"))
+}
+
+/// What `cmd` wrote on standard output. Its run time is the machine's: only a hang ends it, and a failure says how it ended.
+fn ended_well(cmd: std::process::Command, what: &str) -> String {
+    let out = run_bounded(cmd, Limits::hang_guarded()).expect("the program starts");
+    assert!(out.success(), "{what}: {}", crate::log_text::describe_output(&out));
+    out.stdout_text().trim().to_string()
 }
 
 /// Marks a fake program executable (Unix; a no-op elsewhere): the probes find programs only when the job could run them.
@@ -389,11 +395,7 @@ impl Fixture {
             for (k, v) in &env.0 {
                 cmd.env(k, v);
             }
-            run_bounded(cmd, Limits::new(Duration::from_secs(60)))
-                .expect("git rev-parse")
-                .stdout_text()
-                .trim()
-                .to_string()
+            ended_well(cmd, "git rev-parse HEAD")
         };
         env.0.insert("GITHUB_SHA".into(), head);
         // The archives and an extracted source.
@@ -499,11 +501,7 @@ impl Fixture {
         for (k, v) in &self.env.0 {
             cmd.env(k, v);
         }
-        run_bounded(cmd, Limits::new(Duration::from_secs(60)))
-            .expect("git rev-parse")
-            .stdout_text()
-            .trim()
-            .to_string()
+        ended_well(cmd, "git rev-parse HEAD")
     }
 
     fn archive_dir(&self) -> PathBuf {
@@ -737,8 +735,7 @@ impl Fixture {
                     let link = self.target.join("release");
                     let mut cmd = command("cmd");
                     cmd.args(["/c", "mklink", "/J"]).arg(&link).arg(&kept);
-                    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30))).expect("cmd starts");
-                    assert!(out.success(), "mklink /J: {}{}", out.stdout_text(), out.stderr_text());
+                    ended_well(cmd, "mklink /J");
                 }
             }
             Leak::ConfigTrackedModified => {

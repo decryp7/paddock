@@ -138,12 +138,8 @@ fn git(root: &Path, args: &[&str]) {
     cmd.args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(root);
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(60))).unwrap();
-    assert!(
-        matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.success()),
-        "git {args:?}: {}",
-        out.stderr_text()
-    );
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()).unwrap();
+    assert!(out.success(), "git {args:?}: {}", paddock_dev::log_text::describe_output(&out));
 }
 
 fn write_all(root: &Path, files: &Value) {
