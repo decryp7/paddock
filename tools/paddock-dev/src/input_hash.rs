@@ -7,6 +7,7 @@
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
 
+use crate::ci_rust_pin::channel_of;
 use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -189,6 +190,11 @@ pub fn resolve_rustc(env: &dyn Fn(&str) -> Option<String>, configs: &[String]) -
 /// `.cargo` folder from the tool's own up to the filesystem root, the other `*.toml` files of the tool's `.cargo` (what
 /// `include` pulls in), then `$CARGO_HOME`'s; only files that exist, without duplicates.
 pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    configs_from(&root.join("tools/paddock-dev"), root, env)
+}
+
+/// [`config_files`] from the folder `start` upwards: from the folder above `root` they are the machine's alone, none of a commit's.
+fn configs_from(start: &Path, root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let tool = root.join("tools/paddock-dev");
     let mut out: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
@@ -202,7 +208,7 @@ pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pa
             out.push(p);
         }
     };
-    for dir in tool.ancestors() {
+    for dir in start.ancestors() {
         let cargo = dir.join(".cargo");
         add(cargo.join("config.toml"));
         add(cargo.join("config"));
@@ -232,6 +238,16 @@ pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pa
 pub trait Exec {
     /// Runs `program args...` in `cwd` with `stdin` and returns standard output, or a message when it failed.
     fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError>;
+
+    /// What `<program> -vV` says in `cwd`: the compiler that rustup finds from there, or that of the pin `toolchain`.
+    fn compiler(&self, program: &str, toolchain: Option<&str>, cwd: &Path) -> Result<String, CliError> {
+        match toolchain {
+            None => self.run(program, &["-vV"], cwd, None),
+            Some(t) => Err(CliError::failure(format!(
+                "{program} of the toolchain {t} cannot be asked for here"
+            ))),
+        }
+    }
 }
 
 /// The most one output pipe is read into: a reply past it ends the child's tree and is an error.
@@ -306,6 +322,24 @@ impl Exec for Real {
         }
         out.stdout().text().map_err(|cut| fail(cut.to_string()))
     }
+
+    fn compiler(&self, program: &str, toolchain: Option<&str>, cwd: &Path) -> Result<String, CliError> {
+        let Some(toolchain) = toolchain else {
+            return self.run(program, &["-vV"], cwd, None);
+        };
+        let fail = |why: String| CliError::failure(format!("{program} of the toolchain {toolchain}: {why}"));
+        let mut cmd = proc_command(program);
+        // The variable outranks every pin file and override; a question installs nothing.
+        cmd.arg("-vV")
+            .current_dir(cwd)
+            .env("RUSTUP_TOOLCHAIN", toolchain)
+            .env("RUSTUP_AUTO_INSTALL", "0");
+        let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| fail(e.to_string()))?;
+        if !out.success() {
+            return Err(fail(out.stderr().shown().trim().to_string()));
+        }
+        out.stdout().text().map_err(|cut| fail(cut.to_string()))
+    }
 }
 
 /// The computed input hash.
@@ -335,14 +369,91 @@ pub fn toolchain(
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
-    let rustc = resolve_rustc(env, &configs);
-    let compiler = compiler_lines(&exec.run(&rustc, &["-vV"], cwd, None)?);
+    toolchain_of(exec, env, vars, root, &configs, None, cwd)
+}
+
+/// [`toolchain`] with the texts of the cargo configs, and the pin when it is not the one that rustup finds from `cwd`.
+fn toolchain_of(
+    exec: &dyn Exec,
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &[(String, String)],
+    root: &Path,
+    configs: &[String],
+    pin: Option<&str>,
+    cwd: &Path,
+) -> Result<(String, String), CliError> {
+    let compiler = compiler_lines(&exec.compiler(&resolve_rustc(env, configs), pin, cwd)?);
     let digests = configs
         .iter()
         .filter(|c| !only_names_build_folder(c))
         .map(|c| config_digest(exec, root, c))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((compiler, flag_lines(vars, &digests)))
+}
+
+/// [`toolchain`] as a clean checkout of the commit `rev` has it: its cargo configs and its compiler pin come from the commit, the configs
+/// above the repository and in `CARGO_HOME` from the machine. The compiler is asked outside the checkout, so nothing that the checkout
+/// names is started.
+fn toolchain_at(
+    exec: &dyn Exec,
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &[(String, String)],
+    root: &Path,
+    tool_dir: &str,
+    rev: &str,
+) -> Result<(String, String), CliError> {
+    const PINS: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
+    // The folders of the commit, closest first, each as the start of a path.
+    let dirs: Vec<String> = std::iter::successors(Some(tool_dir), |d| d.rsplit_once('/').map(|(up, _)| up))
+        .map(|d| format!("{d}/"))
+        .chain([String::new()])
+        .collect();
+    let asked: Vec<String> = dirs
+        .iter()
+        .flat_map(|d| [".cargo"].iter().chain(&PINS).map(move |n| format!("{d}{n}")))
+        .collect();
+    let mut args = vec!["ls-tree", "-r", "-z", "--name-only", rev, "--"];
+    args.extend(asked.iter().map(String::as_str));
+    let listed = exec.run("git", &args, root, None)?;
+    let held: Vec<&str> = listed.split('\0').filter(|n| !n.is_empty()).collect();
+    // per-item: a handful of small files, once per question.
+    let read = |path: &str| exec.run("git", &["show", &format!("{rev}:{path}")], root, None);
+
+    let mut configs = Vec::new();
+    for (i, dir) in dirs.iter().enumerate() {
+        let cargo = format!("{dir}.cargo/");
+        let mut names = vec!["config.toml", "config"];
+        if i == 0 {
+            // git lists them in byte order.
+            let others = held.iter().filter_map(|h| h.strip_prefix(cargo.as_str()));
+            names.extend(others.filter(|n| n.ends_with(".toml") && *n != "config.toml" && !n.contains('/')));
+        }
+        for path in names.iter().map(|n| format!("{cargo}{n}")) {
+            if held.contains(&path.as_str()) {
+                configs.push(read(&path)?);
+            }
+        }
+    }
+    if let Some(above) = root.parent() {
+        let machine = configs_from(above, root, env);
+        configs.extend(machine.iter().filter_map(|p| std::fs::read_to_string(p).ok()));
+    }
+
+    // The variable outranks the file, in the commit's own checkout too.
+    let chosen = env("RUSTUP_TOOLCHAIN").is_some_and(|t| !t.is_empty());
+    let pin = dirs
+        .iter()
+        .flat_map(|d| PINS.iter().map(move |n| format!("{d}{n}")))
+        .find(|p| !chosen && held.contains(&p.as_str()));
+    let pin = match pin {
+        None => None,
+        Some(path) => Some(
+            channel_of(&read(&path)?)
+                .ok_or_else(|| CliError::failure(format!("{path} of {rev} names no channel, so its compiler is not known")))?,
+        ),
+    };
+    let outside = root.ancestors().last().unwrap_or(root);
+    toolchain_of(exec, env, vars, root, &configs, pin.as_deref(), outside)
 }
 
 /// Computes the hash for the repository at `root`.
@@ -367,8 +478,8 @@ pub fn compute_for(
     compute_at(exec, env, vars, root, tool_dir, "HEAD")
 }
 
-/// [`compute_for`] over the inputs as commit `rev` holds them (`git ls-tree <rev>`), with the toolchain of the checkout at `root`: the
-/// hash of another commit's tool, for example `origin/main`'s, which `./dev land` runs the push check with (user decision 758). The
+/// [`compute_for`] for the commit `rev`: the hash that a clean checkout of it computes, whatever the checkout at `root` holds
+/// ([`toolchain_at`]). For example that of `origin/main`'s tool, which `./dev land` runs the push check with (user decision 758). The
 /// `dirty` flag still describes the checkout's own files, so it is only meaningful for `HEAD`.
 pub fn compute_at(
     exec: &dyn Exec,
@@ -389,7 +500,11 @@ pub fn compute_at(
         exec.run("git", &["show", &format!("{rev}:{tool_dir}/inputs.txt")], root, None)?
     };
     let inputs = parse_inputs(&list)?;
-    let (compiler, flags) = toolchain(exec, env, vars, root, &tool)?;
+    let (compiler, flags) = if rev == "HEAD" {
+        toolchain(exec, env, vars, root, &tool)?
+    } else {
+        toolchain_at(exec, env, vars, root, tool_dir, rev)?
+    };
     let mut git_args: Vec<&str> = vec!["ls-tree", rev, "--"];
     git_args.extend(inputs.iter().map(String::as_str));
     let tree = exec.run("git", &git_args, root, None)?;
@@ -733,6 +848,109 @@ mod tests {
         assert_eq!(back.hash, at_first, "the older commit's hash, read at it");
         assert_ne!(head.hash, at_first, "positive control: the commits' tools differ");
         assert_eq!(back.inputs, ["tools/paddock-dev", "crates/a"], "its own input list");
+    }
+
+    /// A red proof is pushed from a worktree whose compiler pin and cargo configuration differ from main's (roadmap 1810): the hash of
+    /// main's tool is the one main's own checkout computes, and nothing that the worktree names is asked.
+    #[test]
+    fn the_hash_at_another_commit_takes_its_compiler_and_cargo_configuration_too() {
+        /// `rustc` as rustup starts it: the pin of the closest file above the working folder, or the one it was given.
+        struct GitAndRustup;
+        impl Exec for GitAndRustup {
+            fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
+                if program == "git" {
+                    return Real.run(program, args, cwd, stdin);
+                }
+                let pin = cwd
+                    .ancestors()
+                    .find_map(|d| std::fs::read_to_string(d.join("rust-toolchain.toml")).ok());
+                Ok(format!(
+                    "release: {program} {}\n",
+                    pin.and_then(|t| channel_of(&t)).unwrap_or_default()
+                ))
+            }
+            fn compiler(&self, program: &str, toolchain: Option<&str>, cwd: &Path) -> Result<String, CliError> {
+                match toolchain {
+                    Some(t) => Ok(format!("release: {program} {t}\n")),
+                    None => self.run(program, &["-vV"], cwd, None),
+                }
+            }
+        }
+        let d = repo();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let who = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            let args: Vec<&str> = who.iter().chain(args).copied().collect();
+            Real.run("git", &args, root, None).unwrap()
+        };
+        let write = |path: &str, text: &str| {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let pin = |channel: &str| write("rust-toolchain.toml", &format!("[toolchain]\nchannel = \"{channel}\"\n"));
+        let hash = |rev: &str| {
+            compute_at(&GitAndRustup, &|_: &str| None, &[], root, "tools/paddock-dev", rev)
+                .map(|h| h.hash)
+                .map_err(|e| e.text())
+        };
+        git(&["init", "-q"]);
+        pin("1.0.0");
+        write(".cargo/config.toml", "[target.x]\nlinker = \"one\"\n");
+        write("tools/paddock-dev/.cargo/more.toml", "[net]\noffline = true\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "main"]);
+        git(&["branch", "main-copy"]);
+        let own = hash("HEAD").unwrap();
+        assert_eq!(hash("main-copy").unwrap(), own, "the same files give one hash");
+        // The worktree goes on, one thing at a time: main's hash stays, its own moves.
+        let differs: [(&str, &dyn Fn()); 4] = [
+            ("the compiler", &|| pin("2.0.0")),
+            ("the configuration", &|| {
+                write(".cargo/config.toml", "[target.x]\nlinker = \"two\"\n")
+            }),
+            ("the compiler program", &|| {
+                write(".cargo/config.toml", "[build]\nrustc = \"./other\"\n")
+            }),
+            ("a file that main does not have", &|| {
+                write("tools/.cargo/config.toml", "[net]\nretry = 9\n")
+            }),
+        ];
+        let mut last = own.clone();
+        for (what, change) in differs {
+            change();
+            let now = hash("HEAD").unwrap();
+            assert_ne!(now, last, "positive control: {what} counts");
+            last = now;
+            assert_eq!(hash("main-copy").unwrap(), own, "{what} of the worktree is not main's");
+        }
+        // A pin without a channel (a `path` names a folder of programs) is not known, never the default compiler.
+        write("rust-toolchain.toml", "[toolchain]\npath = \"x\"\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "path"]);
+        git(&["branch", "path"]);
+        let why = hash("path").unwrap_err();
+        assert!(why.contains("rust-toolchain.toml of path names no channel"), "{why}");
+    }
+
+    /// The pin goes to rustup, which installs nothing for a question.
+    #[cfg(unix)]
+    #[test]
+    fn the_real_compiler_gets_the_pin_and_installs_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let rustc = d.path().join("rustc");
+        std::fs::write(&rustc, "#!/bin/sh\necho \"$1 $RUSTUP_TOOLCHAIN $RUSTUP_AUTO_INSTALL\"\n").unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = Real.compiler(rustc.to_str().unwrap(), Some("1.2.3"), d.path()).unwrap();
+        assert_eq!(said, "-vV 1.2.3 0\n");
     }
 
     #[test]

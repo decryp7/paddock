@@ -11,7 +11,10 @@ Conventional Commits; one semver tag for the whole repo.
   `--set all`. Before, both ran every host test of what the branch had changed.
 - A push of a red proof (`measure/*`) is checked by main's tool, never by the branch's own, which may have guards taken out. Only rows that start
   nothing of the checked tree run; the output names the others. Such a branch is pushed alone. New: `./dev hooks main-tool`.
-- After this lands, run `./dev hooks install` once in a checkout of `origin/main`. Until then the older hook refuses a red proof through the new tool.
+- After this lands, run `./dev hooks install` once in a checkout of `origin/main`. Until then the older hook starts the branch's
+  own tool, which refuses a red proof only when the branch already holds this change.
+- The hash of another commit's tool (`./dev land`, `./dev hooks install`, a red proof) takes that commit's compiler pin and cargo configuration, no longer those
+  of the checkout that asks.
 
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 

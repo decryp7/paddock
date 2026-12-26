@@ -409,14 +409,21 @@ pub fn release_self() {
     }
 }
 
-/// The hash of the tool that `origin/main` holds: what [`crate::input_hash::EMBEDDED`] says in a binary built from it.
+/// The hash of the tool that `origin/main` holds: what [`crate::input_hash::EMBEDDED`] says in a binary built from it. `Err` names the
+/// next step.
 pub fn main_hash(root: &Path) -> Result<String, String> {
     use crate::input_hash::{Real, compute_at};
     let env = |k: &str| std::env::var(k).ok();
     let vars: Vec<(String, String)> = crate::process_env::vars().collect();
     compute_at(&Real, &env, &vars, root, "tools/paddock-dev", "origin/main")
         .map(|h| h.hash)
-        .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))
+        .map_err(|e| {
+            format!(
+                "the hash of origin/main's tool could not be computed: {}. Run `git fetch origin`, then `./dev self hash` in a checkout of \
+                 origin/main, which also installs the compiler that main pins, then this again",
+                e.message.trim_end_matches('.')
+            )
+        })
 }
 
 /// Main's tool and its hash: this binary when it is that build, else the cached one. It builds nothing; `Err` names the next step.
@@ -509,6 +516,16 @@ mod tests {
 
     fn env_for(home: &Path) -> HashMap<String, String> {
         HashMap::from([("PADDOCK_DEV_HOME".to_string(), home.display().to_string())])
+    }
+
+    #[test]
+    fn a_hash_of_main_that_is_not_known_names_the_next_step() {
+        let d = tempfile::tempdir().unwrap();
+        let why = main_hash(d.path()).unwrap_err();
+        assert!(
+            why.contains("could not be computed: git show") && why.contains("Run `git fetch origin`"),
+            "{why}"
+        );
     }
 
     #[test]
