@@ -724,7 +724,8 @@ mod tests {
         assert_eq!(left, [true, true, false, false], "{err}");
         assert_eq!(code, 0, "{err}");
         for kept in &folders[..2] {
-            assert!(err.contains(&format!("::warning::job-tmpdir: {} stays: ", kept.display())), "{err}");
+            let name = kept.file_name().unwrap().to_str().unwrap();
+            assert!(err.contains(&format!("{name} stays: whether its runner folder")), "{err}");
         }
     }
 

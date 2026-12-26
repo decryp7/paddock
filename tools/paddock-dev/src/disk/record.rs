@@ -106,7 +106,8 @@ impl Record {
                     '\n' => out.push_str("\\n"),
                     '\r' => out.push_str("\\r"),
                     '\t' => out.push_str("\\t"),
-                    c if c.is_control() => out.push(' '),
+                    // Not left out: `link` would name another folder, which is not there, and what belongs to this one would be deleted.
+                    c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
                     c => out.push(c),
                 }
             }
@@ -229,9 +230,10 @@ mod tests {
     }
 
     #[test]
-    fn a_record_survives_its_own_text_including_quotes_and_backslashes() {
+    fn a_record_survives_its_own_text_including_quotes_backslashes_and_control_characters() {
         let mut r = sample();
         r.owner = "a\\b\"c".into();
+        r.link = "/wt/a\0b\u{1b}\n\u{85}".into();
         assert_eq!(Record::parse(&r.render()).unwrap(), r);
     }
 
