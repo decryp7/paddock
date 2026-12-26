@@ -28,7 +28,7 @@ pub use windows::{ElevatedWindowsService, WindowsRun, WindowsService};
 
 use crate::error::ServiceError;
 use crate::paths::{is_appimage_path, launchd_plist_path, systemd_unit_path};
-use crate::port::{AppServiceStatus, Output, RegisterError, RunError, System};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
 use crate::spec::{Kind, ServiceSpec};
 use paddock_env::{Os, Vars};
 use paddock_proc::RunState;
@@ -471,28 +471,19 @@ pub trait Backend: Send {
 pub(crate) const ANSWER_TRIES: u32 = 5;
 pub(crate) const ANSWER_PAUSE: Duration = Duration::from_secs(1);
 
-/// Runs a step that may be run twice, until it answers, [`ANSWER_TRIES`] times at most. The number says at which try it answered.
-///
-/// # Errors
-/// Why there is no answer.
-pub(crate) fn answered(
-    sys: &mut dyn System,
+/// Whether a step that may be run twice is run again after try number `tries`: it was started and gave no answer.
+pub(crate) fn ask_again(
     program: &str,
     args: &[&str],
-) -> Result<(Output, u32), RunError> {
-    let mut tries = 1;
-    loop {
-        let why = match sys.run(program, args) {
-            Ok(out) => return Ok((out, tries)),
-            Err(why) => why,
-        };
-        if tries == ANSWER_TRIES || matches!(why, RunError::NotStarted(_)) {
-            return Err(why);
-        }
-        log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
-        tries += 1;
-        sys.pause(ANSWER_PAUSE);
+    got: &Result<Output, RunError>,
+    tries: u32,
+) -> bool {
+    let Err(why) = got else { return false };
+    if tries >= ANSWER_TRIES || matches!(why, RunError::NotStarted(_)) {
+        return false;
     }
+    log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
+    true
 }
 
 pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {

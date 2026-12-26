@@ -10,8 +10,9 @@
 )]
 
 use super::{
-    Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration, Target, UnitFile,
-    UnitFileState, UnitOrigin, UnregisterError, answered, as_started, no_answer, with_failure,
+    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
+    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, ask_again, no_answer,
+    with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -109,10 +110,15 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
-        let mut all: Vec<&str> = systemctl_scope(self.spec.kind()).to_vec();
-        all.extend_from_slice(args);
-        let answer = answered(self.sys.as_mut(), SYSTEMCTL, &all);
-        Self::judged(args, answer.map(|(out, _)| out))
+        let mut tries = 1;
+        loop {
+            let got = self.ctl(args);
+            if !ask_again(SYSTEMCTL, args, &got, tries) {
+                return Self::judged(args, got);
+            }
+            tries += 1;
+            self.sys.pause(ANSWER_PAUSE);
+        }
     }
 
     /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the answer is then the reason, and

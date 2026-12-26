@@ -12,9 +12,9 @@
 )]
 
 use super::{
-    Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration, Target, UnitFile,
-    UnitFileState, UnitOrigin, UnregisterError, answered, as_started, as_written, no_answer,
-    with_failure,
+    ANSWER_PAUSE, Backend, Capabilities, Inspection, Job, LastExit, Mechanism, Registration,
+    Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started, as_written,
+    ask_again, no_answer, with_failure,
 };
 use crate::parse::{
     SC_DEMAND_START, SC_DISABLED, SC_RUNNING, SC_SERVICE_SPECIFIC, SC_STOPPED, has_last_exit,
@@ -22,7 +22,7 @@ use crate::parse::{
     startup_switched_off,
 };
 use crate::paths::{REG, SC, WINDOWS_RUN_KEY, WINDOWS_STARTUP_APPROVED_KEY};
-use crate::port::{Elevator, RegisterError, RunError, System};
+use crate::port::{Elevator, Output, RegisterError, RunError, System};
 use crate::render::{
     ScmConfig, event_source_commands, event_source_remove_command, sc_commands, scm_config,
     windows_command_line,
@@ -352,6 +352,20 @@ fn no_setup(why: &str) -> String {
 }
 
 impl WindowsService {
+    /// Runs `sc` until it answers, [`ANSWER_TRIES`](super::ANSWER_TRIES) times at most; the number says at which try. It names each call to the
+    /// system itself: an app's audit of the elevated step reads them here.
+    fn answered(&mut self, args: &[&str]) -> Result<(Output, u32), RunError> {
+        let mut tries = 1;
+        loop {
+            let got = self.sys.run(SC, args);
+            if !ask_again(SC, args, &got, tries) {
+                return got.map(|out| (out, tries));
+            }
+            tries += 1;
+            self.sys.pause(ANSWER_PAUSE);
+        }
+    }
+
     /// Everything before the first start: the service is made, set up, and read back.
     ///
     /// # Errors
@@ -359,7 +373,7 @@ impl WindowsService {
     fn make(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         for call in sc_commands(config) {
             let args: Vec<&str> = call.iter().map(String::as_str).collect();
-            match answered(self.sys.as_mut(), SC, &args).map_err(|e| no_answer(SC, &e))? {
+            match self.answered(&args).map_err(|e| no_answer(SC, &e))? {
                 (o, _) if o.success() => {}
                 // The try that gave no answer has made it.
                 (o, tries)
@@ -374,7 +388,8 @@ impl WindowsService {
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
     /// command line that was written, the checked program with its arguments.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
-        let (out, _) = answered(self.sys.as_mut(), SC, &["qc", &config.name])
+        let (out, _) = self
+            .answered(&["qc", &config.name])
             .map_err(|e| no_answer(SC, &e))?;
         let held = out
             .success()
@@ -399,7 +414,7 @@ impl WindowsService {
     /// Deletes a service that was made and never started, because it is not what was written or because nobody could check it: Windows would
     /// start it with the computer, and it runs as the system, so a service nobody checked must not run once. The answer says what became of it.
     fn take_back(&mut self, name: &str) -> String {
-        match answered(self.sys.as_mut(), SC, &["delete", name]) {
+        match self.answered(&["delete", name]) {
             Ok((o, _))
                 if o.success()
                     || o.code == Some(sc_exit::DOES_NOT_EXIST)
@@ -421,8 +436,9 @@ impl WindowsService {
         if declared.is_empty() {
             return Ok(());
         }
-        let (out, _) =
-            answered(self.sys.as_mut(), SC, &["qprivs", name]).map_err(|e| no_answer(SC, &e))?;
+        let (out, _) = self
+            .answered(&["qprivs", name])
+            .map_err(|e| no_answer(SC, &e))?;
         if !out.success() {
             return Err(sc_failure("sc qprivs", &out));
         }
