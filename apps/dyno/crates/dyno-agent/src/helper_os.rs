@@ -161,10 +161,11 @@ fn elevator() -> Box<dyn Elevator> {
 }
 
 /// What a helper step that did not work says: paddock-service's words, and for a step that has not ended (turning the helper
-/// on or off) where to look next. Windows gives only the exit code of a program with raised rights, so there it says where the reason stands.
+/// on or off) where to look next. Windows gives only the exit code of a program with raised rights. For a code that the helper sets itself (1 to
+/// 3, `dyno-helper`'s `cli::main`) it says where the helper has written the reason; with another one it was ended before it could.
 fn helper_error_text(os: Os, e: paddock_service::privileged::ElevationError) -> String {
     match e {
-        paddock_service::privileged::ElevationError::Failed { .. } => {
+        paddock_service::privileged::ElevationError::Failed { code: Some(1..=3), .. } => {
             match paddock_service::os_log::read_it_in(os, dyno_helper_service::SERVICE_NAME) {
                 Some(place) => format!("{e} The reason and the next step stand in {place}."),
                 None => e.to_string(),
@@ -399,14 +400,20 @@ mod tests {
 
     #[test]
     fn a_failed_helper_step_says_where_windows_keeps_the_reason() {
-        let failed = || paddock_service::privileged::ElevationError::Failed {
-            code: Some(1),
+        let failed = |code| paddock_service::privileged::ElevationError::Failed {
+            code,
             reason: "the elevated program reported an error".into(),
         };
         let place = "Event Viewer > Windows Logs > Application, source DynoHelper";
-        assert!(helper_error_text(Os::Windows, failed()).contains(place));
+        for code in 1..=3 {
+            assert!(helper_error_text(Os::Windows, failed(Some(code))).contains(place));
+        }
+        // Another program or Windows ended it, so the helper has written nothing.
+        for code in [None, Some(0), Some(4), Some(1603), Some(-1_073_741_515)] {
+            assert_eq!(helper_error_text(Os::Windows, failed(code)), failed(code).to_string());
+        }
         for os in [Os::MacOs, Os::Linux] {
-            assert_eq!(helper_error_text(os, failed()), failed().to_string());
+            assert_eq!(helper_error_text(os, failed(Some(1))), failed(Some(1)).to_string());
         }
     }
 

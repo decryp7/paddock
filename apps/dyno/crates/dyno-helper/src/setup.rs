@@ -272,11 +272,25 @@ impl std::error::Error for RefreshError {}
 /// Says a failure in the OS log: the command line has no logger, and on Windows nobody sees what an elevated program prints. Where the OS log
 /// is standard error (Linux) the caller has said it there already.
 pub fn log_failure(why: &str) {
-    log::warn!("{why}");
+    let note = for_the_os_log(why);
+    log::warn!("{note}");
     let os_log = paddock_service::os_log::open(&dyno_helper_service::spec());
     if !os_log.is_standard_error() {
-        os_log.write(log::Level::Error, &without_account_names(why));
+        os_log.write(log::Level::Error, &note);
     }
+}
+
+/// So many characters of one note go to the OS log.
+const MAX_NOTE: usize = 2000;
+
+/// A line break in it would look like a line of its own in the log.
+fn one_line(text: &str) -> String {
+    let line = text.replace(char::is_control, " ");
+    paddock_service::os_log::cut(&line, MAX_NOTE)
+}
+
+fn for_the_os_log(text: &str) -> String {
+    one_line(&without_account_names(text))
 }
 
 /// `text` without the names of the accounts in its paths (`C:\Users\…`, `/Users/…`, `/home/…`).
@@ -295,8 +309,15 @@ fn without_account_names(text: &str) -> String {
     {
         out.push_str(&rest[..end]);
         out.push('…');
-        // An account name can have spaces, so it ends only at what a path or a sentence puts behind it.
-        let name = rest[end..].find(['\\', '/', '"', '\'', '`', ')', ':', ';', ',', '\n']);
+        // An account name can have spaces, so it ends only at what a path or a sentence puts behind it. An apostrophe inside it (O'Neil) is part of it.
+        let name = &rest[end..];
+        let name = name.char_indices().find_map(|(at, c)| {
+            let ends = match c {
+                '\'' => !name[at + 1..].starts_with(char::is_alphanumeric),
+                c => ['\\', '/', '"', '`', ')', ':', ';', ',', '\n'].contains(&c),
+            };
+            ends.then_some(at)
+        });
         rest = name.map_or("", |at| &rest[end + at..]);
     }
     out.push_str(rest);
@@ -368,6 +389,7 @@ fn audit_run(verb: &str, what: &str) {
         "The Dyno helper's elevated {verb} {what} is running from {exe} (process {}).",
         std::process::id()
     );
+    let text = one_line(&text);
     log::warn!("{text}");
     let os_log = paddock_service::os_log::open(&dyno_helper_service::spec());
     if os_log.is_standard_error() {
@@ -556,11 +578,22 @@ mod tests {
             (r"C:\users\ann\a and C:\Users\bob\b", r"C:\users\…\a and C:\Users\…\b"),
             ("(/Users/ann) and /home/bob/x", "(/Users/…) and /home/…/x"),
             ("/home/ann", "/home/…"),
+            (r"C:\Users\Pat O'Neil\x.exe: denied", r"C:\Users\…\x.exe: denied"),
+            ("'/Users/ann' is there", "'/Users/…' is there"),
+            ("'/Users/ann'", "'/Users/…'"),
             (r"C:\Program Files\Dyno Helper: é", r"C:\Program Files\Dyno Helper: é"),
         ] {
-            assert_eq!(without_account_names(text), noted);
+            assert_eq!(for_the_os_log(text), noted);
         }
     }
+
+    #[test]
+    fn a_note_for_the_os_log_is_one_line_with_an_end() {
+        assert_eq!(for_the_os_log("denied\r\nsecond\tline"), "denied  second line");
+        assert_eq!(for_the_os_log(&"x".repeat(MAX_NOTE + 1)).chars().count(), MAX_NOTE);
+        assert_eq!(for_the_os_log("/Users/ann\nx/y"), "/Users/… x/y");
+    }
+
     use dyno_core::helper::HelperHost;
     use dyno_core::helper_paths::{HelperPaths, WindowsRoots};
     use paddock_service::testing::FakeFiles;

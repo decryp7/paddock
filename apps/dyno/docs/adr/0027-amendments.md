@@ -94,7 +94,14 @@ Until now every install ended with the helper switched on, also an update of one
 - "Turn off" also removes a helper that is switched off in the system while its service is still registered. The card in Settings doesn't offer
   that button for "Off" yet.
 - Every failure of `install`, `uninstall` and `refresh`, a wrong command line included, goes to the system's log of the service, because Windows
-  shows nobody what a program with raised rights prints. The names of accounts in paths are left out. On Linux standard error is that log.
+  shows nobody what a program with raised rights prints. Each is one line with a longest length, it never repeats what was typed as `--for`, and
+  the names of accounts in paths are left out. On Linux standard error is that log. Dyno names that log only for the exit codes 1 to 3, which the
+  helper sets itself.
+- Windows: an update that is refused before it touched the service also reads who may change the service itself. Rights that somebody changed are
+  a proof, and the service is removed. Rights that can't be read are none; the message says so.
+- Two limits are proposed as they are. Another version that writes its registration between this install's write and its look right afterwards
+  counts as "not what was written", so its registration goes. And on macOS, when the folder of the program is missing, only the nearest folder
+  that is there is judged, not the ones above it.
 
 Checks: `dyno-helper-service` `turning_on_and_off_asks_once_through_the_os_prompt`, `dyno-helper` `cli::tests`, `dyno-agent`
 `the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on` and
