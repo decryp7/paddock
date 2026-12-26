@@ -1,5 +1,6 @@
 use crate::check::c202::types;
 use crate::cmd::{Flow, Io};
+use paddock_cli::Exit;
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -22,7 +23,14 @@ pub(crate) struct Args {
     root: Option<PathBuf>,
 }
 
-pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let Args { target_dir, windows, root } = args;
-    Flow::Report(types::command(root, target_dir, windows, &types::start))
+    let done = types::command(root, target_dir, windows, &types::start);
+    // CI shows a line as an annotation only when `::error::` begins it.
+    if let Err(e) = &done
+        && e.exit == Exit::CheckBroken
+    {
+        let _ = writeln!(io.err, "::error::{}", e.message);
+    }
+    Flow::Report(done)
 }

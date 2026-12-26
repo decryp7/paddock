@@ -366,7 +366,7 @@ fn cargo_folder(crates: &Path, start: Start<'_>) -> Result<PathBuf, String> {
 pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, start: Start<'_>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let not_measured = |why: String| {
-        CliError::new(Exit::CheckBroken, format!("::error::C202 by type: not measured. {why}"))
+        CliError::new(Exit::CheckBroken, format!("C202 by type: not measured. {why}"))
             .with_hint("Repair the cause named above and run `./dev check dropped-errors` again: nobody has looked yet.")
     };
     // Cargo names files by their real place, and on a CI host the folder of the job is a link.

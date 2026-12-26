@@ -139,6 +139,29 @@ fn each_form_is_a_site_and_names_whose_result_it_was() {
             Some("look"),
         ),
         ("match look() { &(Ok(a)) => a, _ => 0 }", Form::Rest, Some("look")),
+        // A guard lets the rest, and what it names, go on to the next arm.
+        (
+            "match look() { Ok(n) => n, other if late => say(other), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        (
+            "match all.next() { Some(Ok(n)) => n, Some(other) if late => say(other), _ => 0 }",
+            Form::Rest,
+            Some("next"),
+        ),
+        // The fields of another variant are other places.
+        (
+            "match look() { Msg::A { r: Ok(n) } => n, Msg::B { r } => say(r), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        (
+            "match look() { Msg::A { r: Ok(n) } => n, Msg::B { r: Err(e) } => say(e), _ => 0 }",
+            Form::Rest,
+            Some("look"),
+        ),
+        ("match look() { Ok(n) => n, _failed @ Err(_) => 0 }", Form::ErrUnread, Some("look")),
         // An arm that only a test build has reads nothing in what is shipped.
         (
             "match look() { Ok(n) => n, #[cfg(test)] Err(why) => say(why), _ => 0 }",
@@ -193,6 +216,7 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "matches!(look(), Err(Fault::Gone))",
         "match look() { Ok(n) => n, why => say(why) }",
         "match look() { Ok(n) => n, Err(Fault::Gone) => 0, _ => 1 }",
+        "match look() { Ok(n) => n, Err(e) if gone(&e) => 0, _ => 1 }",
         "match text.parse() { Ok(n) => n, _ => 0 }",
         "match &held { Ok(n) => n, _ => 0 }",
         "match look() { Err(why) => say(why), _ => 0 }",
@@ -208,6 +232,11 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "match (a(), b()) { (Ok(a), Ok(b)) => a, (Err(e), _) | (_, Err(e)) => say(e) }",
         "match look() { whole @ Ok(1) => say(whole), rest @ _ => say(rest) }",
         "match look() { Ok(n) => n, #[cfg(test)] Err(_) => 0, Err(why) => say(why) }",
+        "match look() { Ok(n) => n, failed @ Err(_) => return failed }",
+        "if let failed @ Err(_) = look() { say(failed) }",
+        "match look() { Ok(n) => n, Err(e) if late => say(e), Err(e) => tell(e) }",
+        "match (a(), b()) { (Ok(a), Ok(b)) => a, both @ (Err(_), _) => say(both), both @ (_, Err(_)) => say(both) }",
+        "match m { Msg::A { r: Ok(n) } => n, Msg::A { r } => say(r), Msg::B { .. } => 0 }",
         "match next() { Some(Ok(n)) => n, Some(other) => say(other), _ => 0 }",
         "match never() { Ok(n) => n }",
         "let a = Err(why);",

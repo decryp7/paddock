@@ -33,9 +33,10 @@
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
 //! `let _r = r`; the `let` and `match` forms in a macro's arguments; `std::matches!`, `look() == Ok(1)`, and a result that gets a name and
-//! is dropped later; `text.parse().map(read)`, whose error counts as that of the conversion; of an error that a `match` names in part (`Err(Gone) => .., _ => ..`), the
-//! rest. A file that does not parse or can't be read is a finding: it was not looked at. The four forms by type are seen only where some system
-//! builds the code with every feature: not under `cfg(not(feature = ..))` (3 items on 26 December 2026), not under
+//! is dropped later; `text.parse().map(read)`, whose error counts as that of the conversion; of an error that a `match` names in part
+//! (`Err(Gone) => .., _ => ..`, `Err(e) if gone(&e) => .., _ => ..`), the rest; `(.., Ok(n))` beside `(_, _, Err(e))`, which is reported although the
+//! error is read. A file that does not parse or can't be read is a finding: it was not looked at. The four forms by type are seen only where
+//! some system builds the code with every feature: not under `cfg(not(feature = ..))` (3 items on 26 December 2026), not under
 //! `cfg(not(debug_assertions))` (none), and not in a file that no `mod` names (none).
 //! Left out as well, because of 100 finds 95 or more would be right as they are (roadmap 1780). So many stood in the shared crates on
 //! 26 December 2026, counted by type on macOS outside the test kits: `is_ok()` 65, `is_err()` 64, `unwrap_or_else(..)` 395 (most are poisoned
@@ -293,6 +294,8 @@ struct Part {
     at: Vec<String>,
     says: Says,
     line: usize,
+    /// Whether a guard stands behind the pattern: then the rest that it names may go on to the next arm.
+    guarded: bool,
 }
 
 fn below(at: &[String], step: String) -> Vec<String> {
@@ -307,11 +310,23 @@ fn parts(pat: &syn::Pat, at: &[String], out: &mut Vec<Part>) {
             at: at.to_vec(),
             says,
             line,
+            guarded: false,
         })
     };
     match pat {
-        syn::Pat::Ident(i) if i.subpat.as_ref().is_some_and(|(_, inner)| !nobody_reads(inner)) => {
+        syn::Pat::Ident(i) if i.subpat.is_some() => {
+            let from = out.len();
             i.subpat.iter().for_each(|(_, inner)| parts(inner, at, out));
+            // `whole @ ..`: what ends unread below can still be read in the whole.
+            if !i.ident.to_string().starts_with('_') {
+                for p in &mut out[from..] {
+                    p.says = match p.says {
+                        Says::Err { .. } => Says::Err { unread: false },
+                        Says::Rest => Says::Name,
+                        says => says,
+                    };
+                }
+            }
         }
         p if nobody_reads(p) => say(Says::Rest),
         // One with a capital, such as `None`, is no name but a variant.
@@ -336,8 +351,9 @@ fn parts(pat: &syn::Pat, at: &[String], out: &mut Vec<Part>) {
             if p.rest.is_some() {
                 say(Says::Rest);
             }
+            let name = p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
             for f in &p.fields {
-                parts(&f.pat, &below(at, f.member.to_token_stream().to_string()), out);
+                parts(&f.pat, &below(at, format!("{name}.{}", f.member.to_token_stream())), out);
             }
         }
         syn::Pat::Or(p) => p.cases.iter().for_each(|c| parts(c, at, out)),
@@ -375,7 +391,7 @@ fn lost<'a>(found: &[Part], open: Option<usize>, value: &'a syn::Expr) -> Vec<(u
         let around: Vec<&Part> = found.iter().filter(|p| ok.at.starts_with(&p.at)).collect();
         let read = around
             .iter()
-            .any(|p| p.says == Says::Name || matches!(p.says, Says::Err { .. }) && p.at == ok.at);
+            .any(|p| p.says == Says::Name && !p.guarded || matches!(p.says, Says::Err { .. }) && p.at == ok.at);
         // Where nothing takes the rest, the type has no error: the compiler asks for every case.
         let ends = open.or_else(|| around.iter().find(|p| p.says == Says::Rest).map(|p| p.line));
         let value = made(value, &ok.at);
@@ -503,10 +519,15 @@ impl Walk {
         !tests
     }
 
-    /// Patterns beside what they are matched with. `open`: the line, when what fits none of them goes on elsewhere; the arms of a `match` take it all.
-    fn patterns<'a>(&mut self, form: Form, open: Option<usize>, pats: impl IntoIterator<Item = &'a syn::Pat>, value: &syn::Expr) {
+    /// Patterns, each with whether a guard stands behind it, beside what they are matched with. `open`: the line, when what fits none
+    /// of them goes on elsewhere; the arms of a `match` take it all.
+    fn patterns<'a>(&mut self, form: Form, open: Option<usize>, pats: impl IntoIterator<Item = (&'a syn::Pat, bool)>, value: &syn::Expr) {
         let mut found = Vec::new();
-        pats.into_iter().for_each(|p| parts(p, &[], &mut found));
+        for (pat, guarded) in pats {
+            let from = found.len();
+            parts(pat, &[], &mut found);
+            found[from..].iter_mut().for_each(|p| p.guarded = guarded);
+        }
         for p in found.iter().filter(|p| p.says == Says::Err { unread: true }) {
             self.site(p.line, Form::ErrUnread, maker(made(value, &p.at)));
         }
@@ -519,7 +540,7 @@ impl Walk {
     fn matches(&mut self, line: usize, ts: TokenStream) {
         match syn::parse2::<Matches>(ts.clone()) {
             Ok(m) => {
-                self.patterns(Form::MatchesOk, Some(line), [&m.pattern], &m.value);
+                self.patterns(Form::MatchesOk, Some(line), [(&m.pattern, m.guard.is_some())], &m.value);
                 self.visit_expr(&m.value);
                 m.guard.iter().for_each(|g| self.visit_expr(g));
             }
@@ -660,19 +681,19 @@ impl<'ast> Visit<'ast> for Walk {
         }
         if let Some(init) = &l.init {
             let open = init.diverge.as_ref().map(|_| l.let_token.span.start().line);
-            self.patterns(Form::LetElse, open, [&l.pat], &init.expr);
+            self.patterns(Form::LetElse, open, [(&l.pat, false)], &init.expr);
         }
         syn::visit::visit_local(self, l);
     }
 
     fn visit_expr_let(&mut self, l: &'ast syn::ExprLet) {
-        self.patterns(Form::IfLet, Some(l.let_token.span.start().line), [&*l.pat], &l.expr);
+        self.patterns(Form::IfLet, Some(l.let_token.span.start().line), [(&*l.pat, false)], &l.expr);
         syn::visit::visit_expr_let(self, l);
     }
 
     fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
         let arms = m.arms.iter().filter(|a| !only_tests(&a.attrs));
-        self.patterns(Form::Rest, None, arms.map(|a| &a.pat), &m.expr);
+        self.patterns(Form::Rest, None, arms.map(|a| (&a.pat, a.guard.is_some())), &m.expr);
         syn::visit::visit_expr_match(self, m);
     }
 
