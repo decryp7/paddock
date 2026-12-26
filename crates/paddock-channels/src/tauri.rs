@@ -25,8 +25,10 @@ pub fn install<R: Runtime, E>(
     }
     let handle = app.clone();
     let emit: crate::control::Emit = Arc::new(move |e: &ChannelsEvent| {
-        // A failed emit means the app is closing; nothing is left to tell.
-        let _ = handle.emit(EVENT, e);
+        paddock_env::warned(
+            "The windows did not hear of a channel",
+            handle.emit(EVENT, e),
+        );
     });
     let control = build(emit)?;
     app.manage(control.clone());

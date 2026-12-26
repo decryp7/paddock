@@ -15,6 +15,7 @@
 //! - Redirects are never followed (a redirect could leak the message or token to another host; it counts as a rejection).
 //!
 //! Dispatch blocks (rule 10): call it from a job or worker thread, never the UI or an IPC handler.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod config;
 mod control;
