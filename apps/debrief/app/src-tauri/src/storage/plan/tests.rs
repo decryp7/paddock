@@ -264,6 +264,7 @@ fn clearing_refuses_anything_outside_the_category_root() {
         ],
         clearable: Ok(()),
         note: None,
+        partial: false,
     };
     let r = clear(&c, &AtomicBool::new(false), &mut || {});
     assert!(victim.is_file());
@@ -331,4 +332,119 @@ fn ids_from_the_ui_are_parsed_and_unknown_ones_refused() {
         .unwrap_err()
         .contains("unknown storage category"));
     assert!(parse_ids(&vec!["logs".to_string(); 100]).is_err());
+}
+
+/// A file in the place of a folder: reading it as one fails on every system, for an administrator too.
+#[test]
+fn a_category_whose_folder_cannot_be_read_is_not_empty_and_cannot_be_cleared() {
+    let d = TempDir::new("storage-plan-unread");
+    let f = folders(&d.0, Some(SystemTime::now()));
+    write(&d.0.join("tmp").join("debrief-bundles"), 1);
+    write(&d.0.join("logs"), 1);
+    let cats = categories(&f);
+    for id in [CategoryId::BundleExtracts, CategoryId::Logs, CategoryId::ErrorSnapshots] {
+        let row = usage(find(&cats, id), &mut Budget::standard());
+        assert!(!row.clearable && row.capped, "{row:?}");
+        assert!(row.note.unwrap().contains("is not known"), "{id:?}");
+        assert!(clear_one(&f, id).error.unwrap().contains("is not known"), "{id:?}");
+    }
+}
+
+#[test]
+fn one_unreadable_session_folder_stays_and_the_other_is_cleared() {
+    let d = TempDir::new("storage-plan-unread-sessions");
+    let t = clock();
+    let data = d.0.join("data");
+    write(&data.join("sessions"), 1);
+    file_at(&data.join("recovered").join("main").join(SESSION_FILE), 30, t.old);
+    let r = clear_one(&folders(&d.0, Some(t.start)), CategoryId::Sessions);
+    assert_eq!((r.freed_bytes, r.skipped_count), (30, 1));
+    assert!(r.skipped[0].reason.contains("could not look at it"), "{r:?}");
+    assert!(data.join("sessions").is_file());
+}
+
+/// What is inside a shut folder may have been written in this run.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_kept_and_named() {
+    let d = TempDir::new("storage-plan-shut");
+    let t = clock();
+    let root = d.0.join("tmp").join("debrief-bundles");
+    let (shut, old) = (root.join("shut"), root.join("old"));
+    file_at(&old.join("project.debriefproj"), 50, t.old);
+    file_at(&shut.join("project.debriefproj"), 70, t.new);
+    // The folder's own time is old: the only thing that an empty-looking folder has to tell.
+    std::fs::File::open(&shut).unwrap().set_modified(t.old).unwrap();
+    // It may be written and entered, so a delete would succeed for a file whose name is known.
+    let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+    if std::fs::read_dir(&shut).is_ok() {
+        paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+    }
+    let f = folders(&d.0, Some(t.start));
+    let row = usage(find(&categories(&f), CategoryId::BundleExtracts), &mut Budget::standard());
+    assert_eq!((row.clearable_bytes, row.capped), (50, true));
+    assert!(row.note.unwrap().contains("could not be read"));
+    let r = clear_one(&f, CategoryId::BundleExtracts);
+    assert_eq!((r.freed_bytes, r.skipped_count), (50, 1));
+    assert!(r.skipped[0].reason.contains("could not look at it"), "{r:?}");
+}
+
+#[test]
+fn a_folder_with_more_files_than_are_looked_at_is_kept() {
+    let d = TempDir::new("storage-plan-many");
+    let bundle = d.0.join("tmp").join("debrief-bundles").join("many");
+    std::fs::create_dir_all(&bundle).unwrap();
+    for i in 0..=MAX_ITEMS {
+        std::fs::File::create(bundle.join(i.to_string())).unwrap();
+    }
+    let later = SystemTime::now() + Duration::from_secs(60);
+    let f = folders(&d.0, Some(later));
+    let cats = categories(&f);
+    let keep = find(&cats, CategoryId::BundleExtracts).items[0].protect.clone();
+    assert!(
+        keep.unwrap().contains("more than"),
+        "the newest file may be one that was not looked at"
+    );
+}
+
+#[test]
+fn a_stores_folder_that_cannot_be_read_is_listed() {
+    let d = TempDir::new("storage-plan-unread-stores");
+    let data = d.0.join("data");
+    std::fs::create_dir_all(data.join("stores")).unwrap();
+    let f = folders(&d.0, None);
+    #[cfg(unix)]
+    {
+        let _rights = paddock_testkit::shut_folder(&data, 0o000);
+        if std::fs::read_dir(&data).is_ok() {
+            paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+        }
+        let cats = categories(&f);
+        let row = usage(find(&cats, CategoryId::Stores), &mut Budget::standard());
+        assert!(row.capped && !row.clearable && row.exists, "{row:?}");
+        assert!(row.note.unwrap().contains("is not known"));
+    }
+    assert!(categories(&f).iter().any(|c| c.id == CategoryId::Stores));
+}
+
+/// Two levels down, where the look at the ages does not come: all of it stays, not only the part that cannot be read.
+#[cfg(unix)]
+#[test]
+fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
+    let d = TempDir::new("storage-plan-deep");
+    let t = clock();
+    let item = d.0.join("tmp").join("debrief-bundles").join("old");
+    file_at(&item.join("project.debriefproj"), 50, t.old);
+    let shut = item.join("logs").join("shut");
+    std::fs::create_dir_all(&shut).unwrap();
+    let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+    if std::fs::read_dir(&shut).is_ok() {
+        paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+    }
+    let f = folders(&d.0, Some(t.start));
+    let row = usage(find(&categories(&f), CategoryId::BundleExtracts), &mut Budget::standard());
+    assert_eq!((row.bytes, row.clearable_bytes, row.capped), (50, 0, true));
+    let r = clear_one(&f, CategoryId::BundleExtracts);
+    assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
+    assert!(item.join("project.debriefproj").try_exists().unwrap());
 }
