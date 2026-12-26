@@ -1015,6 +1015,26 @@ fn dismissing_is_retried_until_the_dialog_is_found() {
 }
 
 #[test]
+fn an_answer_that_comes_after_its_wait_is_still_heard() {
+    // The main thread was busy: it closes the dialog late, and then there is none to be found any more.
+    let mut asked = Vec::new();
+    let gone = super::taken_down(Duration::ZERO, Duration::ZERO, |answer| {
+        if let Some(first) = asked.first() {
+            let _: &std::sync::mpsc::Sender<bool> = first;
+            let _ = first.send(asked.len() == 1);
+        }
+        asked.push(answer);
+        true
+    });
+    assert!(gone);
+    assert_eq!(asked.len(), 2, "no more tries once it is gone");
+    assert!(!super::taken_down(Duration::ZERO, Duration::ZERO, |_| true));
+    assert!(!super::taken_down(Duration::ZERO, Duration::ZERO, |_| {
+        false
+    }));
+}
+
+#[test]
 fn a_save_report_click_on_a_dialog_that_stayed_up_is_still_carried_out() {
     let seen = Shared::default();
     lock(&seen).dismiss_misses = usize::MAX;
