@@ -275,10 +275,11 @@ impl Egress {
         match host {
             Host::Ipv4(ip) => Ok(vec![ip.into()]),
             Host::Ipv6(ip) => Ok(vec![ip.into()]),
-            Host::Domain(d) => self
-                .lookup
-                .lookup(d.as_ref(), port)
-                .map_err(|_| NetError::Connect(name.to_string())),
+            Host::Domain(d) => paddock_env::known(
+                &format!("the address of {name} could not be looked up"),
+                self.lookup.lookup(d.as_ref(), port),
+            )
+            .ok_or_else(|| NetError::Connect(name.to_string())),
         }
     }
 
@@ -451,6 +452,7 @@ fn read_capped(
             if e.kind() == std::io::ErrorKind::TimedOut {
                 NetError::Timeout(host.to_string())
             } else {
+                paddock_env::warned(&format!("the answer of {host} broke off"), Err(e));
                 NetError::Connect(host.to_string())
             }
         })?;

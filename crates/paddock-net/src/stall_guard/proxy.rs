@@ -38,6 +38,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// A guard listening on a free loopback port, in front of `upstream`.
 pub struct Guard {
     listener: TcpListener,
+    port: u16,
     upstream: String,
     limits: Limits,
     clock: Arc<dyn Clock>,
@@ -92,8 +93,13 @@ impl Guard {
         listener
             .set_nonblocking(true)
             .map_err(StallGuardError::Listener)?;
+        let port = listener
+            .local_addr()
+            .map_err(StallGuardError::Listener)?
+            .port();
         Ok(Guard {
             listener,
+            port,
             upstream: upstream.into(),
             limits,
             clock,
@@ -102,7 +108,7 @@ impl Guard {
 
     /// The port clients connect to.
     pub fn port(&self) -> u16 {
-        self.listener.local_addr().map_or(0, |a| a.port())
+        self.port
     }
 
     /// Serves until a stop request ([`stop`]) or [`Limits::idle_exit`] without a connection. Blocks.
@@ -163,7 +169,8 @@ fn accept_until_idle(shared: &Arc<Shared>, mut accept: impl FnMut() -> std::io::
     }
 }
 
-/// Sends the stop request to the guard on `port`. Returns whether the request was delivered; a missing guard is not an error.
+/// Sends the stop request to the guard on `port`. Returns whether the request was delivered; a missing guard is not an error, and
+/// one that is there ends by itself at [`Limits::idle_exit`].
 pub fn stop(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1))
