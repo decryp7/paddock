@@ -13,6 +13,7 @@ use ::tauri::{
 };
 use paddock_commands::labels::Label;
 use paddock_dialogs::placement::{self, Monitor, Rect};
+use paddock_env::{known, warned};
 use paddock_window::bounds::SavedBounds;
 use paddock_window::close::clean_title;
 
@@ -29,8 +30,8 @@ fn failed(e: impl std::fmt::Display) -> PanelError {
 
 /// A window's outer rectangle in physical px.
 fn outer_rect<R: Runtime>(w: &Window<R>) -> Option<Rect> {
-    let pos = w.outer_position().ok()?;
-    let size = w.outer_size().ok()?;
+    let pos = known("The place of a window is not known", w.outer_position())?;
+    let size = known("The size of a window is not known", w.outer_size())?;
     Some(Rect {
         x: f64::from(pos.x),
         y: f64::from(pos.y),
@@ -48,9 +49,10 @@ pub fn monitors_from(all: &[::tauri::Monitor]) -> Vec<Monitor> {
 
 /// A window's place now: logical place and size on its display, with that display's scale.
 fn bounds_of<R: Runtime>(w: &Window<R>) -> Option<PopOutBounds> {
-    let scale = w.scale_factor().ok()?;
-    let pos = w.outer_position().ok()?.to_logical::<f64>(scale);
-    let size = w.inner_size().ok()?.to_logical::<f64>(scale);
+    let scale = known("The scale of a window is not known", w.scale_factor())?;
+    let pos =
+        known("The place of a window is not known", w.outer_position())?.to_logical::<f64>(scale);
+    let size = known("The size of a window is not known", w.inner_size())?.to_logical::<f64>(scale);
     Some(PopOutBounds {
         x: pos.x,
         y: pos.y,
@@ -62,9 +64,9 @@ fn bounds_of<R: Runtime>(w: &Window<R>) -> Option<PopOutBounds> {
 
 /// What to remember of a window: outer top-left (physical px), inner size (logical px) and the display's scale.
 pub(super) fn saved_of<R: Runtime>(w: &Window<R>) -> Option<SavedBounds> {
-    let scale = w.scale_factor().ok()?;
-    let pos = w.outer_position().ok()?;
-    let size = w.inner_size().ok()?.to_logical::<f64>(scale);
+    let scale = known("The scale of a window is not known", w.scale_factor())?;
+    let pos = known("The place of a window is not known", w.outer_position())?;
+    let size = known("The size of a window is not known", w.inner_size())?.to_logical::<f64>(scale);
     place::remember(
         f64::from(pos.x),
         f64::from(pos.y),
@@ -83,20 +85,25 @@ fn info<R: Runtime>(app: &AppHandle<R>, label: &str, e: &PopOut) -> PopOutInfo {
         title: e.title.clone(),
         bounds: window.as_ref().and_then(bounds_of),
         monitor: window
-            .and_then(|w| w.current_monitor().ok().flatten())
+            .and_then(|w| {
+                known("The screen of a window is not known", w.current_monitor()).flatten()
+            })
             .and_then(|m| m.name().cloned()),
         keep_on_top: e.keep_on_top,
     }
 }
 
 pub(super) fn notify<R: Runtime>(app: &AppHandle<R>, host: &str, event: &PanelsEvent) {
-    let _ = app.emit_to(host, PANELS_EVENT, event);
+    warned(
+        "A window did not hear a change of its pop-outs",
+        app.emit_to(host, PANELS_EVENT, event),
+    );
 }
 
 fn focus_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(w) = crate::tauri::window(app, label) {
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        warned("A pop-out stays minimised", w.unminimize());
+        warned("A pop-out did not get the focus", w.set_focus());
     }
 }
 
@@ -263,11 +270,15 @@ fn build_window<R: Runtime>(
     // Where logical coordinates are not one global space (Windows, Linux with mixed DPI) the builder converted them with
     // some display's scale: set the exact physical place and size now.
     if let Some((x, y)) = at.physical {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-        let _ = window.set_size(PhysicalSize::new(
+        warned(
+            "A pop-out stands at the place that the system chose",
+            window.set_position(PhysicalPosition::new(x, y)),
+        );
+        let sized = window.set_size(PhysicalSize::new(
             p.width.round().max(1.0) as u32,
             p.height.round().max(1.0) as u32,
         ));
+        warned("A pop-out keeps the size that the system chose", sized);
     }
     Ok(())
 }
@@ -402,7 +413,7 @@ pub fn set_keep_on_top<R: Runtime>(
     }
     // Forget the old one first: its destruction must not dock the panel back.
     panels.popouts.remove(caller);
-    let _ = old.destroy();
+    warned("The old window of a pop-out stays open", old.destroy());
     notify(app, &entry.host, &PanelsEvent::Changed);
     Ok(())
 }

@@ -61,6 +61,10 @@ impl EventThread {
                         sink(event);
                     }
                 });
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "whoever waited for the end has given up by now"
+                )]
                 let _ = tx.send(());
             })?;
         Ok(EventThread {
@@ -91,8 +95,10 @@ impl Drop for EventThread {
         match self.done.recv_timeout(self.wait) {
             // A thread that panicked dropped its sender without sending: it has ended all the same.
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                if let Some(t) = self.thread.take() {
-                    let _ = t.join();
+                if let Some(t) = self.thread.take()
+                    && t.join().is_err()
+                {
+                    log::warn!("The thread that listens for power events panicked");
                 }
             }
             Err(RecvTimeoutError::Timeout) => {

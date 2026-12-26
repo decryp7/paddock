@@ -157,7 +157,14 @@ pub fn wants_single_instance(args: &LaunchArgs, safe_mode_env: bool) -> bool {
 pub fn existing(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
-        .filter_map(|p| p.canonicalize().ok())
+        .filter_map(|p| match paddock_env::there(p.canonicalize()) {
+            paddock_env::There::Yes(real) => Some(real),
+            paddock_env::There::No => None,
+            paddock_env::There::NotKnown(why) => {
+                log::warn!("A file that the app was opened with is left out: {why}");
+                None
+            }
+        })
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
 }

@@ -98,4 +98,4 @@ pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,
     VersionedFile,
 };
-pub use warned::warned;
+pub use warned::{known, warned};

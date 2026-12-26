@@ -17,8 +17,11 @@ pub fn install<R: Runtime>(
 ) -> Result<Arc<Checklist>, ListError> {
     let handle = app.clone();
     let emit = Arc::new(move |state: &SetupState| {
-        // A failed emit means the app is closing; nothing is left to tell.
-        let _ = handle.emit(EVENT, state);
+        // Mostly the app is closing.
+        paddock_env::warned(
+            "The windows did not hear a change of the set-up",
+            handle.emit(EVENT, state),
+        );
     });
     let run: Runner = Arc::new(|job| {
         std::thread::Builder::new()

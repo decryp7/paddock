@@ -94,6 +94,24 @@ impl Fixture {
     }
 }
 
+/// The port in the file of an earlier browser would be taken for the port of the new one.
+#[test]
+fn a_port_file_that_stays_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("DevToolsActivePort/held")).unwrap();
+    let mut o = opts(dir.path());
+    o.profile = Profile::Persistent(dir.path().to_path_buf());
+    let nothing = Browser::chromium(dir.path().join("no-browser"));
+    let refused = match Chromium::launch_with(&nothing, &o, Sandbox::On) {
+        Ok(_) => panic!("there is no browser to start"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        refused.contains("the port file of an earlier browser could not be removed"),
+        "{refused}"
+    );
+}
+
 // ---- launching (a fake browser; never a real one) ----
 
 /// Not a test: the orphan guardian of [`browser_owner_process`] (this binary run again, `paddock_proc::guardian`).
@@ -313,7 +331,7 @@ fn running_the_guardian_entry_as_a_plain_test_does_not_start_a_guardian_of_the_w
 fn a_browser_whose_owner_is_killed_is_ended_and_its_throwaway_profile_removed() {
     let d = tempfile::tempdir().unwrap();
     let (mut owner, browser, profile) = start_owner(d.path(), true, false);
-    assert!(profile.exists() && browser.confirmed_running());
+    assert!(profile.try_exists().unwrap() && browser.confirmed_running());
     // SIGKILL through the handle of this process's own child: none of the owner's own clean-up runs.
     owner.kill().unwrap();
     owner.wait().unwrap();
@@ -323,7 +341,7 @@ fn a_browser_whose_owner_is_killed_is_ended_and_its_throwaway_profile_removed() 
         // asserted. Whether the browser is still running is not: the fake ends itself within one watch tick (10 ms) of its owner's
         // death (`a_fake_browser_ends_when_its_owner_dies_even_without_a_guardian`), so a look right after `wait` races it (run 9201).
         // Ended by identity, then waited for, so the test leaves no browser behind (ER-14); the profile goes with the tempdir.
-        let kept = profile.exists();
+        let kept = profile.try_exists().unwrap();
         paddock_proc::kill_tree(browser);
         assert!(
             kept,
@@ -335,7 +353,7 @@ fn a_browser_whose_owner_is_killed_is_ended_and_its_throwaway_profile_removed() 
     }
     let gone = paddock_testkit_start::wait_exited(browser, paddock_testkit::wait::HANG_GUARD)
         && paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
-            !profile.exists()
+            !profile.try_exists().unwrap()
         });
     if !gone {
         // Ended by identity before the test fails, so a failure leaves no browser behind (ER-14).
@@ -354,7 +372,7 @@ fn the_launch_command_line_is_the_one_built_and_the_profile_goes_with_the_browse
     assert!(!args.iter().any(|a| a == "--no-sandbox"));
     let (dir, pid) = (b.profile_dir().to_path_buf(), b.pid().unwrap());
     let id = paddock_proc::ProcessId::of(pid).expect("a running browser has an identity");
-    assert!(dir.exists() && b.is_running());
+    assert!(dir.try_exists().unwrap() && b.is_running());
     assert_eq!(b.exe(), &f.exe());
     assert_eq!(b.ended_by(), EndedBy::Nothing);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
@@ -362,7 +380,7 @@ fn the_launch_command_line_is_the_one_built_and_the_profile_goes_with_the_browse
         b.close_gracefully(paddock_testkit::HANG_GUARD),
         "it exited by itself"
     );
-    assert!(!dir.exists(), "the throwaway profile is gone");
+    assert!(!dir.try_exists().unwrap(), "the throwaway profile is gone");
     assert!(id.has_ended());
     assert!(f.fake.calls().contains(&"Browser.close".to_string()));
     // conformance: grace-free — the first close already ended the browser, so this one waits out no grace
@@ -455,14 +473,17 @@ fn a_kept_profile_is_used_with_its_theme_and_survives_the_close() {
             .contains(&format!("--user-data-dir={}", kept.display()))
     );
     assert!(
-        kept.join("Default/Preferences").is_file(),
+        paddock_testkit::path::is_file(kept.join("Default/Preferences")),
         "the frame colour is written"
     );
     // A kept profile gets the long grace: ending Chrome by force in its shutdown can lose cookies or a sign-in.
     assert_eq!(b.close_grace(), CLOSE_GRACE_KEPT);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
-    assert!(kept.is_dir(), "a kept profile is not removed");
+    assert!(
+        paddock_testkit::path::is_dir(&kept),
+        "a kept profile is not removed"
+    );
 }
 
 #[test]
@@ -873,7 +894,7 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
     });
     assert!(b.close_answered().is_some(), "a close was sent");
     assert!(!b.is_running());
-    assert!(!dir.exists());
+    assert!(!dir.try_exists().unwrap());
 }
 
 /// The starved runner of run 11309 (job 82322) made deterministic: a grace that is already used up when `Browser.close` goes out, as when
@@ -893,7 +914,7 @@ fn a_close_with_no_time_left_is_unanswered_and_ends_the_browser() {
         "no time was left to hear the answer"
     );
     assert!(!b.is_running());
-    assert!(!dir.exists());
+    assert!(!dir.try_exists().unwrap());
 }
 
 #[test]
@@ -2031,7 +2052,7 @@ fn a_sweep_removes_nothing_when_the_process_table_cannot_be_read() {
     let (a, b, c) = (made(4_000_001), made(4_000_002), made(4_000_003));
     assert_eq!(sweep_profiles_by_presence(base.path(), &|_, _| Unknown), 0);
     assert_eq!(sweep_profiles_by_presence(base.path(), &|_, _| Running), 0);
-    assert!(a.exists() && b.exists() && c.exists());
+    assert!(a.try_exists().unwrap() && b.try_exists().unwrap() && c.try_exists().unwrap());
     assert_eq!(
         sweep_profiles_by_presence(base.path(), &|pid, _| if pid == 4_000_002 {
             Running
@@ -2040,7 +2061,7 @@ fn a_sweep_removes_nothing_when_the_process_table_cannot_be_read() {
         }),
         2
     );
-    assert!(!a.exists() && b.exists() && !c.exists());
+    assert!(!a.try_exists().unwrap() && b.try_exists().unwrap() && !c.try_exists().unwrap());
 }
 
 /// `warm_up` runs the browser's `--version` to its end through the shared `paddock_proc::warm_up` (tested there against a
@@ -2143,5 +2164,5 @@ fn the_browser_gets_a_fresh_temp_folder_inside_its_profile() {
     o.profile = Profile::Persistent(kept.clone());
     let (temp, _) = temp_folder_seen(&o, d.path());
     assert_eq!(Path::new(&temp), kept.join(BROWSER_TEMP));
-    assert!(!kept.join(BROWSER_TEMP).join("old").exists());
+    assert!(!kept.join(BROWSER_TEMP).join("old").try_exists().unwrap());
 }

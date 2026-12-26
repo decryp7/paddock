@@ -3430,6 +3430,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "serde",
  "serde_json",

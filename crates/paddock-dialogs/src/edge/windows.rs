@@ -160,15 +160,15 @@ pub fn work_area_of(hwnd: HWND) -> Result<(u32, u32), EdgeError> {
 fn extended_frame_bounds(hwnd: HWND) -> Option<PhysRect> {
     let mut r = RECT::default();
     // SAFETY: `r` is a RECT and the size passed is its size.
-    unsafe {
+    let read = unsafe {
         DwmGetWindowAttribute(
             hwnd,
             DWMWA_EXTENDED_FRAME_BOUNDS,
             (&raw mut r).cast::<c_void>(),
             size_of::<RECT>() as u32,
         )
-    }
-    .ok()?;
+    };
+    paddock_env::known("The visible frame of a dialog is not known", read)?;
     let bounds = PhysRect {
         left: r.left,
         top: r.top,
@@ -255,7 +255,10 @@ unsafe extern "system" fn subclass_proc(
         WM_GETDPISCALEDSIZE => {
             let dpi = wparam.0 as u32;
             let inner = events.inner_for_dpi(dpi)?;
-            let frame = full_frame_at(hwnd, dpi).ok()?;
+            let frame = paddock_env::known(
+                "The frame of a dialog at another scale is not known",
+                full_frame_at(hwnd, dpi),
+            )?;
             let (w, h) = dpi_scaled_outer(inner, dpi, frame);
             // SAFETY: for this message `lparam` points to the SIZE the OS wants filled.
             unsafe {
@@ -268,12 +271,17 @@ unsafe extern "system" fn subclass_proc(
         }
         _ => None,
     }));
+    // conformance: dropped-error — a panic was said by the panic hook, and the window goes on as without this layer.
     if let Ok(Some(answer)) = handled {
         return answer;
     }
     if msg == WM_NCDESTROY {
         // SAFETY: the last message of the window: unhook, then free what `install` leaked.
         unsafe {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the window is gone, and its chain with it"
+            )]
             let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
             drop(Box::from_raw(data as *mut Box<dyn WindowEvents>));
         }

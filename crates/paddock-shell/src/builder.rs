@@ -603,7 +603,8 @@ impl<R: Runtime> Builder<R> {
         }
         let mut health = HealthSetup::new(self.services);
         if !self.in_memory
-            && let Ok(dir) = app.path().app_data_dir()
+            && let Some(dir) =
+                paddock_env::known("Notifications are not kept", app.path().app_data_dir())
         {
             health = health.notifications_file(dir.join("notifications.json"));
         }
@@ -774,7 +775,10 @@ impl<R: Runtime> Builder<R> {
             let dir = if self.in_memory {
                 None
             } else {
-                app.path().app_config_dir().ok()
+                paddock_env::known(
+                    "The answers of the set-up checklist are not kept",
+                    app.path().app_config_dir(),
+                )
             };
             crate::setup::tauri::install(app, items, dir)
                 .map_err(|e| named("the set-up checklist", e))?;

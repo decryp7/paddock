@@ -13,9 +13,21 @@ pub fn warned<E: Display>(what: &str, result: Result<(), E>) {
     }
 }
 
+/// The value, or `None` with the same warning when it could not be had: `known("The size of the window is not known", window.size())`. For
+/// a caller that treats "not known" as an answer of its own.
+pub fn known<T, E: Display>(what: &str, result: Result<T, E>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(why) => {
+            log::warn!("{what}: {why}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::warned;
+    use super::{known, warned};
     use std::sync::Mutex;
 
     struct Kept(Mutex<Vec<String>>);
@@ -39,8 +51,16 @@ mod tests {
         log::set_max_level(log::LevelFilter::Warn);
         warned("The old key stays", Ok::<(), &str>(()));
         warned("The old key stays", Err("the store is locked"));
+        assert_eq!(known("The old key", Ok::<_, &str>(1)), Some(1));
+        assert_eq!(known::<u8, _>("The old key", Err("not there")), None);
         let kept = KEPT.0.lock().unwrap();
         let kept: Vec<_> = kept.iter().filter(|l| l.contains("old key")).collect();
-        assert_eq!(kept, ["WARN The old key stays: the store is locked"]);
+        assert_eq!(
+            kept,
+            [
+                "WARN The old key stays: the store is locked",
+                "WARN The old key: not there"
+            ]
+        );
     }
 }

@@ -3,6 +3,7 @@
 //! only `CHROMIUM_TEST_PATH`, never a browser the user installed: killing a launched system Chrome leaves a code-sign clone
 //! of the whole app behind on macOS, and a test must not touch the browser the user works in (rule 7).
 
+use paddock_env::{There, there};
 use paddock_runtime::OsKind;
 use std::path::{Path, PathBuf};
 
@@ -134,11 +135,23 @@ pub fn candidates(os: OsKind, env: &dyn Fn(&str) -> Option<String>) -> Vec<Brows
 pub fn find(override_var: Option<&str>, downloaded: Option<Browser>) -> Option<Browser> {
     find_with(
         this_os(),
-        &|k| std::env::var(k).ok(),
-        &|p| p.is_file(),
+        &paddock_env::var,
+        &program_at,
         override_var,
         downloaded,
     )
+}
+
+/// Whether a program is there; one that nobody can look at is passed over, and the log says so.
+fn program_at(path: &Path) -> bool {
+    match there(path.metadata()) {
+        There::Yes(found) => found.is_file(),
+        There::No => false,
+        There::NotKnown(why) => {
+            log::warn!("The browser {} is passed over: {why}", path.display());
+            false
+        }
+    }
 }
 
 /// [`find`] with the OS, the environment and the file check injected.
@@ -175,7 +188,7 @@ pub const TEST_ISOLATION_FLAGS: [&str; 2] = [
 /// installed. `None` skips the test.
 #[cfg(any(test, feature = "test-support"))]
 pub fn find_for_tests() -> Option<Browser> {
-    find_for_tests_with(this_os(), &|k| std::env::var(k).ok(), &|p| p.is_file())
+    find_for_tests_with(this_os(), &paddock_env::var, &program_at)
 }
 
 /// [`find_for_tests`] with the OS, the environment and the file check injected.

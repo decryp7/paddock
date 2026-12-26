@@ -39,12 +39,16 @@ pub struct ThreadScheduler;
 impl Scheduler for ThreadScheduler {
     fn after(&self, delay: Duration, job: Box<dyn FnOnce() + Send + 'static>) {
         // A failed spawn only loses the safety net: the dialog is still shown by its own `dialog_ready`.
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("paddock-dialog-deadline".into())
             .spawn(move || {
                 std::thread::sleep(delay);
                 job();
             });
+        paddock_env::warned(
+            "A dialog whose page never says that it is ready will not be shown",
+            spawned.map(drop),
+        );
     }
 }
 

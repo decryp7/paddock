@@ -14,12 +14,15 @@
 //! * [`runtime`]: the pinned Chrome for Testing, installed through `paddock-runtime` as a job.
 //! * `fake` (feature `test-support`, Unix): a fake DevTools browser for tests.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod answer;
 pub mod cdp;
 pub mod challenge;
 pub mod cue;
 pub mod discover;
 #[cfg(all(unix, any(test, feature = "test-support")))]
+#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
 pub mod fake;
 pub mod launch;
 pub mod page;

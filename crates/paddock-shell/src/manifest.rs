@@ -164,8 +164,11 @@ pub fn check(manifest_json: &str, expect: &Expect<'_>) -> Vec<String> {
 /// Every dialog of the manifest without a contract, and every contract of the app's own tables (`own`) without a dialog
 /// in the manifest (a shell table declares dialogs an app may not use).
 pub fn contract_drift(manifest_json: &str, contracts: &Contracts, own: &[&str]) -> Vec<String> {
-    let Ok(m) = serde_json::from_str::<Manifest>(manifest_json) else {
-        return vec!["the manifest is not readable (regenerate it)".into()];
+    let m = match serde_json::from_str::<Manifest>(manifest_json) {
+        Ok(m) => m,
+        Err(e) => {
+            return vec![format!("the manifest is not readable (regenerate it): {e}")];
+        }
     };
     let ui: BTreeSet<&str> = m.dialogs.keys().map(String::as_str).collect();
     let file: BTreeSet<&str> = contracts.ids().collect();
@@ -303,7 +306,7 @@ mod tests {
         let c = Contracts::empty();
         assert_eq!(
             contract_drift("{", &c, &[]),
-            vec!["the manifest is not readable (regenerate it)".to_string()]
+            vec!["the manifest is not readable (regenerate it): EOF while parsing an object at line 1 column 1".to_string()]
         );
     }
 

@@ -149,11 +149,12 @@ pub fn refresh_tray<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     let a = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    let queued = app.run_on_main_thread(move || {
         if let Some(t) = a.try_state::<Tray<R>>() {
             t.draw(&a);
         }
     });
+    paddock_env::warned("The tray keeps its old menu", queued);
 }
 
 /// A menu item was chosen: the shell's items here, the app's through its handler.

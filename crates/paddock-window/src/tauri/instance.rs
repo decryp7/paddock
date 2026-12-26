@@ -2,11 +2,12 @@
 //! (`RunEvent::Opened`), the Dock icon (`RunEvent::Reopen`) and the tray. They follow [`plan`]: an empty window is
 //! reused, links go to the window in front, and the `openFilesIn` setting decides the rest.
 
-use super::manager::{self, state};
+use super::manager::{self, set_up, state};
 use crate::launch::{OpenPlan, OpenRequest, Target, existing, names, parse_args, parse_link, plan};
 use crate::wire::{OPEN_ASK_EVENT, OPEN_EVENT, OpenAsk, WindowError};
 use ::tauri::{AppHandle, Emitter, Runtime};
 use paddock_commands::labels::MAIN_LABEL;
+use paddock_env::{known, warned};
 use std::path::PathBuf;
 
 fn schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
@@ -41,7 +42,16 @@ pub fn second_instance<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, cwd: S
 pub fn opened<R: Runtime>(app: &AppHandle<R>, urls: &[url::Url]) {
     let schemes = schemes(app);
     let schemes: Vec<&str> = schemes.iter().map(String::as_str).collect();
-    let paths: Vec<PathBuf> = urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
+    let paths: Vec<PathBuf> = urls
+        .iter()
+        .filter(|u| u.scheme() == "file")
+        .filter_map(|u| {
+            let path = u
+                .to_file_path()
+                .map_err(|()| "it names no file of this computer");
+            known("An address that the app was opened with is left out", path)
+        })
+        .collect();
     let links = urls
         .iter()
         .filter(|u| u.scheme() != "file")
@@ -69,18 +79,21 @@ pub fn queue_open<R: Runtime>(app: &AppHandle<R>, label: &str, request: OpenRequ
     if request.is_empty() {
         return;
     }
-    if let Ok(w) = state(app) {
+    if let Some(w) = set_up(app) {
         w.queue(label, request);
-        let _ = app.emit_to(label, OPEN_EVENT, ());
+        warned(
+            "A window did not hear that it has something to open",
+            app.emit_to(label, OPEN_EVENT, ()),
+        );
     }
 }
 
 /// Asks window `label` whether `paths` open there or in a new window.
 fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>) {
-    if let Ok(w) = state(app) {
+    if let Some(w) = set_up(app) {
         let names = names(&paths);
         w.set_ask(label, paths);
-        let _ = app.emit_to(
+        let asked = app.emit_to(
             label,
             OPEN_ASK_EVENT,
             OpenAsk {
@@ -88,6 +101,7 @@ fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>) {
                 names,
             },
         );
+        warned("A window was not asked where to open files", asked);
     }
 }
 
@@ -133,7 +147,7 @@ pub fn open_from_outside<R: Runtime>(
     request: OpenRequest,
     force_new_window: bool,
 ) {
-    let Ok(windows) = state(app) else { return };
+    let Some(windows) = set_up(app) else { return };
     let target = manager::target(app).map(|label| Target {
         pristine: windows.is_pristine_for(app, &label),
         label,

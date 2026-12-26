@@ -57,7 +57,7 @@ fn markers(dir: &Path) -> Vec<PathBuf> {
     while let Some(d) = todo.pop() {
         for entry in std::fs::read_dir(d).unwrap().filter_map(Result::ok) {
             let path = entry.path();
-            if path.is_dir() {
+            if paddock_testkit::path::is_dir(&path) {
                 todo.push(path);
             } else if path.file_name().is_some_and(|n| n == "running.json") {
                 found.push(path);
@@ -546,7 +546,10 @@ fn the_default_settings_live_in_the_given_file_or_in_memory() {
     let _ = settings_at(Some(file.clone()));
     let _ = settings_at(None);
     assert!(
-        !dir.path().join(paddock_settings::FILE_NAME).exists(),
+        !dir.path()
+            .join(paddock_settings::FILE_NAME)
+            .try_exists()
+            .unwrap(),
         "the app's own settings.json is never created"
     );
 }
