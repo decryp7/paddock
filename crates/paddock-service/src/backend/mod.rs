@@ -565,12 +565,14 @@ pub trait Backend: Send {
 }
 
 /// What [`Backend::hold`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// Nothing: only an administrator can start this kind of service anyway.
     AsBefore,
     /// The users can't start it any more.
     ForAdministrators,
+    /// The users may not be able to start it any more: the step gave no answer, and why.
+    NotKnown(String),
     /// Nothing: this registration must not stay; the log says why.
     MustGo,
 }
@@ -650,14 +652,6 @@ fn cannot_leave_the_switch() -> RegisterError {
         "this kind of service can't be registered without switching it on; nothing was changed"
             .into(),
     )
-}
-
-/// Judges the look after a registration that is to stay switched off: one that starts with the computer all the same is not what was written.
-fn as_off(after: Inspection) -> Result<Inspection, RegisterError> {
-    if after.registration == Registration::Registered {
-        return Err(RegisterError::NotAsWritten(after));
-    }
-    as_written(after, true)
 }
 
 pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {

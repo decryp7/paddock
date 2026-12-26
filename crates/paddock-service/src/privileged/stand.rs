@@ -69,11 +69,11 @@ pub(super) enum Event {
     Deleted,
     /// Whether it was deleted isn't known.
     MaybeDeleted,
-    /// A step was refused or failed, or the job doesn't end; with the proof that it found, if any.
-    Failed(Option<ProvenBad>),
-    /// The registration was refused, perhaps half way; with the proof.
-    NotWritten(Option<ProvenBad>),
-    /// The look at the folder and the program after a failure. `None`: they are right, or nobody could look.
+    /// A step was refused or failed, or the job doesn't end; with what that says of the registration.
+    Failed(Fault),
+    /// The registration was refused, perhaps half way; with the same.
+    NotWritten(Fault),
+    /// The look at the folder and the program after a failure. `None`: others can't change them, or nobody could look.
     Protection(Option<ProvenBad>),
     /// Somebody else made the service between the look and the step.
     MadeByAnother,
@@ -103,7 +103,7 @@ pub(super) enum Act {
     /// Can others change the folder or the program? [`Event::Protection`] is the answer.
     LookAtProtection,
     /// Remove the registration. [`Event::Removed`] or [`Event::NotRemoved`] is the answer.
-    Remove(ProvenBad),
+    Remove(Ticket),
     /// The install is done.
     Done,
     /// The install ends with an error.
@@ -117,10 +117,17 @@ pub enum End {
     Unchanged,
     /// Nothing is registered, so there was nothing to update ([`Switch::Leave`]). Nothing was changed.
     NotInstalled,
-    /// No service is registered.
+    /// This install has made no service. If one is registered now, it is another install's.
+    NothingMade {
+        /// This install had deleted the old service before.
+        old_deleted: bool,
+    },
+    /// What this install had made is removed again, so no service is registered.
     NothingThere,
-    /// The old service was deleted, and there is no new one.
+    /// The same, and the old service was deleted before.
     OldDeleted,
+    /// What was registered before is another program's or damaged. It is still there. Nothing was changed.
+    OthersStay,
     /// Nobody knows whether the old service was deleted.
     MaybeDeleted,
     /// Another install made the service. It is left alone.
@@ -184,27 +191,32 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             ),
             other => odd(other),
         },
-        Event::Failed(bad) => match stand {
-            Stand::NotLooked | Stand::Others => (stand, Act::End(End::Unchanged)),
-            Stand::Nothing => (stand, Act::End(End::NothingThere)),
-            Stand::Gone => (stand, Act::End(End::OldDeleted)),
-            Stand::Ours | Stand::Held { .. } => (stand, judged(bad)),
-            Stand::Written(was, _) => (stand, refused(was, bad)),
+        Event::Failed(fault) => match stand {
+            Stand::NotLooked => (stand, Act::End(End::Unchanged)),
+            Stand::Nothing | Stand::Gone => {
+                let old_deleted = stand == Stand::Gone;
+                (stand, Act::End(End::NothingMade { old_deleted }))
+            }
+            Stand::Others | Stand::Ours | Stand::Held { .. } => (stand, judged(fault)),
+            Stand::Written(was, _) => (stand, refused(was, fault)),
             // It may still come into use.
             Stand::Unclear(was, _) => (
                 stand,
-                refused(was, bad.filter(|bad| bad.0 == Shown::WrongProgram)),
+                match fault {
+                    Fault::NotInUse => refused(was, Fault::NotKnown),
+                    fault @ (Fault::Proven(_) | Fault::NotKnown) => refused(was, fault),
+                },
             ),
         },
-        Event::NotWritten(bad) => match stand {
-            Stand::Nothing => (stand, refused(Was::New, bad)),
-            Stand::Gone => (stand, refused(Was::Gone, bad)),
+        Event::NotWritten(fault) => match stand {
+            Stand::Nothing => (stand, refused(Was::New, fault)),
+            Stand::Gone => (stand, refused(Was::Gone, fault)),
             // The rights are given back before the start, which was refused, or nobody knows them.
             Stand::Held { .. } => (
                 Stand::Held {
                     for_administrators: false,
                 },
-                judged(bad),
+                judged(fault),
             ),
             other @ (Stand::NotLooked
             | Stand::Others
@@ -213,13 +225,15 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             | Stand::Unclear(..)) => odd(other),
         },
         Event::Protection(Some(bad)) => match stand {
-            Stand::Ours
+            Stand::Others
+            | Stand::Ours
             | Stand::Held { .. }
             | Stand::Written(Was::Ours, _)
-            | Stand::Unclear(Was::Ours, _) => (stand, Act::Remove(bad)),
+            | Stand::Unclear(Was::Ours, _) => (stand, Act::Remove(Ticket(Why::Proven(bad)))),
             other => odd(other),
         },
         Event::Protection(None) => match stand {
+            Stand::Others => (stand, Act::End(End::OthersStay)),
             Stand::Ours => (stand, Act::End(End::Unchanged)),
             Stand::Held { for_administrators } => {
                 (stand, Act::End(End::Kept { for_administrators }))
@@ -238,6 +252,8 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
                 let old_deleted = stand == Stand::Gone;
                 (stand, Act::End(End::AnotherWasFaster { old_deleted }))
             }
+            // What was ours is there now with the other install's job. Whether it is right is asked as after every refused step.
+            Stand::Held { .. } => (stand, Act::LookAtProtection),
             other => odd(other),
         },
         Event::TakenBack => match stand {
@@ -260,9 +276,9 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         Event::NotKnown => match stand {
             Stand::Written(was, _) => {
                 let why = "nobody knows whether it runs".to_string();
-                (Stand::Unclear(was, why), refused(was, None))
+                (Stand::Unclear(was, why), refused(was, Fault::NotKnown))
             }
-            Stand::Unclear(was, _) => (stand, refused(was, None)),
+            Stand::Unclear(was, _) => (stand, refused(was, Fault::NotKnown)),
             other => odd(other),
         },
         Event::Removed => match stand {
@@ -272,31 +288,34 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             Stand::Gone | Stand::Written(Was::Gone, _) | Stand::Unclear(Was::Gone, _) => {
                 (stand, Act::End(End::OldDeleted))
             }
-            Stand::Ours
+            Stand::Others
+            | Stand::Ours
             | Stand::Held { .. }
             | Stand::Written(Was::Ours, _)
             | Stand::Unclear(Was::Ours, _) => (stand, Act::End(End::Removed)),
-            other @ (Stand::NotLooked | Stand::Others) => odd(other),
+            Stand::NotLooked => odd(stand),
         },
         Event::NotRemoved(why) => (stand, Act::End(End::NotRemoved(why))),
     }
 }
 
-/// A service that was ours: only a wrong program removes it, and after every other failure the program is looked at, because the step may have
+/// A service that was there before: only a proof removes it. After every other failure the program is looked at, because the step may have
 /// failed before the update came to it, and the service starts with the computer.
-fn judged(bad: Option<ProvenBad>) -> Act {
-    match bad {
-        Some(bad) if bad.0 == Shown::WrongProgram => Act::Remove(bad),
-        Some(_) | None => Act::LookAtProtection,
+fn judged(fault: Fault) -> Act {
+    match fault {
+        Fault::Proven(bad) => Act::Remove(Ticket(Why::Proven(bad))),
+        Fault::NotInUse | Fault::NotKnown => Act::LookAtProtection,
     }
 }
 
-/// A registration of the new version that isn't good. A new service goes for every proof, one that was ours only as [`judged`] says.
-fn refused(was: Was, bad: Option<ProvenBad>) -> Act {
-    match (was, bad) {
-        (Was::Ours, bad) => judged(bad),
-        (Was::New | Was::Gone, Some(bad)) => Act::Remove(bad),
-        (Was::New | Was::Gone, None) => Act::End(End::NotKnown(was)),
+/// A registration of the new version that isn't good. One that was ours goes only as [`judged`] says. What this install has made itself goes
+/// after a clear answer too: half made it could run with more rights than planned.
+fn refused(was: Was, fault: Fault) -> Act {
+    match (was, fault) {
+        (Was::Ours, fault) => judged(fault),
+        (Was::New | Was::Gone, Fault::Proven(bad)) => Act::Remove(Ticket(Why::Proven(bad))),
+        (Was::New | Was::Gone, Fault::NotInUse) => Act::Remove(Ticket(Why::MadeNow)),
+        (Was::New | Was::Gone, Fault::NotKnown) => Act::End(End::NotKnown(was)),
     }
 }
 
@@ -335,13 +354,12 @@ pub(super) enum ReadBack {
     Says(Event),
 }
 
-/// Judges a look after the registration: a wrong program counts first, then that it runs. `unclear`: a step gave no answer, so what isn't there
+/// Judges a look after the registration: another program counts first, then that it runs. `unclear`: a step gave no answer, so what isn't there
 /// yet may still come. `late`: the time is up. With [`Switch::Leave`] a service that is switched off is as it should be, once it is read that it
-/// starts the right program.
+/// starts the right program. Another text is no fault here: another version may have written it since ([`Fault::not_written`]).
 pub(super) fn read_back(look: &Inspection, switch: Switch, unclear: bool, late: bool) -> ReadBack {
-    let bad = ProvenBad::seen(look);
-    if bad.as_ref().is_some_and(|bad| bad.0 == Shown::WrongProgram) {
-        return ReadBack::Says(Event::Failed(bad));
+    if let Some(bad) = ProvenBad::another_program(look) {
+        return ReadBack::Says(Event::Failed(Fault::Proven(bad)));
     }
     let over = match (&look.registration, look.job) {
         (Registration::Registered, Job::Running) => return ReadBack::Says(Event::Runs),
@@ -358,10 +376,13 @@ pub(super) fn read_back(look: &Inspection, switch: Switch, unclear: bool, late: 
             Job::Absent | Job::NotRunning | Job::Unknown | Job::Failed(_),
         ) => false,
     };
-    match bad {
+    match Fault::idle(look) {
         _ if !over && !late => ReadBack::Wait,
-        Some(bad) if !unclear => ReadBack::Says(Event::Failed(Some(bad))),
-        Some(_) | None => ReadBack::Says(Event::NotKnown),
+        // With another text it is another version's by now.
+        fault @ Fault::NotInUse if !unclear && look.definition_current != Some(false) => {
+            ReadBack::Says(Event::Failed(fault))
+        }
+        Fault::NotInUse | Fault::NotKnown | Fault::Proven(_) => ReadBack::Says(Event::NotKnown),
     }
 }
 
@@ -408,9 +429,38 @@ impl End {
             }
         };
         let settings = " Switch it on in System Settings > General > Login Items.";
-        let anew = " Install it again; if it says the same then, remove the service first.";
+        // Settings offers no removal of a service that is switched off, and a restart doesn't help against every reason.
+        let if_again = if at_boot == AtBoot::Off {
+            "if it says the same then, repair the reason named above first; a restart of the computer helps when the system gave no answer"
+        } else {
+            "if it says the same then, remove the service first"
+        };
+        let anew = format!(" Install it again; {if_again}.");
+        let gone = |old_deleted: &bool| {
+            if *old_deleted {
+                "The old service was deleted."
+            } else {
+                "No service is installed."
+            }
+        };
         match self {
-            Self::Unchanged => "Nothing was changed. Try again; if it says the same then, remove the service and install it again.".into(),
+            Self::Unchanged => format!("Nothing was changed. Try again; {if_again}."),
+            Self::OthersStay => format!(
+                "Nothing was changed. The service of another program is still registered. Try again; {if_again}."
+            ),
+            // The package's unit is there also when nobody uses it.
+            Self::NothingMade { old_deleted }
+                if os == Os::Linux
+                    || matches!(at_boot, AtBoot::NotThere | AtBoot::NotKnown) =>
+            {
+                let what = if *old_deleted {
+                    gone(old_deleted)
+                } else {
+                    // Also true when nobody could look.
+                    "No service was installed."
+                };
+                format!("{what}{again}")
+            }
             Self::NotInstalled => {
                 let next = match job {
                     Job::Running | Job::Unknown => again,
@@ -420,11 +470,11 @@ impl End {
                 };
                 format!("The service isn't installed, so there is nothing to update.{next}")
             }
-            Self::NothingThere => format!("No service is installed.{again}"),
-            Self::OldDeleted => format!("The old service was deleted.{again}"),
+            Self::NothingThere => format!("{}{again}", gone(&false)),
+            Self::OldDeleted => format!("{}{again}", gone(&true)),
             Self::MaybeDeleted => "It isn't known whether the old service was deleted. Install it again; if it says the same then, restart the computer first.".into(),
-            Self::AnotherWasFaster { old_deleted } => format!(
-                "{}The service of the other install stays as it is. Look whether it runs before you try again.",
+            Self::AnotherWasFaster { old_deleted } | Self::NothingMade { old_deleted } => format!(
+                "{}The service that is registered now is not this install's, and it stays as it is. Look whether it runs before you try again.",
                 if *old_deleted { "The old service was deleted. " } else { "" }
             ),
             Self::Kept { for_administrators } => match at_boot {
@@ -468,58 +518,69 @@ impl End {
     }
 }
 
-/// Proof that a registration is of no use. The installer removes one only with it, and only what the OS answered makes one:
-/// a question it did not answer removes nothing. Whether a service goes for it says [`next`]. Two removals stand outside, in the Windows backend:
-/// a service that was never started and that is not what was written, or that nobody could check (`WindowsService::take_back`), and one that
-/// can't be made like a new one (`Differs`). A service of another program goes without it: [`Stand::Others`].
+/// Proof that a registration must not stay. There are three, each one read, and no other way to get one: others can change the program
+/// ([`open`](Self::open), [`untrusted`](Self::untrusted)), another program is registered ([`another_program`](Self::another_program)), or it isn't
+/// what this install wrote right before ([`Fault::not_written`]). Whether a service goes for it says [`next`]. Three removals stand outside, in the
+/// Windows backend: a service that was never started and that is not what was written, or that nobody could check
+/// (`WindowsService::take_back`), one that can't be made like a new one (`Differs`), and one whose rights were changed (`Held::MustGo`). A service of
+/// another program goes without it when the new one takes its place: [`Stand::Others`].
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct ProvenBad(Shown);
+pub(super) struct ProvenBad(Proof);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
-    /// It starts another program, or one that others could change, or the registration or the program is not what was written.
-    WrongProgram,
-    /// The OS didn't take it, doesn't start it, wants an approval or has it switched off. The program is right.
-    NotInUse,
+enum Proof {
+    /// Others than an administrator can change its program, or put one in its empty place.
+    Open,
+    /// It starts another program.
+    AnotherProgram,
+    /// It was read right after this install wrote it, and it isn't what was written.
+    NotAsWritten,
 }
 
-const WRONG: ProvenBad = ProvenBad(Shown::WrongProgram);
-const NOT_IN_USE: ProvenBad = ProvenBad(Shown::NotInUse);
+/// What lets the installer remove a registration. Only [`next`] makes one.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Ticket(Why);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Why {
+    Proven(ProvenBad),
+    /// This install made it, and the system said clearly that it isn't in use.
+    MadeNow,
+}
+
+/// What a failure says of the registration.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// It must not stay.
+    Proven(ProvenBad),
+    /// The system didn't take it, doesn't start it, wants an approval or has it switched off. The program is right.
+    NotInUse,
+    /// Nothing.
+    NotKnown,
+}
+
+impl From<Option<ProvenBad>> for Fault {
+    fn from(bad: Option<ProvenBad>) -> Self {
+        bad.map_or(Self::NotKnown, Self::Proven)
+    }
+}
 
 impl ProvenBad {
-    /// From a look at a registration that did not pass: `None` when the look doesn't show what is registered or whether it runs.
-    pub(super) fn seen(look: &Inspection) -> Option<Self> {
-        // No `_` for a state, here and below: a new one has to be judged by whoever adds it.
-        match (&look.registration, look.job) {
-            (Registration::Unavailable(_), _) => None,
-            (
-                Registration::Registered | Registration::NeedsApproval | Registration::SwitchedOff,
-                _,
-            ) if look.points_here == Some(false) || look.definition_current == Some(false) => {
-                Some(WRONG)
-            }
-            (Registration::Registered, Job::Unknown) => None,
-            (
-                Registration::Registered,
-                Job::Absent | Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_),
-            )
-            | (Registration::Absent | Registration::NeedsApproval | Registration::SwitchedOff, _) => {
-                Some(NOT_IN_USE)
+    /// The folder or the program could be changed by others. One that isn't there says nothing by itself: ask who could make it.
+    pub(super) fn open(why: &Violation) -> Option<Self> {
+        match why {
+            Violation::Missing => None,
+            Violation::WrongKind(_) | Violation::NotRoot(_) | Violation::Writable(_) => {
+                Some(Self(Proof::Open))
             }
         }
     }
 
-    /// The folder or the program could be changed by others, or isn't there.
-    pub(super) fn unprotected(_: &Violation) -> Self {
-        WRONG
-    }
-
-    /// The same by the trust rule of Windows: `None` when it could not look.
+    /// The same by the trust rule of Windows: `None` also when it could not look.
     pub(super) fn untrusted(why: &Untrusted) -> Option<Self> {
         match &why.reason {
-            Reason::Unreadable(_) => None,
-            Reason::Missing
-            | Reason::Link
+            Reason::Missing | Reason::Unreadable(_) => None,
+            Reason::Link
             | Reason::WrongKind(_)
             | Reason::UntrustedOwner(_)
             | Reason::NullDacl
@@ -527,30 +588,66 @@ impl ProvenBad {
             | Reason::Writable(_)
             | Reason::AclWrite
             | Reason::OutsideRoot
-            | Reason::Redirected(_) => Some(WRONG),
+            | Reason::Redirected(_) => Some(Self(Proof::Open)),
         }
     }
 
-    /// The program was read back, and it is not what was written.
-    pub(super) fn other_bytes() -> Self {
-        WRONG
+    /// The registration names another program.
+    pub(super) fn another_program(look: &Inspection) -> Option<Self> {
+        (Fault::was_read(look) && look.points_here == Some(false))
+            .then_some(Self(Proof::AnotherProgram))
+    }
+}
+
+impl Fault {
+    fn was_read(look: &Inspection) -> bool {
+        // No `_` for a state, here and below: a new one has to be judged by whoever adds it.
+        match look.registration {
+            Registration::Registered | Registration::NeedsApproval | Registration::SwitchedOff => {
+                true
+            }
+            Registration::Absent | Registration::Unavailable(_) => false,
+        }
     }
 
-    /// From a registration that did not go through: only a kind that carries an answer of the OS is a proof.
-    pub(super) fn not_written(error: &RegisterError) -> Option<Self> {
+    /// From a look at a registration that did not pass: whether the look says that it isn't in use.
+    fn idle(look: &Inspection) -> Self {
+        match (&look.registration, look.job) {
+            (Registration::Unavailable(_), _) | (Registration::Registered, Job::Unknown) => {
+                Self::NotKnown
+            }
+            (
+                Registration::Registered,
+                Job::Absent | Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_),
+            )
+            | (Registration::Absent | Registration::NeedsApproval | Registration::SwitchedOff, _) => {
+                Self::NotInUse
+            }
+        }
+    }
+
+    /// From a registration that did not go through: only a kind that carries an answer of the OS says something.
+    pub(super) fn not_written(error: &RegisterError) -> Self {
         match error {
             RegisterError::Refused(_)
             | RegisterError::NeedsApproval
             | RegisterError::NeedsElevation
-            | RegisterError::Declined => Some(NOT_IN_USE),
-            RegisterError::NotAsWritten(look) => Self::seen(look),
+            | RegisterError::Declined => Self::NotInUse,
+            // The write went well, and this was read right after it.
+            RegisterError::NotAsWritten(look) => match ProvenBad::another_program(look) {
+                Some(bad) => Self::Proven(bad),
+                None if Self::was_read(look) && look.definition_current == Some(false) => {
+                    Self::Proven(ProvenBad(Proof::NotAsWritten))
+                }
+                None => Self::idle(look),
+            },
             // It could not be deleted at once.
-            RegisterError::TakenBack { left: Some(_), .. } => Some(NOT_IN_USE),
+            RegisterError::TakenBack { left: Some(_), .. } => Self::NotInUse,
             RegisterError::TakenBack { left: None, .. }
             | RegisterError::MadeByAnother(_)
             | RegisterError::NoAnswer(_)
             | RegisterError::StillRunning(_)
-            | RegisterError::Unavailable(_) => None,
+            | RegisterError::Unavailable(_) => Self::NotKnown,
         }
     }
 }

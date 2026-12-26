@@ -2,6 +2,9 @@
 
 use super::*;
 
+const OPEN: ProvenBad = ProvenBad(Proof::Open);
+const ANOTHER: ProvenBad = ProvenBad(Proof::AnotherProgram);
+
 fn look(registration: Registration, job: Job) -> Inspection {
     Inspection {
         registration,
@@ -52,11 +55,15 @@ fn act_name(act: &Act) -> &'static str {
     match act {
         Act::GoOn => "go",
         Act::LookAtProtection => "look",
-        Act::Remove(_) => "REMOVE",
+        Act::Remove(Ticket(Why::Proven(_))) => "REMOVE",
+        Act::Remove(Ticket(Why::MadeNow)) => "undo",
         Act::Done => "done",
         Act::End(end) => match end {
             End::Unchanged => "unchanged",
             End::NotInstalled => "not-there",
+            End::NothingMade { old_deleted: false } => "none-made",
+            End::NothingMade { old_deleted: true } => "none-made!",
+            End::OthersStay => "others",
             End::NothingThere => "none",
             End::OldDeleted => "deleted",
             End::MaybeDeleted => "maybe",
@@ -99,14 +106,16 @@ fn events() -> Vec<(&'static str, Make)> {
         ("must-go", || Event::MustGo),
         ("deleted", || Event::Deleted),
         ("maybe-deleted", || Event::MaybeDeleted),
-        ("failed", || Event::Failed(None)),
-        ("failed-idle", || Event::Failed(Some(NOT_IN_USE))),
-        ("failed-wrong", || Event::Failed(Some(WRONG))),
-        ("unwritten", || Event::NotWritten(None)),
-        ("unwritten-idle", || Event::NotWritten(Some(NOT_IN_USE))),
-        ("unwritten-wrong", || Event::NotWritten(Some(WRONG))),
+        ("failed", || Event::Failed(Fault::NotKnown)),
+        ("failed-idle", || Event::Failed(Fault::NotInUse)),
+        ("failed-wrong", || Event::Failed(Fault::Proven(ANOTHER))),
+        ("unwritten", || Event::NotWritten(Fault::NotKnown)),
+        ("unwritten-idle", || Event::NotWritten(Fault::NotInUse)),
+        ("unwritten-wrong", || {
+            Event::NotWritten(Fault::Proven(ProvenBad(Proof::NotAsWritten)))
+        }),
         ("protected", || Event::Protection(None)),
-        ("open", || Event::Protection(Some(WRONG))),
+        ("open", || Event::Protection(Some(OPEN))),
         ("by-another", || Event::MadeByAnother),
         ("taken-back", || Event::TakenBack),
         ("written", || {
@@ -136,8 +145,8 @@ fn events() -> Vec<(&'static str, Make)> {
     all
 }
 
-/// What becomes of each state (columns) with each event (rows): the act, and the new state before it when it is another one. `REMOVE` is the
-/// only act that takes a service away. `-` can't happen: the install ends, says that it doesn't know, and nothing is removed.
+/// What becomes of each state (columns) with each event (rows): the act, and the new state before it when it is another one. `REMOVE` (with
+/// a proof) and `undo` (what this install made itself) are the only acts that take a service away. `-` can't happen: the install ends, says that it doesn't know, and nothing is removed.
 #[rustfmt::skip]
 const TABLE: &str = "\
 |                    | ?                 | nothing  | others    | ours      | held!        | held         | gone      | w-new        | w-ours      | w-gone         | u-new  | u-ours  | u-gone  |
@@ -151,22 +160,22 @@ const TABLE: &str = "\
 | must-go            | -                 | -        | -         | others:go | -            | -            | -         | -            | -           | -              | -      | -       | -       |
 | deleted            | -                 | -        | gone:go   | -         | gone:go      | gone:go      | -         | -            | -           | -              | -      | -       | -       |
 | maybe-deleted      | -                 | -        | -         | -         | u-gone:maybe | u-gone:maybe | -         | -            | -           | -              | -      | -       | -       |
-| failed             | unchanged         | none     | unchanged | look      | look         | look         | deleted   | nk-new       | look        | nk-gone        | nk-new | look    | nk-gone |
-| failed-idle        | unchanged         | none     | unchanged | look      | look         | look         | deleted   | REMOVE       | look        | REMOVE         | nk-new | look    | nk-gone |
-| failed-wrong       | unchanged         | none     | unchanged | REMOVE    | REMOVE       | REMOVE       | deleted   | REMOVE       | REMOVE      | REMOVE         | REMOVE | REMOVE  | REMOVE  |
+| failed             | unchanged         | none-made | look      | look      | look         | look         | none-made! | nk-new       | look        | nk-gone        | nk-new | look    | nk-gone |
+| failed-idle        | unchanged         | none-made | look      | look      | look         | look         | none-made! | undo         | look        | undo           | nk-new | look    | nk-gone |
+| failed-wrong       | unchanged         | none-made | REMOVE    | REMOVE    | REMOVE       | REMOVE       | none-made! | REMOVE       | REMOVE      | REMOVE         | REMOVE | REMOVE  | REMOVE  |
 | unwritten          | -                 | nk-new   | -         | -         | held:look    | look         | nk-gone   | -            | -           | -              | -      | -       | -       |
-| unwritten-idle     | -                 | REMOVE   | -         | -         | held:look    | look         | REMOVE    | -            | -           | -              | -      | -       | -       |
+| unwritten-idle     | -                 | undo     | -         | -         | held:look    | look         | undo      | -            | -           | -              | -      | -       | -       |
 | unwritten-wrong    | -                 | REMOVE   | -         | -         | held:REMOVE  | REMOVE       | REMOVE    | -            | -           | -              | -      | -       | -       |
-| protected          | -                 | -        | -         | unchanged | kept!        | kept         | -         | -            | kept        | -              | -      | nk-ours | -       |
-| open               | -                 | -        | -         | REMOVE    | REMOVE       | REMOVE       | -         | -            | REMOVE      | -              | -      | REMOVE  | -       |
-| by-another         | -                 | faster   | -         | -         | -            | -            | faster!   | -            | -           | -              | -      | -       | -       |
+| protected          | -                 | -        | others    | unchanged | kept!        | kept         | -         | -            | kept        | -              | -      | nk-ours | -       |
+| open               | -                 | -        | REMOVE    | REMOVE    | REMOVE       | REMOVE       | -         | -            | REMOVE      | -              | -      | REMOVE  | -       |
+| by-another         | -                 | faster   | -         | -         | look         | look         | faster!   | -            | -           | -              | -      | -       | -       |
 | taken-back         | -                 | none     | -         | -         | -            | -            | deleted   | -            | -           | -              | -      | -       | -       |
 | written            | -                 | w-new:go | -         | -         | w-ours:go    | w-ours:go    | w-gone:go | -            | -           | -              | -      | -       | -       |
 | no-answer          | -                 | u-new:go | -         | -         | u-ours:go    | u-ours:go    | u-gone:go | -            | -           | -              | -      | -       | -       |
 | runs               | -                 | -        | -         | -         | -            | -            | -         | done         | done        | done           | done   | done    | done    |
 | stays-off          | -                 | -        | -         | -         | -            | -            | -         | done         | done        | done           | done   | done    | done    |
 | not-known          | -                 | -        | -         | -         | -            | -            | -         | u-new:nk-new | u-ours:look | u-gone:nk-gone | nk-new | look    | nk-gone |
-| removed            | -                 | none     | -         | removed   | removed      | removed      | deleted   | none         | removed     | deleted        | none   | removed | deleted |
+| removed            | -                 | none     | removed   | removed   | removed      | removed      | deleted   | none         | removed     | deleted        | none   | removed | deleted |
 | not-removed        | stuck             | stuck    | stuck     | stuck     | stuck        | stuck        | stuck     | stuck        | stuck       | stuck          | stuck  | stuck   | stuck   |";
 
 #[test]
@@ -195,26 +204,101 @@ fn every_state_with_every_event() {
     }
 }
 
-/// Whatever happens to a service that was there before, only a program that is shown to be wrong takes it away.
+/// Whatever happens to a service that was there before, only a proof takes it away. What this install made goes also when it isn't in use.
 #[test]
-fn a_service_that_was_ours_goes_only_for_a_wrong_program() {
-    let mut removed = 0;
+fn a_service_that_was_there_before_goes_only_with_a_proof() {
+    let (mut proven, mut undone) = (0, 0);
     for (event, make) in events() {
         for (before, stand) in stands() {
-            let ours = matches!(
+            let made_now = matches!(
                 stand,
-                Stand::Ours
-                    | Stand::Held { .. }
-                    | Stand::Written(Was::Ours, _)
-                    | Stand::Unclear(Was::Ours, _)
+                Stand::Nothing | Stand::Gone | Stand::Written(Was::New | Was::Gone, _)
             );
-            if let (_, Act::Remove(bad)) = next(stand, make()) {
-                assert!(!ours || bad == WRONG, "{before} with {event}");
-                removed += usize::from(ours);
+            match next(stand, make()).1 {
+                Act::Remove(Ticket(Why::Proven(_))) => proven += 1,
+                Act::Remove(Ticket(Why::MadeNow)) => {
+                    assert!(made_now, "{before} with {event}");
+                    undone += 1;
+                }
+                _ => {}
             }
         }
     }
-    assert!(removed > 5, "{removed}");
+    assert_eq!((proven, undone), (20, 4));
+}
+
+/// What a registration that did not go through says of the service. Another text counts here and nowhere else.
+#[test]
+fn what_a_registration_that_did_not_go_through_says() {
+    let read = |registration, points_here, definition_current| {
+        RegisterError::NotAsWritten(Inspection {
+            points_here,
+            definition_current,
+            ..look(registration, Job::NotRunning)
+        })
+    };
+    let unread = || Registration::Unavailable("busy".into());
+    let why = || "why".to_string();
+    let idle = || Fault::NotInUse;
+    let nothing = || Fault::NotKnown;
+    let back = |left| RegisterError::TakenBack { why: why(), left };
+    use Registration::{Absent, Registered, SwitchedOff};
+    let cases = [
+        (RegisterError::Refused(why()), idle()),
+        (RegisterError::NeedsApproval, idle()),
+        (RegisterError::NeedsElevation, idle()),
+        (RegisterError::Declined, idle()),
+        (back(Some(why())), idle()),
+        (back(None), nothing()),
+        (RegisterError::MadeByAnother(why()), nothing()),
+        (RegisterError::NoAnswer(why()), nothing()),
+        (RegisterError::StillRunning(why()), nothing()),
+        (RegisterError::Unavailable(why()), nothing()),
+        (read(Absent, None, None), idle()),
+        (read(Absent, Some(false), Some(false)), idle()),
+        (read(unread(), Some(false), Some(false)), nothing()),
+        (read(Registered, Some(true), Some(true)), idle()),
+        (
+            read(Registered, Some(false), Some(false)),
+            Fault::Proven(ANOTHER),
+        ),
+        (
+            read(SwitchedOff, Some(true), Some(false)),
+            Fault::Proven(ProvenBad(Proof::NotAsWritten)),
+        ),
+    ];
+    for (error, says) in cases {
+        assert_eq!(Fault::not_written(&error), says, "{error:?}");
+    }
+}
+
+/// Only "others can change it" is a proof: neither a place that is missing nor one that nobody could look at.
+#[test]
+fn what_a_look_at_the_place_proves() {
+    use super::super::files::FileKind;
+    for (why, proven) in [
+        (Violation::Missing, false),
+        (Violation::WrongKind(FileKind::Symlink), true),
+        (Violation::NotRoot(501), true),
+        (Violation::Writable(0o777), true),
+    ] {
+        assert_eq!(ProvenBad::open(&why).is_some(), proven, "{why}");
+    }
+    for (reason, proven) in [
+        (Reason::Missing, false),
+        (Reason::Unreadable("busy".into()), false),
+        (Reason::Link, true),
+        (Reason::NullDacl, true),
+        (Reason::AclWrite, true),
+        (Reason::Writable(0o777), true),
+        (Reason::UntrustedOwner("S-1-5-32-545".into()), true),
+    ] {
+        let why = Untrusted {
+            path: "C:\\x".into(),
+            reason,
+        };
+        assert_eq!(ProvenBad::untrusted(&why).is_some(), proven, "{why}");
+    }
 }
 
 /// What a look after the registration says, in this order: a wrong program, that it runs, and the rest only when the time is up.
@@ -244,8 +328,8 @@ fn a_look_after_the_registration() {
             ReadBack::Says(Event::Runs) => "runs",
             ReadBack::Says(Event::StaysOff) => "stays off",
             ReadBack::Says(Event::NotKnown) => "not known",
-            ReadBack::Says(Event::Failed(Some(NOT_IN_USE))) => "idle",
-            ReadBack::Says(Event::Failed(Some(WRONG))) => "wrong",
+            ReadBack::Says(Event::Failed(Fault::NotInUse)) => "idle",
+            ReadBack::Says(Event::Failed(Fault::Proven(ANOTHER))) => "wrong",
             ReadBack::Says(other) => panic!("{other:?}"),
         };
     let ways = [(false, false), (false, true), (true, false), (true, true)];
@@ -258,7 +342,7 @@ fn a_look_after_the_registration() {
     for (look, planned) in [
         (off(Some(true), Some(true)), ["stays off"; 4]),
         (off(Some(true), None), ["stays off"; 4]),
-        (off(Some(true), Some(false)), ["wrong"; 4]),
+        (off(Some(true), Some(false)), ["stays off"; 4]),
         (off(Some(false), None), ["wrong"; 4]),
         (off(None, None), [idle, idle, wait, not_known]),
         (
@@ -282,17 +366,24 @@ fn a_look_after_the_registration() {
     for (registration, job, planned) in cases {
         let right = look(registration, job);
         assert_eq!(ways.map(|(u, l)| says(&right, u, l)), planned, "{right:?}");
-        // Another program or another text counts before everything else that was read.
         let read = matches!(right.registration, Registered | NeedsApproval | SwitchedOff);
-        for (points_here, definition_current) in [(Some(false), None), (Some(true), Some(false))] {
-            let wrong = Inspection {
-                points_here,
-                definition_current,
-                ..right.clone()
-            };
-            let planned = if read { ["wrong"; 4] } else { planned };
-            assert_eq!(ways.map(|(u, l)| says(&wrong, u, l)), planned, "{wrong:?}");
-        }
+        let with = |points_here, definition_current| Inspection {
+            points_here,
+            definition_current,
+            ..right.clone()
+        };
+        let says = |look: &Inspection| ways.map(|(u, l)| says(look, u, l));
+        // Another program counts before everything else that was read.
+        let wrong = with(Some(false), None);
+        assert_eq!(
+            says(&wrong),
+            if read { ["wrong"; 4] } else { planned },
+            "{wrong:?}"
+        );
+        // Another text is another version's: what isn't in use is not known then.
+        let newer = with(Some(true), Some(false));
+        let planned = planned.map(|p| if p == idle { not_known } else { p });
+        assert_eq!(says(&newer), planned, "{newer:?}");
     }
 }
 
@@ -302,6 +393,9 @@ fn what_a_person_reads() {
     let ends = [
         End::Unchanged,
         End::NotInstalled,
+        End::OthersStay,
+        End::NothingMade { old_deleted: false },
+        End::NothingMade { old_deleted: true },
         End::NothingThere,
         End::OldDeleted,
         End::MaybeDeleted,
@@ -359,7 +453,13 @@ fn what_a_person_reads() {
                                     | End::OldDeleted
                                     | End::NotInstalled
                             );
+                        let none = matches!(at_boot, AtBoot::NotThere | AtBoot::NotKnown);
+                        let gone = gone
+                            || matches!(end, End::NothingMade { .. }) && (none || os == Os::Linux);
                         assert!(!gone || !says.contains("stays"), "{case}");
+                        // Settings offers no removal then.
+                        let off = at_boot == AtBoot::Off;
+                        assert!(!off || !says.contains("remove the service"), "{case}");
                         assert_eq!(
                             gone && job != Job::Absent,
                             says.contains("old program still runs"),

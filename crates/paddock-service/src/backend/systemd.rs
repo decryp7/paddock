@@ -12,7 +12,7 @@
 use super::{
     ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
     NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
-    UnregisterError, Updated, as_off, as_started, ask_again, identified, no_answer, with_failure,
+    UnregisterError, Updated, as_started, ask_again, identified, no_answer, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -373,7 +373,7 @@ impl Backend for Systemd {
             Start::On | Start::Manual => self.register(),
             Start::Off => {
                 self.write_unit()?;
-                as_off(self.read_back(None, true)?)
+                self.read_back(None, true)
             }
         }
     }

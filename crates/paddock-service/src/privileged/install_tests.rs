@@ -9,7 +9,6 @@ use crate::port::{Output, RegisterError, RunError};
 use crate::privileged::layout::tests::helper_spec;
 use crate::privileged::stand::Was;
 use crate::privileged::start_kind;
-use crate::privileged::trust::Reason;
 use crate::testing::{FakeFiles, FakeSystem};
 use paddock_env::Os;
 use std::path::PathBuf;
@@ -553,7 +552,10 @@ fn a_copy_that_is_not_roots_or_changed_underneath_is_refused_and_unregistered() 
         ),
         "{err}"
     );
-    assert!(err.to_string().contains("differs"));
+    assert!(
+        err.to_string()
+            .contains("another version was installed meanwhile")
+    );
     let files = mac_disk();
     files.fail_with(Some(std::io::ErrorKind::PermissionDenied));
     let err = run_install(
@@ -1204,49 +1206,6 @@ fn windows_creates_the_service_with_one_privilege_and_a_start_dacl() {
     assert!(commands.iter().any(|c| c.contains("(A;;LCRPLORC;;;IU)")));
 }
 
-/// Only a kind that carries an answer of the system is a proof.
-#[test]
-fn what_is_not_known_is_no_proof_that_a_registration_is_bad() {
-    use crate::backend::Inspection;
-    let not_known = Inspection {
-        registration: Registration::Unavailable("no answer".into()),
-        ..Inspection::absent()
-    };
-    let why = || "why".to_string();
-    for (error, proven) in [
-        (RegisterError::Refused(why()), true),
-        (RegisterError::NeedsApproval, true),
-        (RegisterError::NeedsElevation, true),
-        (RegisterError::Declined, true),
-        (RegisterError::NotAsWritten(Inspection::absent()), true),
-        (RegisterError::NotAsWritten(not_known), false),
-        (RegisterError::NoAnswer(why()), false),
-        (
-            RegisterError::TakenBack {
-                why: why(),
-                left: None,
-            },
-            false,
-        ),
-        (
-            RegisterError::TakenBack {
-                why: why(),
-                left: Some(why()),
-            },
-            true,
-        ),
-        (RegisterError::MadeByAnother(why()), false),
-        (RegisterError::StillRunning(why()), false),
-        (RegisterError::Unavailable(why()), false),
-    ] {
-        assert_eq!(
-            ProvenBad::not_written(&error).is_some(),
-            proven,
-            "{error:?}"
-        );
-    }
-}
-
 /// A machine whose service manager remembers what was done to it, with the disk that the helper's program is on.
 struct Machine {
     os: Os,
@@ -1263,6 +1222,7 @@ struct Machine {
     disabled: Flag,
     /// What a look at the folder and the program shows on Windows.
     look: Look,
+    gone: Gone,
 }
 
 /// Who can change the folder and the program of the service, and what of them can't be looked at.
@@ -1272,8 +1232,11 @@ struct Look {
     hidden: Vec<PathBuf>,
 }
 
+/// Places that are not there, for both looks.
+type Gone = Arc<Mutex<Vec<PathBuf>>>;
+
 /// The trust rule's machine of [`win_trust`] with places that others can change or that can't be looked at. An install asks it nothing else.
-struct Seen(crate::privileged::trust_fake::FakePort, Look);
+struct Seen(crate::privileged::trust_fake::FakePort, Look, Gone);
 
 impl TrustPort for Seen {
     fn style(&self) -> Style {
@@ -1284,6 +1247,9 @@ impl TrustPort for Seen {
         use crate::privileged::trust_fake::FULL;
         if self.1.hidden.iter().any(|p| p == Path::new(path)) {
             return Err(std::io::Error::other("the disk did not answer"));
+        }
+        if self.2.lock().unwrap().iter().any(|p| p == Path::new(path)) {
+            return Ok(None);
         }
         let mut node = self.0.node(path)?;
         if self.1.open.as_deref() == Some(Path::new(path))
@@ -1357,6 +1323,7 @@ impl Machine {
             runs: Flag::default(),
             disabled: Flag::default(),
             look: Look::default(),
+            gone: Gone::default(),
         };
         machine.ships(OLD);
         let (on, runs, scm) = (
@@ -1410,6 +1377,12 @@ impl Machine {
                 let (has, starts) = (machine.on.clone(), machine.runs.clone());
                 let off = machine.disabled.clone();
                 sys.on("/bin/launchctl bootstrap", move |_, _| {
+                    if is(&has) {
+                        return Ok(Output {
+                            stderr: "Bootstrap failed: 5: Input/output error".into(),
+                            ..Output::code(5)
+                        });
+                    }
                     if is(&off) {
                         return Ok(Output {
                             stderr: "Bootstrap failed: 119: Service is disabled".into(),
@@ -1512,7 +1485,7 @@ impl Machine {
         )
         .unwrap();
         let (mut f, mut o) = (self.files.clone(), self.sys.clone());
-        let mut trust = Seen(win_trust(), self.look.clone());
+        let mut trust = Seen(win_trust(), self.look.clone(), self.gone.clone());
         let installer = Installer::new(&self.layout, &mut f, backend.as_mut(), &mut o)
             .with_preparation(prepare);
         work(if self.os == Os::Windows {
@@ -1527,6 +1500,15 @@ impl Machine {
         self.layout.copy.as_ref().map(|c| c.folder.clone())
     }
 
+    /// Somebody deleted these places.
+    fn missing(&self, places: &[PathBuf]) {
+        use crate::privileged::ProtectedFiles;
+        for place in places {
+            self.files.clone().remove_file(place).unwrap();
+        }
+        *self.gone.lock().unwrap() = places.to_vec();
+    }
+
     /// From now on a look at the folder and the program shows this.
     fn shows(&mut self, look: Look) {
         let hidden: Vec<&Path> = look.hidden.iter().map(PathBuf::as_path).collect();
@@ -1534,7 +1516,7 @@ impl Machine {
             self.files.hide(&hidden);
         }
         match &look.open {
-            Some(open) if Some(open) == self.folder().as_ref() => {
+            Some(open) if self.files.content_of(open).is_none() => {
                 self.files.put_dir(open, 501, 0o777);
             }
             Some(open) => {
@@ -2560,23 +2542,37 @@ fn a_wrong_program_goes_also_when_a_step_gave_no_answer() {
     assert!(backend.log().contains(&"unregister".to_string()));
 }
 
-/// The registration was read back, and its text is not the one that was written: that is as wrong as another program.
+/// The registration is read back right after it was written, and its text is another one: it goes. Nothing is bootstrapped where it is off.
 #[test]
 fn a_registration_that_reads_back_with_another_text_is_removed() {
-    let read = |current| {
-        let mut look = Inspection::absent();
-        look.registration = Registration::Registered;
-        look.points_here = Some(true);
-        look.definition_current = current;
-        ProvenBad::not_written(&RegisterError::NotAsWritten(look)).is_some_and(|bad| {
-            let held = Stand::Held {
-                for_administrators: false,
-            };
-            matches!(next(held, Event::NotWritten(Some(bad))).1, Act::Remove(_))
-        })
-    };
-    assert!(read(Some(false)));
-    assert!(!read(Some(true)) && !read(None));
+    for how in ["on", "off", "off, made anew"] {
+        let machine = match how {
+            "on" => Machine::with_the_old_version(Os::MacOs),
+            "off" => switched_off(Os::MacOs, "ours"),
+            _ => switched_off(Os::MacOs, "another's"),
+        };
+        let plist = machine.layout.registration.clone().unwrap();
+        let old = machine.plist().unwrap();
+        let marked = old.replace("</dict>", "<!-- old --></dict>");
+        machine.sys.put_file(&plist, &marked);
+        let sys = machine.sys.clone();
+        let looks = std::sync::atomic::AtomicU32::new(0);
+        machine.sys.before_each(move |line| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let text = sys.file(&plist).unwrap_or_default();
+            // The registration of this install, which the next question reads back.
+            let written = text.contains("</plist>") && !text.contains("<!-- old -->");
+            let first = line.starts_with("/bin/launchctl print system") && written;
+            if first && looks.fetch_add(1, Relaxed) == 0 {
+                sys.put_file(&plist, &text.replace("</dict>", "<!-- x --></dict>"));
+            }
+        });
+        let done = machine.install_with(Switch::Leave);
+        assert!(
+            done.is_err() && machine.plist().is_none(),
+            "{how}: {done:?}"
+        );
+    }
 }
 
 /// What the system answers about a service that was ours removes it only when it starts another program.
@@ -2916,9 +2912,13 @@ fn an_update_that_ends_early_says_who_can_start_the_service() {
             "{why}"
         );
     }
-    // The program that was copied is not the one that was written, so the service is removed: nothing starts with the computer any more.
-    let machine = Machine::with_the_old_version(Os::Windows);
-    machine.files.tamper(true);
+    // Others can change the program that was copied, so the service is removed: nothing starts with the computer any more.
+    let mut machine = Machine::with_the_old_version(Os::Windows);
+    let program = machine.layout.program.clone();
+    machine.shows(Look {
+        open: Some(program),
+        hidden: Vec::new(),
+    });
     let why = machine.install().unwrap_err().to_string();
     assert!(machine.at_boot().is_none());
     assert!(!why.contains("starts with the computer"), "{why}");
@@ -3068,7 +3068,8 @@ fn an_install_that_cannot_find_out_what_is_there_changes_nothing() {
 fn an_update_whose_program_is_shown_to_be_wrong_leaves_no_service() {
     type Fault = fn(&FakeFiles) -> &FakeFiles;
     let cases: [(&str, Fault, bool); 3] = [
-        ("other bytes", |f| f.tamper(true), false),
+        // Only an administrator can have done it, so another version was installed meanwhile.
+        ("other bytes", |f| f.tamper(true), true),
         ("not root's", |f| f.new_files_belong_to(501), false),
         ("it can't be written", |f| f.refuse_the_copy(), true),
     ];
@@ -3079,12 +3080,312 @@ fn an_update_whose_program_is_shown_to_be_wrong_leaves_no_service() {
         assert!(done.is_err(), "{what}");
         assert_eq!(machine.at_boot().is_some(), stays, "{what}: {done:?}");
     }
-    let reason = |reason| Untrusted {
-        path: "C:\\x".into(),
-        reason,
+}
+
+/// "Turn on" for a service that is off: launchd doesn't take the switch, so nothing was written, and the old text of the plist is no fault.
+#[test]
+fn a_switch_that_is_not_taken_removes_no_service() {
+    let refuses = Output {
+        stderr: "Not privileged to enable service".into(),
+        ..Output::code(1)
     };
-    assert!(ProvenBad::untrusted(&reason(Reason::NullDacl)).is_some());
-    assert!(ProvenBad::untrusted(&reason(Reason::Unreadable("busy".into()))).is_none());
+    let mut ends = no_answers().map(Err).to_vec();
+    ends.push(Ok(refuses));
+    for end in ends {
+        for ours in [true, false] {
+            let machine = if ours {
+                switched_off(Os::MacOs, "ours")
+            } else {
+                Machine::new(Os::MacOs, &FakeSystem::new(), 0)
+            };
+            let plist = machine.layout.registration.clone().unwrap();
+            if let Some(text) = machine.plist() {
+                machine
+                    .sys
+                    .put_file(&plist, &text.replace("</dict>", "<!-- 1.0 --></dict>"));
+            }
+            let (before, end) = (machine.plist(), end.clone());
+            let case = format!("ours {ours}, {end:?}");
+            machine
+                .sys
+                .on("/bin/launchctl enable", move |_, _| end.clone());
+            let why = machine.install().unwrap_err();
+            assert_eq!(machine.plist(), before, "{case}: {why}");
+            assert!(!machine.ran("/bin/launchctl bootstrap"), "{case}: {why}");
+            assert!(
+                why.to_string().contains("launchctl enable"),
+                "{case}: {why}"
+            );
+            assert_eq!(
+                why.to_string().contains("stays registered"),
+                ours,
+                "{case}: {why}"
+            );
+        }
+    }
+}
+
+/// macOS, two installs at once: launchd refuses the second one's job, because it has the first one's. That one runs, and it stays.
+#[test]
+fn a_job_that_somebody_else_started_first_stays() {
+    let of_another_program = Machine::with_the_old_version(Os::MacOs);
+    let plist = of_another_program.layout.registration.clone().unwrap();
+    let text = of_another_program.plist().unwrap();
+    let program = crate::parse::plist_program(&text).unwrap();
+    of_another_program
+        .sys
+        .put_file(&plist, &text.replace(&program, "/tmp/other"));
+    for (machine, what) in [
+        (Machine::new(Os::MacOs, &FakeSystem::new(), 0), "new"),
+        (of_another_program, "another program"),
+        (Machine::with_the_old_version(Os::MacOs), "ours"),
+    ] {
+        let (on, runs) = (machine.on.clone(), machine.runs.clone());
+        machine.sys.before_each(move |line| {
+            if line.starts_with("/bin/launchctl bootstrap") {
+                on.store(true, std::sync::atomic::Ordering::Relaxed);
+                runs.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let why = machine.install().unwrap_err();
+        assert!(
+            is(&machine.runs) && machine.plist().is_some(),
+            "{what}: {why}"
+        );
+        let steps = machine.sys.commands();
+        let made = steps
+            .iter()
+            .position(|s| s.starts_with("/bin/launchctl bootstrap"))
+            .unwrap();
+        let ends = |s: &String| s.starts_with("/bin/launchctl bootout");
+        assert!(!steps[made..].iter().any(ends), "{what}: {steps:?}");
+        assert!(
+            why.to_string().contains("another install was faster"),
+            "{what}: {why}"
+        );
+        assert!(why.to_string().contains(" stays "), "{what}: {why}");
+    }
+}
+
+/// macOS, two versions at once: while this install waits for the start, the other one writes its own plist for the same program.
+#[test]
+fn a_plist_that_another_version_wrote_later_stays() {
+    for ours in [true, false] {
+        for comes in [true, false] {
+            let machine = if ours {
+                Machine::with_the_old_version(Os::MacOs)
+            } else {
+                Machine::new(Os::MacOs, &FakeSystem::new(), 0)
+            };
+            let (sys, runs) = (machine.sys.clone(), machine.runs.clone());
+            let plist = machine.layout.registration.clone().unwrap();
+            let (started, looks) = (Flag::default(), std::sync::atomic::AtomicU32::new(0));
+            machine.sys.before_each(move |line| {
+                use std::sync::atomic::Ordering::Relaxed;
+                if line.starts_with("/bin/launchctl bootstrap") {
+                    started.store(true, Relaxed);
+                } else if line.starts_with("/bin/launchctl print system") && is(&started) {
+                    // The first look belongs to the registration.
+                    let look = looks.fetch_add(1, Relaxed);
+                    if look == 1 {
+                        let text = sys.file(&plist).unwrap();
+                        sys.put_file(&plist, &text.replace("</dict>", "<!-- 2.0 --></dict>"));
+                    }
+                    runs.store(comes && look > 1, Relaxed);
+                }
+            });
+            let done = machine.install();
+            let case = format!("ours {ours}, comes {comes}: {done:?}");
+            assert_eq!(done.is_ok(), comes, "{case}");
+            assert!(machine.plist().unwrap().contains("2.0"), "{case}");
+        }
+    }
+}
+
+/// The program to copy or the preparation is refused, before the update touched anything. A service whose program others can change goes then too.
+#[test]
+fn a_refused_source_or_preparation_keeps_no_service_that_others_can_change() {
+    for os in SYSTEMS {
+        for (what, open) in [
+            ("source", false),
+            ("source", true),
+            ("ready", false),
+            ("ready", true),
+        ] {
+            if (os, what) == (Os::Linux, "source") {
+                continue; // The package brings the program: nothing is copied.
+            }
+            for switch in SWITCHES {
+                let mut machine = Machine::with_the_old_version(os);
+                let before = machine.held();
+                if open {
+                    let program = machine.layout.program.clone();
+                    machine.shows(Look {
+                        open: Some(program),
+                        hidden: Vec::new(),
+                    });
+                }
+                let from = if what == "source" {
+                    "/nowhere/helper"
+                } else {
+                    machine.source()
+                };
+                let mut ready = || Err("the disk is full".to_string());
+                let done = machine.work_after(&mut ready, |i| i.install(Path::new(from), switch));
+                let why = done.unwrap_err();
+                let case = format!("{os:?}, {what}, open {open}, {switch:?}: {why}");
+                assert_eq!(machine.at_boot().is_none(), open, "{case}");
+                if open {
+                    assert_eq!(why.end, Some(End::Removed), "{case}");
+                } else {
+                    assert_eq!(machine.held(), before, "{case}");
+                    assert_eq!(why.end, Some(End::Unchanged), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// What is registered is another program's, and the install ends before it came to it: the text says that it is still there.
+#[test]
+fn a_service_of_another_program_is_named_when_the_install_ends_early() {
+    for open in [false, true] {
+        let mut machine = Machine::with_the_old_version(Os::Windows);
+        let other = "REG_EXPAND_SZ    \"C:\\Old\\helper.exe\"";
+        machine.scm.change("DynoHelper", |s| {
+            s.values.insert("ImagePath".into(), other.into());
+        });
+        if open {
+            let folder = machine.folder();
+            machine.shows(Look {
+                open: folder,
+                hidden: Vec::new(),
+            });
+        }
+        machine
+            .sys
+            .on("sc queryex", |_, _| Err(no_answers()[0].clone()));
+        let why = machine.install().unwrap_err().to_string();
+        let held = machine.scm.service("DynoHelper");
+        assert_eq!(held.is_none(), open, "{why}");
+        assert_eq!(
+            why.contains("another program is still registered"),
+            !open,
+            "{why}"
+        );
+    }
+}
+
+/// This install made no service, and another one did meanwhile: "no service is installed" would be wrong.
+#[test]
+fn a_service_that_another_install_made_is_named() {
+    for old in [false, true] {
+        let machine = if old {
+            let machine = Machine::with_the_old_version(Os::Windows);
+            machine
+                .scm
+                .change("DynoHelper", |s| s.rights = "D:(A;;GA;;;WD)".into());
+            machine
+        } else {
+            Machine::new(Os::Windows, &FakeSystem::new(), 0)
+        };
+        let scm = machine.scm.clone();
+        machine.sys.before_each(move |line| {
+            if line.starts_with("icacls") && scm.service("DynoHelper").is_none() {
+                let program = format!("\"{WIN_PROGRAM}\" --service");
+                let make = [
+                    "sc",
+                    "create",
+                    "DynoHelper",
+                    "binPath=",
+                    &program,
+                    "start=",
+                    "auto",
+                ];
+                assert!(scm.answer(&make.map(String::from)).success());
+            }
+        });
+        machine.files.refuse_the_copy();
+        let why = machine.install().unwrap_err().to_string();
+        assert!(machine.scm.service("DynoHelper").is_some(), "{why}");
+        assert!(!why.contains("No service is installed"), "{why}");
+        assert!(why.contains("stays as it is"), "{why}");
+        assert_eq!(why.contains("The old service was deleted"), old, "{why}");
+    }
+}
+
+/// Whether the rights were taken isn't known: they may be, so "nothing was changed" would be wrong.
+#[test]
+fn rights_that_may_have_been_taken_are_named() {
+    let machine = Machine::with_the_old_version(Os::Windows);
+    machine
+        .sys
+        .on("sc sdset", |_, _| Err(no_answers()[0].clone()));
+    let why = machine.install().unwrap_err();
+    assert!(!machine.ran("sc stop") && !machine.ran("sc delete"));
+    let kept = End::Kept {
+        for_administrators: true,
+    };
+    assert_eq!(why.end, Some(kept), "{why}");
+    assert!(
+        why.to_string()
+            .contains("only an administrator can start it"),
+        "{why}"
+    );
+}
+
+/// The program or its folder is missing. That alone is no fault that removes a service. It is one when others could put a program there, and
+/// not when nobody can say it.
+#[test]
+fn a_missing_program_removes_a_service_only_when_others_could_put_one_there() {
+    for os in [Os::MacOs, Os::Windows] {
+        for with_folder in [false, true] {
+            for (above, stays) in [("right", true), ("open", false), ("hidden", true)] {
+                let mut machine = Machine::with_the_old_version(os);
+                let program = machine.layout.program.clone();
+                let folder = machine.folder().unwrap();
+                let place = if with_folder {
+                    folder.parent().unwrap().to_path_buf()
+                } else {
+                    folder.clone()
+                };
+                if os == Os::MacOs {
+                    machine.files.put_dir("/Library", 0, 0o755);
+                }
+                let place = if os == Os::Windows && with_folder {
+                    PathBuf::from("C:\\Program Files")
+                } else {
+                    place
+                };
+                let mut gone = vec![program.clone()];
+                if with_folder {
+                    gone.push(folder.clone());
+                }
+                machine.missing(&gone);
+                machine.shows(Look {
+                    open: (above == "open").then(|| place.clone()),
+                    hidden: if above == "hidden" {
+                        vec![place]
+                    } else {
+                        vec![]
+                    },
+                });
+                let mut ready = || Err("the disk is full".to_string());
+                let from = machine.source();
+                let done =
+                    machine.work_after(&mut ready, |i| i.install(Path::new(from), Switch::Leave));
+                let why = done.unwrap_err();
+                let case = format!("{os:?}, folder too {with_folder}, {above}: {why}");
+                assert_eq!(machine.registered(), stays, "{case}");
+                if above == "right" || with_folder {
+                    assert!(why.to_string().contains("is not there"), "{case}");
+                }
+                if above == "hidden" {
+                    assert!(why.to_string().contains("did not answer"), "{case}");
+                }
+            }
+        }
+    }
 }
 
 fn off(word: &str) -> Output {

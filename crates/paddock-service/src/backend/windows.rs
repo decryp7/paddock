@@ -15,7 +15,7 @@ use super::scm_setup::{self, Differs, SetUp};
 use super::{
     ANSWER_PAUSE, Backend, Capabilities, Held, Inspection, Job, LastExit, Mechanism, NotUpdated,
     Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
-    Updated, as_off, as_started, as_written, ask_again, identified, no_answer, with_failure,
+    Updated, as_started, as_written, ask_again, identified, no_answer, with_failure,
 };
 use crate::hardening::SDDL_DURING_UPDATE;
 use crate::parse::{
@@ -470,7 +470,8 @@ impl WindowsService {
         }
     }
 
-    /// Looks at a service that was set up and stays switched off: nothing starts it.
+    /// Looks at a service that was set up and stays switched off: nothing starts it. Its registration was
+    /// read in full right before, so this look is only for the caller.
     fn left_off(&mut self) -> Inspection {
         let after = self.inspect();
         log::info!(service = self.spec.name(), registration:? = after.registration, job:? = after.job; "windows: the service stays switched off, so it isn't started; read back");
@@ -684,7 +685,7 @@ impl Backend for WindowsService {
         }
         match start {
             Start::On | Start::Manual => self.start(&config.name),
-            Start::Off => as_off(self.left_off()),
+            Start::Off => Ok(self.left_off()),
         }
     }
 
@@ -713,11 +714,14 @@ impl Backend for WindowsService {
             log::warn!(service = name, rights = rights.stdout.trim(); "windows: the service is deleted and made again, because its rights were changed");
             return Ok(Held::MustGo);
         }
-        let (set, _) = self
-            .answered(SC, &["sdset", name, SDDL_DURING_UPDATE])
-            .map_err(|e| {
-                format!("sc sdset: {e}. It isn't known whether the users can still start it")
-            })?;
+        let set = match self.answered(SC, &["sdset", name, SDDL_DURING_UPDATE]) {
+            Ok((set, _)) => set,
+            Err(e) => {
+                return Ok(Held::NotKnown(format!(
+                    "sc sdset: {e}. It isn't known whether the users can still start it"
+                )));
+            }
+        };
         if !set.success() {
             return Err(format!("sc sdset: {}", set.reason()));
         }
@@ -740,7 +744,7 @@ impl Backend for WindowsService {
         log::info!(service = config.name.as_str(); "windows: the service was set up again in place and reads back like a new one");
         match start {
             Start::On | Start::Manual => self.start(&config.name),
-            Start::Off => as_written(self.left_off(), true),
+            Start::Off => Ok(self.left_off()),
         }
         .map(Updated::InPlace)
         .map_err(NotUpdated::Refused)

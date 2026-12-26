@@ -7,7 +7,9 @@
 
 use super::files::{FileKind, HeldSource, ProtectedFiles, Violation, hash_bytes, verify_protected};
 use super::layout::{CopyTarget, Layout};
-use super::stand::{Act, AtBoot, End, Event, Found, ProvenBad, ReadBack, Stand, next, read_back};
+use super::stand::{
+    Act, AtBoot, End, Event, Fault, Found, ProvenBad, ReadBack, Stand, Ticket, next, read_back,
+};
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
@@ -225,10 +227,7 @@ impl std::fmt::Display for InstallError {
         if !self.now.is_empty() {
             write!(f, " {}", self.now)?;
         }
-        match self.cause {
-            Cause::Failed { .. } => f.write_str(" The helper's log has the details."),
-            Cause::Refused(_) | Cause::NeedsElevation | Cause::Declined => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -252,14 +251,14 @@ impl From<Cause> for Stop {
     fn from(cause: Cause) -> Self {
         Self {
             cause,
-            event: Event::Failed(None),
+            event: Event::Failed(Fault::NotKnown),
         }
     }
 }
 
 fn violation(what: &str, path: &Path, v: &Violation) -> Stop {
     Stop {
-        event: Event::Failed(Some(ProvenBad::unprotected(v))),
+        event: Event::Failed(ProvenBad::open(v).into()),
         cause: Cause::Refused(format!("{what} {} is not protected: {v}", path.display())),
     }
 }
@@ -321,7 +320,7 @@ pub fn without_verbatim_prefix(path: &str) -> &str {
 fn untrusted(what: &str, e: &Untrusted) -> Stop {
     log::error!(what = what, path = e.path.as_str(), reason:% = e.reason; "install: not a protected place");
     Stop {
-        event: Event::Failed(ProvenBad::untrusted(e)),
+        event: Event::Failed(ProvenBad::untrusted(e).into()),
         cause: Cause::Refused(format!("{what}: {}", e.describe())),
     }
 }
@@ -449,12 +448,9 @@ impl<'a> Installer<'a> {
             .map_err(|stop| stop.cause)?;
         let existing = self.stand != Stand::Nothing;
         self.report.replaced_existing = existing;
-        self.check_source(source)?;
-        if let Some(prepare) = &mut self.prepare {
-            prepare().map_err(|why| {
-                log::error!(error = why.as_str(); "install: the preparation failed, so nothing of the service was touched");
-                Cause::Refused(why)
-            })?;
+        if let Err(cause) = self.check_source(source).and_then(|()| self.prepared()) {
+            log::error!(error:% = cause; "install: refused before anything of the service was touched");
+            return Err(self.ended(Step::StopExisting, cause.into()));
         }
         let plan = plan_install(self.layout, existing);
         log::info!(os:? = self.layout.os, found:? = found, switch:? = switch, start:? = self.start, steps = plan.len(); "install starts");
@@ -465,6 +461,13 @@ impl<'a> Installer<'a> {
             }
         }
         Ok(self.report)
+    }
+
+    fn prepared(&mut self) -> Result<(), Cause> {
+        match &mut self.prepare {
+            Some(prepare) => prepare().map_err(Cause::Refused),
+            None => Ok(()),
+        }
     }
 
     /// Tells [`next`] what happened. What it answers is done by whoever asked.
@@ -498,43 +501,54 @@ impl<'a> Installer<'a> {
             act = match act {
                 Act::End(end) => break end,
                 Act::GoOn | Act::Done => break End::NotKnown(super::stand::Was::New),
-                Act::Remove(bad) => {
-                    let (event, look) = self.remove_registration(step, bad);
+                Act::Remove(ticket) => {
+                    let (event, look) = self.remove_registration(step, ticket);
                     after = look;
                     self.on(event)
                 }
                 Act::LookAtProtection => {
-                    let bad = match self.protected() {
-                        Ok(()) => None,
+                    let (bad, found) = match self.protected() {
+                        Ok(()) => (None, None),
                         Err(Stop {
                             cause: found,
-                            event: Event::Failed(Some(bad)),
+                            event: Event::Failed(Fault::Proven(bad)),
                         }) => {
                             log::error!(step:? = step, error:% = found; "install: the service that was there doesn't stay, because others can change what it starts");
-                            let both = format!("{}; {}", why(&cause), why(&found));
-                            cause = match cause {
-                                Cause::Refused(_) => Cause::Refused(both),
-                                Cause::NeedsElevation | Cause::Declined | Cause::Failed { .. } => {
-                                    failed(step, both)
-                                }
-                            };
-                            Some(bad)
+                            (Some(bad), Some(found))
                         }
                         Err(stop) => {
-                            log::warn!(step:? = step, error:% = stop.cause; "install: whether others can change the program is not known, so the service stays");
-                            None
+                            log::warn!(step:? = step, error:% = stop.cause; "install: nothing shows that others can change the program, so the service stays");
+                            (None, Some(stop.cause))
                         }
                     };
+                    // The person needs both reasons, unless the step failed for the same one.
+                    if let Some(found) = found.map(|f| why(&f)).filter(|f| *f != why(&cause)) {
+                        let both = format!("{}; {found}", why(&cause));
+                        cause = match cause {
+                            Cause::Refused(_) => Cause::Refused(both),
+                            Cause::NeedsElevation if bad.is_none() => Cause::NeedsElevation,
+                            Cause::NeedsElevation | Cause::Declined | Cause::Failed { .. } => {
+                                failed(step, both)
+                            }
+                        };
+                    }
                     self.on(Event::Protection(bad))
                 }
             };
         };
         let (at_boot, job) = match end {
-            End::Unchanged
-            | End::MaybeDeleted
-            | End::AnotherWasFaster { .. }
-            | End::NotRemoved(_) => (AtBoot::NotKnown, Job::Absent),
-            End::NothingThere
+            End::Unchanged | End::OthersStay => {
+                let off = self.start == Start::Off;
+                (
+                    if off { AtBoot::Off } else { AtBoot::NotKnown },
+                    Job::Absent,
+                )
+            }
+            End::MaybeDeleted | End::AnotherWasFaster { .. } | End::NotRemoved(_) => {
+                (AtBoot::NotKnown, Job::Absent)
+            }
+            End::NothingMade { .. }
+            | End::NothingThere
             | End::OldDeleted
             | End::Removed
             | End::NotInstalled
@@ -602,7 +616,7 @@ impl<'a> Installer<'a> {
     }
 
     /// Never leaves a registration that does not work: the next start would fail again and again.
-    fn remove_registration(&mut self, step: Step, _bad: ProvenBad) -> (Event, Option<Inspection>) {
+    fn remove_registration(&mut self, step: Step, _ticket: Ticket) -> (Event, Option<Inspection>) {
         if let Err(why) = self.backend.evict() {
             log::warn!(step:? = step, error:% = why; "install clean-up: the job could not be stopped");
         }
@@ -868,24 +882,41 @@ impl<'a> Installer<'a> {
             }
         } else {
             if self.stand == Stand::Ours {
-                let held = self.backend.hold().map_err(|why| {
+                let not_held = |why: String| {
                     failed(
                         Step::StopExisting,
                         format!(
                             "the service could not be kept from being started during the update ({why})"
                         ),
                     )
-                })?;
-                let event = match held {
-                    Held::AsBefore => Event::HeldBack {
-                        for_administrators: false,
-                    },
-                    Held::ForAdministrators => Event::HeldBack {
-                        for_administrators: true,
-                    },
-                    Held::MustGo => Event::MustGo,
+                };
+                let held = self.backend.hold().map_err(not_held)?;
+                let (event, not_known) = match held {
+                    Held::AsBefore => (
+                        Event::HeldBack {
+                            for_administrators: false,
+                        },
+                        None,
+                    ),
+                    Held::ForAdministrators => (
+                        Event::HeldBack {
+                            for_administrators: true,
+                        },
+                        None,
+                    ),
+                    // They may have been taken, so the end says it.
+                    Held::NotKnown(why) => (
+                        Event::HeldBack {
+                            for_administrators: true,
+                        },
+                        Some(why),
+                    ),
+                    Held::MustGo => (Event::MustGo, None),
                 };
                 self.go_on(Step::StopExisting, event)?;
+                if let Some(why) = not_known {
+                    return Err(not_held(why).into());
+                }
             }
             if let Err(e) = self.backend.evict() {
                 notes.push(format!("stop: {e}"));
@@ -1078,10 +1109,15 @@ impl<'a> Installer<'a> {
         let mut not_known = None;
         for (what, installed, path, kind) in places.into_iter().flatten() {
             let mut found = match self.files.facts(&path) {
+                Ok(None) => Err(self.empty_place(what, &path)?),
                 Ok(facts) => {
                     verify_protected(facts.as_ref(), kind).map_err(|v| violation(what, &path, &v))
                 }
-                Err(e) => Err(failed(Step::VerifyProgram, e).into()),
+                Err(e) => Err(failed(
+                    Step::VerifyProgram,
+                    format!("{what} {} could not be looked at: {e}", path.display()),
+                )
+                .into()),
             };
             if self.layout.os == Os::Windows && found.is_ok() {
                 // Windows reports no owner or mode on a file, so the look above only proved its kind: the trust rule reads the
@@ -1098,11 +1134,66 @@ impl<'a> Installer<'a> {
             }
             match found {
                 Ok(()) => {}
-                Err(stop) if matches!(stop.event, Event::Failed(Some(_))) => return Err(stop),
+                Err(stop) if matches!(stop.event, Event::Failed(Fault::Proven(_))) => {
+                    return Err(stop);
+                }
                 Err(stop) => not_known = not_known.or(Some(stop)),
             }
         }
         not_known.map_or(Ok(()), Err)
+    }
+
+    /// A folder or a program that isn't there. It is a fault of the registration when others could put a program there: that one would start
+    /// with the rights of the system. The nearest folder above that exists says it.
+    fn empty_place(&mut self, what: &str, path: &Path) -> Result<Stop, Cause> {
+        let not_there = format!("{what} {} is not there", path.display());
+        let open = |bad: Option<ProvenBad>, why: String| Stop {
+            cause: if bad.is_some() {
+                Cause::Refused(format!("{not_there}, and others can put one there: {why}"))
+            } else {
+                failed(
+                    Step::VerifyProgram,
+                    format!(
+                        "{not_there}, and it isn't known whether others can put one there: {why}"
+                    ),
+                )
+            },
+            event: Event::Failed(bad.into()),
+        };
+        let protected = || failed(Step::VerifyProgram, &not_there).into();
+        if self.layout.os == Os::Windows {
+            let mut at = path.to_string_lossy().into_owned();
+            while let Some(above) = trust::parent_of(&at, Style::Windows) {
+                // The strict rule: who may add something to the folder counts too.
+                let seen = trust::verify_chain(
+                    self.trust_port()?,
+                    &above,
+                    FileKind::Dir,
+                    Some(&above),
+                    false,
+                );
+                match seen {
+                    Ok(()) => return Ok(protected()),
+                    // It names the highest folder that is missing.
+                    Err(e) if e.reason == trust::Reason::Missing => at = e.path,
+                    Err(e) => return Ok(open(ProvenBad::untrusted(&e), e.describe())),
+                }
+            }
+            return Ok(protected());
+        }
+        for above in path.ancestors().skip(1) {
+            match self.files.facts(above) {
+                Ok(None) => {}
+                Ok(facts) => {
+                    return Ok(match verify_protected(facts.as_ref(), FileKind::Dir) {
+                        Ok(()) => protected(),
+                        Err(v) => open(ProvenBad::open(&v), format!("{}: {v}", above.display())),
+                    });
+                }
+                Err(e) => return Ok(open(None, format!("{}: {e}", above.display()))),
+            }
+        }
+        Ok(protected())
     }
 
     fn verify_program(&mut self) -> Result<String, Stop> {
@@ -1113,14 +1204,15 @@ impl<'a> Installer<'a> {
                 .files
                 .sha256(&program)
                 .map_err(|e| failed(Step::VerifyProgram, e))?;
+            // No proof against the service. The copy was written as a new file and put in its place by a rename, so nobody has it open from
+            // before, and others can't change the folder or the program: that was read above and is read again after this failure. So an
+            // administrator did it, as an install of another version does.
             if now != written {
-                return Err(Stop {
-                    event: Event::Failed(Some(ProvenBad::other_bytes())),
-                    cause: failed(
-                        Step::VerifyProgram,
-                        "the copy differs from what was written",
-                    ),
-                });
+                return Err(failed(
+                    Step::VerifyProgram,
+                    "the program is not the one that this install wrote; another version was installed meanwhile",
+                )
+                .into());
             }
         }
         Ok("owner, mode and hash checked".into())
@@ -1168,7 +1260,12 @@ impl<'a> Installer<'a> {
         if self.switch == Switch::TurnOn
             && let Err(e) = self.backend.switch_on()
         {
-            return self.not_written(e);
+            // Nothing is written yet, so whatever the reason is, it says nothing about the registration.
+            return Err(match e {
+                RegisterError::NeedsElevation => Cause::NeedsElevation,
+                e => failed(Step::Register, e),
+            }
+            .into());
         }
         if matches!(self.stand, Stand::Held { .. }) {
             self.old_one_is_stopped()?;
@@ -1183,7 +1280,7 @@ impl<'a> Installer<'a> {
                 Err(NotUpdated::RightsNotKnown(why)) => {
                     return Err(Stop {
                         cause: not_set_up(format!("it isn't known who can start it: {why}")),
-                        event: Event::NotWritten(None),
+                        event: Event::NotWritten(Fault::NotKnown),
                     });
                 }
                 Err(NotUpdated::MaybeDeleted(why)) => {
@@ -1211,7 +1308,7 @@ impl<'a> Installer<'a> {
     }
 
     fn not_written(&mut self, e: RegisterError) -> Result<String, Stop> {
-        let bad = ProvenBad::not_written(&e);
+        let fault = Fault::not_written(&e);
         let event = match &e {
             // Whether it is registered is not known: `confirm` asks until the wait for the start ends.
             RegisterError::NoAnswer(why) => {
@@ -1228,7 +1325,7 @@ impl<'a> Installer<'a> {
             | RegisterError::Declined
             | RegisterError::NotAsWritten(_)
             | RegisterError::StillRunning(_)
-            | RegisterError::Unavailable(_) => Event::NotWritten(bad),
+            | RegisterError::Unavailable(_) => Event::NotWritten(fault),
         };
         let cause = match e {
             RegisterError::NeedsElevation => Cause::NeedsElevation,

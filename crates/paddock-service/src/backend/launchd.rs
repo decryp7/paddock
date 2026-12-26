@@ -13,8 +13,8 @@
 use super::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
     NotUpdated, Registration, Start, StartFacts, Switch, Target, UnitFile, UnitFileState,
-    UnitOrigin, UnregisterError, Updated, answered, as_off, as_started, as_written, identified,
-    no_answer, with_failure,
+    UnitOrigin, UnregisterError, Updated, answered, as_started, as_written, identified, no_answer,
+    with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -362,12 +362,7 @@ impl LaunchdFile {
         let late = match self.sys.run(LAUNCHCTL, &["bootstrap", &domain, &plist]) {
             Ok(o) if o.success() => None,
             Ok(o) if denied(&o.stderr) => return Err(RegisterError::NeedsElevation),
-            Ok(o) => {
-                return Err(RegisterError::Refused(format!(
-                    "launchctl bootstrap: {}",
-                    o.reason()
-                )));
-            }
+            Ok(o) => return Err(self.refused(format!("launchctl bootstrap: {}", o.reason()))),
             // Whether launchd took it is not known; the look below and the caller's wait for the start say it.
             Err(e) if e.was_started() => {
                 log::warn!(error:% = e; "launchd: bootstrap gave no answer; the job is looked at");
@@ -378,6 +373,27 @@ impl LaunchdFile {
         let after = self.inspect();
         log::info!(registration:? = after.registration, job:? = after.job; "launchd: plist bootstrapped, read back");
         as_started(after, true, late)
+    }
+}
+
+impl LaunchdFile {
+    /// launchd refuses a job that it has already. The caller of a system service has seen before that launchd has none, so this one came
+    /// from another install. (A user's agent is registered over a job that may still be its own.)
+    fn refused(&mut self, why: String) -> RegisterError {
+        if self.spec.kind() != crate::spec::Kind::SystemService {
+            return RegisterError::Refused(why);
+        }
+        let look = self.inspect();
+        let has_a_job = match look.job {
+            Job::Running | Job::NotRunning | Job::Refused | Job::Failed(_) => true,
+            Job::Absent | Job::Unknown => false,
+        };
+        if has_a_job && look.points_here == Some(true) {
+            return RegisterError::MadeByAnother(format!(
+                "launchd has a job of this name already ({why})"
+            ));
+        }
+        RegisterError::Refused(why)
     }
 }
 
@@ -481,7 +497,7 @@ impl Backend for LaunchdFile {
         self.write_plist()?;
         match start {
             Start::On | Start::Manual => self.bootstrap(),
-            Start::Off => as_off(self.inspect()),
+            Start::Off => as_written(self.inspect(), true),
         }
     }
 

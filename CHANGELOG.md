@@ -17,6 +17,11 @@ Conventional Commits; one semver tag for the whole repo.
   it is off. A switch that can't be read stops the update before anything is touched; `sc qc` without a start type counts as that everywhere.
 - `Installer::with_preparation` takes the place of `Installer::preflight`: what the caller writes for the service is written after everything that
   can refuse the install. `start_kind` says how a service starts and needs no administrator rights.
+- A service is removed only with a proof that was read: others can change its program, or put one where it is missing; another program is
+  registered; or it isn't what this install wrote right before. A step without an answer, a program that is missing in a protected folder or a
+  later install of another version is none, so the service stays and the message says why. A refused source or preparation looks at the program too.
+- macOS: two installs at once keep the service of the first one, also when launchd refuses the second one's job.
+- `elevate`: a long reason keeps its start and its end, with "[…]" between them. `os_log::read_it_in` names the place where a person reads it.
 - Breaking: `Backend::update(switch)` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.
 
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
