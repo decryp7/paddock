@@ -1045,9 +1045,12 @@ mod scm {
                 }
             }
         }
-        fn kill(&mut self) {
-            paddock_proc::cleanup::logged("killing the hosted program", self.0.kill());
+        fn kill(&mut self) -> Result<(), String> {
+            self.0
+                .kill()
+                .map_err(|e| format!("the hosted program could not be ended: {e}"))?;
             paddock_proc::cleanup::logged("reaping the hosted program", self.0.wait());
+            Ok(())
         }
     }
 
@@ -1146,12 +1149,15 @@ mod scm {
             }
             true
         }
-        fn kill(&mut self) {
-            // SAFETY: a valid process handle we own; failure (already gone) is ignored.
-            unsafe {
-                // conformance: pid-kill — a process handle we opened at the start and still hold
-                let ended = TerminateProcess(self.process.0, 1);
-                paddock_proc::cleanup::logged("ending the hosted program", ended);
+        fn kill(&mut self) -> Result<(), String> {
+            // SAFETY: a valid process handle we own.
+            // conformance: pid-kill — a process handle we opened at the start and still hold
+            let ended = unsafe { TerminateProcess(self.process.0, 1) };
+            match ended {
+                // One that has ended meanwhile refuses it.
+                Err(_) if self.life() == Life::Ended => Ok(()),
+                Err(e) => Err(win_err("Ending the hosted program", e)),
+                Ok(()) => Ok(()),
             }
         }
     }

@@ -164,7 +164,10 @@ pub trait HostedChild: Send {
     /// Asks it to stop (its `stop` verb, bounded); `false` when the request could not be made.
     fn ask_stop(&mut self) -> bool;
     /// Ends it now.
-    fn kill(&mut self);
+    ///
+    /// # Errors
+    /// Why it could not be ended; it may still run.
+    fn kill(&mut self) -> Result<(), String>;
 }
 
 /// The OS as the host sees it: sessions, starting the program, waiting.
@@ -228,6 +231,8 @@ pub enum HostEvent {
     Stopping,
     /// It did not stop within the grace period and was ended.
     Killed,
+    /// It did not stop and could not be ended, and why. No other one is started beside it; it is tried again after the pause.
+    NotEnded(String),
 }
 
 /// Supervises the program until the SCM says stop (see the module documentation). `say` gets each event for the log.
@@ -236,12 +241,15 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
     let mut child: Option<Box<dyn HostedChild>> = None;
     let mut wait_left = Duration::ZERO;
     let mut life_not_known = Duration::ZERO;
+    // After an end that failed: how long until the next one.
+    let mut end_again = Duration::ZERO;
     loop {
         let event = sys.next_event(t.poll);
         if event == Some(Control::Stop) {
             break;
         }
         wait_left = wait_left.saturating_sub(t.poll);
+        end_again = end_again.saturating_sub(t.poll);
         let target = sys.target();
         if let Some(c) = child.as_mut() {
             let moved = match (&target, c.session()) {
@@ -259,11 +267,16 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
                     child = None;
                     wait_left = t.restart_pause;
                 }
-                _ if moved => {
-                    say(HostEvent::Moved);
-                    stop(c.as_mut(), sys, t, say);
-                    child = None;
-                    wait_left = Duration::ZERO;
+                Life::Running | Life::NotKnown(_) if moved => {
+                    if end_again.is_zero() {
+                        say(HostEvent::Moved);
+                        if stop(c.as_mut(), sys, t, say) {
+                            child = None;
+                            wait_left = Duration::ZERO;
+                        } else {
+                            end_again = t.restart_pause;
+                        }
+                    }
                 }
                 Life::Running => {}
                 Life::NotKnown(why) => {
@@ -271,10 +284,13 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
                         say(HostEvent::LifeNotKnown(why));
                     }
                     life_not_known += t.poll;
-                    if life_not_known > t.restart_pause {
-                        stop(c.as_mut(), sys, t, say);
-                        child = None;
-                        wait_left = t.restart_pause;
+                    if life_not_known > t.restart_pause && end_again.is_zero() {
+                        if stop(c.as_mut(), sys, t, say) {
+                            child = None;
+                            wait_left = t.restart_pause;
+                        } else {
+                            end_again = t.restart_pause;
+                        }
                     }
                 }
             }
@@ -301,27 +317,37 @@ pub fn supervise(sys: &mut dyn Sessions, t: &HostTimings, say: &mut dyn FnMut(Ho
     }
 }
 
-/// Asks the child to stop, waits up to the grace period, then ends it. Only a child known to have ended is not ended again.
+/// Asks the child to stop, waits up to the grace period, then ends it. Only a child known to have ended is not ended again. The answer says
+/// whether it is over: nothing may be started in its place otherwise.
 fn stop(
     c: &mut dyn HostedChild,
     sys: &mut dyn Sessions,
     t: &HostTimings,
     say: &mut dyn FnMut(HostEvent),
-) {
+) -> bool {
     say(HostEvent::Stopping);
     if c.ask_stop() {
         let mut waited = Duration::ZERO;
         while waited < t.stop_grace {
             if c.life() == Life::Ended {
-                return;
+                return true;
             }
             sys.pause(t.poll);
             waited += t.poll;
         }
     }
-    if c.life() != Life::Ended {
-        say(HostEvent::Killed);
-        c.kill();
+    if c.life() == Life::Ended {
+        return true;
+    }
+    match c.kill() {
+        Ok(()) => {
+            say(HostEvent::Killed);
+            true
+        }
+        Err(why) => {
+            say(HostEvent::NotEnded(why));
+            false
+        }
     }
 }
 
@@ -397,6 +423,8 @@ mod tests {
         obey_stop: bool,
         /// Whether the stop verb can be run.
         can_ask: bool,
+        /// How many times a child can't be ended.
+        kill_fails: u32,
         clock: Duration,
     }
 
@@ -408,6 +436,7 @@ mod tests {
         asked: bool,
         obey: bool,
         can_ask: bool,
+        kill_fails: u32,
         dead: bool,
     }
 
@@ -442,9 +471,15 @@ mod tests {
             self.asked = self.can_ask;
             self.can_ask
         }
-        fn kill(&mut self) {
+        fn kill(&mut self) -> Result<(), String> {
+            if self.kill_fails > 0 {
+                self.kill_fails -= 1;
+                self.log.lock().unwrap().push("kill failed".into());
+                return Err("access is denied".into());
+            }
             self.log.lock().unwrap().push("kill".into());
             self.dead = true;
+            Ok(())
         }
     }
 
@@ -480,6 +515,7 @@ mod tests {
                 asked: false,
                 obey: self.obey_stop,
                 can_ask: self.can_ask,
+                kill_fails: std::mem::take(&mut self.kill_fails),
                 dead: false,
             }))
         }
@@ -707,6 +743,41 @@ mod tests {
         let (log, _) = run(&mut w);
         assert_eq!(log[1], "ask stop");
         assert!(log[2].starts_with("start Session(4)"), "{log:?}");
+    }
+
+    /// Security review, P3: an end that failed was only logged, and a second program was started beside the first.
+    #[test]
+    fn a_program_that_cannot_be_ended_gets_no_second_one_beside_it() {
+        let world = |targets: Vec<Target>, silent| World {
+            targets: targets.into(),
+            events: polls(150),
+            silent,
+            kill_fails: 2,
+            ..World::default()
+        };
+        for mut w in [
+            world(vec![Target::Session(2), Target::Session(4)], None),
+            world(vec![Target::Session(2)], Some((1, u32::MAX))),
+        ] {
+            let (log, said) = run(&mut w);
+            let what: Vec<&str> = log.iter().map(|l| &l[..l.len().min(13)]).collect();
+            assert_eq!(
+                what[..8],
+                [
+                    "start Session",
+                    "ask stop",
+                    "kill failed",
+                    "ask stop",
+                    "kill failed",
+                    "ask stop",
+                    "kill",
+                    "start Session"
+                ],
+                "{log:?}"
+            );
+            let failed = HostEvent::NotEnded("access is denied".into());
+            assert_eq!(said.iter().filter(|e| **e == failed).count(), 2);
+        }
     }
 
     #[test]
