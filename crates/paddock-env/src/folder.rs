@@ -357,15 +357,10 @@ mod tests {
     /// The warning is made without the lock: here the logger looks at a folder itself.
     #[test]
     fn a_logger_may_look_at_a_folder_while_one_is_warned_about() {
-        /// Reached only by a call that never ends.
-        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
         use crate::test_log::{ASKS_BACK, capture, lines};
         capture();
-        let (say, done) = std::sync::mpsc::channel();
-        let refused = || note_result(ASKS_BACK, &Err(Refusal::Symlink));
-        std::thread::spawn(move || say.send(refused()));
-        done.recv_timeout(HANG_GUARD)
-            .expect("a warning about a folder never ends");
+        // With the lock held this call never ends, and the guard of the test run ends it.
+        note_result(ASKS_BACK, &Err(Refusal::Symlink));
         assert_eq!(lines(ASKS_BACK).len(), 1);
         assert!(noted("the logger").is_some(), "the logger was answered");
     }
