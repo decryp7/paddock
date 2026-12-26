@@ -559,9 +559,12 @@ fn a_plist_file_is_written_and_bootstrapped_and_a_daemon_needs_rights() {
         Target::exe("/p"),
         Box::new(sys.clone()),
     );
-    assert_eq!(d.register(), Err(RegisterError::NeedsElevation));
+    let nothing_written = |why| Err(RegisterError::NothingWritten(Box::new(why)));
+    assert_eq!(d.register(), nothing_written(RegisterError::NeedsElevation));
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(d.register(), Err(RegisterError::Refused(_))));
+    assert!(
+        matches!(d.register(), Err(RegisterError::NothingWritten(why)) if matches!(*why, RegisterError::Refused(_)))
+    );
     sys.fail_writes(None);
     sys.answer(
         "/bin/launchctl bootstrap system",
@@ -782,9 +785,16 @@ fn systemd_failure_paths_say_what_to_do() {
         matches!(b.register(), Err(RegisterError::Unavailable(e)) if e.contains("is systemd installed"))
     );
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
-    assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
+    assert_eq!(
+        b.register(),
+        Err(RegisterError::NothingWritten(Box::new(
+            RegisterError::NeedsElevation
+        )))
+    );
     sys.fail_writes(Some(std::io::ErrorKind::Other));
-    assert!(matches!(b.register(), Err(RegisterError::Refused(_))));
+    assert!(
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(*why, RegisterError::Refused(_)))
+    );
     sys.fail_writes(None);
     // Inspect: unreachable manager, switched off, failed, unknown.
     sys.put_file(unit_path(), &b.definition());
@@ -1464,15 +1474,20 @@ fn the_windows_service_is_created_with_sc_and_its_errors_are_read_by_number() {
         ]
     );
     sys.answer("sc create", Output::code(5));
-    assert_eq!(b.register(), Err(RegisterError::NeedsElevation));
+    assert_eq!(
+        b.register(),
+        Err(RegisterError::NothingWritten(Box::new(
+            RegisterError::NeedsElevation
+        )))
+    );
     sys.answer("sc create", Output::code(1072));
     assert!(
-        matches!(b.register(), Err(RegisterError::Refused(e)) if e.contains("Services window"))
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(&*why, RegisterError::Refused(e) if e.contains("Services window")))
     );
     sys.on("sc create", |_, _| Err(RunError::TimedOut("sc".into())));
     assert!(matches!(
         b.register(),
-        Err(RegisterError::UncheckedBeforeStart(e)) if e.contains("Install it again")
+        Err(e @ RegisterError::TakenBack { left: None, .. }) if e.to_string().contains("Install it again")
     ));
     // The service that nobody could check was deleted; this one is made anew.
     sys.emulate_scm();
@@ -1628,21 +1643,24 @@ fn from_the_app_the_service_changes_only_through_one_prompt_on_request() {
     sys.answer("sc query", Output::ok("STATE : 4  RUNNING"));
     sys.answer(
         "sc qc",
-        Output::ok("BINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n"),
+        Output::ok("START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n"),
     );
     sys.put_program("C:\\Other\\pitwall-server.exe");
     let elevator = FakeElevator::new(&sys);
     // The elevated install re-registers the service for this copy: the SCM reads it back as this program afterwards.
     let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reset = installed.clone();
-    let here = format!("BINARY_PATH_NAME : \"{}\" --service\r\n", exe.display());
+    let here = format!(
+        "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{}\" --service\r\n",
+        exe.display()
+    );
     let flag = installed.clone();
     sys.on("sc qc", move |_, _| {
         Ok(Output::ok(
             &if flag.load(std::sync::atomic::Ordering::SeqCst) {
                 here.clone()
             } else {
-                "BINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n".to_string()
+                "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"C:\\Other\\pitwall-server.exe\" --service\r\n".to_string()
             },
         ))
     });
@@ -1694,7 +1712,7 @@ fn from_the_app_the_service_changes_only_through_one_prompt_on_request() {
     sys.answer(
         "sc qc",
         Output::ok(&format!(
-            "BINARY_PATH_NAME : \"{}\" --service\r\n",
+            "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{}\" --service\r\n",
             exe.display()
         )),
     );
@@ -1871,7 +1889,17 @@ fn backend_contract_details() {
     // Whose program is registered is not known: no copy may take it over, and it is not "no program named".
     let i = ws.inspect();
     assert!(matches!(&i.registration, Registration::Unavailable(why) if why.contains("sc qc")));
-    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    // What `sc query` said still holds: the switch isn't known, and it runs.
+    assert_eq!((i.job, i.program), (Job::Running, None));
+    sys.answer(
+        "sc qc",
+        Output::ok("BINARY_PATH_NAME : \"C:\\p.exe\" --service\r\n"),
+    );
+    let i = ws.inspect();
+    assert!(
+        matches!(&i.registration, Registration::Unavailable(why) if why.contains("no start type"))
+    );
+    assert_eq!((i.job, crate::backend::Start::of(&i)), (Job::Running, None));
     // The question itself could not be asked. The words name the way out: Repair and Install show them.
     sys.on("sc qc", |_, _| Err(RunError::TimedOut("sc".into())));
     let i = ws.inspect();
@@ -1880,7 +1908,7 @@ fn backend_contract_details() {
         matches!(&refused, crate::plan::Refusal::Unavailable(why) if why.contains("remove the background service and install it again")),
         "{refused:?}"
     );
-    assert_eq!((i.job, i.program), (Job::Unknown, None));
+    assert_eq!((i.job, i.program), (Job::Running, None));
     // It went away between the two questions.
     sys.answer("sc qc", Output::code(1060));
     assert_eq!(ws.inspect().registration, Registration::Absent);

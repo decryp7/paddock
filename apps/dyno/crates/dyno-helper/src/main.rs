@@ -2,12 +2,5 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match dyno_helper::cli::parse(&args) {
-        Ok(command) => dyno_helper::cli::run(command),
-        Err(usage) => {
-            eprintln!("dyno-helper: {usage}");
-            2
-        }
-    };
-    std::process::exit(code);
+    std::process::exit(dyno_helper::cli::main(&args));
 }

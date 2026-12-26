@@ -11,8 +11,9 @@
 
 use super::{
     ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
-    Registration, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError, as_started,
-    ask_again, identified, no_answer, with_failure,
+    NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
+    UnregisterError, Updated, as_started, ask_again, identified, no_answer, not_written,
+    with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -180,10 +181,65 @@ impl Systemd {
         }
     }
 
-    fn read_back(&mut self, late: Option<RegisterError>) -> Result<Inspection, RegisterError> {
+    /// Writes the unit file and tells systemd; a packaged one is dpkg's. Whether another text was there, or may have been.
+    fn write_unit(&mut self) -> Result<bool, RegisterError> {
+        if self.packaged {
+            return Ok(false);
+        }
+        let text = self.definition();
+        let replaces = match there(self.sys.read(&self.unit_path)) {
+            There::No => false,
+            There::Yes(old) => old != text,
+            // What it said is not known, so an old program may run from it: the restart that follows is the safe answer.
+            There::NotKnown(why) => {
+                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read; the service is restarted");
+                true
+            }
+        };
+        self.sys
+            .write(&self.unit_path, &text)
+            .map_err(|e| not_written(&self.unit_path, &e))?;
+        self.checked(&["daemon-reload"])?;
+        Ok(replaces)
+    }
+
+    /// An update that leaves the switch alone: never `enable`, and a unit that is off isn't started.
+    fn update_as_it_is(&mut self) -> Result<Inspection, RegisterError> {
+        self.write_unit()?;
+        let unit = self.spec.unit_file_name();
+        // Read now: the person may have changed it since the first look.
+        let mut off = self.switched_off();
+        for _ in 1..ANSWER_TRIES {
+            if off.is_ok() {
+                break;
+            }
+            self.sys.pause(ANSWER_PAUSE);
+            off = self.switched_off();
+        }
+        let late = match off {
+            Ok(true) => {
+                log::info!(unit = unit.as_str(); "systemd: the unit stays switched off, so it isn't started");
+                None
+            }
+            Ok(false) => self.started(&["restart", &unit])?,
+            Err(why) => {
+                return Err(RegisterError::NoAnswer(format!(
+                    "systemd does not say whether {unit} is switched off, so it was not started: {why}"
+                )));
+            }
+        };
+        self.read_back(late, true)
+    }
+
+    /// `may_be_off`: the person's switch isn't ours, so a unit that is switched off is no fault.
+    fn read_back(
+        &mut self,
+        late: Option<RegisterError>,
+        may_be_off: bool,
+    ) -> Result<Inspection, RegisterError> {
         let after = self.inspect();
         log::info!(unit = self.spec.unit_file_name().as_str(), registration:? = after.registration, job:? = after.job; "systemd: registered, read back");
-        as_started(after, false, late)
+        as_started(after, may_be_off, late)
     }
 
     fn activity(&mut self) -> Result<UnitActivity, String> {
@@ -295,40 +351,34 @@ impl Backend for Systemd {
     }
 
     fn register(&mut self) -> Result<Inspection, RegisterError> {
-        if self.packaged {
-            let unit = self.spec.unit_file_name();
-            let late = self.started(&["enable", "--now", &unit])?;
-            return self.read_back(late);
-        }
-        let text = self.definition();
-        let replaces = match there(self.sys.read(&self.unit_path)) {
-            There::No => false,
-            There::Yes(old) => old != text,
-            // What it said is not known, so an old program may run from it: the restart below is the safe answer.
-            There::NotKnown(why) => {
-                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read; the service is restarted");
-                true
-            }
-        };
-        if let Err(e) = self.sys.write(&self.unit_path, &text) {
-            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                RegisterError::NeedsElevation
-            } else {
-                RegisterError::Refused(format!(
-                    "{} could not be written: {e}",
-                    self.unit_path.display()
-                ))
-            });
-        }
+        let replaces = self.write_unit()?;
         let unit = self.spec.unit_file_name();
-        self.checked(&["daemon-reload"])?;
         let mut late = self.started(&["enable", "--now", &unit])?;
         // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
         // new version runs (registering over a running service is the one step that replaces it).
         if replaces {
             late = self.started(&["restart", &unit])?.or(late);
         }
-        self.read_back(late)
+        self.read_back(late, false)
+    }
+
+    fn register_as(&mut self, start: Start) -> Result<Inspection, RegisterError> {
+        match start {
+            Start::On | Start::Manual => self.register(),
+            Start::Off => {
+                self.write_unit()?;
+                self.read_back(None, true)
+            }
+        }
+    }
+
+    fn update(&mut self, switch: Switch) -> Result<Updated, NotUpdated> {
+        match switch {
+            Switch::TurnOn => self.register(),
+            Switch::Leave => self.update_as_it_is(),
+        }
+        .map(Updated::InPlace)
+        .map_err(NotUpdated::Refused)
     }
 
     fn unregister(&mut self) -> Result<Inspection, UnregisterError> {

@@ -109,12 +109,12 @@ fn turning_on_and_off_asks_once_through_the_os_prompt() {
     let (log, mut elevator) = (FakeSystem::new(), FakeElevator::new(&FakeSystem::new()));
     let mut sys = log.clone();
     let helper = Path::new("/Applications/Dyno.app/Contents/MacOS/dyno-helper");
-    turn_on(Os::MacOs, helper, &owner, &mut sys, &mut elevator).unwrap();
+    install_for(Os::MacOs, helper, &owner, HelperAction::TurnOn, &mut sys, &mut elevator).unwrap();
     let commands = log.commands();
     assert_eq!(commands.len(), 1);
     assert!(
         commands[0]
-            .starts_with("/usr/bin/osascript -e do shell script \"/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin '/Applications/Dyno.app/Contents/MacOS/dyno-helper' 'install' '--for' 'uid:501' 2>&1\""),
+            .starts_with("/usr/bin/osascript -e do shell script \"/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin '/Applications/Dyno.app/Contents/MacOS/dyno-helper' 'install' '--for' 'uid:501' '--turn-on' 2>&1\""),
         "{}",
         commands[0]
     );
@@ -124,14 +124,35 @@ fn turning_on_and_off_asks_once_through_the_os_prompt() {
     assert_eq!(log.commands(), ["pkexec /usr/bin/dyno-helper uninstall"]);
     let windows_log = FakeSystem::new();
     let mut elevator = FakeElevator::new(&windows_log);
-    turn_on(Os::Windows, Path::new("C:\\Dyno\\dyno-helper.exe"), &owner, &mut sys, &mut elevator).unwrap();
-    assert!(windows_log
-        .calls()
-        .iter()
-        .any(|c| matches!(c, paddock_service::testing::Call::Os(s) if s == "elevated C:\\Dyno\\dyno-helper.exe install --for uid:501")));
+    let program = Path::new("C:\\Dyno\\dyno-helper.exe");
+    // Only "Turn on" may switch on what the person switched off.
+    for (action, flag) in [
+        (HelperAction::TurnOn, "--turn-on"),
+        (HelperAction::Repair, "--leave"),
+        (HelperAction::Update, "--leave"),
+    ] {
+        windows_log.clear_calls();
+        install_for(Os::Windows, program, &owner, action, &mut sys, &mut elevator).unwrap();
+        let ran = format!("elevated C:\\Dyno\\dyno-helper.exe install --for uid:501 {flag}");
+        assert!(
+            windows_log
+                .calls()
+                .iter()
+                .any(|c| matches!(c, paddock_service::testing::Call::Os(s) if *s == ran)),
+            "{action:?}: {:?}",
+            windows_log.calls()
+        );
+    }
     elevator.results([Err(paddock_service::RegisterError::Declined)]);
     assert_eq!(
-        turn_on(Os::Windows, Path::new("C:\\x.exe"), &owner, &mut sys, &mut elevator),
+        install_for(
+            Os::Windows,
+            Path::new("C:\\x.exe"),
+            &owner,
+            HelperAction::Update,
+            &mut sys,
+            &mut elevator
+        ),
         Err(ElevationError::Declined)
     );
 }
@@ -227,6 +248,8 @@ fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
         Os::Linux,
         &roots(),
         Path::new("/usr/bin/dyno-helper"),
+        Switch::TurnOn,
+        &mut || Ok(()),
         &mut files,
         &mut paddock_service::privileged::trust_fake::windows_machine(|_| paddock_service::privileged::trust_fake::locked()),
         &FamilyKey::new(None, SIGNED_NAME),
@@ -255,6 +278,8 @@ fn mac_install(files: &mut FakeFiles, sys: &FakeSystem) -> Result<Report, Instal
         Os::MacOs,
         &roots(),
         Path::new(MAC_SOURCE),
+        Switch::TurnOn,
+        &mut || Ok(()),
         files,
         &mut paddock_service::privileged::trust_fake::windows_machine(|_| paddock_service::privileged::trust_fake::locked()),
         &FamilyKey::new(Some(KEY), SIGNED_NAME),
@@ -269,7 +294,7 @@ fn the_helper_refuses_to_install_where_it_is_not_protected() {
     files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
     files.put_dir("/Library/PrivilegedHelperTools", 501, 0o755);
     let err = mac_install(&mut files, &sys).unwrap_err();
-    assert!(matches!(&err, InstallError::Refused(w) if w.contains("not protected")), "{err}");
+    assert!(matches!(&err.cause, Cause::Refused(w) if w.contains("not protected")), "{err}");
     assert!(!sys.commands().iter().any(|c| c.contains("bootstrap")), "nothing was registered");
 }
 
@@ -281,7 +306,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     // Missing: refused with the next step, nothing written.
     let err = mac_install(&mut files, &sys).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("no signature file") && w.contains("official download")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("no signature file") && w.contains("official download")),
         "{err}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
@@ -292,7 +317,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
     let err = mac_install(&mut files, &sys).unwrap_err();
     assert!(
-        matches!(&err, InstallError::Refused(w) if w.contains("does not match its signature") && w.contains("reinstall Dyno")),
+        matches!(&err.cause, Cause::Refused(w) if w.contains("does not match its signature") && w.contains("reinstall Dyno")),
         "{err}"
     );
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
@@ -301,7 +326,7 @@ fn a_macos_helper_is_copied_only_with_a_valid_signature_of_the_family_key() {
     for bad in [&b""[..], b"not a signature", &[0xff, 0xfe][..]] {
         files.put_file(MAC_SIGNATURE, bad, 501, 0o644);
         let err = mac_install(&mut files, &sys).unwrap_err();
-        assert!(matches!(err, InstallError::Refused(_)), "{err}");
+        assert!(matches!(err.cause, Cause::Refused(_)), "{err}");
     }
     assert!(!files.calls().iter().any(|c| c.starts_with("write ")));
     // The genuine pair is accepted, and the verdict and the hash are reported.
@@ -619,38 +644,4 @@ fn the_name_this_build_expects_carries_its_version_and_architecture() {
     let name = crate::source_check::expected_signed_name();
     assert!(name.starts_with(&format!("dyno-helper-{}-", env!("CARGO_PKG_VERSION"))), "{name}");
     assert!(name.ends_with("-apple-darwin") || name.ends_with("-unknown"), "{name}");
-}
-
-#[test]
-fn the_source_check_runs_alone_and_leaves_no_trace_when_it_refuses() {
-    let (sys, mut files) = (FakeSystem::new(), FakeFiles::new());
-    files.put_dir("/Library/PrivilegedHelperTools", 0, 0o755);
-    files.put_file(MAC_SOURCE, SIGNED, 501, 0o755);
-    let mut trust = paddock_service::privileged::trust_fake::windows_machine(|_| paddock_service::privileged::trust_fake::locked());
-    let verifier = FamilyKey::new(Some(KEY), SIGNED_NAME);
-    let err = preflight_in_place(
-        Os::MacOs,
-        &roots(),
-        Path::new(MAC_SOURCE),
-        &mut files,
-        &mut trust,
-        &verifier,
-        &make_system(&sys),
-    )
-    .unwrap_err();
-    assert!(matches!(&err, InstallError::Refused(w) if w.contains("no signature file")), "{err}");
-    files.put_file(MAC_SIGNATURE, SIGNATURE, 501, 0o644);
-    let report = preflight_in_place(
-        Os::MacOs,
-        &roots(),
-        Path::new(MAC_SOURCE),
-        &mut files,
-        &mut trust,
-        &verifier,
-        &make_system(&sys),
-    )
-    .unwrap();
-    assert!(report.signature.is_some() && report.phases.is_empty());
-    assert!(!files.calls().iter().any(|c| c.starts_with("write ") || c.starts_with("create_dir")));
-    assert!(sys.commands().is_empty(), "nothing was run: {:?}", sys.commands());
 }

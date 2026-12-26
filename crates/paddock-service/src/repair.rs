@@ -153,6 +153,7 @@ fn stop_for(e: RegisterError) -> Option<RepairOutcome> {
         RegisterError::NeedsApproval => Some(RepairOutcome::NeedsApproval),
         RegisterError::NeedsElevation => Some(RepairOutcome::NeedsElevation),
         RegisterError::Declined => Some(RepairOutcome::Declined),
+        RegisterError::NothingWritten(why) => stop_for(*why),
         RegisterError::Unavailable(why) => Some(RepairOutcome::Unavailable(why)),
         // The elevated step may still finish: no second prompt, and the words say it was not stopped.
         RegisterError::StillRunning(why) => Some(RepairOutcome::Unavailable(format!(
@@ -160,7 +161,8 @@ fn stop_for(e: RegisterError) -> Option<RepairOutcome> {
         ))),
         RegisterError::Refused(_)
         | RegisterError::NoAnswer(_)
-        | RegisterError::UncheckedBeforeStart(_)
+        | RegisterError::TakenBack { .. }
+        | RegisterError::MadeByAnother(_)
         | RegisterError::NotAsWritten(_) => None,
     }
 }
@@ -995,6 +997,10 @@ mod tests {
         for (error, outcome) in [
             (RegisterError::NeedsApproval, RepairOutcome::NeedsApproval),
             (RegisterError::NeedsElevation, RepairOutcome::NeedsElevation),
+            (
+                RegisterError::NothingWritten(Box::new(RegisterError::NeedsElevation)),
+                RepairOutcome::NeedsElevation,
+            ),
             (RegisterError::Declined, RepairOutcome::Declined),
             (
                 RegisterError::Unavailable("w".into()),

@@ -130,7 +130,8 @@ mod scenarios;
 
 pub use backend::{
     Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
-    Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
+    Registration, Start, StartFacts, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
+    UnregisterError,
 };
 pub use control::{Request, ServiceCommandError, ServiceControl, ServiceErrorCode, ServiceUpdate};
 pub use error::{ServiceError, SpecError};

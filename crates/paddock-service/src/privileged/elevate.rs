@@ -82,11 +82,13 @@ impl std::fmt::Display for ElevationError {
             ElevationError::Failed { code, reason } => match code {
                 Some(c) => write!(
                     f,
-                    "The install failed (exit code {c}): {reason}. The helper's log has the details."
+                    "The install failed (exit code {c}): {}.",
+                    reason.trim_end_matches('.')
                 ),
                 None => write!(
                     f,
-                    "The install was stopped: {reason}. The helper's log has the details."
+                    "The install was stopped: {}.",
+                    reason.trim_end_matches('.')
                 ),
             },
         }
@@ -179,7 +181,26 @@ fn mac_reason(stderr: &str) -> String {
         line,
         |(text, tail)| if tail.ends_with(')') { text } else { line },
     );
-    line.chars().take(300).collect()
+    middle_cut(line)
+}
+
+/// The most characters of a reason that a person gets.
+const MAX_REASON: usize = 600;
+
+/// `text`, with a mark in the middle when it is too long: what happened stands at its start, and the next step at its end.
+fn middle_cut(text: &str) -> String {
+    const MARK: &str = " […] ";
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX_REASON {
+        return text.to_string();
+    }
+    let keep = MAX_REASON - MARK.chars().count();
+    let (start, end) = (keep / 2, chars.len() - (keep - keep / 2));
+    let (start, end): (String, String) = (
+        chars[..start].iter().collect(),
+        chars[end..].iter().collect(),
+    );
+    format!("{start}{MARK}{end}")
 }
 
 fn classify_mac(o: &Output) -> Result<(), ElevationError> {
@@ -324,6 +345,26 @@ mod tests {
             pkexec_command(Path::new("/p"), &["a\0"]),
             Err(ElevationError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_long_reason_keeps_its_end_and_shows_that_something_was_cut() {
+        let says = |middle: usize| {
+            let text = format!("The copy failed: {}. Turn it on again.", "x".repeat(middle));
+            (
+                mac_reason(&format!("0:1: execution error: {text} (1)")),
+                text,
+            )
+        };
+        let (short, text) = says(100);
+        assert_eq!(short, text);
+        let (long, _) = says(2000);
+        assert_eq!(long.chars().count(), MAX_REASON);
+        assert!(long.starts_with("The copy failed: x"), "{long}");
+        assert!(
+            long.contains(" […] ") && long.ends_with("Turn it on again."),
+            "{long}"
+        );
     }
 
     #[test]

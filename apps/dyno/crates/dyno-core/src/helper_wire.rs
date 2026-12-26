@@ -765,10 +765,13 @@ pub enum HelperUser {
 }
 
 impl HelperUser {
-    /// Parses `uid:501` or `sid:S-1-5-21-1-2-3-1001`.
+    /// Parses `uid:501` or `sid:S-1-5-21-1-2-3-1001`. The error never repeats `s`: a program with raised rights writes it to the system's log.
     pub fn parse(s: &str) -> Result<HelperUser, String> {
         if let Some(n) = s.strip_prefix("uid:") {
-            return n.parse::<u32>().map(HelperUser::Uid).map_err(|_| format!("{s} is not a user id."));
+            return n
+                .parse::<u32>()
+                .map(HelperUser::Uid)
+                .map_err(|_| "What follows uid: is not a user id. Give a number, such as uid:501.".to_string());
         }
         if let Some(sid) = s.strip_prefix("sid:") {
             let ok = sid.len() <= MAX_SID
@@ -779,10 +782,10 @@ impl HelperUser {
             return if ok {
                 Ok(HelperUser::Sid(sid.to_string()))
             } else {
-                Err(format!("{sid} is not a Windows account id."))
+                Err("What follows sid: is not a Windows account id. Give one such as sid:S-1-5-21-1-2-3-1001.".into())
             };
         }
-        Err(format!("{s} is not a user (expected uid:<n> or sid:<S-1-…>)."))
+        Err("This is not a user. Give uid:<number> or sid:<S-1-…>.".into())
     }
 
     /// The text [`HelperUser::parse`] reads back.
@@ -1123,6 +1126,11 @@ mod tests {
             "sid:S-1-5 (A;;GA;;;WD)",
         ] {
             assert!(HelperUser::parse(bad).is_err(), "{bad}");
+        }
+        // The reason goes to a log, so it never repeats what was typed.
+        for typed in ["uid:typed\nhere", "sid:typed\nhere", "typed\nhere"] {
+            let why = HelperUser::parse(typed).unwrap_err();
+            assert!(!why.contains("typed") && !why.contains('\n'), "{why}");
         }
         let long = format!("sid:S-1-{}", "5-".repeat(100));
         assert!(HelperUser::parse(long.trim_end_matches('-')).is_err());

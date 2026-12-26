@@ -20,6 +20,7 @@ pub mod files;
 pub mod install;
 pub mod known_folders;
 pub mod layout;
+mod stand;
 pub mod trust;
 #[cfg(any(test, feature = "test-support"))]
 pub mod trust_fake;
@@ -32,8 +33,10 @@ pub use files::{
     FileFacts, FileKind, HeldSource, ProtectedFiles, RealFiles, Violation, verify_protected,
 };
 pub use install::{
-    InstallError, Installer, MAX_PROGRAM, MAX_SIGNATURE, Phase, PhaseRecord, Report,
-    SignatureCheck, SourceVerifier, Step, Waits, plan_install, plan_uninstall, plan_uninstall_self,
+    Cause, InstallError, Installer, MAX_PROGRAM, MAX_SIGNATURE, Phase, PhaseRecord, Prepare,
+    Report, SignatureCheck, SourceVerifier, Step, Waits, plan_install, plan_uninstall,
+    plan_uninstall_self,
 };
 pub use known_folders::{KnownFolders, OsKnownFolders, system_tool, system_tool_in};
-pub use layout::{CopyTarget, Layout, Roots, backend_for, layout};
+pub use layout::{CopyTarget, Layout, Roots, backend_for, layout, start_kind};
+pub use stand::{End, Was};

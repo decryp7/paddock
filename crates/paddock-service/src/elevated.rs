@@ -170,7 +170,9 @@ mod tests {
         );
         sys.answer(
             "sc qc",
-            crate::port::Output::ok(&format!("BINARY_PATH_NAME : \"{other}\" --service\r\n")),
+            crate::port::Output::ok(&format!(
+                "START_TYPE : 2  AUTO_START\r\nBINARY_PATH_NAME : \"{other}\" --service\r\n"
+            )),
         );
         let spec = ServiceSpec::builder(
             "net.decryptology.pitwall.service",

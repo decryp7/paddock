@@ -10,6 +10,7 @@
 //!   restart on failure after 10 s, 1 min, 5 min, reset after a day).
 //! - [`nsis_hooks`]: `src-tauri/windows/installer-hooks.nsh` (replaces the three hand-written copies).
 
+use crate::backend::Start;
 use crate::hardening::{SDDL_USERS_MAY_START, Sandbox};
 use crate::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use crate::verbs::Verb;
@@ -370,8 +371,21 @@ pub struct ScmConfig {
     pub privileges: Vec<String>,
     /// The service DACL as SDDL (`None`: the SCM default).
     pub sddl: Option<String>,
-    /// When the SCM starts it after boot.
+    /// When the SCM starts it after boot, if it starts it.
     pub start: WindowsStart,
+    /// Whether it does.
+    pub switch: Start,
+}
+
+impl ScmConfig {
+    /// The word for `start=`.
+    fn start_word(&self) -> &'static str {
+        match self.switch {
+            Start::On => self.start.sc_word(),
+            Start::Manual => "demand",
+            Start::Off => "disabled",
+        }
+    }
 }
 
 /// The Windows service for `spec` running `exe` (the SCM always starts it with `--service`, see [`Verb::WindowsService`]).
@@ -396,6 +410,7 @@ pub fn scm_config(spec: &ServiceSpec, exe: &str) -> ScmConfig {
             .filter(|h| h.users_start())
             .map(|_| SDDL_USERS_MAY_START.to_string()),
         start: spec.windows_start(),
+        switch: Start::On,
     }
 }
 
@@ -409,7 +424,7 @@ pub fn sc_commands(c: &ScmConfig) -> Vec<Vec<String>> {
         s("binPath="),
         c.command_line.clone(),
         s("start="),
-        s(c.start.sc_word()),
+        s(c.start_word()),
         s("DisplayName="),
         c.display_name.clone(),
     ]];
