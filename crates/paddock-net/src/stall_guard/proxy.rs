@@ -1,6 +1,7 @@
 //! The thin adapter of the stall guard: sockets and threads around the pure rules of [`super::rules`].
 
 use super::rules::{Breaker, Limits, MAX_CONNECTIONS, STOP_MAGIC, Verdict, Watch, is_stop};
+use paddock_env::RepeatedFailure;
 use paddock_env::clock::{Clock, SystemClock};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -115,39 +116,50 @@ impl Guard {
             log,
             clock: self.clock,
         });
-        let mut last_connection = shared.clock.instant();
-        while !shared.stop.load(Ordering::SeqCst) {
-            match self.listener.accept() {
-                Ok((client, _)) => {
-                    last_connection = shared.clock.instant();
-                    if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                        shared.active.fetch_sub(1, Ordering::SeqCst);
-                        continue;
-                    }
-                    let shared = shared.clone();
-                    std::thread::spawn(move || {
-                        // The client sees its connection closed, which is what the guard is for; the log says why.
-                        if let Err(e) = handle(client, &shared) {
-                            (shared.log)(&format!("a connection was closed unserved: {e}"));
-                        }
-                        shared.active.fetch_sub(1, Ordering::SeqCst);
-                    });
+        accept_until_idle(&shared, || self.listener.accept().map(|(client, _)| client));
+    }
+}
+
+/// Takes connections until a stop request or [`Limits::idle_exit`] without one. A port that gives no connection because it fails (too many
+/// open files) counts as without one, too: the guard says so once per cause, tries on and ends at the same limit.
+fn accept_until_idle(shared: &Arc<Shared>, mut accept: impl FnMut() -> std::io::Result<TcpStream>) {
+    let mut last_connection = shared.clock.instant();
+    let mut failure = RepeatedFailure::default();
+    while !shared.stop.load(Ordering::SeqCst) {
+        let why = match accept() {
+            Ok(client) => {
+                last_connection = shared.clock.instant();
+                failure.over();
+                if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    shared.active.fetch_sub(1, Ordering::SeqCst);
+                    continue;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if shared
-                        .clock
-                        .instant()
-                        .saturating_duration_since(last_connection)
-                        > shared.limits.idle_exit
-                    {
-                        (shared.log)("no connection for a long time: the guard ends");
-                        return;
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    // The client sees its connection closed, which is what the guard is for; the log says why.
+                    if let Err(e) = handle(client, &shared) {
+                        (shared.log)(&format!("a connection was closed unserved: {e}"));
                     }
-                    std::thread::sleep(TICK);
-                }
-                Err(_) => std::thread::sleep(TICK),
+                    shared.active.fetch_sub(1, Ordering::SeqCst);
+                });
+                continue;
             }
+            Err(why) => why,
+        };
+        if why.kind() != std::io::ErrorKind::WouldBlock && failure.note(&why) {
+            (shared.log)(&format!(
+                "no connection can be taken ({why}): the guard tries on"
+            ));
         }
+        let quiet = shared
+            .clock
+            .instant()
+            .saturating_duration_since(last_connection);
+        if quiet > shared.limits.idle_exit {
+            (shared.log)("no connection for a long time: the guard ends");
+            return;
+        }
+        std::thread::sleep(TICK);
     }
 }
 
@@ -295,4 +307,52 @@ fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
         }
     }
     Err(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_env::clock::ManualClock;
+
+    #[test]
+    fn a_port_that_only_fails_is_said_once_per_cause_and_the_guard_ends_at_the_idle_limit() {
+        let clock = Arc::new(ManualClock::at_unix(0));
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let limits = Limits {
+            idle_exit: Duration::from_secs(100),
+            ..Limits::default()
+        };
+        let shared = Arc::new(Shared {
+            upstream: String::new(),
+            limits,
+            breaker: Mutex::new(Breaker::default()),
+            stop: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            log: {
+                let said = said.clone();
+                Arc::new(move |line: &str| lock(&said).push(line.to_string()))
+            },
+            clock: clock.clone(),
+        });
+        let mut looks = 0;
+        accept_until_idle(&shared, || {
+            looks += 1;
+            assert!(looks < 10, "the guard goes on for ever");
+            clock.advance(Duration::from_secs(30));
+            Err(std::io::Error::other(if looks < 3 {
+                "too many open files"
+            } else {
+                "out of memory"
+            }))
+        });
+        assert_eq!(looks, 4, "30 s each: past 100 s");
+        assert_eq!(
+            *lock(&said),
+            [
+                "no connection can be taken (too many open files): the guard tries on",
+                "no connection can be taken (out of memory): the guard tries on",
+                "no connection for a long time: the guard ends"
+            ]
+        );
+    }
 }
