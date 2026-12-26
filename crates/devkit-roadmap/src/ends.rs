@@ -167,6 +167,7 @@ fn later(day: &str, length: i32, unit: &str) -> Option<String> {
         _ => length.days(),
     };
     let day: jiff::civil::Date = day.parse().ok()?;
+    // conformance: dropped-error — a day after the last year of the calendar is no day that an entry can name.
     Some(day.checked_add(span).ok()?.to_string())
 }
 

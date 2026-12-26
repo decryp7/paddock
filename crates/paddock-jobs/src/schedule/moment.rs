@@ -4,7 +4,6 @@
 
 use crate::time::Clock;
 use serde::{Deserialize, Serialize};
-use std::str::FromStr;
 use std::time::UNIX_EPOCH;
 
 /// Milliseconds since the Unix epoch (UTC).
@@ -36,7 +35,7 @@ impl UnixMs {
         if t.is_empty() || t.len() > 64 {
             return None;
         }
-        jiff::Timestamp::from_str(t)
+        t.parse::<jiff::Timestamp>()
             .ok()
             .map(|t| UnixMs(t.as_millisecond()))
     }

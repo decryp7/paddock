@@ -192,3 +192,24 @@ fn join_of_a_lost_job_reports_it() {
         .unwrap();
     assert!(matches!(h.join(), Err(JobError::Panicked(_))));
 }
+
+#[test]
+fn a_result_is_there_once_and_then_there_is_none_any_more() {
+    let reg = JobRegistry::new(Collect::new());
+    let pool = JobPool::new(Workers::one());
+    let h = pool
+        .spawn_job(reg.register("a", "A", None), |_| Ok(7))
+        .unwrap();
+    pool.shutdown();
+    assert_eq!(h.try_result().unwrap().unwrap(), 7);
+    let none = h.try_result().expect("not: it has not ended yet");
+    assert!(none.unwrap_err().to_string().contains("no result"));
+}
+
+#[test]
+#[should_panic(expected = "a bug in the handler")]
+fn a_handler_that_panics_is_not_called_blocked() {
+    let pool = JobPool::new(Workers::one());
+    let done: Result<(), Blocked> = assert_nonblocking(&pool, || panic!("a bug in the handler"));
+    panic!("the panic was lost: {done:?}");
+}

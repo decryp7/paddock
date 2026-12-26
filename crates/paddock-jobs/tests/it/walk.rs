@@ -187,6 +187,26 @@ fn empty_folder() {
     assert!(r.entries.is_empty());
 }
 
+/// The ignore rules see a file before its size is read; this one is gone by then.
+#[test]
+fn a_file_whose_size_cannot_be_read_is_an_issue() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("gone.txt");
+    fs::write(&file, b"x").unwrap();
+    let opts = WalkOptions {
+        with_size: true,
+        filter: Some(Box::new(|e| {
+            fs::remove_file(&e.path).unwrap();
+            Decision::Include
+        })),
+        ..WalkOptions::default()
+    };
+    let r = par_walk(t.path(), &opts, &CancelToken::new(), &()).unwrap();
+    assert_eq!((r.entries.len(), r.entries[0].size), (1, None));
+    assert_eq!(r.issues.len(), 1);
+    assert!(r.issues[0].path.ends_with("gone.txt"));
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

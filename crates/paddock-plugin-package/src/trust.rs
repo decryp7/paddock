@@ -192,13 +192,14 @@ impl TrustPolicy {
         Ok(key.id())
     }
 
-    /// Removes the user's key with id `key_id`; built-in keys cannot be removed. Returns whether one was.
+    /// Removes the user's key with id `key_id`; built-in keys cannot be removed. Returns whether one was. A stored key that is damaged has no id
+    /// and stays: nobody asked for its end.
     pub fn remove_key(&mut self, key_id: &str) -> bool {
         let before = self.settings.keys.len();
         self.settings.keys.retain(|k| {
             PublicKey::parse(&k.public_key)
                 .map(|p| p.id() != key_id)
-                .unwrap_or(false)
+                .unwrap_or(true)
         });
         self.settings.keys.len() != before
     }
@@ -353,7 +354,13 @@ mod tests {
                 .to_string()
                 .contains("already trusted")
         );
+        // A damaged key beside it is no key with this id: it stays, and nobody is told that something was removed.
+        p.settings.keys.push(StoredKey {
+            name: "Damaged".into(),
+            public_key: "no key".into(),
+        });
         assert!(p.remove_key(&key.id()) && !p.remove_key(&key.id()));
+        assert_eq!(p.settings.keys.len(), 1);
         assert_eq!(p.decide(&signed).unwrap_err().code(), "unknownKey");
         assert_eq!(SignatureStatus::Unsigned.code(), "unsigned");
         assert_eq!(SignatureStatus::Builtin("x".into()).code(), "builtin");

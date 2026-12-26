@@ -54,7 +54,7 @@ fn identity_of(exe: &OsStr) -> Option<Identity> {
     Some(Identity {
         path,
         len: meta.len(),
-        // conformance: dropped-error — a file system without this time: the length and the file's number still tell two files apart
+        // conformance: dropped-error — a file system without this time: the length, and on Unix the file's number, still tell two files apart
         modified: meta.modified().ok(),
         #[cfg(unix)]
         file,

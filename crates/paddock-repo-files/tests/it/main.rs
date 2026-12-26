@@ -168,6 +168,24 @@ fn an_unreadable_folder_is_a_typed_error() {
     }
 }
 
+/// The names can be read and the files behind them cannot be looked at: their size is not 0.
+#[cfg(unix)]
+#[test]
+fn a_file_nobody_can_look_at_is_no_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "locked/f", "x");
+    let locked = d.path().join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let got = walk(d.path(), WalkLimits::default());
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match got {
+        Err(e) => assert!(matches!(e, RepoFilesError::Io { .. }), "{e}"),
+        // Root can look at it anyway.
+        Ok(files) => assert_eq!((files.len(), files[0].size), (1, 1)),
+    }
+}
+
 #[test]
 fn every_error_names_the_next_step() {
     let io = RepoFilesError::Io {

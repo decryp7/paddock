@@ -37,7 +37,7 @@ impl ChangeSource for NotifySource {
     ) -> Result<Box<dyn Send>, WatchError> {
         let fail = |e: notify::Error| WatchError(format!("could not watch the folder: {e}"));
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let _ = tx.send(Self::change_from(&res));
+            paddock_env::nobody_waits(tx.send(Self::change_from(&res)));
         })
         .map_err(fail)?;
         let mode = if recursive {

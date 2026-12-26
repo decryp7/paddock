@@ -151,8 +151,13 @@ impl Ends {
     pub fn give(self, command: &mut Command) {
         match self.err.map(Ok).unwrap_or_else(|| self.out.try_clone()) {
             Ok(err) => command.stderr(err),
-            // No second handle: the errors go where this process's own go.
-            Err(_) => command.stderr(std::process::Stdio::inherit()),
+            Err(why) => {
+                say_to(
+                    &Own,
+                    &format!("the errors of this step are not in its log, only here: {why}"),
+                );
+                command.stderr(std::process::Stdio::inherit())
+            }
         };
         command.stdout(self.out);
     }

@@ -1396,3 +1396,16 @@ fn a_dialog_opened_inside_a_plugin_hook_is_refused() {
     drop(scope);
     assert!(open(&h, "main", request("about")).is_ok());
 }
+
+#[test]
+fn a_dialog_whose_answer_did_not_arrive_stays_open() {
+    let lost = Err(::tauri::Error::WindowNotFound);
+    let why = closed_once_told(lost, || panic!("closed, and the answer with it")).unwrap_err();
+    assert_eq!(why.code, DialogErrorCode::Failed);
+    let mut closed = false;
+    let told = closed_once_told(Ok(()), || {
+        closed = true;
+        Ok(())
+    });
+    assert!(told.is_ok() && closed);
+}

@@ -307,3 +307,15 @@ fn defaults_are_the_documented_ones() {
     );
     assert!(Ready::default().is_empty());
 }
+
+/// A file stands where the folder should be: its files are not known, and that is no empty folder.
+#[test]
+fn a_folder_that_cannot_be_read_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("no-folder");
+    std::fs::write(&file, b"x").unwrap();
+    let scan = scan_folder(&file, &|_| true);
+    assert!(scan.files.is_empty() && !scan.truncated);
+    assert_eq!(scan.unread.len(), 1);
+    assert!(scan.unread[0].contains("no-folder"), "{:?}", scan.unread);
+}

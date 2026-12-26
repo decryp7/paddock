@@ -66,8 +66,10 @@ impl WatchHandle {
 
     fn shutdown(&mut self) {
         self.cancel.cancel();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            log::warn!("folder watch: the thread panicked before it was stopped");
         }
     }
 }
@@ -126,6 +128,7 @@ fn run(
         match rx.recv_timeout(WAKE) {
             Ok(first) => {
                 note(debouncer, dir, first);
+                // conformance: dropped-error — nothing more waits, or nobody sends any more, which the next wait sees.
                 while let Ok(more) = rx.try_recv() {
                     note(debouncer, dir, more);
                 }
@@ -145,7 +148,14 @@ fn run(
             false
         };
         if act {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut *on_due));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut *on_due));
+            // The reason went to the panic hook.
+            if done.is_err() {
+                log::warn!(
+                    "folder watch: what follows from a change in {} panicked; the watch goes on",
+                    dir.display()
+                );
+            }
         }
     }
 }

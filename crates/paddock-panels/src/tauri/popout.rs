@@ -171,7 +171,8 @@ pub(super) fn open_on<R: Runtime>(
     let keep_on_top = request.keep_on_top.unwrap_or(false);
     let title = clean_title(request.title.as_deref().unwrap_or(""), &panel.id());
     let host_os = host_window.as_ref().window();
-    let host_title = host_window.title().unwrap_or_default();
+    let host_title =
+        known("The title of a window is not known", host_window.title()).unwrap_or_default();
     let label = panels.popouts.reserve(PopOut {
         host: host.to_string(),
         panel: panel.clone(),
@@ -179,7 +180,11 @@ pub(super) fn open_on<R: Runtime>(
         keep_on_top,
         last: None,
     })?;
-    let monitors = monitors_from(&host_os.available_monitors().unwrap_or_default());
+    let monitors = known(
+        "The screens of a window are not known",
+        host_os.available_monitors(),
+    );
+    let monitors = monitors_from(&monitors.unwrap_or_default());
     let placed = place::place(
         request.bounds,
         panels.memory.get(panel.view()),
@@ -390,7 +395,11 @@ pub fn set_keep_on_top<R: Runtime>(
         .ok_or_else(|| PanelError::new(PanelErrorCode::Closed, "the window was closed"))?;
     let here = saved_of(&old);
     let host_os = host.as_ref().window();
-    let monitors = monitors_from(&host_os.available_monitors().unwrap_or_default());
+    let monitors = known(
+        "The screens of a window are not known",
+        host_os.available_monitors(),
+    );
+    let monitors = monitors_from(&monitors.unwrap_or_default());
     let placed = place::place(None, here, outer_rect(&host_os), &monitors);
     let fresh = panels.popouts.reserve_replacing(PopOut {
         keep_on_top: on,
@@ -400,7 +409,10 @@ pub fn set_keep_on_top<R: Runtime>(
         label: &fresh,
         host: &entry.host,
         panel: &entry.panel,
-        title: &window_title(&entry.title, &host.title().unwrap_or_default()),
+        title: &window_title(
+            &entry.title,
+            &known("The title of a window is not known", host.title()).unwrap_or_default(),
+        ),
         keep_on_top: on,
         os: std::env::consts::OS,
     };

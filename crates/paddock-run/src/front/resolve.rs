@@ -48,15 +48,23 @@ fn names(tool: &str) -> Vec<String> {
     }
 }
 
-#[cfg(unix)]
-fn is_runnable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_runnable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+/// Whether `p` is a program. A file on the way to it is an answer too: then nothing is there.
+fn is_runnable(p: &Path) -> std::io::Result<bool> {
+    let of = match there(std::fs::metadata(p)) {
+        There::Yes(of) => of,
+        There::No => return Ok(false),
+        There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {
+            return Ok(false);
+        }
+        There::NotKnown(why) => return Err(why),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(of.is_file() && of.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    Ok(of.is_file())
 }
 
 /// Whether two paths are the same file: the same device and inode on Unix (a link or a hard link to the shim), the same real path or
@@ -87,20 +95,21 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(x.len() == y.len() && std::fs::read(a)? == std::fs::read(b)?)
 }
 
-/// The program that `tool` runs when it is found in the folder `dir`.
+/// The program that `tool` runs when it is found in the folder `dir`. One that nobody can look at is passed over: this system would not start it
+/// either.
 pub(super) fn tool_in(dir: &Path, tool: &str) -> Option<PathBuf> {
     names(tool)
         .into_iter()
         .map(|n| dir.join(n))
-        .find(|file| is_runnable(file))
+        .find(|file| matches!(is_runnable(file), Ok(true)))
 }
 
 /// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor a shim of this call.
 ///
 /// # Errors
 ///
-/// When there is none, which the caller says with the next step: the files that were passed over because nobody could tell whether they are
-/// this shim again, each with the reason.
+/// When there is none, which the caller says with the next step: the files that were passed over because nobody could look at them, or tell
+/// whether they are this shim again, each with the reason.
 pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Result<PathBuf, Vec<String>> {
     let mut unsure = Vec::new();
     let skip = own
@@ -119,8 +128,13 @@ pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Result<PathBuf, Vec<Str
         }
         for n in names(tool) {
             let cand = dir.join(n);
-            if !is_runnable(&cand) {
-                continue;
+            match is_runnable(&cand) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    unsure.push(format!("{} cannot be looked at: {why}", cand.display()));
+                    continue;
+                }
             }
             let own = own.exes.iter().try_fold(false, |own, exe| {
                 Ok::<_, std::io::Error>(own || same_file(&cand, exe)?)
@@ -222,6 +236,22 @@ mod tests {
         assert!(
             unsure[0].contains(&cargo.display().to_string()),
             "{unsure:?}"
+        );
+        // A tool that nobody can look at is named too, and the search goes on behind it.
+        let blind = t.path().join("npm");
+        symlink(&blind, &blind).unwrap();
+        let unsure = find_real("npm", &joined(&[t.path()]), &own).unwrap_err();
+        assert!(
+            unsure[0].contains("npm cannot be looked at: "),
+            "{unsure:?}"
+        );
+        let behind = t.path().join("behind");
+        std::fs::create_dir(&behind).unwrap();
+        let npm = exe_in(&behind, "npm");
+        let own = Own::new(&t.path().join("gone"), None, None);
+        assert_eq!(
+            find_real("npm", &joined(&[&cargo, t.path(), &behind]), &own),
+            Ok(npm)
         );
         // One that is gone is no other's.
         let own = Own::new(&t.path().join("gone"), None, None);

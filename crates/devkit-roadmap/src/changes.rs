@@ -609,11 +609,20 @@ impl Roadmap {
         said
     }
 
-    /// Writes into the entry of `branch` why its landing ended without it on main. Says nothing for a branch without an entry.
+    /// Writes into the entry of `branch` why its landing ended without it on main. Says nothing for a branch without an entry,
+    /// and names the entries when several could be meant.
     pub fn not_landed(&mut self, branch: &str, why: &str) -> Option<String> {
-        let id = self.by_branch(branch).ok().flatten()?;
-        let entry = self.wanted_mut(id).ok()?;
         let why = format!("{branch} did not land: {why}");
+        let entry = match self.by_branch(branch) {
+            Ok(None) => return None,
+            Ok(Some(id)) => self.wanted_mut(id),
+            Err(several) => Err(several),
+        };
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(no_one) => return Some(format!("{why}. No entry says so: {no_one}")),
+        };
+        let id = entry.id;
         entry.remark(&why).then(|| format!("{id}: {why}"))
     }
 

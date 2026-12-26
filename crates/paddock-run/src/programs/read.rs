@@ -270,7 +270,7 @@ impl RunRecord {
     ) {
         if name.starts_with(UNRECORDED) {
             let said = read().map_or_else(
-                |_| format!("{name}: not readable"),
+                |why| format!("{name}: not readable: {why}"),
                 |note| unrecorded(&note),
             );
             self.missing.push(said);
@@ -411,9 +411,9 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
     for entry in entries {
         match entry {
             Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
-            Err(_) => out
+            Err(why) => out
                 .missing
-                .push("an entry of the folder could not be read".into()),
+                .push(format!("an entry of the folder could not be read: {why}")),
         }
     }
     names.sort();

@@ -71,6 +71,18 @@ pub fn walk(root: &Path, limits: WalkLimits) -> Result<Vec<RepoFile>, RepoFilesE
             continue;
         }
         let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
+        let size = match entry.metadata() {
+            Ok(of) => of.len(),
+            // Deleted since it was listed.
+            Err(why)
+                if why
+                    .io_error()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(why) => return Err(io_error(entry.path(), &why)),
+        };
         if out.len() >= limits.max_files {
             return Err(RepoFilesError::TooManyFiles(limits.max_files));
         }
@@ -79,10 +91,7 @@ pub fn walk(root: &Path, limits: WalkLimits) -> Result<Vec<RepoFile>, RepoFilesE
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        out.push(RepoFile {
-            path,
-            size: entry.metadata().map_or(0, |m| m.len()),
-        });
+        out.push(RepoFile { path, size });
     }
     out.sort();
     Ok(out)

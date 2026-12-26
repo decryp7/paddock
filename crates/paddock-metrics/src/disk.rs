@@ -27,21 +27,28 @@ pub struct Space {
 /// The nearest existing ancestor of `path`, canonicalised (an output folder may not exist yet). `None` when one cannot be looked at: a
 /// folder above it may be on another disk.
 pub fn existing_ancestor(path: &Path) -> Option<PathBuf> {
+    nearest(path).unwrap_or_else(|why| {
+        log::warn!("{why}");
+        None
+    })
+}
+
+/// [`existing_ancestor`], with the reason of a folder that cannot be looked at.
+pub(crate) fn nearest(path: &Path) -> Result<Option<PathBuf>, String> {
     for p in path.ancestors() {
         match paddock_env::winpath::real(p) {
-            Ok(real) => return Some(real),
+            Ok(real) => return Ok(Some(real)),
             Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(why) => {
-                log::warn!(
+                return Err(format!(
                     "{} cannot be looked at, so the disk of {} is not known: {why}",
                     p.display(),
                     path.display()
-                );
-                return None;
+                ));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// The mount with the longest mount point that is a prefix of `path`. Both sides are compared by components

@@ -78,7 +78,7 @@ struct Status {
     /// This shell was started by a coding agent.
     agent: bool,
     /// Each tool that is on this machine, with whether its front stands first on `PATH`.
-    fronts: Vec<(&'static str, bool)>,
+    fronts: Vec<(&'static str, Result<bool, String>)>,
     /// The rules in force, or why there are none.
     copy: Result<InForce, String>,
     /// Whether they are the newest.
@@ -105,7 +105,7 @@ impl Status {
             )
         }];
         let of = |front: bool| {
-            let names = self.fronts.iter().filter(|f| f.1 == front).map(|f| f.0);
+            let names = self.fronts.iter().filter(|f| f.1 == Ok(front)).map(|f| f.0);
             names.collect::<Vec<_>>().join(", ")
         };
         let (judged, bare) = (of(true), of(false));
@@ -116,6 +116,15 @@ impl Status {
             out.push(format!(
                 "NOT judged when a script starts them: {bare}. Next: put the folder of the fronts first on PATH, in the last line of the shell's start file; a tool that has no front there yet gets one with `run front install <that folder> <tool>`"
             ));
+        }
+        let mut told = true;
+        for (tool, front) in &self.fronts {
+            if let Err(why) = front {
+                told = false;
+                out.push(format!(
+                    "whether {tool} is judged when a script starts it is not known: {why}"
+                ));
+            }
         }
         out.push(match &self.copy {
             Ok(now) => format!("rules in force: {}, from commit {}", now.rules.len(), now.commit),
@@ -160,7 +169,7 @@ impl Status {
         };
         out.push("not seen by anybody:".into());
         out.extend(GAPS.iter().map(|gap| format!("  {gap}")));
-        let whole = claude && bare.is_empty() && self.copy.is_ok() && newest && new;
+        let whole = claude && told && bare.is_empty() && self.copy.is_ok() && newest && new;
         (out, whole && self.hook.is_ok())
     }
 }
@@ -335,7 +344,7 @@ pub fn here(front: Option<&Path>, ways: &dyn Fn(&Path) -> Ways) -> (Vec<String>,
     status.text(&ways(&root))
 }
 
-fn fronts(path: &OsStr) -> Vec<(&'static str, bool)> {
+fn fronts(path: &OsStr) -> Vec<(&'static str, Result<bool, String>)> {
     let known = JUDGED
         .iter()
         .filter_map(|t| Some((*t, has_front(path, t)?)));
@@ -352,7 +361,7 @@ mod tests {
             Rules::parse("[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n");
         Status {
             agent: true,
-            fronts: vec![("cargo", true)],
+            fronts: vec![("cargo", Ok(true))],
             copy: Ok(InForce {
                 rules: rules.unwrap(),
                 commit: "abc".into(),
@@ -384,13 +393,20 @@ mod tests {
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
-        let faults: [(Status, &str); 10] = [
+        let faults: [(Status, &str); 11] = [
             (
                 Status {
-                    fronts: vec![("cargo", true), ("npm", false)],
+                    fronts: vec![("cargo", Ok(true)), ("npm", Ok(false))],
                     ..status()
                 },
                 "NOT judged when a script starts them: npm",
+            ),
+            (
+                Status {
+                    fronts: vec![("cargo", Ok(true)), ("npm", Err("no right".into()))],
+                    ..status()
+                },
+                "whether npm is judged when a script starts it is not known: no right",
             ),
             (
                 Status {

@@ -242,6 +242,20 @@ fn a_push_to_a_server_that_says_nothing_ends_by_itself() {
 }
 
 #[test]
+fn a_repository_that_git_cannot_read_is_not_one_without_a_server() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    std::fs::write(place.here().join(".git/config"), "[").unwrap();
+    let push = store.push();
+    assert!(
+        matches!(&push, Push::NotKnown(why) if !why.is_empty()),
+        "{push:?}"
+    );
+    let text = push.text(store.folder());
+    assert!(text.contains("is not known: "), "{text}");
+}
+
+#[test]
 fn a_folder_without_a_server_says_so_once_and_works() {
     let (place, store) = Place::with_roadmap();
     git(&place.here(), &["branch", "--unset-upstream"]);
@@ -334,6 +348,30 @@ fn a_hand_edit_is_committed_first_by_itself_and_told() {
     assert_eq!(store.read().unwrap().others, 1);
     assert_eq!(store.long_note(7).unwrap().as_deref(), Some("long text\n"));
     assert_eq!(store.long_note(1).unwrap(), None);
+}
+
+/// Someone committed a broken file by hand and then repaired it: every entry would look new against it.
+#[test]
+fn a_hand_edit_after_a_broken_commit_is_not_told_as_new_entries() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let good = place.text(OPEN_FILE);
+    std::fs::write(place.file(OPEN_FILE), "format = 1\n[[entry]").unwrap();
+    git(&place.here(), &["commit", "-q", "-am", "broken"]);
+    std::fs::write(place.file(OPEN_FILE), good).unwrap();
+    let mut told = Vec::new();
+    let written = store.write(
+        "add second",
+        &now(),
+        &mut |l| told.push(l.to_string()),
+        |m, _| {
+            m.add(titled("second"), State::Next, &now())
+                .map(|id| vec![format!("{id} added")])
+        },
+    );
+    written.unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("what changed is not known"), "{told:?}");
 }
 
 #[test]
@@ -621,7 +659,9 @@ fn a_push_that_hangs_keeps_no_other_writer_waiting() {
     add(&store, "first").unwrap();
     std::thread::scope(|s| {
         let push = s.spawn(|| store.push());
-        paddock_testkit::wait::wait_until("the push asking the server", || started.exists());
+        paddock_testkit::wait::wait_until("the push asking the server", || {
+            started.try_exists().unwrap()
+        });
         add(&place.store(), "second").unwrap();
         std::fs::write(&go, "").unwrap();
         assert!(matches!(push.join().unwrap(), Push::Behind(2, why) if !why.is_empty()));
@@ -730,4 +770,40 @@ fn a_note_that_is_too_long_to_read_is_named() {
     let files: Vec<&str> = texts.iter().map(|t| t.file.as_str()).collect();
     assert_eq!(files, ["more/small.md"]);
     assert_eq!(unread, ["more/huge.md (over 8 MB)"]);
+}
+
+/// Someone holds the folder, so the files can't be read a second time: what looks broken may only be half written.
+#[test]
+fn a_broken_file_that_was_read_beside_a_writer_says_so() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    std::fs::write(place.file(OPEN_FILE), "format = 1\n[[entry]").unwrap();
+    let alone = store.read().unwrap().broken.unwrap();
+    assert!(!alone.what.contains("another command"), "{alone}");
+    let lock = place.here().join(".git/devkit-roadmap.lock");
+    let file = std::fs::File::options().write(true).open(lock).unwrap();
+    let held = HeldLock::lock(file, Mode::Exclusive).unwrap();
+    let seen = store.with_wait(Duration::ZERO).read().unwrap();
+    let beside = seen.broken.unwrap();
+    assert!(beside.what.contains("another command writes"), "{beside}");
+    assert_eq!(seen.roadmap.open().len(), 1, "the last committed one");
+    drop(held);
+}
+
+/// A link that leads to itself can be looked at by nobody.
+#[cfg(unix)]
+#[test]
+fn what_nobody_can_look_at_is_not_called_missing() {
+    use std::os::unix::fs::symlink;
+    let (place, store) = Place::with_roadmap();
+    std::fs::create_dir(place.file("more")).unwrap();
+    symlink(place.file("more/a.md"), place.file("more/a.md")).unwrap();
+    let (texts, unread) = store.notes(&["more".into()]);
+    assert!(texts.is_empty());
+    assert_eq!(unread.len(), 1);
+    assert!(unread[0].contains("a.md"), "{unread:?}");
+    std::fs::remove_file(place.file(OPEN_FILE)).unwrap();
+    symlink(place.file(OPEN_FILE), place.file(OPEN_FILE)).unwrap();
+    let why = store.read().unwrap_err().to_string();
+    assert!(why.contains("cannot be looked at"), "{why}");
 }

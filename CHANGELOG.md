@@ -33,6 +33,19 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-service`: `Backend::stop_mechanism` answers a `Result`; a service that can't be asked about is never "nothing to stop".
 - `paddock-setup`: the installer include is version 11; a folder check that fails now stops the install (`check-dir` exit 6, `apply-update` exit 32).
 - `paddock-secrets`: new error `OldCopyLeft`. `paddock-download` depends on `log`.
+- `paddock-run`: a front that doesn't know its own file starts nothing (exit 126). `run rules status` and the records say "not known" where a
+  folder of fronts can't be looked at, and a tool nobody can look at is named when none is found.
+- `paddock-plugin-host`: `list` answers `Listed` with the plugins and what couldn't be read; running plugins keep running then.
+  `paddock-plugin-package`: `remove_key` keeps damaged keys; before, they went with any other key.
+- `paddock-mcp`: a key list that a hand edit broke is not written over. The bridge ends with an error when it can't read a request; before, with
+  success. `paddock-window`: a window whose visibility isn't known counts as open, so closing another one doesn't end the app, and a place that
+  can't be read whole isn't remembered.
+- `paddock-build`: `is_placeholder`, `any_placeholder` and `stale_copies` answer a `Result`: a sidecar nobody can look at stops the build; before,
+  the installer was made without it. `paddock-repo-files`: a file whose size can't be read is an error and not 0 bytes.
+- `paddock-jobs`: a pool that got no thread refuses its jobs, `try_result` answers an error when a result will never come, `assert_nonblocking`
+  passes a panic of the handler on, and a file whose size can't be read is an issue of the walk. `paddock-watch`: `Scan` has `unread`.
+- `devkit-roadmap`: `Push::NotKnown` when git can't say what is on the server; before, that was "no server". `Store::exists`, which nobody used,
+  is gone.
 
 ### Developer tool: `./dev overview`, one page for a phone
 

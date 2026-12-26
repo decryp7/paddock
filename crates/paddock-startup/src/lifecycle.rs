@@ -278,8 +278,13 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         else {
             continue;
         };
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
+        match there(entry.file_type()) {
+            There::Yes(kind) if kind.is_dir() => {}
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(why) => {
+                log::warn!("The state of instance {pid} cannot be looked at and stays: {why}");
+                continue;
+            }
         }
         let path = entry.path();
         // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR NEW-owned-records P9):
@@ -289,9 +294,10 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         if live {
             continue;
         }
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => removed += 1,
-            Err(why) => {
+        match there(std::fs::remove_dir_all(&path)) {
+            There::Yes(()) => removed += 1,
+            There::No => {}
+            There::NotKnown(why) => {
                 log::warn!("The state of instance {pid}, which no longer runs, stays behind: {why}")
             }
         }
@@ -502,11 +508,10 @@ impl Lifecycle {
             }
         }
         if state == MarkerState::Unreadable {
-            // Damaged or from a newer version: gone, so this run can write its own.
-            warned(
-                "The unusable running marker stays",
-                std::fs::remove_file(file.path()),
-            );
+            // Damaged or from a newer version: gone, so this run can write its own. Reading it may have moved it aside already.
+            if let There::NotKnown(why) = there(std::fs::remove_file(file.path())) {
+                log::warn!("The unusable running marker stays: {why}");
+            }
             let _ = file.load();
         }
         let body = MarkerBody {

@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![warn(missing_docs)]
 //! Folder watching for the Paddock apps (plan X23): what the pack reloader, Debrief's watched folders and Spotter's sources
 //! each wrote their own copy of.

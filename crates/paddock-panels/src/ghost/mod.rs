@@ -60,6 +60,8 @@ pub struct Session {
     released: bool,
     /// Where the ghost was put last.
     last: Option<Placement>,
+    /// What went wrong and was said: a drag has a step every few milliseconds.
+    said: Vec<&'static str>,
 }
 
 /// What the tracker does on one tick.
@@ -133,6 +135,7 @@ impl State {
             visible: false,
             released: false,
             last: None,
+            said: Vec::new(),
         });
         self.content = Some(content);
         (self.next, self.loaded)
@@ -140,6 +143,18 @@ impl State {
 
     pub fn session_of(&mut self, host: &str) -> Option<&mut Session> {
         self.session.as_mut().filter(|s| s.host == host)
+    }
+
+    /// Whether this drag has not said `what` yet; from now on it has. Without a drag there is nothing to repeat.
+    pub fn say_once(&mut self, what: &'static str) -> bool {
+        let Some(s) = &mut self.session else {
+            return true;
+        };
+        let new = !s.said.contains(&what);
+        if new {
+            s.said.push(what);
+        }
+        new
     }
 
     pub fn set_visible(
@@ -284,6 +299,24 @@ mod tests {
         let (id, loaded) = s.begin(MAIN, content(), SIZE, screens());
         assert!(!loaded);
         (s, id)
+    }
+
+    #[test]
+    fn one_drag_says_a_failure_once() {
+        let (mut s, _) = started();
+        assert!(s.say_once("no pointer") && s.say_once("no size"));
+        assert!(!s.say_once("no pointer"));
+        let (content, size) = (
+            content(),
+            GhostSize {
+                width: 1.0,
+                height: 1.0,
+                grab_x: 0.0,
+                grab_y: 0.0,
+            },
+        );
+        s.begin("main", content, size, screens());
+        assert!(s.say_once("no pointer"), "the next drag");
     }
 
     #[test]

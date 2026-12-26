@@ -249,6 +249,7 @@ fn a_marker_without_a_start_time_counts_as_running_while_its_pid_is_alive() {
 
 #[test]
 fn a_damaged_or_future_marker_counts_as_a_crash_and_is_replaced() {
+    crate::test_log::capture();
     let procs = Procs::default().with(200, 9000);
     for content in [
         "{ torn",
@@ -267,6 +268,9 @@ fn a_damaged_or_future_marker_counts_as_a_crash_and_is_replaced() {
             "{content:?}"
         );
     }
+    let said = crate::test_log::LOGGED.lock().unwrap();
+    let stays = said.iter().filter(|(_, _, m)| m.contains("marker stays"));
+    assert_eq!(stays.count(), 0, "each marker went: {said:?}");
 }
 
 #[test]

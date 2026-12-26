@@ -520,7 +520,16 @@ fn sweep_profiles_with(
                     (Some(s), Some(m)) => s.is_near(m.started()),
                     _ => true,
                 };
-            !mine && !alive(pid, started) && !paddock_proc::cleanup::remove_dir_all(&e.path())
+            if mine || alive(pid, started) {
+                return false;
+            }
+            match there(std::fs::remove_dir_all(e.path())) {
+                There::Yes(()) | There::No => true,
+                There::NotKnown(why) => {
+                    log::warn!("The browser profile {} stays: {why}", e.path().display());
+                    false
+                }
+            }
         })
         .count();
     if removed > 0 {
@@ -668,8 +677,11 @@ impl Chromium {
                 )));
             }
         };
-        let stderr = std::fs::File::create(dir.join(STDERR_FILE))
-            .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
+        let stderr = known(
+            "What the browser says when it fails is not kept",
+            std::fs::File::create(dir.join(STDERR_FILE)),
+        )
+        .map_or_else(std::process::Stdio::null, std::process::Stdio::from);
         let mut cmd = paddock_proc::command(&exe.path);
         cmd.env(MAC_TEMP_ENV, &temp);
         cmd.args(command_line(exe.flavor, &dir, opts, sandbox))

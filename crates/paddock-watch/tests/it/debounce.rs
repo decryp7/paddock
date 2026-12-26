@@ -141,7 +141,7 @@ fn a_source_that_cannot_start_or_a_folder_that_cannot_be_made_is_reported() {
         || {},
     )
     .unwrap();
-    assert!(dir.path().join("made/here").is_dir());
+    assert!(paddock_testkit::path::is_dir(dir.path().join("made/here")));
     drop(h);
 }
 

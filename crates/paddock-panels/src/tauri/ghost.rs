@@ -10,7 +10,7 @@ use crate::ghost::{
 };
 use crate::wire::{GhostRequest, PanelError, PanelErrorCode, PopOutBounds};
 use ::tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window};
-use paddock_env::{known, warned};
+use paddock_env::known;
 use std::time::Duration;
 
 /// Can windows be placed on screen here? Not on Wayland (unless GTK runs on XWayland).
@@ -45,12 +45,29 @@ pub(super) fn screens<R: Runtime>(app: &AppHandle<R>, host: &str) -> Vec<Screen>
         .unwrap_or_default()
 }
 
+/// The value, or `None` with a warning, which one drag says once.
+fn once<R: Runtime, T>(
+    app: &AppHandle<R>,
+    what: &'static str,
+    result: ::tauri::Result<T>,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(why) => {
+            if app
+                .try_state::<Panels>()
+                .is_none_or(|p| p.ghost().say_once(what))
+            {
+                log::warn!("{what}: {why}");
+            }
+            None
+        }
+    }
+}
+
 fn cursor<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
-    known(
-        "The place of the pointer is not known",
-        app.cursor_position(),
-    )
-    .map(|p| (p.x, p.y))
+    let at = app.cursor_position();
+    once(app, "The place of the pointer is not known", at).map(|p| (p.x, p.y))
 }
 
 /// Hands the page its content again (also after the page reloads).
@@ -128,16 +145,14 @@ fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) {
         return;
     };
     let size = ::tauri::PhysicalSize::new(p.rect.width, p.rect.height);
-    if known("The size of a window is not known", w.outer_size()) != Some(size) {
-        warned(
-            "The preview of a dragged panel keeps its size",
-            w.set_size(size),
-        );
+    let now = w.outer_size();
+    if once(app, "The size of a window is not known", now) != Some(size) {
+        let what = "The preview of a dragged panel keeps its size";
+        once(app, what, w.set_size(size));
     }
-    warned(
-        "The preview of a dragged panel stays where it is",
-        w.set_position(::tauri::PhysicalPosition::new(p.rect.x, p.rect.y)),
-    );
+    let to = ::tauri::PhysicalPosition::new(p.rect.x, p.rect.y);
+    let what = "The preview of a dragged panel stays where it is";
+    once(app, what, w.set_position(to));
 }
 
 pub(super) fn show<R: Runtime>(app: &AppHandle<R>) {

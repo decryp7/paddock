@@ -315,7 +315,7 @@ fn open<R: Runtime>(
     log::info!(
         Label = label, X = x.round() as i32, Y = y.round() as i32, Below = below,
         Show = format!("{shown:?}").as_str(), SetFocus = format!("{focus:?}").as_str(),
-        Focused = w.is_focused().unwrap_or(false);
+        Focused = known("Whether a window has the focus is not known", w.is_focused()).unwrap_or(false);
         "Popover shown"
     );
     Ok(())
@@ -382,10 +382,20 @@ pub fn fit_popover<R: Runtime>(
     let new_h = logical * scale;
     if (new_h - old_h).abs() >= 1.0 {
         let top = refit_top(f64::from(pos.y), old_h, new_h, below, monitor);
-        w.set_size(LogicalSize::new(width, logical))?;
-        w.set_position(PhysicalPosition::new(pos.x, top.round() as i32))?;
+        let place = || w.set_position(PhysicalPosition::new(pos.x, top.round() as i32));
+        fitted(w.set_size(LogicalSize::new(width, logical)), place)?;
     }
     Ok(logical)
+}
+
+/// A popover that took its size and not its place still has the size: that is the answer, and the place is only logged.
+pub(super) fn fitted(
+    size: ::tauri::Result<()>,
+    place: impl FnOnce() -> ::tauri::Result<()>,
+) -> Result<(), WindowError> {
+    size?;
+    warned("A popover has its new size and not its new place", place());
+    Ok(())
 }
 
 /// Closes popover `label` with a short fade (the page animates `data-popover-open`), then destroys the window off the
@@ -492,7 +502,11 @@ fn grace_ended<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if !pops.is_open(label) {
         return;
     }
-    let focused = w.is_focused().unwrap_or(false);
+    let focused = known(
+        "Whether a window has the focus is not known",
+        w.is_focused(),
+    )
+    .unwrap_or(false);
     let class = (pops.foreground)();
     let shell = class.as_deref().is_some_and(is_shell_class);
     let foreground = class.as_deref().unwrap_or("unknown");

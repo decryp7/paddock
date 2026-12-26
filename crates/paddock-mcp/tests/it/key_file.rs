@@ -346,6 +346,21 @@ fn a_list_restored_by_hand_after_a_damaged_file_at_start_is_never_overwritten() 
     three_clicks_refuse(&c, &path, &good);
 }
 
+/// A slip in a hand edit while the app runs: the edit is all there is of it, so it is not written over.
+#[test]
+fn a_list_that_a_hand_edit_broke_is_never_overwritten() {
+    let (_dir, path) = keys_file();
+    let c = control(&path);
+    c.issue_key("Pitwall").unwrap();
+    let edited = [std::fs::read(&path).unwrap(), b"x".to_vec()].concat();
+    std::fs::write(&path, &edited).unwrap();
+    let why = c.issue_key("Dyno").unwrap_err().message;
+    assert!(why.contains("cannot be compared"), "{why}");
+    assert_eq!(std::fs::read(&path).unwrap(), edited);
+    std::fs::remove_file(&path).unwrap();
+    c.issue_key("Dyno").expect("the way out: moved away");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_refused_writable_list_fixed_with_chmod_is_never_overwritten_before_a_restart() {

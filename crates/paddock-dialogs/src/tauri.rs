@@ -197,7 +197,13 @@ fn pick_monitor(
 pub fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)> {
     pick_monitor(
         known("The screen of a window is not known", w.current_monitor()).flatten(),
-        || w.available_monitors().unwrap_or_default(),
+        || {
+            known(
+                "The screens of a window are not known",
+                w.available_monitors(),
+            )
+            .unwrap_or_default()
+        },
         outer_rect(w),
     )
 }
@@ -498,8 +504,14 @@ fn apply_parent_state<R: Runtime>(app: &AppHandle<R>, parent: &str) {
     };
     native(if disabled { "disable" } else { "enable" }, parent);
     // Recorded only when the window took it; an Err leaves it unrecorded so the next apply retries.
-    if p.set_enabled(!disabled).is_ok() {
-        dialogs.applied(parent, disabled);
+    match p.set_enabled(!disabled) {
+        Ok(()) => dialogs.applied(parent, disabled),
+        Err(why) if disabled => {
+            log::warn!("The window \"{parent}\" still takes clicks behind its dialog: {why}");
+        }
+        Err(why) => {
+            log::warn!("The window \"{parent}\" stays disabled after its dialog: {why}");
+        }
     }
 }
 
@@ -812,9 +824,9 @@ fn close<R: Runtime>(
             format!("the dialog result is larger than {MAX_RESULT_BYTES} bytes"),
         ));
     }
-    if result.is_some() {
-        // The dialog stays open: its answer would be lost.
-        app.emit_to(
+    let told = match result {
+        None => Ok(()),
+        Some(_) => app.emit_to(
             entry.parent.as_str(),
             RESULT_EVENT,
             DialogResult {
@@ -822,10 +834,19 @@ fn close<R: Runtime>(
                 dialog_id: entry.dialog_id,
                 result,
             },
-        )
-        .map_err(failed)?;
-    }
-    window.destroy().map_err(failed)
+        ),
+    };
+    closed_once_told(told, || window.destroy())
+}
+
+/// Closes a dialog whose opener has its answer. Otherwise the dialog stays open, so that the answer is not lost: the page says why, and the
+/// user can answer again.
+fn closed_once_told(
+    told: ::tauri::Result<()>,
+    close: impl FnOnce() -> ::tauri::Result<()>,
+) -> Result<(), DialogError> {
+    told.map_err(failed)?;
+    close().map_err(failed)
 }
 
 /// The dialog's page measured its content (ADR 0043 §2): measure `seq` of page load `epoch`. The one way a dialog window
@@ -866,8 +887,8 @@ fn decor(outer: PhysicalSize<u32>, inner: PhysicalSize<u32>, scale: f64) -> Size
 /// The window's own decorations, read from the window itself (hidden or not).
 fn decor_of<R: Runtime>(w: &Window<R>, scale: f64) -> Size {
     decor(
-        w.outer_size().unwrap_or_default(),
-        w.inner_size().unwrap_or_default(),
+        known("The size of a window is not known", w.outer_size()).unwrap_or_default(),
+        known("The size of a window is not known", w.inner_size()).unwrap_or_default(),
         scale,
     )
 }

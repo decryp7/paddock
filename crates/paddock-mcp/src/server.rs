@@ -11,9 +11,10 @@ use crate::types::{
     ListToolsResult, ReadResourceResult, Resource, ResourceContents, ServerCapabilities, Tool,
     ToolAnnotations, negotiate,
 };
-use paddock_env::nobody_waits;
+use paddock_env::{known, nobody_waits};
 use paddock_jobs::{CancelReason, CancelToken, Clock};
 use paddock_log::Redact;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -120,6 +121,15 @@ pub struct Server {
     audit: Arc<dyn AuditSink>,
     redactor: Arc<dyn Redact>,
     abandoned: Arc<Abandoned>,
+}
+
+/// `result` as JSON. The types of this crate always have one; should that change, the log says why a client gets nothing.
+fn written(result: impl Serialize) -> Value {
+    known(
+        "An answer of the MCP server is empty",
+        serde_json::to_value(result),
+    )
+    .unwrap_or(Value::Null)
 }
 
 fn read<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -382,7 +392,7 @@ impl Server {
             server_info: self.info.clone(),
             instructions: self.instructions.clone(),
         };
-        serde_json::to_value(result).unwrap_or(Value::Null)
+        written(result)
     }
 
     fn cursor_param(params: &Map<String, Value>) -> Result<Option<&str>, RpcError> {
@@ -416,11 +426,10 @@ impl Server {
         let (tools, next_cursor) =
             page::slice(&listed, Self::cursor_param(params)?, self.limits.page_size)
                 .map_err(|m| RpcError::new(code::INVALID_PARAMS, m))?;
-        Ok(serde_json::to_value(ListToolsResult {
+        Ok(written(ListToolsResult {
             tools: tools.to_vec(),
             next_cursor,
-        })
-        .unwrap_or(Value::Null))
+        }))
     }
 
     fn list_resources(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
@@ -440,11 +449,10 @@ impl Server {
         let (resources, next_cursor) =
             page::slice(&all, Self::cursor_param(params)?, self.limits.page_size)
                 .map_err(|m| RpcError::new(code::INVALID_PARAMS, m))?;
-        Ok(serde_json::to_value(ListResourcesResult {
+        Ok(written(ListResourcesResult {
             resources: resources.to_vec(),
             next_cursor,
-        })
-        .unwrap_or(Value::Null))
+        }))
     }
 
     fn read_resource(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
@@ -471,7 +479,7 @@ impl Server {
                 text,
             }],
         };
-        Ok(serde_json::to_value(result).unwrap_or(Value::Null))
+        Ok(written(result))
     }
 
     fn call_tool(&self, session: &Session, id: &Id, params: &Map<String, Value>) -> Reply {
@@ -517,9 +525,7 @@ impl Server {
         };
         let fail = |outcome: Outcome, text: String| {
             audit(outcome, text.len());
-            Reply::Done(Ok(
-                serde_json::to_value(CallToolResult::error(text)).unwrap_or(Value::Null)
-            ))
+            Reply::Done(Ok(written(CallToolResult::error(text))))
         };
         if let Err(m) = tool.check_args(&args) {
             return fail(
@@ -575,7 +581,7 @@ impl Server {
                 let result = shape(out, cap);
                 let bytes = result.text().len();
                 audit(Outcome::Ok, bytes);
-                Reply::Done(Ok(serde_json::to_value(result).unwrap_or(Value::Null)))
+                Reply::Done(Ok(written(result)))
             }
             Run::Done(Err(ToolError(m))) => fail(Outcome::ToolError, m),
             Run::TimedOut => fail(
