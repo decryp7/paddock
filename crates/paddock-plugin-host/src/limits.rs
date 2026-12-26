@@ -90,6 +90,7 @@ fn millis(d: Duration) -> Quantity {
 #[must_use]
 pub fn memory(limit: u64, used: Option<u64>) -> LimitExceeded {
     let base = LimitExceeded::new(MEMORY.id, Quantity::Bytes(limit), Scope::Plugin);
+    // conformance: dropped-error — the limit is in bytes as the value is; without it the limit alone is named.
     used.and_then(|u| base.reaching(Quantity::Bytes(u)).ok())
         .unwrap_or(base)
 }

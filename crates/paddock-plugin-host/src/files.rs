@@ -3,7 +3,7 @@
 //! registered (the handle is kept, so a replaced file is not followed), and only a path the user chose or a granted folder
 //! contains can be registered.
 
-use crate::grants::{Grants, resolve};
+use crate::grants::{Grants, inside_any, resolve};
 use paddock_plugin_api::host_file::HostFileRef;
 use paddock_plugin_api::protocol::READ_CHUNK;
 use paddock_plugin_package::Manifest;
@@ -100,12 +100,7 @@ impl HostFiles {
     ) -> Result<HostFileRef, FileError> {
         let resolved = resolve(path, false)
             .map_err(|e| FileError::Io(format!("cannot open {}: {e}", path.display())))?;
-        let inside = grants
-            .readable(manifest)
-            .iter()
-            .filter_map(|r| paddock_env::winpath::real_verbatim(r).ok())
-            .any(|r| resolved.starts_with(&r));
-        if !inside {
+        if !inside_any(&grants.readable(manifest), &resolved) {
             return Err(FileError::Denied(format!(
                 "{} is not inside a folder you allowed plugin {} to read",
                 path.display(),
