@@ -215,8 +215,14 @@ impl FsLocks {
     }
 
     fn forget(path: &Path) {
-        if let There::NotKnown(why) = there(std::fs::remove_file(path)) {
-            warned("A record of a slot stays", Err(io(path)(why)));
+        warned("A record of a slot stays", Self::remove(path));
+    }
+
+    /// Nothing there is as good as removed.
+    fn remove(path: &Path) -> Result<(), SlotError> {
+        match there(std::fs::remove_file(path)) {
+            There::Yes(()) | There::No => Ok(()),
+            There::NotKnown(why) => Err(io(path)(why)),
         }
     }
 
@@ -239,9 +245,12 @@ impl FsLocks {
         }
     }
 
-    /// Removes a note that no longer holds. One that stays is said in the log.
-    pub fn clear_note(&self, id: SlotId, note: Note) {
-        Self::forget(&self.file(id, note.extension()));
+    /// Removes a note that no longer holds.
+    ///
+    /// # Errors
+    /// The note stays.
+    pub fn clear_note(&self, id: SlotId, note: Note) -> Result<(), SlotError> {
+        Self::remove(&self.file(id, note.extension()))
     }
 
     /// Asks the holder whose token is `token` to release `id`. A holder with another token ignores the request.
