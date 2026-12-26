@@ -25,6 +25,7 @@ cmd ci slot check hidden=false aliases=[] about="Check that this job still holds
   arg lock long=Some("lock") short=None aliases=None required=false global=false hidden=false value_names=Some(["LOCK"]) default=[] help="The lock file's identity `acquire` reported (`lock` with --json: device:inode): the file must still be that one"
   arg root long=Some("root") short=None aliases=None required=true global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The CI home that holds `slots/`"
   arg slot long=Some("slot") short=None aliases=None required=true global=false hidden=false value_names=Some(["SLOT"]) default=[] help="The slot this job holds (`s1`...)"
+  arg token long=Some("token") short=None aliases=None required=false global=false hidden=false value_names=Some(["TOKEN"]) default=[] help="The token `acquire` printed: the holder must still be this job's own. Without it PADDOCK_CI_LANE_TOKEN is read, and without both the answer is \"not known\""
 cmd ci slot idle-run hidden=false aliases=[] about="Run a command only while a slot is idle, holding its lock until the command ends (skips a busy slot)" long=""
   arg command long=None short=None aliases=None required=true global=false hidden=false value_names=Some(["COMMAND"]) default=[] help="The command and its arguments, after `--`"
   arg root long=Some("root") short=None aliases=None required=true global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The CI home that holds `slots/`"
