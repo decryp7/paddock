@@ -41,6 +41,8 @@
 //! assert!(grant.allows("app_status") && grant.allows("dialog_close") && !grant.allows("app_quit"));
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod contract;
 pub mod edge;
 pub mod expect;
@@ -68,6 +70,7 @@ pub use window::{
 };
 
 #[cfg(feature = "probe")]
+#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
 pub mod probe;
 #[cfg(feature = "tauri")]
 pub mod tauri;

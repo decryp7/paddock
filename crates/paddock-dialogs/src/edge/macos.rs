@@ -25,7 +25,10 @@ thread_local! {
 pub fn install<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) {
     let w = window.clone();
     let _ = app.run_on_main_thread(move || {
-        let Ok(ns) = w.ns_window() else {
+        let Some(ns) = paddock_env::known(
+            "The system will not say when the user resizes this dialog",
+            w.ns_window(),
+        ) else {
             return;
         };
         let label = w.label().to_string();

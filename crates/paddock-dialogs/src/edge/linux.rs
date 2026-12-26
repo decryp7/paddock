@@ -16,6 +16,7 @@
 //!   kinds honour as a hint; the maximum is the clamp in the plan, never a window-system maximum a tiler would ignore.
 
 use super::{DisplayServer, EdgeMetrics, metrics_for};
+use paddock_env::known;
 use tauri::{Runtime, Window};
 
 /// Linux gives no resize signal: the state machine infers a user resize from an unexplained `Resized`.
@@ -23,7 +24,7 @@ pub const INFER_USER_RESIZE: bool = true;
 
 /// The display server this process runs under, from its environment.
 pub fn display_server() -> DisplayServer {
-    let var = |k: &str| std::env::var(k).ok();
+    let var = paddock_env::var;
     DisplayServer::detect(
         var("GDK_BACKEND").as_deref(),
         var("XDG_SESSION_TYPE").as_deref(),
@@ -38,15 +39,17 @@ pub fn can_place() -> bool {
 
 /// Reads the scale, frame and work area of `window` as they are now; `None` when the window has no monitor yet.
 pub fn read<R: Runtime>(window: &Window<R>) -> Option<EdgeMetrics> {
-    let monitor = window.current_monitor().ok().flatten()?;
+    let monitor = known(
+        "The screen of a window is not known",
+        window.current_monitor(),
+    )
+    .flatten()?;
     let work = monitor.work_area().size;
-    let outer = window.outer_size().ok()?;
-    let inner = window.inner_size().ok()?;
+    let outer = known("The size of a window is not known", window.outer_size())?;
+    let inner = known("The size of a window is not known", window.inner_size())?;
     Some(metrics_for(
         display_server(),
-        window
-            .scale_factor()
-            .ok()
+        known("The scale of a dialog is not known", window.scale_factor())
             .unwrap_or_else(|| monitor.scale_factor()),
         (work.width, work.height),
         (outer.width, outer.height),

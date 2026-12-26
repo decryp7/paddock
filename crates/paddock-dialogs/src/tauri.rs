@@ -58,6 +58,7 @@ use ::tauri::{
     WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 use paddock_commands::labels::{Label, resolve};
+use paddock_env::{known, warned};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -151,8 +152,8 @@ pub fn grant_of<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Grant> {
 
 /// A window's outer rectangle in physical px.
 fn outer_rect<R: Runtime>(w: &Window<R>) -> Option<Rect> {
-    let pos = w.outer_position().ok()?;
-    let size = w.outer_size().ok()?;
+    let pos = known("The place of a window is not known", w.outer_position())?;
+    let size = known("The size of a window is not known", w.outer_size())?;
     Some(Rect {
         x: f64::from(pos.x),
         y: f64::from(pos.y),
@@ -195,7 +196,7 @@ fn pick_monitor(
 /// The monitor `w` is on, with its name for the log.
 pub fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)> {
     pick_monitor(
-        w.current_monitor().ok().flatten(),
+        known("The screen of a window is not known", w.current_monitor()).flatten(),
         || w.available_monitors().unwrap_or_default(),
         outer_rect(w),
     )
@@ -203,9 +204,10 @@ pub fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)>
 
 /// A window's place in logical px of its monitor (outer position, inner size).
 fn bounds_of<R: Runtime>(w: &Window<R>) -> Option<Bounds> {
-    let scale = w.scale_factor().ok()?;
-    let pos = w.outer_position().ok()?.to_logical::<f64>(scale);
-    let size = w.inner_size().ok()?.to_logical::<f64>(scale);
+    let scale = known("The scale of a window is not known", w.scale_factor())?;
+    let pos =
+        known("The place of a window is not known", w.outer_position())?.to_logical::<f64>(scale);
+    let size = known("The size of a window is not known", w.inner_size())?.to_logical::<f64>(scale);
     Some(Bounds {
         x: pos.x,
         y: pos.y,
@@ -278,9 +280,9 @@ fn open_on<R: Runtime>(
             "Dialog window opened again"
         );
         if !pending && let Some(w) = app.get_webview_window(&existing) {
-            let _ = w.unminimize();
+            warned("A dialog stays minimised", w.unminimize());
             native("focus", &existing);
-            let _ = w.set_focus();
+            warned("A dialog did not get the focus", w.set_focus());
         }
         return Ok(DialogInfo {
             label: existing,
@@ -433,9 +435,15 @@ fn build_window<R: Runtime>(
     // with some monitor's scale: set the exact physical place (on the parent's monitor) and size now. The size is the placed one rounded up once. Both values come from a monitor
     // rectangle (i32/u32) plus a clamped offset, so they fit.
     if let Some((x, y)) = at.physical {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        warned(
+            "A dialog stands at the place that the system chose",
+            window.set_position(PhysicalPosition::new(x, y)),
+        );
         let (pw, ph) = place.physical_size();
-        let _ = window.set_size(PhysicalSize::new(pw, ph));
+        warned(
+            "A dialog keeps the size that the system chose",
+            window.set_size(PhysicalSize::new(pw, ph)),
+        );
     }
     Ok(())
 }
@@ -511,7 +519,11 @@ fn attach_child<R: Runtime>(
     use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
     let (parent, child) = (parent.clone(), child.clone());
     let _ = app.run_on_main_thread(move || {
-        let (Ok(p), Ok(c)) = (parent.ns_window(), child.ns_window()) else {
+        let apart = "A dialog does not move with its window";
+        let (Some(p), Some(c)) = (
+            known(apart, parent.ns_window()),
+            known(apart, child.ns_window()),
+        ) else {
             return;
         };
         // SAFETY: both pointers are live NSWindows owned by Tauri (it hands them out on the main thread, where this runs),
@@ -562,7 +574,10 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
         CloseDecision::Close => true,
         CloseDecision::Keep => false,
         CloseDecision::Ask => {
-            let _ = app.emit_to(label, CLOSE_REQUESTED_EVENT, ());
+            warned(
+                "A dialog was not asked whether it may close",
+                app.emit_to(label, CLOSE_REQUESTED_EVENT, ()),
+            );
             false
         }
     }
@@ -629,18 +644,30 @@ fn on_destroyed_on<R: Runtime>(app: &AppHandle<R>, label: &str, os: &str) {
     let Some(parent) = app.get_webview_window(&entry.parent) else {
         return;
     };
-    let _ = parent.set_focus();
+    warned(
+        "The window of a closed dialog did not get the focus",
+        parent.set_focus(),
+    );
     let parent_os = parent.as_ref().window();
-    let parent_at = parent_os
-        .scale_factor()
-        .ok()
-        .and_then(|s| Some(parent_os.outer_position().ok()?.to_logical::<f64>(s)))
-        .map(|p| (p.x, p.y));
+    let parent_at = known(
+        "The scale of a window is not known",
+        parent_os.scale_factor(),
+    )
+    .and_then(|s| {
+        Some(
+            known(
+                "The place of a window is not known",
+                parent_os.outer_position(),
+            )?
+            .to_logical::<f64>(s),
+        )
+    })
+    .map(|p| (p.x, p.y));
     let remembered = entry
         .bounds
         .zip(parent_at)
         .and_then(|(b, p)| placement::remembered_of(b, p));
-    let _ = app.emit_to(
+    let told = app.emit_to(
         entry.parent.as_str(),
         CLOSED_EVENT,
         DialogClosed {
@@ -649,6 +676,7 @@ fn on_destroyed_on<R: Runtime>(app: &AppHandle<R>, label: &str, os: &str) {
             remembered,
         },
     );
+    warned("A window did not hear that its dialog closed", told);
 }
 
 /// The host is gone: close its dialogs. Returns how many there were.
@@ -662,7 +690,7 @@ pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
         dialogs.remove(label);
         dialogs.forget_applied(label);
         if let Some(w) = app.get_webview_window(label) {
-            let _ = w.destroy();
+            warned("A dialog of a window that is gone stays open", w.destroy());
         }
     }
     labels.len()
@@ -675,7 +703,10 @@ pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
     };
     for label in dialogs.of_host(host) {
         if let Some(w) = app.get_webview_window(&label) {
-            let _ = if visible { w.show() } else { w.hide() };
+            warned(
+                "A dialog did not follow its window to the tray or back",
+                if visible { w.show() } else { w.hide() },
+            );
         }
     }
 }
@@ -781,7 +812,8 @@ fn close<R: Runtime>(
         ));
     }
     if result.is_some() {
-        let _ = app.emit_to(
+        // The dialog stays open: its answer would be lost.
+        app.emit_to(
             entry.parent.as_str(),
             RESULT_EVENT,
             DialogResult {
@@ -789,7 +821,8 @@ fn close<R: Runtime>(
                 dialog_id: entry.dialog_id,
                 result,
             },
-        );
+        )
+        .map_err(failed)?;
     }
     window.destroy().map_err(failed)
 }
@@ -868,10 +901,10 @@ fn show<R: Runtime>(app: &AppHandle<R>, label: &str, os: &str, deadline: bool) {
         attach_child(app, p, &w);
     }
     native("show", label);
-    let _ = w.show();
+    warned("A dialog was not shown", w.show());
     native("focus", label);
-    let _ = w.set_focus();
-    let _ = app.emit_to(
+    warned("A dialog did not get the focus", w.set_focus());
+    let told = app.emit_to(
         entry.parent.as_str(),
         SHOWN_EVENT,
         DialogShown {
@@ -879,6 +912,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, label: &str, os: &str, deadline: bool) {
             dialog_id: entry.dialog_id.clone(),
         },
     );
+    warned("A window did not hear that its dialog is shown", told);
     if deadline {
         log::warn!(
             target: TARGET,

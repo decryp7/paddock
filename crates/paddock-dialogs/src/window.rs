@@ -289,7 +289,10 @@ impl std::io::Write for Count {
 /// The serialised length of `v`, without building the text.
 pub fn json_len(v: &Value) -> usize {
     let mut n = Count(0);
-    // Writing a `Value` into a counter cannot fail.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "writing a `Value` into a counter cannot fail"
+    )]
     let _ = serde_json::to_writer(&mut n, v);
     n.0
 }
