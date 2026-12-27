@@ -125,6 +125,20 @@ impl Lines {
         Ok(Lines { lines, done })
     }
 
+    /// Its thread stays in the first line until the reader goes: a pipe that nobody reads is the disk that takes nothing.
+    #[cfg(test)]
+    pub fn stuck() -> (Lines, std::io::PipeReader) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        #[cfg(unix)]
+        let to = File::from(std::os::fd::OwnedFd::from(writer));
+        #[cfg(windows)]
+        let to = File::from(std::os::windows::io::OwnedHandle::from(writer));
+        let lines = Lines::start(to, "launch-test").unwrap();
+        // More than a pipe holds.
+        lines.write("x".repeat(1 << 20));
+        (lines, reader)
+    }
+
     /// Writes `line` later. Never waits.
     pub fn write(&self, line: String) {
         // The writer that has stopped says why at the end.
@@ -188,14 +202,7 @@ mod tests {
     /// A disk that takes no byte is a pipe here that nobody reads.
     #[test]
     fn a_file_whose_disk_hangs_holds_up_neither_the_next_line_nor_the_end() {
-        let (reader, writer) = std::io::pipe().unwrap();
-        #[cfg(unix)]
-        let to = File::from(std::os::fd::OwnedFd::from(writer));
-        #[cfg(windows)]
-        let to = File::from(std::os::windows::io::OwnedHandle::from(writer));
-        let lines = Lines::start(to, "launch-test").unwrap();
-        // More than a pipe holds, so the thread stays in the first line.
-        lines.write("x".repeat(1 << 20));
+        let (lines, reader) = Lines::stuck();
         lines.write("the next".into());
         // clock: data — whatever the time, nobody reads before the end has answered
         let most = Duration::from_millis(1);

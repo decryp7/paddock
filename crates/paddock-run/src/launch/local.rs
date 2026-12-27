@@ -78,6 +78,12 @@ impl Local {
         Ok(local)
     }
 
+    /// From now on its lines go there.
+    #[cfg(test)]
+    pub fn writes_to(&mut self, lines: Lines) {
+        self.lines = lines;
+    }
+
     /// Why lines are not in it. Waits up to `most` for the disk.
     pub fn end(self, most: Duration) -> Option<String> {
         self.lines.end(most).err()

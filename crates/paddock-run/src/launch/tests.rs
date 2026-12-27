@@ -2972,12 +2972,21 @@ fn the_waits_at_the_end_are_over_before_the_launchers() {
     }
 }
 
-/// The time of the launcher is the one that counts, also for a key that never comes and a file whose disk hangs.
+/// The time of the launcher is the one that counts, for a key that never comes, for a file whose disk hangs and for the record.
 #[test]
 fn the_watcher_waits_as_long_as_the_launcher_says() {
     let target = Arc::new(Errors::default());
     let to: Arc<dyn Target> = target.clone();
-    let (_dir, _ends, mut watcher) = watcher(&to, None);
+    let (dir, _ends, mut watcher) = watcher(&to, None);
+    let command = LocalCommand {
+        shown: "cc".into(),
+        repeat: crate::safe::Repeat::Masked,
+    };
+    let mut local = Local::start(&dir.path().join("local.clef"), &command, dir.path(), 5).unwrap();
+    let (stuck, reader) = record::Lines::stuck();
+    local.writes_to(stuck);
+    watcher.local = Some(local);
+    let still_there = watcher.writer.answered_by_another();
     let (hold, held) = channel::<()>();
     watcher.key = Some(Box::new(move || {
         let _ = held.recv();
@@ -2997,13 +3006,16 @@ fn the_watcher_waits_as_long_as_the_launcher_says() {
     let times = EndTimes::of(Duration::from_millis(400));
     ask.send(Ask::Finish(Box::new(end), times, say)).unwrap();
     let watches = std::thread::spawn(move || watcher.watch(&asked));
-    paddock_testkit::wait::recv("the end", &answer)
-        .unwrap()
-        .ok();
-    drop(hold);
+    let end = paddock_testkit::wait::recv("the end", &answer);
+    let late = end.unwrap().unwrap_err();
+    drop((hold, reader, still_there));
     watches.join().unwrap();
     let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
     assert!(said.contains("was not worked out within 0.1 s"), "{said}");
+    // What the waits before it have left; a busy machine leaves less.
+    let busy = "own file of what else was busy: it was not written within 0";
+    assert!(said.contains(busy), "{said}");
+    assert!(late.starts_with("it was not written within 0"), "{late}");
 }
 
 /// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
