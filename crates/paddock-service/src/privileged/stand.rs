@@ -19,6 +19,18 @@ pub enum Was {
     Gone,
 }
 
+/// Who can start the service while an update holds it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanStart {
+    /// As before the update: nothing was taken, or it was given back. After a set-up that was refused it may also be not known; the text says
+    /// nothing about it in either case.
+    AsBefore,
+    /// Only an administrator, until the update is done.
+    Administrators,
+    /// It isn't known whether the users still can. The error that ended the update says why.
+    NotKnown,
+}
+
 /// Where the install stands with the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Stand {
@@ -31,10 +43,7 @@ pub(super) enum Stand {
     /// The registration of this program, as it was.
     Ours,
     /// Ours, and the update goes on: it is stopped, or about to be.
-    Held {
-        /// Only an administrator can start it until the update is done.
-        for_administrators: bool,
-    },
+    Held(CanStart),
     /// What was there is deleted.
     Gone {
         /// The system never said that the job of the old one is gone.
@@ -62,10 +71,7 @@ pub(super) enum Event {
     /// The first look gave no answer until its time was up.
     NotSaid,
     /// The service is kept from being started (or this system has nothing to keep).
-    HeldBack {
-        /// See [`Stand::Held`].
-        for_administrators: bool,
-    },
+    HeldBack(CanStart),
     /// Its rights were changed by somebody.
     MustGo,
     /// What was there is deleted.
@@ -144,10 +150,7 @@ pub enum End {
         old_deleted: bool,
     },
     /// The service that was there before stays. The update isn't done.
-    Kept {
-        /// Only an administrator can start it.
-        for_administrators: bool,
-    },
+    Kept(CanStart),
     /// The service that was there before was removed, because it starts a wrong program or one that others can change.
     Removed,
     /// A service that has to go could not be removed, and why.
@@ -180,8 +183,8 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             Stand::NotLooked => (stand, Act::End(End::Unchanged)),
             other => odd(other),
         },
-        Event::HeldBack { for_administrators } => match stand {
-            Stand::Ours => (Stand::Held { for_administrators }, Act::GoOn),
+        Event::HeldBack(can_start) => match stand {
+            Stand::Ours => (Stand::Held(can_start), Act::GoOn),
             other => odd(other),
         },
         Event::MustGo => match stand {
@@ -189,7 +192,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             other => odd(other),
         },
         Event::Deleted => match stand {
-            Stand::Others | Stand::Held { .. } => (Stand::Gone { job_stays: false }, Act::GoOn),
+            Stand::Others | Stand::Held(_) => (Stand::Gone { job_stays: false }, Act::GoOn),
             other => odd(other),
         },
         Event::JobStays => match stand {
@@ -197,7 +200,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             other => odd(other),
         },
         Event::MaybeDeleted => match stand {
-            Stand::Held { .. } => (
+            Stand::Held(_) => (
                 Stand::Unclear(Was::Gone, "the delete gave no answer".into()),
                 Act::End(End::MaybeDeleted),
             ),
@@ -210,7 +213,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
                 let old_deleted = stand != Stand::Nothing;
                 (stand, Act::End(End::NothingMade { old_deleted }))
             }
-            Stand::Others | Stand::Ours | Stand::Held { .. } => (stand, judged(fault)),
+            Stand::Others | Stand::Ours | Stand::Held(_) => (stand, judged(fault)),
             Stand::Written(was, _) => (stand, refused(was, fault)),
             // It may still come into use.
             Stand::Unclear(was, _) => (
@@ -225,12 +228,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             Stand::Nothing => (stand, refused(Was::New, fault)),
             Stand::Gone { .. } => (stand, refused(Was::Gone, fault)),
             // The rights are given back before the start, which was refused, or nobody knows them.
-            Stand::Held { .. } => (
-                Stand::Held {
-                    for_administrators: false,
-                },
-                judged(fault),
-            ),
+            Stand::Held(_) => (Stand::Held(CanStart::AsBefore), judged(fault)),
             other @ (Stand::NotLooked
             | Stand::Others
             | Stand::Ours
@@ -240,7 +238,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         Event::Protection(Some(bad)) => match stand {
             Stand::Others
             | Stand::Ours
-            | Stand::Held { .. }
+            | Stand::Held(_)
             | Stand::Written(Was::Ours, _)
             | Stand::Unclear(Was::Ours, _) => (stand, Act::Remove(Ticket(Why::Proven(bad)))),
             other => odd(other),
@@ -248,15 +246,8 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
         Event::Protection(None) => match stand {
             Stand::Others => (stand, Act::End(End::OthersStay)),
             Stand::Ours => (stand, Act::End(End::Unchanged)),
-            Stand::Held { for_administrators } => {
-                (stand, Act::End(End::Kept { for_administrators }))
-            }
-            Stand::Written(Was::Ours, _) => (
-                stand,
-                Act::End(End::Kept {
-                    for_administrators: false,
-                }),
-            ),
+            Stand::Held(can_start) => (stand, Act::End(End::Kept(can_start))),
+            Stand::Written(Was::Ours, _) => (stand, Act::End(End::Kept(CanStart::AsBefore))),
             Stand::Unclear(Was::Ours, _) => (stand, Act::End(End::NotKnown(Was::Ours))),
             other => odd(other),
         },
@@ -268,7 +259,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
                 (stand, Act::End(End::AnotherWasFaster { old_deleted }))
             }
             // What was ours is there now with the other install's job. Whether it is right is asked as after every refused step.
-            Stand::Held { .. } => (stand, Act::LookAtProtection),
+            Stand::Held(_) => (stand, Act::LookAtProtection),
             other => odd(other),
         },
         Event::TakenBack => match stand {
@@ -305,7 +296,7 @@ pub(super) fn next(stand: Stand, event: Event) -> (Stand, Act) {
             }
             Stand::Others
             | Stand::Ours
-            | Stand::Held { .. }
+            | Stand::Held(_)
             | Stand::Written(Was::Ours, _)
             | Stand::Unclear(Was::Ours, _) => (stand, Act::End(End::Removed)),
             Stand::NotLooked => odd(stand),
@@ -338,7 +329,7 @@ fn refused(was: Was, fault: Fault) -> Act {
 fn before(stand: &Stand) -> Option<Was> {
     match stand {
         Stand::Nothing => Some(Was::New),
-        Stand::Held { .. } => Some(Was::Ours),
+        Stand::Held(_) => Some(Was::Ours),
         Stand::Gone { .. } => Some(Was::Gone),
         Stand::NotLooked
         | Stand::Others
@@ -354,7 +345,7 @@ fn odd(stand: Stand) -> (Stand, Act) {
     let was = match &stand {
         Stand::Written(was, _) | Stand::Unclear(was, _) => *was,
         Stand::NotLooked | Stand::Nothing => Was::New,
-        Stand::Others | Stand::Ours | Stand::Held { .. } => Was::Ours,
+        Stand::Others | Stand::Ours | Stand::Held(_) => Was::Ours,
         Stand::Gone { .. } => Was::Gone,
     };
     (stand, Act::End(End::NotKnown(was)))
@@ -501,7 +492,7 @@ impl End {
                 "{}The service that is registered now is not this install's, and it stays as it is. Look whether it runs before you try again.",
                 if *old_deleted { "The old service was deleted. " } else { "" }
             ),
-            Self::Kept { for_administrators } => match at_boot {
+            Self::Kept(can_start) => match at_boot {
                 AtBoot::NotThere => format!("The service is no longer registered.{again}"),
                 AtBoot::Off if os == Os::MacOs && switch == Switch::TurnOn => {
                     format!("The service stays registered, but it is switched off.{settings}")
@@ -515,10 +506,13 @@ impl End {
                     } else {
                         ""
                     };
-                    let who = if *for_administrators {
-                        " Until it is installed again, only an administrator can start it."
-                    } else {
-                        " It may not run now."
+                    let who = match can_start {
+                        CanStart::Administrators => {
+                            " Until it is installed again, only an administrator can start it."
+                        }
+                        CanStart::AsBefore => " It may not run now.",
+                        // The cause before this text says it, and it isn't stopped yet.
+                        CanStart::NotKnown => "",
                     };
                     format!("The service stays registered.{boot}{who}{anew}")
                 }

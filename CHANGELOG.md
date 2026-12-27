@@ -8,6 +8,8 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-service`, Linux: a unit whose file was removed while its program went on is restarted when it is registered again. Before, `enable --now` left the
   old program running, and the install said that all was well. A unit that `systemctl is-active` calls inactive or failed is only started, as before.
+- `paddock-service`, Windows (breaking): when a step gave no answer and it isn't known whether the users can still start the service, the error no
+  longer goes on with "only an administrator can start it". `End::Kept` carries a `CanStart` (as before, administrators, not known) in place of a `bool`.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 

@@ -8,7 +8,8 @@
 use super::files::{FileKind, HeldSource, ProtectedFiles, Violation, hash_bytes, verify_protected};
 use super::layout::{CopyTarget, Layout};
 use super::stand::{
-    Act, AtBoot, End, Event, Fault, Found, ProvenBad, ReadBack, Stand, Ticket, next, read_back,
+    Act, AtBoot, CanStart, End, Event, Fault, Found, ProvenBad, ReadBack, Stand, Ticket, next,
+    read_back,
 };
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
@@ -555,7 +556,7 @@ impl<'a> Installer<'a> {
             | End::OldJobStays
             | End::Removed
             | End::NotInstalled
-            | End::Kept { .. }
+            | End::Kept(_)
             | End::NotKnown(_) => {
                 let look = after.unwrap_or_else(|| self.backend.inspect());
                 (AtBoot::of(&look), look.job)
@@ -896,25 +897,9 @@ impl<'a> Installer<'a> {
                 };
                 let held = self.backend.hold().map_err(not_held)?;
                 let (event, not_known) = match held {
-                    Held::AsBefore => (
-                        Event::HeldBack {
-                            for_administrators: false,
-                        },
-                        None,
-                    ),
-                    Held::ForAdministrators => (
-                        Event::HeldBack {
-                            for_administrators: true,
-                        },
-                        None,
-                    ),
-                    // They may have been taken, so the end says it.
-                    Held::NotKnown(why) => (
-                        Event::HeldBack {
-                            for_administrators: true,
-                        },
-                        Some(why),
-                    ),
+                    Held::AsBefore => (Event::HeldBack(CanStart::AsBefore), None),
+                    Held::ForAdministrators => (Event::HeldBack(CanStart::Administrators), None),
+                    Held::NotKnown(why) => (Event::HeldBack(CanStart::NotKnown), Some(why)),
                     Held::MustGo => (Event::MustGo, None),
                 };
                 self.go_on(Step::StopExisting, event)?;
@@ -949,7 +934,7 @@ impl<'a> Installer<'a> {
                 }
             }
         }
-        let stays = matches!(self.stand, Stand::Held { .. });
+        let stays = matches!(self.stand, Stand::Held(_));
         let mut wait = self.wait();
         while !self.backend.job_gone() {
             let passed = self.passed(&wait);
@@ -1312,7 +1297,7 @@ impl<'a> Installer<'a> {
             }
             .into());
         }
-        if matches!(self.stand, Stand::Held { .. }) {
+        if matches!(self.stand, Stand::Held(_)) {
             self.old_one_is_stopped()?;
             match self.backend.update(self.switch) {
                 Ok(Updated::InPlace(after)) => return self.written(after),

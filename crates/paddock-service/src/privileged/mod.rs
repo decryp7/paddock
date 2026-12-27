@@ -39,4 +39,4 @@ pub use install::{
 };
 pub use known_folders::{KnownFolders, OsKnownFolders, system_tool, system_tool_in};
 pub use layout::{CopyTarget, Layout, Roots, backend_for, layout, start_kind};
-pub use stand::{End, Was};
+pub use stand::{CanStart, End, Was};

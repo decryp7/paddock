@@ -7,7 +7,7 @@ use crate::backend::{
 };
 use crate::port::{Output, RegisterError, RunError};
 use crate::privileged::layout::tests::helper_spec;
-use crate::privileged::stand::Was;
+use crate::privileged::stand::{CanStart, Was};
 use crate::privileged::start_kind;
 use crate::testing::{FakeFiles, FakeSystem};
 use paddock_env::Os;
@@ -3450,10 +3450,9 @@ fn rights_that_are_refused_after_a_lost_answer_may_have_been_taken() {
         let step = format!("sc sdset DynoHelper {during}");
         lost_and_then_refused(&machine, &step, done, code);
         let why = machine.install().unwrap_err();
-        let kept = End::Kept {
-            for_administrators: true,
-        };
-        assert_eq!(why.end, Some(kept), "{code}, done {done}: {why}");
+        let case = format!("{code}, done {done}: {why}");
+        assert_eq!(why.end, Some(End::Kept(CanStart::NotKnown)), "{case}");
+        assert!(!case.contains("only an administrator"), "{case}");
         assert!(!machine.ran("sc stop"), "{code}, done {done}");
     }
 }
@@ -3630,7 +3629,7 @@ fn a_service_that_another_install_made_is_named() {
     }
 }
 
-/// Whether the rights were taken isn't known: they may be, so "nothing was changed" would be wrong.
+/// Whether the rights were taken isn't known: "nothing was changed" would be wrong, and so would "only an administrator can start it".
 #[test]
 fn rights_that_may_have_been_taken_are_named() {
     let machine = Machine::with_the_old_version(Os::Windows);
@@ -3639,15 +3638,15 @@ fn rights_that_may_have_been_taken_are_named() {
         .on("sc sdset", |_, _| Err(no_answers()[0].clone()));
     let why = machine.install().unwrap_err();
     assert!(!machine.ran("sc stop") && !machine.ran("sc delete"));
-    let kept = End::Kept {
-        for_administrators: true,
-    };
-    assert_eq!(why.end, Some(kept), "{why}");
+    assert_eq!(why.end, Some(End::Kept(CanStart::NotKnown)), "{why}");
+    let says = why.to_string();
     assert!(
-        why.to_string()
-            .contains("only an administrator can start it"),
-        "{why}"
+        says.contains("isn't known whether the users can still start it"),
+        "{says}"
     );
+    assert!(says.contains("The service stays registered."), "{says}");
+    assert!(!says.contains("only an administrator"), "{says}");
+    assert!(!says.contains("Nothing was changed"), "{says}");
 }
 
 /// The program or its folder is missing. That alone is no fault that removes a service. It is one when others could put a program there, and
