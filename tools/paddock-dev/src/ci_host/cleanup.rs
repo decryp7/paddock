@@ -206,6 +206,8 @@ pub fn run_with(
         match step.isolation(&["pattern", p]) {
             Ok(scoped) => match Regex::new(&scoped) {
                 Ok(re) => {
+                    // Before the first look, so that the leak check at the end looks for it whatever this look says.
+                    scoped_patterns.push(re.clone());
                     let Some(table) = procs.list() else {
                         step.warn(format!(
                             "pattern {scoped}: {NOT_READ}, so nothing was ended. Next: look on the runner"
@@ -227,7 +229,6 @@ pub fn run_with(
                         };
                         step.warn(format!("{id} was told to end and {state}. Next: look on the runner"));
                     }
-                    scoped_patterns.push(re);
                 }
                 Err(e) => step.warn(format!(
                     "skipped the process pattern '{p}': it is not a valid regular expression ({e})"
@@ -329,8 +330,9 @@ mod tests {
         slow: Vec<u32>,
         hidden: Vec<u32>,
         handed_on: Vec<u32>,
-        /// How many more times the table can be read.
-        readable: std::cell::Cell<u32>,
+        /// The looks, counted from 0, at which the table can't be read, and how many there were.
+        blind: Vec<u32>,
+        looks: std::cell::Cell<u32>,
     }
 
     impl Fake {
@@ -346,14 +348,18 @@ mod tests {
                 slow: Vec::new(),
                 hidden: Vec::new(),
                 handed_on: Vec::new(),
-                readable: std::cell::Cell::new(u32::MAX),
+                blind: Vec::new(),
+                looks: std::cell::Cell::new(0),
             }
         }
     }
 
     impl Procs for Fake {
         fn list(&self) -> Option<Vec<Proc>> {
-            self.readable.set(self.readable.get().checked_sub(1)?);
+            let look = self.looks.replace(self.looks.get() + 1);
+            if self.blind.contains(&look) {
+                return None;
+            }
             let seen = self
                 .table
                 .borrow()
@@ -473,13 +479,15 @@ mod tests {
     #[test]
     fn a_table_that_cannot_be_read_is_said_and_is_no_empty_one() {
         let a = args("pitwall", &["{build}[/\\\\]debug[/\\\\]pitwall-server"]);
-        for (readable, says) in [(0, "so nothing was ended"), (1, "still runs is not known")] {
-            let fake = Fake::new(&["  41 /ci/target-pitwall-app-s2/debug/pitwall-server --x"]);
-            fake.readable.set(readable);
+        for (blind, says) in [(0, "so nothing was ended"), (1, "still runs is not known")] {
+            let mut fake = Fake::new(&["  41 /ci/target-pitwall-app-s2/debug/pitwall-server --x"]);
+            fake.blind = vec![blind];
             let (code, out, _) = go(&scene(), &a, &fake);
             assert_eq!(code, 0, "{out}");
             let warned = |l: &str| l.starts_with("::warning::") && l.contains(NOT_READ) && l.contains(says);
-            assert!(out.lines().any(warned), "{readable}: {out}");
+            assert!(out.lines().any(warned), "{blind}: {out}");
+            // The program that the first look could not see is named by the last one.
+            assert_eq!(out.contains("are still running after the clean-up"), blind == 0, "{out}");
         }
     }
 

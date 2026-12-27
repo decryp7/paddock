@@ -194,7 +194,7 @@ fn detect_session(
 ) -> Result<Option<ProcessId>, CliError> {
     let not_known = || {
         CliError::failure("The process table could not be read, so it is not known which session this worktree belongs to.")
-            .with_hint("Pass the pid of the long-lived agent process (--session-pid), or set PADDOCK_SESSION_PID=none for no session.")
+            .with_hint("Pass the pid of the long-lived agent process (--session-pid), or set PADDOCK_SESSION_PID=none: a lock without a session expires after 7 days.")
     };
     if table.is_empty() {
         return Err(not_known());
