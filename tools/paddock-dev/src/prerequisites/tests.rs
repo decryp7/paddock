@@ -487,10 +487,11 @@ fn git_in(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-fn real_host(root: &Path) -> super::Real {
+fn real_host(root: &Path) -> super::Real<'static> {
     super::Real {
         root: root.to_path_buf(),
         state: root.join("state"),
+        log: &|_| {},
     }
 }
 
@@ -560,4 +561,32 @@ fn a_command_that_was_ended_is_told_with_what_it_wrote_on_either_stream() {
     assert_eq!(tail("on stdout\n", ""), "on stdout");
     assert_eq!(tail("on stdout\n", "on stderr\n"), "on stderr");
     assert_eq!(tail("", ""), "");
+}
+
+/// Whom a set-up waits for is said while it waits. This one goes on only when it was heard.
+#[test]
+fn what_a_set_up_says_is_heard_while_it_runs_and_again_when_it_fails() {
+    use paddock_testkit::{Actions, StandIn};
+    let d = tempfile::tempdir().unwrap();
+    let heard = d.path().join("heard");
+    let talks = |code| {
+        let actions = Actions::new()
+            .stderr("deps: held by pid 7")
+            .waits_for_file(heard.to_str().unwrap())
+            .exit(code);
+        StandIn::new(d.path(), "deps").answers(actions).install().unwrap()
+    };
+    for (code, ends) in [(0, true), (3, false)] {
+        let _ = std::fs::remove_file(&heard);
+        let deps = talks(code);
+        let log = |line: &str| {
+            if line.contains("held by pid 7") {
+                std::fs::write(&heard, "").unwrap();
+            }
+        };
+        let cmd = paddock_proc::command(deps.program());
+        let ran = super::run_followed(cmd, &d.path().join("set-up.log"), "`deps`", &log);
+        assert_eq!(ran.is_ok(), ends, "{ran:?}");
+        assert!(ends || ran.as_ref().is_err_and(|e| e.contains("held by pid 7")), "{ran:?}");
+    }
 }

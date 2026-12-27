@@ -53,10 +53,10 @@ cleanup removes a locked one. Run it from any checkout of the repository (or pas
 - **The caller's identity is self-declared** (`--agent`, or `PADDOCK_AGENT_ID` and `PADDOCK_AGENT_TYPE`; none means the
   coordinator) until the guard hook (RT-7) passes the real `agent_id`: this keeps honest agents out of each other's worktrees, it
   does not stop one that lies.
-- The owner map is `<git-common-dir>/paddock-worktree-owners.json` with the sidecar lock `paddock-worktree-owners.lock` and the
-  sidecar `paddock-worktree-owners.holder` (who holds the lock: a locked file cannot be read on Windows; removed when the update ends)
-  (`src/worktree/owners.rs`, which RT-7's hook reuses). A file it cannot read is an error, never an empty map. A lock wait ends
-  after 15 s and names the process that holds it.
+- The owner map is `<git-common-dir>/paddock-worktree-owners.json` with the sidecar lock `paddock-worktree-owners.lock` and
+  `paddock-worktree-owners.lock.holder` (who holds the lock: a locked file cannot be read on Windows; removed when the update ends)
+  (`src/worktree/owners.rs`, which RT-7's hook reuses). A file it cannot read is an error, never an empty map. Who waits for the
+  lock hears at once and every minute who holds it; the wait ends when the same one has held it for 60 minutes.
 - Tests: run them with `cargo nextest run` (per-test time bound, default profile: stops a test after 120 s; a plain `cargo test` can hang forever on a test that waits for something that never comes). `cargo test --test it worktree` builds throw-away repositories (Unix). `WORKTREE_SH=<engineering-playbook>/scripts/worktree.sh`
   adds the oracle comparison with `worktree.sh` (otherwise those tests print `not measured`).
 

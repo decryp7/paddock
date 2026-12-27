@@ -30,11 +30,6 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The longest one setup runs: a cold `npm ci` and the ui build, with the same wait for the cache's lock (`deps_cache` waits at most
-/// `NPM_CI_TIMEOUT + UI_BUILD_TIMEOUT`); a hang detector.
-const SETUP_LIMIT: Duration = Duration::from_secs(60 * 60);
-/// The longest a machine tool's version check runs (`cargo about --version` answers at once); a hang detector.
-const PROBE_LIMIT: Duration = Duration::from_secs(60);
 /// Most output of a command kept (the tail names a failure).
 const OUTPUT_CAP: usize = 64 * 1024;
 /// The folder below the worktree's git dir that holds the lock and the stamps.
@@ -65,6 +60,71 @@ pub fn lock(dir: &Path, log: &dyn Fn(&str)) -> Result<NamedLock, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Passes on to a person what a running program writes into a file.
+struct Follow {
+    file: std::fs::File,
+    /// What came of a line that has not ended.
+    begun: Vec<u8>,
+}
+
+impl Follow {
+    /// Hands the whole lines that came since the last call to `log`, and at the `end` what stands behind the last one too.
+    fn pass_on(&mut self, end: bool, log: &dyn Fn(&str)) -> std::io::Result<()> {
+        use std::io::Read;
+        self.file.read_to_end(&mut self.begun)?;
+        let whole = match self.begun.iter().rposition(|b| *b == b'\n') {
+            _ if end => self.begun.len(),
+            Some(last) => last + 1,
+            None => 0,
+        };
+        let lines: Vec<u8> = self.begun.drain(..whole).collect();
+        String::from_utf8_lossy(&lines).lines().for_each(log);
+        Ok(())
+    }
+}
+
+/// Runs `cmd`, which writes into `file`, and hands each of its lines to `log` as it comes: a set-up that waits for another one's lock says there
+/// for whom. The caller holds the worktree's lock, so the file has one writer.
+fn run_followed(cmd: std::process::Command, file: &Path, what: &str, log: &dyn Fn(&str)) -> Result<(), String> {
+    use paddock_proc::{Outcome, Sink, run_waited};
+    let made = std::fs::File::create(file).and_then(|_| std::fs::File::open(file));
+    let file_read = made.map_err(|e| format!("cannot make {}: {e}", file.display()))?;
+    let mut follow = Follow {
+        file: file_read,
+        begun: Vec::new(),
+    };
+    let unread = |e: std::io::Error| log(&format!("ready: what {what} says cannot be read: {e}"));
+    let ran = std::thread::scope(|s| {
+        // `deps` has ends of its own, and one that waits says so every minute.
+        let run = s.spawn(|| run_waited(cmd, crate::ci_tool::build_limits(), Sink::File(file.to_path_buf())));
+        while !run.is_finished() {
+            // pace: a person reads along
+            std::thread::sleep(Duration::from_millis(100));
+            if let Err(e) = follow.pass_on(false, log) {
+                unread(e);
+                break;
+            }
+        }
+        run.join()
+    });
+    if let Err(e) = follow.pass_on(true, log) {
+        unread(e);
+    }
+    let ran = ran
+        .map_err(|_| format!("{what}: the wait for it panicked"))?
+        .map_err(|e| format!("cannot start {what}: {e}"))?;
+    let said = || crate::ci_tool::read_tail(file, 600).trim().to_string();
+    match ran.outcome {
+        Outcome::Exited(s) if s.success() => Ok(()),
+        Outcome::Exited(s) => Err(format!("{what} ended with {s}: {}", said())),
+        Outcome::TimedOut | Outcome::OutputCap => Err(format!(
+            "{what} {}: {}",
+            ran.not_known.as_deref().unwrap_or("was ended, because it did not get on"),
+            said()
+        )),
+    }
+}
+
 /// Makes what `ids` reach ready under the worktree's lock with `host`.
 pub fn ready_locked(reg: &Registry, ids: &[String], host: &dyn Host, state: &Path, log: &dyn Fn(&str)) -> Result<Vec<run::Line>, String> {
     let _held = lock(state, log)?;
@@ -72,12 +132,14 @@ pub fn ready_locked(reg: &Registry, ids: &[String], host: &dyn Host, state: &Pat
 }
 
 /// The real [`Host`]: files of the worktree, stamps beside its lock, `./dev` through this very binary and machine tools through the path.
-struct Real {
+struct Real<'a> {
     root: PathBuf,
     state: PathBuf,
+    /// Hears what a set-up prints.
+    log: &'a dyn Fn(&str),
 }
 
-impl Real {
+impl Real<'_> {
     fn stamp_file(&self, id: &str) -> PathBuf {
         self.state.join(format!("{id}.key"))
     }
@@ -93,18 +155,16 @@ fn tail_of(out: &paddock_proc::Output) -> String {
     text[from..].to_string()
 }
 
-fn run_checked(cmd: std::process::Command, limit: Duration, what: &str) -> Result<paddock_proc::Output, String> {
-    let limits = paddock_proc::Limits::new(limit).max_output(OUTPUT_CAP);
-    let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("cannot start {what}: {e}"))?;
+fn run_checked(cmd: std::process::Command, limits: paddock_proc::Limits, what: &str) -> Result<paddock_proc::Output, String> {
+    let out = paddock_proc::run_bounded(cmd, limits.max_output(OUTPUT_CAP)).map_err(|e| format!("cannot start {what}: {e}"))?;
     match &out.outcome {
         paddock_proc::Outcome::Exited(s) if s.success() => Ok(out),
         paddock_proc::Outcome::Exited(s) => Err(format!("{what} ended with {s}: {}", tail_of(&out))),
-        paddock_proc::Outcome::TimedOut => Err(format!("{what} took longer than {} s", limit.as_secs())),
-        paddock_proc::Outcome::OutputCap => Err(format!("{what} wrote too much")),
+        _ => Err(format!("{what} {}", out.unfinished().unwrap_or_default())),
     }
 }
 
-impl Host for Real {
+impl Host for Real<'_> {
     fn exists(&self, path: &str) -> Result<bool, String> {
         self.root.join(path).try_exists().map_err(|e| e.to_string())
     }
@@ -148,7 +208,8 @@ impl Host for Real {
         };
         let mut cmd = paddock_proc::command(&program);
         cmd.args(words).current_dir(&self.root);
-        run_checked(cmd, SETUP_LIMIT, &format!("`{command}`")).map(|_| ())
+        std::fs::create_dir_all(&self.state).map_err(|e| format!("cannot make {}: {e}", self.state.display()))?;
+        run_followed(cmd, &self.state.join("set-up.log"), &format!("`{command}`"), self.log)
     }
 
     fn probe(&self, argv: &[String]) -> Result<String, String> {
@@ -156,7 +217,7 @@ impl Host for Real {
         let mut cmd = paddock_proc::command(program);
         // A check never installs anything (ER-45): rustup must not fetch a toolchain to answer `cargo about --version`.
         cmd.args(args).current_dir(&self.root).env("RUSTUP_AUTO_INSTALL", "0");
-        let out = run_checked(cmd, PROBE_LIMIT, &format!("`{}`", argv.join(" ")))?;
+        let out = run_checked(cmd, paddock_proc::Limits::hang_guarded(), &format!("`{}`", argv.join(" ")))?;
         Ok(format!("{}{}", out.stdout().text()?, out.stderr().text()?))
     }
 }
@@ -178,6 +239,7 @@ pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) 
     let host = Real {
         root: root.to_path_buf(),
         state: state.clone(),
+        log,
     };
     let lines = ready_locked(&reg, &ids, &host, &state, log)?;
     Ok(Some((reg, lines)))
@@ -254,6 +316,7 @@ pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
     let host = Real {
         root: root.to_path_buf(),
         state,
+        log: &|_| {},
     };
     reg.entries
         .iter()
@@ -273,6 +336,7 @@ pub(crate) fn write_current_stamps(root: &Path, reg: &Registry, only: &[&str]) -
     let host = Real {
         root: root.to_path_buf(),
         state: state_dir(root)?,
+        log: &|_| {},
     };
     for e in reg.entries.iter().filter(|e| !e.keys.is_empty() && only.contains(&e.id.as_str())) {
         host.write_stamp(&e.id, &host.key_of(&e.keys)?)?;

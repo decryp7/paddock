@@ -112,9 +112,10 @@ fn a_failed_xwin_env_is_not_measured_and_the_row_never_starts() {
     );
 }
 
-/// The preparation runs under the lock: while another holds it, nothing is prepared and the row is not measured at the bound.
+/// The preparation runs under the lock: while another holds it, nothing is prepared, and a push that is stopped then leaves the row not
+/// measured.
 #[test]
-fn a_held_xwin_lock_stops_the_preparation_at_the_bound() {
+fn nothing_is_prepared_while_another_holds_the_xwin_lock() {
     let d = tempfile::tempdir().unwrap();
     let (ex, cargo) = stand_in(d.path(), true);
     std::fs::create_dir_all(&ex.state).unwrap();
@@ -125,12 +126,10 @@ fn a_held_xwin_lock_stops_the_preparation_at_the_bound() {
         .open(ex.state.join("xwin-cache.lock"))
         .unwrap();
     let held = paddock_env::held_lock::HeldLock::lock(held, paddock_env::held_lock::Mode::Exclusive).unwrap();
-    let limits = Limits {
-        stall: Duration::from_millis(300),
-    };
-    let row = decide_with(&windows_clippy(), &ex, limits, &test_subject(), &mut |_| {});
+    ex.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let row = decide_with(&windows_clippy(), &ex, LIMITS, &test_subject(), &mut |_| {});
     assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
-    assert!(row.reason().contains("not free after"), "{}", row.reason());
+    assert!(row.reason().contains("xwin-cache.lock was stopped"), "{}", row.reason());
     assert!(calls(&cargo).is_empty(), "nothing ran while the lock was held: {:?}", calls(&cargo));
     drop(held);
 }

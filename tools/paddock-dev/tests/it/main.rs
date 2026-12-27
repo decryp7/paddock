@@ -115,6 +115,7 @@ mod merge_reland;
 mod merged_intake;
 mod node_caches_guard;
 mod old_versions;
+mod one_wait_for_a_lock;
 mod os_scoped;
 mod os_watch_class;
 mod overview;

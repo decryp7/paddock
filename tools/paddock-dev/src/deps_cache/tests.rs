@@ -311,7 +311,8 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     let there = |n: &str| paddock_testkit::path::is_dir(d.path().join("cache").join(n));
     assert!(!there("node-modules-old"), "the least recently used goes");
     assert!(there("node-modules-mid") && there("node-modules-new"));
-    assert!(!d.path().join("cache/node-modules-old.lock").try_exists().unwrap());
+    // Somebody may have it open and wait for it.
+    assert!(d.path().join("cache/node-modules-old.lock").try_exists().unwrap());
 }
 
 /// One entry that stays is the oldest from then on: the next ones go all the same, and the fetch that stored its result ends well.

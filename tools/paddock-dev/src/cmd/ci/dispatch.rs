@@ -271,7 +271,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest).
     if let Some((g, trial_ref)) = &trial
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
-        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, None).and_then(|_held| trial::delete(g, trial_ref))
+        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
     {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
@@ -444,9 +444,8 @@ fn trial_merge(
     };
     // The trial waits for its clone, and its push holds while Gitea is down, for at most this command's own --max (already validated by
     // parse_request).
-    let max = crate::wait::parse_duration(&a.max).ok();
-    let mut g = GitTrain::open_waiting(&url, &scratch, Some(token.to_string()), true, false, max).map_err(fail)?;
-    g.push_hold = max;
+    let max = crate::wait::parse_duration(&a.max).map_err(fail)?;
+    let mut g = GitTrain::open_at_most(&url, &scratch, Some(token.to_string()), max).map_err(fail)?;
     // The trial runs no code of the branch: generator checks and the member gate need a checkout.
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(
@@ -532,6 +531,32 @@ mod tests {
             .collect();
         let cli = Cli::try_parse_from(std::iter::once("dispatch").chain(argv.iter().copied())).expect(printed);
         assert!(cli.args.landing, "{printed}");
+    }
+
+    /// The trial of another one holds the clone: this one gives up after its own `--max`, before it asks the server for anything.
+    #[test]
+    fn a_trial_waits_for_the_clone_no_longer_than_its_max() {
+        let d = tempfile::tempdir().unwrap();
+        let clone = d.path().join("trials");
+        let _held = crate::queue::real::CloneHold::take(&clone, None).unwrap();
+        let folder = clone.to_str().unwrap();
+        let argv = [
+            "dispatch",
+            "ci.yml",
+            "--trial",
+            "x",
+            "--max",
+            "1s",
+            "--trial-dir",
+            folder,
+            "--server",
+            "http://127.0.0.1:9",
+        ];
+        let cli = Cli::try_parse_from(argv).unwrap();
+        let Err(e) = trial_merge(&cli.args, d.path(), "x", "t") else {
+            panic!("the clone is held")
+        };
+        assert!(e.message.contains("it was not free after 1 s"), "{}", e.message);
     }
 
     #[test]

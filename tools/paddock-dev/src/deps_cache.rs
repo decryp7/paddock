@@ -373,7 +373,7 @@ impl Cache {
                 eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
                 continue;
             }
-            let _ = remove_entry(&self.root, &self.lock_path(&name));
+            // The lock file stays, empty: whoever waits for it has it open, and a new one could be locked beside it.
             eprintln!(
                 "deps: evicted {name} ({} MiB) to stay within the {} GiB cap",
                 bytes >> 20,

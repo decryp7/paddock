@@ -5,7 +5,7 @@ use crate::procutil::*;
 use paddock_env::winpath::real;
 use paddock_testkit::TestCommand;
 use paddock_testkit::path::under;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -464,6 +464,40 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     assert!(!done && p.run().try_exists().unwrap(), "{said}");
     let mut person = p.command(Path::new(BIN), &["front", "remove", front], "");
     assert!(person.output().unwrap().status.success() && !p.front.try_exists().unwrap());
+}
+
+/// Nobody installs or removes while another one does.
+#[test]
+fn an_install_and_a_removal_wait_for_the_lock_of_the_folder() {
+    use paddock_proc::waiting_lock::LockWait;
+    let p = Project::new();
+    p.installed(Path::new(BIN));
+    let mut lock = real(&p.front).unwrap().into_os_string();
+    lock.push(".lock");
+    let front = p.front.to_str().unwrap();
+    for (args, there) in [
+        (&p.install_args()[..], true),
+        (&["front", "remove", front][..], false),
+    ] {
+        let held = LockWait::new(Path::new(&lock), "the test")
+            .take(&mut |_| {})
+            .unwrap();
+        let mut c = p.command(Path::new(BIN), args, "");
+        c.stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut g = Guard {
+            child: Held::start(c),
+            label: args[1].into(),
+        };
+        let mut said = BufReader::new(g.child.stderr.take().unwrap()).lines();
+        // It ends without a word when it doesn't wait.
+        let first = said.next().map(Result::unwrap).unwrap_or_default();
+        assert!(first.contains("`the test`"), "{args:?}: {first}");
+        assert!(p.run().try_exists().unwrap(), "{args:?} went on");
+        drop(held);
+        let rest: Vec<String> = said.map(Result::unwrap).collect();
+        assert!(g.finish().success(), "{args:?}: {rest:?}");
+        assert_eq!(p.run().try_exists().unwrap(), there, "{args:?}: {rest:?}");
+    }
 }
 
 /// The folder of the fronts may be a link to another disk: it is one folder, with one lock, by both of its names.

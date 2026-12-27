@@ -29,7 +29,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long one holder is waited for. A new holder is waited for as long again, so a queue of honest ones is never cut.
+/// How long one holder is waited for. A new holder is waited for as long again, so a queue of honest ones is never cut. The whole wait has no end
+/// of its own then, and those who wait have no order among them: whoever needs an end gives [`LockWait::at_most`].
 pub const HOLDER_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How often the wait says again whom it waits for.
 const NEXT_WORD: Duration = Duration::from_secs(60);
@@ -294,7 +295,13 @@ impl<'a> LockWait<'a> {
             }
             looked = now;
             let waited = now.saturating_sub(began);
-            let words = || said_holder(holder.as_ref(), self.mode, door.unix_now());
+            let words = || {
+                said_holder(
+                    holder.as_ref().ok_or_else(|| door.note()),
+                    self.mode,
+                    door.unix_now(),
+                )
+            };
             if held_for >= self.holder_limit || self.at_most.is_some_and(|most| waited >= most) {
                 return Err(NotTaken::Held {
                     path: self.path.to_path_buf(),
@@ -324,8 +331,13 @@ trait Door {
     type Held;
     /// Takes the lock if it is free.
     fn attempt(&mut self) -> std::io::Result<Option<Self::Held>>;
-    /// Who says that it holds the lock and has not ended.
-    fn holder(&self) -> Option<Note>;
+    /// What the last holder that named itself wrote.
+    fn note(&self) -> Option<Note>;
+    /// The same, when that program has not ended.
+    fn holder(&self) -> Option<Note> {
+        self.note()
+            .filter(|note| note.id.presence() != Presence::Gone)
+    }
     /// The time since some fixed moment.
     fn now(&self) -> Duration;
     /// Seconds since the Unix epoch.
@@ -357,8 +369,8 @@ impl Door for RealDoor {
         })
     }
 
-    fn holder(&self) -> Option<Note> {
-        Note::read(&self.note).filter(|note| note.id.presence() != Presence::Gone)
+    fn note(&self) -> Option<Note> {
+        Note::read(&self.note)
     }
 
     fn now(&self) -> Duration {
@@ -374,10 +386,18 @@ impl Door for RealDoor {
     }
 }
 
-/// "held by pid 7 (`./dev deps install`) for 3 minutes".
-fn said_holder(holder: Option<&Note>, wanted: Mode, now: u64) -> String {
-    let Some(note) = holder else {
-        return "held by another program; which one is not known".into();
+/// "held by pid 7 (`./dev deps install`) for 3 minutes". A holder that is not found (`Err`) can run in another container, with process numbers of its
+/// own: the last note is shown then, and for no more than it is.
+fn said_holder(holder: Result<&Note, Option<Note>>, wanted: Mode, now: u64) -> String {
+    let note = match holder {
+        Ok(note) => note,
+        Err(None) => return "held by another program; which one is not known".into(),
+        Err(Some(last)) => {
+            return format!(
+                "held by another program; which one is not known (the last note says `{}`, and that program is not found here)",
+                last.what
+            );
+        }
     };
     let several = match (note.shared, wanted) {
         // Whoever takes it together with others doesn't wait for those.
@@ -449,8 +469,11 @@ mod tests {
         fn attempt(&mut self) -> std::io::Result<Option<Duration>> {
             Ok(self.at().is_none().then(|| self.clock.get()))
         }
-        fn holder(&self) -> Option<Note> {
+        fn note(&self) -> Option<Note> {
             self.at().and_then(|(_, note)| note.clone())
+        }
+        fn holder(&self) -> Option<Note> {
+            self.note()
         }
         fn now(&self) -> Duration {
             self.clock.get()
@@ -539,7 +562,7 @@ mod tests {
     fn whoever_waits_for_several_holders_hears_that_it_sees_one_of_them() {
         let mut shared = note(7);
         shared.shared = true;
-        let said = |wanted| said_holder(Some(&shared), wanted, 60);
+        let said = |wanted| said_holder(Ok(&shared), wanted, 60);
         assert!(said(Mode::Exclusive).contains("one of several"));
         assert!(!said(Mode::Shared).contains("one of several"));
     }
@@ -595,6 +618,7 @@ mod tests {
         let other = HeldLock::try_lock(File::create(&path).unwrap(), Mode::Exclusive).unwrap();
         let no = take("the second").unwrap_err().to_string();
         assert!(no.contains("which one is not known"), "{no}");
+        assert!(no.contains("the last note says `job 7`"), "{no}");
         drop(other);
         take("the second").unwrap();
     }
