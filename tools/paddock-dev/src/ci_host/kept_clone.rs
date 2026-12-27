@@ -401,27 +401,38 @@ fn clone_kib_of(counts: &str) -> u64 {
 
 /// The `.angular/cache` links of a clone (a symlink, a junction on Windows) up to six levels deep, outside `node_modules` and `.git`.
 /// They point to a kept folder outside the clone and are removed by themselves first: a clean must never reach the target through them.
-fn angular_cache_links(stable: &Path) -> Vec<PathBuf> {
+/// `Err` when a folder on the way cannot be read: a link may be in it.
+fn angular_cache_links(stable: &Path) -> Result<Vec<PathBuf>, String> {
     fn is_link(p: &Path, meta: &std::fs::Metadata) -> bool {
         meta.file_type().is_symlink() || (cfg!(windows) && std::fs::read_link(p).is_ok())
     }
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+        let told = |p: &Path, e: std::io::Error| format!("{} cannot be read: {e}", p.display());
+        let entries = match there(std::fs::read_dir(dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>)) {
+            There::Yes(entries) => entries,
+            There::No => return Ok(()),
+            There::NotKnown(e) => return Err(told(dir, e)),
+        };
+        for e in entries {
             let p = e.path();
-            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            let meta = match there(std::fs::symlink_metadata(&p)) {
+                There::Yes(meta) => meta,
+                There::No => continue,
+                There::NotKnown(e) => return Err(told(&p, e)),
+            };
             let name = e.file_name();
             if name == "cache" && dir.file_name().is_some_and(|d| d == ".angular") && is_link(&p, &meta) {
                 out.push(p.clone());
             }
             if depth < 6 && meta.is_dir() && !is_link(&p, &meta) && name != "node_modules" && name != ".git" {
-                walk(&p, depth + 1, out);
+                walk(&p, depth + 1, out)?;
             }
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    walk(stable, 1, &mut out);
-    out
+    walk(stable, 1, &mut out)?;
+    Ok(out)
 }
 
 /// The command over the real machine.
@@ -921,17 +932,17 @@ impl Flow {
         self.kc.remove(&dotgit, &dotgit.join("refs").join("replace"))
     }
 
-    /// A job's `.angular/cache` is a link to a kept folder outside the clone; each link is removed by itself before a clean.
-    fn unlink_caches(&self) {
-        for l in angular_cache_links(&self.stable) {
-            if self.kc.live().is_err() {
-                return;
-            }
+    /// A job's `.angular/cache` is a link to a kept folder outside the clone; each link is removed by itself before a clean. `Err` when
+    /// one stays, or may be there.
+    fn unlink_caches(&self) -> Result<(), String> {
+        for l in angular_cache_links(&self.stable).map_err(|why| format!("whether the clone links to a cache is not known: {why}"))? {
+            self.kc.live()?;
             // `remove_file` on a symlink, `remove_dir` on a junction (removes only the junction).
-            if std::fs::remove_file(&l).or_else(|_| std::fs::remove_dir(&l)).is_err() {
-                self.kc.note(format!("{NAME}: could not remove the link {}", l.display()));
-            }
+            std::fs::remove_file(&l)
+                .or_else(|_| std::fs::remove_dir(&l))
+                .map_err(|e| format!("could not remove the link {}: {e}", l.display()))?;
         }
+        Ok(())
     }
 
     /// Makes the clone: no checkout, no tags, depth 1, no blobs; the marker says this step made it.
@@ -949,7 +960,10 @@ impl Flow {
             hint: self.hint.clone(),
         };
         let r = self.phase(step, PhaseId::Create, "create the clone", move |kc| {
-            flow.unlink_caches();
+            // The removal below takes a link away as a link and never goes through it, so one that stays here stops nothing.
+            if let Err(e) = flow.unlink_caches() {
+                kc.note(format!("{NAME}: {e}"));
+            }
             let parent = stable.parent().ok_or("the kept folder has no parent")?.to_path_buf();
             kc.remove(&parent, &stable)?;
             kc.live()?;
@@ -1015,7 +1029,9 @@ impl Flow {
         if let Err(e) = self.sanitize() {
             self.kc.note(format!("{NAME}: {e}"));
         }
-        self.unlink_caches();
+        // `git clean` may go through a link, so without this it does not start: the clone is then made again.
+        self.unlink_caches()
+            .inspect_err(|e| self.kc.note(format!("{NAME}: not cleaned, {e}")))?;
         if let Err(e) = self.apply_profile(&self.stable) {
             self.kc.note(format!("{NAME}: {e}"));
         }
@@ -1408,5 +1424,47 @@ mod tests {
             let env = HashMap::from([(PhaseId::Fetch.var().to_string(), bad.to_string())]);
             assert_eq!(phase_limit(&env, PhaseId::Fetch, general), general, "{bad:?}");
         }
+    }
+
+    /// `git clean` starts only when every link to a kept cache is gone. A folder that can't be read may hold one.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_that_cannot_be_read_whole_is_not_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, stable, kept) = (dir.path().join("bin"), dir.path().join("clone"), dir.path().join("kept"));
+        let angular = stable.join("app/.angular");
+        for d in [&bin, &stable.join(".git"), &angular, &kept] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = paddock_testkit::StandIn::new(&bin, "git").records_args().install().unwrap();
+        let cleans = || {
+            let calls = git.calls().unwrap();
+            calls.iter().filter(|c| c.iter().any(|a| a == "clean")).count()
+        };
+        let mut flow = flow_of(kc_with_git(&bin, &[]));
+        flow.stable = stable.clone();
+        let link = angular.join("cache");
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+
+        let shut = paddock_testkit::shut_folder(&angular, 0o000);
+        if std::fs::read_dir(&angular).is_ok() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file or folder", "run it as another user");
+        }
+        let why = flow.clean().unwrap_err();
+        assert!(why.contains("is not known") && why.contains(".angular"), "{why}");
+        assert!(flow.kc.err_text().contains("not cleaned"), "{}", flow.kc.err_text());
+        assert_eq!(cleans(), 0);
+        drop(shut);
+        assert!(link.symlink_metadata().is_ok());
+
+        // The link is known but stays: no clean either.
+        let shut = paddock_testkit::shut_folder(&angular, 0o500);
+        assert!(flow.clean().unwrap_err().contains("could not remove the link"));
+        assert_eq!(cleans(), 0);
+        drop(shut);
+
+        flow.clean().unwrap();
+        assert_eq!(cleans(), 1, "control");
+        assert!(link.symlink_metadata().is_err() && kept.try_exists().unwrap());
     }
 }
