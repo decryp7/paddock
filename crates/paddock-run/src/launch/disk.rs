@@ -198,6 +198,7 @@ pub(super) mod tests {
     #[test]
     fn a_reading_says_the_longest_answer_and_the_one_that_is_missing() {
         let begun = Instant::now();
+        // clock: data — the moment of the reading that is judged
         let now = begun + MS(12_000);
         let failed = || Err(std::io::Error::other("full"));
         let refused = || Err(ErrorKind::PermissionDenied.into());
@@ -225,6 +226,7 @@ pub(super) mod tests {
         for (n, (ended, open, says)) in table.into_iter().enumerate() {
             let mut seen = Seen::default();
             for (took, said) in ended {
+                // clock: data — an answer that is judged
                 seen.ended(MS(took), said);
             }
             seen.open = open.then_some(begun);
@@ -247,6 +249,7 @@ pub(super) mod tests {
     fn a_real_disk_answers_and_nothing_stays_in_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("disk.tmp");
+        // clock: data — how often it asks; the test waits for the answer
         let disk = Disk::start(path, MS(2));
         let answer = wait_for("an answer of the disk", || match disk.read() {
             Err(Unread::NoLook) | Ok(DiskAnswer::NotYet(_)) => None,
@@ -285,6 +288,7 @@ pub(super) mod tests {
         std::fs::write(&path, "mine").unwrap();
         assert!(answers(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+        // clock: data — how often it asks; the test waits for the answer
         let disk = Disk::start(path, MS(2));
         let said = wait_for("a failed test", || match disk.read() {
             Err(Unread::NoLook) => None,
@@ -299,6 +303,7 @@ pub(super) mod tests {
     fn a_disk_that_hangs_is_asked_once_and_holds_nobody() {
         let (asked, met) = channel();
         let (goes_on, waits) = channel::<()>();
+        // clock: data — how often it would ask, if the first one ended
         let disk = Disk::asking(MS(2), move || {
             asked.send(()).unwrap();
             assert!(waits.recv().is_err());
