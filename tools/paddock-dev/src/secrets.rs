@@ -730,8 +730,11 @@ mod tests {
                     assert_eq!(found.len(), 1, "{what}: {found:?}");
                     assert!(merge.starts_with(&found[0].commit), "{what}: {found:?} {merge}");
                 }
-                // git misses the file and says so itself.
-                Err(why) => assert!(what == "no result at all" && why.contains("Could not stat"), "{what}: {why}"),
+                // git misses the file. On macOS and Windows it says so; the git of the Linux image dies without a word (run 12671).
+                Err(why) => {
+                    let known = ["Could not stat", "died before its end"].iter().any(|k| why.contains(k));
+                    assert!(what == "no result at all" && known, "{what}: {why}");
+                }
             }
             assert!(words.contains(message) && words.is_empty() == message.is_empty(), "{what}: {words}");
         }
