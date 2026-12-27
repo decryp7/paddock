@@ -204,7 +204,7 @@ test('a release that cannot ask paddock-dev says so, and never blames a holder i
   const r = a.later(['release'], { FAKE_DEV_FAILS: '1' });
   assert.notEqual(r.status, 0, 'isolation could not be checked: the job fails');
   assert.doesNotMatch(r.stderr, /the holder of s1 ended before the job did/);
-  assert.match(r.stderr, /::error::job-isolation: could not ask paddock-dev whether the holder of s1 is still there/);
+  assert.match(r.stderr, /::error::job-isolation: whether the holder of s1 is still there is not known/);
   assert.match(r.stderr, /could not build paddock-dev/, 'paddock-dev\'s own message is in the log');
 });
 

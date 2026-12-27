@@ -10,6 +10,7 @@ use paddock_ci_config::settings::{
     PADDOCK_CI_HOME, PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV,
     PADDOCK_DF, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES,
 };
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
@@ -81,9 +82,16 @@ pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
     crate::env_health::read::free_bytes(Path::new(folder), df).map(|b| b / (1024 * 1024 * 1024))
 }
 
-fn owner_field(home: &str, slot: &str, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(Path::new(home).join("slots").join(format!("{slot}.owner"))).ok()?;
-    text.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string)
+/// The field `key` of the owner file of `slot`, `None` when the file or the field is not there or empty.
+fn owner_field(home: &str, slot: &str, key: &str) -> Result<Option<String>, String> {
+    let file = Path::new(home).join("slots").join(format!("{slot}.owner"));
+    let text = match there(std::fs::read_to_string(&file)) {
+        There::Yes(text) => text,
+        There::No => return Ok(None),
+        There::NotKnown(e) => return Err(format!("{} cannot be read: {e}", file.display())),
+    };
+    let value = text.lines().find_map(|l| l.strip_prefix(&format!("{key}=")));
+    Ok(value.filter(|v| !v.is_empty()).map(str::to_string))
 }
 
 /// `status`: which slots are held, by which job folder.
@@ -105,13 +113,14 @@ pub fn status(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             continue;
         };
         if state == "busy" {
-            let owner = owner_field(&home, n, "owner").filter(|s| !s.is_empty());
-            let pid = owner_field(&home, n, "pid").filter(|s| !s.is_empty());
-            io.value(format!(
-                "  {n} busy: job folder {} (holder pid {})",
-                owner.as_deref().unwrap_or("?"),
-                pid.as_deref().unwrap_or("?")
-            ));
+            match owner_field(&home, n, "owner").and_then(|owner| Ok((owner, owner_field(&home, n, "pid")?))) {
+                Ok((owner, pid)) => io.value(format!(
+                    "  {n} busy: job folder {} (holder pid {})",
+                    owner.as_deref().unwrap_or("?"),
+                    pid.as_deref().unwrap_or("?")
+                )),
+                Err(why) => io.value(format!("  {n} busy: by which job is not known: {why}")),
+            }
         } else {
             io.value(format!("  {n} free"));
         }
@@ -411,9 +420,9 @@ fn status_to_stderr(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     r
 }
 
-/// Is the slot's lock held, by the holder this job started? `Ok(true)`, `Ok(false)` when not, `Err` when paddock-dev could not be asked.
-fn held_by_us(ctx: &Ctx, home: &str, slot: &str, token: &str) -> Result<bool, ()> {
-    if owner_field(home, slot, "token").as_deref() != Some(token) {
+/// Is the slot's lock held, by the holder this job started? `Ok(true)`, `Ok(false)` when not, `Err` when that is not known, and why.
+fn held_by_us(ctx: &Ctx, home: &str, slot: &str, token: &str) -> Result<bool, String> {
+    if owner_field(home, slot, "token")?.as_deref() != Some(token) {
         return Ok(false);
     }
     let called = dev_tool(
@@ -430,9 +439,9 @@ fn held_by_us(ctx: &Ctx, home: &str, slot: &str, token: &str) -> Result<bool, ()
         Capture::Read,
         &[],
     )
-    .map_err(|_| ())?;
+    .map_err(|stop| stop.text)?;
     if called.code != 0 {
-        return Err(());
+        return Err(format!("paddock-dev ended with {} (its message is above)", called.code));
     }
     let state = called.stdout.lines().find_map(|l| {
         let mut f = l.split_whitespace();
@@ -473,9 +482,9 @@ fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     };
     let mut ok = true;
     match held_by_us(ctx, &home, &s, &token) {
-        Err(()) => {
+        Err(why) => {
             ok = false;
-            io.say("::error::job-isolation: could not ask paddock-dev whether the holder of ".to_string() + &s + " is still there (its message is above), so this job's isolation could not be checked. Next step: run './dev ci slot status' in the repository on the runner to see why paddock-dev fails.");
+            io.say(format!("::error::job-isolation: whether the holder of {s} is still there is not known, so this job's isolation could not be checked: {why}. Next step: run './dev ci slot status' in the repository on the runner."));
         }
         Ok(false) => {
             ok = false;
@@ -516,7 +525,7 @@ fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affinity_key, free_gb};
+    use super::{affinity_key, free_gb, held_by_us, owner_field};
     use crate::ci_isolation::testkit::{ctx, go};
 
     #[test]
@@ -590,5 +599,22 @@ mod tests {
         let (code, out, err) = go(&ctx(&[("RUNNER_OS", "macOS")]), &["sweep-slot", "all"]);
         assert_eq!((code, out.as_str()), (1, ""));
         assert!(err.contains("only under `dev ci slot idle-run`"), "{err}");
+    }
+
+    /// "The holder ended" is said only when that is known. A folder stands in the file's place, because no user can read that as a file.
+    #[test]
+    fn an_owner_file_that_cannot_be_read_is_not_a_holder_that_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().display().to_string();
+        std::fs::create_dir(d.path().join("slots")).unwrap();
+        let file = d.path().join("slots/s1.owner");
+        let c = ctx(&[]);
+        assert_eq!(held_by_us(&c, &home, "s1", "t"), Ok(false), "no such file");
+        std::fs::write(&file, "token=other\npid=\n").unwrap();
+        assert_eq!(held_by_us(&c, &home, "s1", "t"), Ok(false));
+        assert_eq!(owner_field(&home, "s1", "pid"), Ok(None));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(held_by_us(&c, &home, "s1", "t").unwrap_err().contains("s1.owner cannot be read"));
     }
 }
