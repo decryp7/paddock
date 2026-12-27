@@ -13,7 +13,7 @@
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
-//! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test: neither the readings nor a stop nor the step's end; the system itself may keep this process until the disk answers |
+//! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test, nor for the free room of the disk: neither the readings nor a stop nor the step's end; not tried: the system itself may keep this process until the disk answers |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
@@ -1394,10 +1394,14 @@ impl Watcher {
             &program_name,
         )
         .judged_by(self.judge);
-        let mut machine = Machine::new(self.folder.clone());
+        let mut machine = Machine::new();
         // Beside the record, in the folder of this run.
         let test = format!("disk-{}.tmp", self.place.span.as_str());
-        let disk = Disk::start(self.facts.with_file_name(test), self.sample);
+        let disk = Disk::start(
+            self.facts.with_file_name(test),
+            self.folder.clone(),
+            self.sample,
+        );
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
@@ -1483,8 +1487,9 @@ impl Watcher {
         };
         let (step, said) = tree.finish(at, output, end.totals, &end.end, &rest);
         self.write(said);
-        if let Some(why) = self.local.as_ref().and_then(Local::fault) {
-            let what = "a line is not in this step's own file of what else was busy";
+        // clock: matter — a file for this machine only. All waits here together stay below the time the launcher waits for the end.
+        if let Some(why) = self.local.take().and_then(|l| l.end(LAST_LINES / 5)) {
+            let what = "lines are missing from this step's own file of what else was busy";
             say_to(&*self.printed.target, &format!("{what}: {why}"));
         }
         let last = Line {

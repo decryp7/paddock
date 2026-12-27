@@ -1,5 +1,6 @@
-//! How long the disk takes to answer: a small file is written and flushed again and again beside the record, on a thread of its own. Nobody
-//! waits for that thread, so a disk that hangs shows as "no answer for so long" and stops nothing here.
+//! How long the disk takes to answer: a small file is written and flushed again and again beside the record, on a thread of its own, which also
+//! asks for the free room of the step's disk. Nobody waits for that thread, so a disk that hangs in one of the two shows as "no answer for so
+//! long" and stops nothing here. Not tried: a flush that never ends may keep this process in the system until the disk answers.
 //!
 //! **The file has a name only while it is made.** On Unix the name is taken away before the first byte is written; on Windows the system
 //! deletes the file when it is closed, also when this process is killed. A kill between the two calls on Unix leaves one empty file in the
@@ -32,6 +33,8 @@ struct Seen {
     done: Option<Reading<Duration>>,
     /// Why the first one failed, for a person.
     fault: Option<String>,
+    /// The free room, the newest answer.
+    room: Option<Reading<u64>>,
 }
 
 impl Seen {
@@ -55,6 +58,11 @@ impl Seen {
         });
     }
 
+    /// The free room since the last call. While the disk does not answer, there is none.
+    fn take_room(&mut self) -> Reading<u64> {
+        self.room.take().unwrap_or(Err(Unread::NoLook))
+    }
+
     /// The longest of all since the last call, the one without an answer too.
     fn take(&mut self, now: Instant) -> Reading<DiskAnswer> {
         let micros = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
@@ -70,16 +78,22 @@ impl Seen {
 }
 
 impl Disk {
-    /// Tests the disk with the file `path`, which must not be there, every `every`. The first test comes after half of that: before the first
-    /// reading, and never in a step that is over sooner.
-    pub fn start(path: PathBuf, every: Duration) -> Disk {
-        Disk::asking(every, move || answers(&path))
+    /// Tests the disk with the file `path`, which must not be there, and asks for the free room of the disk of `folder`, every `every`. The
+    /// first test comes after half of that: before the first reading, and never in a step that is over sooner.
+    pub fn start(path: PathBuf, folder: PathBuf, every: Duration) -> Disk {
+        let beside = path.clone();
+        Disk::asking(
+            every,
+            move || answers(&path),
+            move || room(&folder, &beside),
+        )
     }
 
     /// [`Disk::start`] over what asks the disk.
     fn asking(
         every: Duration,
         mut ask: impl FnMut() -> std::io::Result<()> + Send + 'static,
+        mut room: impl FnMut() -> Reading<u64> + Send + 'static,
     ) -> Disk {
         let seen = Arc::<Mutex<Seen>>::default();
         let (on, off) = channel::<()>();
@@ -93,8 +107,19 @@ impl Disk {
                 lock(&of).open = Some(begun);
                 let said = ask();
                 let took = begun.elapsed();
-                lock(&of).ended(took, said);
-                // A slow disk has as long a pause as it needed for the answer.
+                {
+                    let mut seen = lock(&of);
+                    seen.ended(took, said);
+                    seen.open = Some(Instant::now());
+                }
+                let free = room();
+                {
+                    let mut seen = lock(&of);
+                    seen.open = None;
+                    seen.room = Some(free);
+                }
+                let took = begun.elapsed();
+                // A slow disk has as long a pause as it needed for the answers.
                 wait = every.saturating_sub(took).max(took);
             }
         });
@@ -108,12 +133,13 @@ impl Disk {
         Disk { seen, on }
     }
 
-    /// What the disk answered since the last call. Never waits for it.
-    pub fn read(&self) -> Reading<DiskAnswer> {
-        match self.on {
-            Some(_) => lock(&self.seen).take(Instant::now()),
-            None => Err(Unread::Failed),
+    /// What the disk answered since the last call, and its free room. Never waits for it.
+    pub fn read(&self) -> (Reading<DiskAnswer>, Reading<u64>) {
+        if self.on.is_none() {
+            return (Err(Unread::Failed), Err(Unread::Failed));
         }
+        let mut seen = lock(&self.seen);
+        (seen.take(Instant::now()), seen.take_room())
     }
 
     /// No test any more; one that has no answer yet is left alone. Gives why the first one failed, if one did.
@@ -127,10 +153,23 @@ fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
     seen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The bytes a program can still write on the disk of `folder`; the test's file is at `beside`.
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "a test finds its disk by `beside`")
+)]
+fn room(folder: &Path, beside: &Path) -> Reading<u64> {
+    #[cfg(test)]
+    drop(tests::instead(tests::Asked::Room, beside));
+    crate::machine::disk_bytes(folder)
+        .map(|(free, _)| free)
+        .map_err(|_| Unread::Failed)
+}
+
 /// Writes a small file at `path` and waits until the disk has it.
 fn answers(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
-    if let Some(answer) = tests::instead(path) {
+    if let Some(answer) = tests::instead(tests::Asked::File, path) {
         return answer;
     }
     let mut file = nameless(path)?;
@@ -166,27 +205,36 @@ pub(super) mod tests {
     use super::*;
     use paddock_testkit::wait::wait_for;
 
-    /// What the disk of the folder `.0` does instead of answering: it hangs until its sender is dropped, or gives the error that is sent.
-    static HANGS: Mutex<Vec<(PathBuf, std::sync::mpsc::Receiver<ErrorKind>)>> =
+    /// What the disk is asked.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Asked {
+        File,
+        Room,
+    }
+
+    /// What the disk of the folder `.1` does instead of answering: it hangs until its sender is dropped, or gives the error that is sent.
+    static HANGS: Mutex<Vec<(Asked, PathBuf, std::sync::mpsc::Receiver<ErrorKind>)>> =
         Mutex::new(Vec::new());
 
     /// Lets the disk below `folder` hang until the value is dropped or has an error for it.
-    pub fn hang(folder: &Path) -> Sender<ErrorKind> {
+    pub fn hang(asked: Asked, folder: &Path) -> Sender<ErrorKind> {
         let (goes_on, waits) = channel();
         let mut all = HANGS.lock().unwrap();
-        all.push((folder.to_path_buf(), waits));
+        all.push((asked, folder.to_path_buf(), waits));
         goes_on
     }
 
     /// Whether the test of the disk below `folder` has met the hang.
     pub fn is_met(folder: &Path) -> bool {
-        !HANGS.lock().unwrap().iter().any(|(f, _)| f == folder)
+        !HANGS.lock().unwrap().iter().any(|(_, f, _)| f == folder)
     }
 
-    pub(super) fn instead(path: &Path) -> Option<std::io::Result<()>> {
+    pub(super) fn instead(asked: Asked, path: &Path) -> Option<std::io::Result<()>> {
         let mut all = HANGS.lock().unwrap();
-        let at = all.iter().position(|(f, _)| path.starts_with(f))?;
-        let (_, waits) = all.remove(at);
+        let at = all
+            .iter()
+            .position(|(a, f, _)| *a == asked && path.starts_with(f))?;
+        let (_, _, waits) = all.remove(at);
         drop(all);
         Some(match waits.recv() {
             Ok(kind) => Err(kind.into()),
@@ -253,8 +301,8 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("disk.tmp");
         // clock: data — how often it asks; the test waits for the answer
-        let disk = Disk::start(path, MS(2));
-        let answer = wait_for("an answer of the disk", || match disk.read() {
+        let disk = Disk::start(path, dir.path().into(), MS(2));
+        let answer = wait_for("an answer of the disk", || match disk.read().0 {
             Err(Unread::NoLook) | Ok(DiskAnswer::NotYet(_)) => None,
             said => Some(said),
         });
@@ -262,6 +310,11 @@ pub(super) mod tests {
             matches!(answer, Ok(DiskAnswer::After(micros)) if micros > 0),
             "{answer:?}"
         );
+        let free = wait_for("the free room", || match disk.read().1 {
+            Err(Unread::NoLook) => None,
+            said => Some(said),
+        });
+        assert!(free.is_ok_and(|bytes| bytes > 0), "{free:?}");
         assert_eq!(disk.end(), None);
         // The last test may still be on its way; then its file is gone with it.
         wait_for("an empty folder", || {
@@ -292,8 +345,8 @@ pub(super) mod tests {
         assert!(answers(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
         // clock: data — how often it asks; the test waits for the answer
-        let disk = Disk::start(path, MS(2));
-        let said = wait_for("a failed test", || match disk.read() {
+        let disk = Disk::start(path, dir.path().into(), MS(2));
+        let said = wait_for("a failed test", || match disk.read().0 {
             Err(Unread::NoLook) => None,
             said => Some(said),
         });
@@ -307,16 +360,18 @@ pub(super) mod tests {
         let (asked, met) = channel();
         let (goes_on, waits) = channel::<()>();
         // clock: data — how often it would ask, if the first one ended
-        let disk = Disk::asking(MS(2), move || {
+        let every = MS(2);
+        let ask = move || {
             asked.send(()).unwrap();
             assert!(waits.recv().is_err());
             Ok(())
-        });
+        };
+        let disk = Disk::asking(every, ask, || Ok(1));
         met.recv().unwrap();
         // Each reading comes at once, and the time without an answer only grows.
         let mut last = 0;
         for _ in 0..3 {
-            let Ok(DiskAnswer::NotYet(micros)) = disk.read() else {
+            let (Ok(DiskAnswer::NotYet(micros)), Err(Unread::NoLook)) = disk.read() else {
                 panic!("an answer from a disk that hangs")
             };
             assert!(micros >= last);

@@ -114,7 +114,10 @@ processor too, so on a machine that is full it says less about the disk. What it
 
 - when the step ends while a test has no answer, the time after the last reading is not in the record;
 - another disk than that of the record's folder is not tested;
-- the free room of the disk is read by the step's own watch. A disk that hangs can hold up that one and, with it, the readings.
+- the free room of the disk is asked in the same thread. While the disk does not answer, the reading has no free room and says how long that lasts;
+- a disk that hangs in a flush may keep the launcher's process in the system after the step has ended, until the disk answers. That is not tried;
+- the step's own log (`LogFile`) and the record are written without a flush, by other threads. Whether such a write hangs together with
+  the flush is not tried either.
 
 ## The front of a tool
 

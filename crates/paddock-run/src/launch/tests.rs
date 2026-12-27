@@ -2620,7 +2620,7 @@ fn a_line_that_is_not_in_the_steps_own_file_is_said() {
         };
         assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
         let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
-        let what = "a line is not in this step's own file of what else was busy: ";
+        let what = "lines are missing from this step's own file of what else was busy: ";
         assert_eq!(said.matches(what).count(), said_so, "{folder}: {said}");
     }
 }
@@ -3228,7 +3228,7 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
 #[test]
 fn a_disk_that_cannot_be_tested_is_said_and_costs_the_step_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    disk::tests::hang(dir.path())
+    disk::tests::hang(disk::tests::Asked::File, dir.path())
         .send(std::io::ErrorKind::StorageFull)
         .unwrap();
     let mut record = plain_record(dir.path(), "full");
@@ -3261,9 +3261,19 @@ fn a_disk_that_cannot_be_tested_is_said_and_costs_the_step_nothing() {
 /// A disk that does not answer: the readings go on and say so, and neither a stop nor the end of the step waits for it.
 #[test]
 fn a_disk_that_hangs_holds_up_no_reading_no_stop_and_no_end() {
+    a_disk_hangs(disk::tests::Asked::File);
+}
+
+/// The same for the question for its free room.
+#[test]
+fn a_disk_that_does_not_say_its_free_room_holds_up_no_reading_no_stop_and_no_end() {
+    a_disk_hangs(disk::tests::Asked::Room);
+}
+
+fn a_disk_hangs(asked: disk::tests::Asked) {
     use crate::programs::DiskAnswer;
     let dir = tempfile::tempdir().unwrap();
-    let goes_on = disk::tests::hang(dir.path());
+    let goes_on = disk::tests::hang(asked, dir.path());
     let mut record = plain_record(dir.path(), "hangs");
     // clock: data — how often a sample is taken; the test waits for the samples themselves
     record.sample = Duration::from_millis(20);
@@ -3271,7 +3281,10 @@ fn a_disk_that_hangs_holds_up_no_reading_no_stop_and_no_end() {
     let samples = |of: &StepRecord| -> Vec<u64> {
         let open = |l: &Line| match &l.event {
             Event::Sample(s) => match s.disk_answer {
-                Ok(DiskAnswer::NotYet(micros)) => Some(micros),
+                Ok(DiskAnswer::NotYet(micros)) => {
+                    assert_eq!(s.disk_free_bytes, Err(Unread::NoLook));
+                    Some(micros)
+                }
                 _ => None,
             },
             _ => None,

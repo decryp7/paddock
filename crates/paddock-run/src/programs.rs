@@ -857,7 +857,7 @@ pub struct Sample {
 pub enum DiskAnswer {
     /// It came after this many microseconds.
     After(u64),
-    /// None yet, for this many microseconds.
+    /// None yet, for this many microseconds: to the file, or to the question for the free room.
     NotYet(u64),
 }
 
