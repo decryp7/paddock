@@ -243,7 +243,7 @@ fn is_full_id(s: &str) -> bool {
 /// or `rev-parse --is-shallow-repository` (a property of the clone, not of a ref). A ref, `HEAD` or a short id can move or become
 /// ambiguous, so a read that names one runs git again.
 pub(crate) fn cacheable(args: &[&str]) -> bool {
-    if args == ["rev-parse", "--is-shallow-repository"] {
+    if args == git_ask::IS_CUT {
         return true;
     }
     let Some((cmd, rest)) = args.split_first() else {
@@ -534,7 +534,7 @@ impl<'a> Git<'a> {
     }
 
     /// Asks one of the questions of [`git_ask`] with this reader.
-    fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
         question(&mut |args: &[&str]| {
             let out = self.exec(args)?;
             git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())

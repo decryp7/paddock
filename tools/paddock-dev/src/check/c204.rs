@@ -1,0 +1,228 @@
+//! C204: git's words for a question that can end in "no" stand only in `git_ask` (roadmap 1817). ER-21 class: **a question that failed is
+//! read as a "no"**. Git says no with exit 1 and every fault with another exit, and 75 places read both the same way: a commit that could
+//! not be read was "not merged", a setting that could not be read "not set".
+//!
+//! Read: every `.rs` file of `tools/paddock-dev/src` but `git_ask.rs`, parsed with `syn`, without test code. A finding is the start of a
+//! command, written as an array, a `vec!` or `.arg(..)`:
+//!
+//! - `merge-base`, `symbolic-ref` or `check-ignore`;
+//! - `rev-parse` with `--verify` or `--is-shallow-repository`, `config` with a `--get..`, and `cat-file` with `-e`.
+//!
+//! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over.
+//!
+//! **Not seen, by design:** a command put together from variables, or with its option in another array; other commands whose failure is
+//! dropped (C202 reads those); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
+//!
+//! One in, one out (PRINCIPLES): `Git::succeeds` and the product's use of `git_text`, which read each failure as a no, went with it.
+//! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.
+
+use super::finding::Finding;
+use super::outcome::Outcome;
+use super::record::Precondition;
+use super::util::test_code::only_tests;
+use super::{Check, CheckOutput, CheckScope, Control, Ctx};
+use paddock_repo_graph::model::os::is_test_file;
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+
+/// The rule field: no numbered rule of docs/rules.md.
+const RULE: u32 = 0;
+
+const SRC: &str = "tools/paddock-dev/src/";
+/// The one owner of the questions.
+const OWNER: &str = "tools/paddock-dev/src/git_ask.rs";
+
+const FIX: &str = "Ask with the reader that has this question (`Git::commit_id`, `is_ancestor`, `merge_base`, `setting`, `branch`, `ignores`), or hand the question of `crate::git_ask` to the runner of this place. A new question is a function there.";
+
+fn literal(e: &syn::Expr) -> Option<(String, usize)> {
+    match e {
+        syn::Expr::Lit(l) => match &l.lit {
+            syn::Lit::Str(s) => Some((s.value(), s.span().start().line)),
+            _ => None,
+        },
+        syn::Expr::Reference(r) => literal(&r.expr),
+        syn::Expr::Paren(p) => literal(&p.expr),
+        // `"-C".to_string()`, `"-C".into()`
+        syn::Expr::MethodCall(c) if c.args.is_empty() => literal(&c.receiver),
+        _ => None,
+    }
+}
+
+/// Whether the command `first` with the words `rest` is a question that can end in "no".
+fn is_question(first: &str, rest: &[Option<(String, usize)>]) -> bool {
+    let with = |such: &dyn Fn(&str) -> bool| rest.iter().flatten().any(|(word, _)| such(word));
+    match first {
+        "merge-base" | "symbolic-ref" | "check-ignore" => true,
+        "rev-parse" => with(&|w| matches!(w, "--verify" | "--is-shallow-repository")),
+        "config" => with(&|w| w.starts_with("--get")),
+        "cat-file" => with(&|w| w == "-e"),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct Walk {
+    lines: Vec<usize>,
+}
+
+impl Walk {
+    fn words<'a>(&mut self, words: impl Iterator<Item = &'a syn::Expr>) {
+        let words: Vec<_> = words.map(literal).collect();
+        let mut from = 0;
+        while let Some(Some((option, _))) = words.get(from)
+            && matches!(option.as_str(), "-C" | "-c")
+        {
+            from += 2;
+        }
+        if let Some(Some((first, line))) = words.get(from)
+            && is_question(first, &words[from + 1..])
+        {
+            self.lines.push(*line);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Walk {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        if !only_tests(&m.attrs) {
+            syn::visit::visit_item_mod(self, m);
+        }
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if !only_tests(&i.attrs) {
+            syn::visit::visit_item_impl(self, i);
+        }
+    }
+
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        if !only_tests(&f.attrs) {
+            syn::visit::visit_item_fn(self, f);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        if !only_tests(&f.attrs) {
+            syn::visit::visit_impl_item_fn(self, f);
+        }
+    }
+
+    fn visit_expr_array(&mut self, a: &'ast syn::ExprArray) {
+        self.words(a.elems.iter());
+        syn::visit::visit_expr_array(self, a);
+    }
+
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        if c.method == "arg" {
+            self.words(c.args.iter());
+        }
+        syn::visit::visit_expr_method_call(self, c);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        if let Ok(parts) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
+            if m.path.is_ident("vec") {
+                self.words(parts.iter());
+            }
+            for part in &parts {
+                self.visit_expr(part);
+            }
+        }
+    }
+}
+
+/// The lines of `text` where such a question starts.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str) -> Result<Vec<usize>, syn::Error> {
+    let file = syn::parse_file(text)?;
+    let mut w = Walk::default();
+    if !only_tests(&file.attrs) {
+        w.visit_file(&file);
+    }
+    w.lines.sort_unstable();
+    Ok(w.lines)
+}
+
+/// The check.
+pub struct C204;
+
+impl Check for C204 {
+    fn id(&self) -> &'static str {
+        "C204"
+    }
+
+    fn rule(&self) -> u32 {
+        RULE
+    }
+
+    fn title(&self) -> &'static str {
+        "a question to git that can end in \"no\" is asked through `git_ask`, where a failure is an error and never a no"
+    }
+
+    fn scope(&self) -> CheckScope {
+        CheckScope::Root
+    }
+
+    fn origin(&self) -> super::Origin {
+        super::Origin::BornInRust
+    }
+
+    fn control(&self) -> Control {
+        Control {
+            files: vec![
+                (
+                    "tools/paddock-dev/src/a.rs",
+                    "fn a() {\n    let merged = git(&[\"merge-base\", \"--is-ancestor\", a, b]).is_ok();\n}\n",
+                ),
+                // The owner, a test, and a command whose every failure is an error.
+                (OWNER, "fn b() {\n    run(&[\"merge-base\", a, b]);\n}\n"),
+                (
+                    "tools/paddock-dev/src/c.rs",
+                    "fn c() {\n    git(&[\"rev-parse\", \"HEAD\"]);\n}\n#[cfg(test)]\nmod tests {\n    fn d() {\n        git(&[\"merge-base\", a, b]);\n    }\n}\n",
+                ),
+            ],
+            expect: vec![("tools/paddock-dev/src/a.rs", 2)],
+        }
+    }
+
+    fn run(&self, ctx: &Ctx) -> CheckOutput {
+        let mut findings = Vec::new();
+        let mut probes = 0;
+        let mut owner = false;
+        let ours = |f: &&String| f.starts_with(SRC) && f.ends_with(".rs") && !is_test_file(f);
+        for f in ctx.files().iter().filter(ours) {
+            if f == OWNER {
+                owner = true;
+                continue;
+            }
+            let not_read = |line: usize, why: &str| {
+                let message = format!("the file was not looked at: {why}");
+                Finding::error("C204", RULE, f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
+            };
+            let Some(text) = ctx.read(f) else {
+                findings.push(not_read(1, "it can't be read"));
+                continue;
+            };
+            probes += 1;
+            match scan(&text) {
+                Ok(lines) => findings.extend(lines.into_iter().map(|line| {
+                    let message =
+                        "this asks git a question that can end in \"no\" with words of its own, so a git that failed can be read as a no";
+                    Finding::error("C204", RULE, f, line, message, FIX)
+                })),
+                Err(why) => findings.push(not_read(why.span().start().line, &why.to_string())),
+            }
+        }
+        CheckOutput {
+            findings,
+            probes,
+            completed: true,
+            precondition: Precondition {
+                met: (owner && probes > 0) || ctx.is_in_memory(),
+                detail: format!("{probes} Rust files of {SRC} read; {OWNER} found: {owner}"),
+            },
+        }
+    }
+}

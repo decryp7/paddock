@@ -2,6 +2,7 @@ use super::check::{Failed, Ground, Kept, Outcome, run as run_with};
 use super::config::{self, Config};
 use super::judge::{Item, Level, judge, worst};
 use super::read::{DiskUse, Memory, Reading};
+use crate::git_ask::Said;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -523,10 +524,11 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
     };
     git(&["init", "-q"]);
     git(&["config", "--local", "paddock.health.disk-warn-percent", "55"]);
-    let lookup = config::git_lookup(dir.path()).unwrap();
-    assert_eq!(lookup("paddock.health.disk-warn-percent").as_deref(), Some("55"));
-    assert_eq!(lookup("paddock.health.disk-emergency-percent"), None);
-    assert_eq!(config::resolve(&lookup, None).config.disk_warn_percent, 55);
+    let set = config::from_git(dir.path()).unwrap();
+    assert_eq!(
+        set,
+        HashMap::from([("paddock.health.disk-warn-percent".to_string(), "55".to_string())])
+    );
 }
 
 /// Exit 1 says that nothing is set. Every other end but a whole answer leaves the limits unknown, and then the fullest disk is pruned by no
@@ -546,7 +548,8 @@ fn limits_that_git_could_not_say_are_not_known_and_nothing_is_pruned() {
         ("git failed", ran(128, ""), false, false),
         ("a line git could not read", ran(3, set), false, false),
     ] {
-        let limits = config::git_values(&ran).map(|found| config::resolve(&|k| found.get(k).cloned(), None).config);
+        let set = config::git_values(&mut |_| Said::of(&ran).map_err(|cut| cut.to_string()));
+        let limits = set.map(|found| config::resolve(&|k| found.get(k).cloned(), None).config);
         assert_eq!(limits.is_ok(), known, "{what}: {limits:?}");
         let mut g = Fake::new(96, four());
         let o = run_with(&reading(96), &limits, &mut g, true, Some(Level::Warn));

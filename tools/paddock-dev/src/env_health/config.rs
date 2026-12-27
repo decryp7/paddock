@@ -12,6 +12,7 @@
 //! level not under the emergency level, is ignored with a note and the default is used: a wrong setting never stops a job (decision 805).
 //! Settings that could not be read at all are not known: then nothing is judged by a default and nothing is pruned ([`Limits`]).
 
+use crate::git_ask;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -184,26 +185,16 @@ pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Reso
     Resolved { config: c, notes }
 }
 
-/// The git config values of the machine, through `git config --get-regexp` once; the error says why they are not known.
-pub fn git_lookup(cwd: &std::path::Path) -> Result<impl Fn(&str) -> Option<String> + use<>, String> {
-    let mut cmd = crate::git_env::git();
-    cmd.arg("-C").arg(cwd).args(["config", "--get-regexp", r"^paddock\.health\."]);
-    let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 14);
-    let ran = paddock_proc::run_bounded(cmd, limits).map_err(|e| e.to_string())?;
-    let found = git_values(&ran)?;
-    Ok(move |k: &str| found.get(&k.to_ascii_lowercase()).cloned())
+/// The settings of the machine in git's configuration, by their whole key.
+pub fn from_git(cwd: &std::path::Path) -> Result<HashMap<String, String>, String> {
+    crate::git::Git::new(cwd)
+        .asked(git_values)
+        .map_err(|why| format!("{why}. Next: `git config --get-regexp '^paddock.health'` shows what git says"))
 }
 
-/// The values in what `git config --get-regexp` printed. Exit 1 says that none is set; any other bad end, or a part of the answer, says
-/// nothing about what is set.
-pub fn git_values(ran: &paddock_proc::Output) -> Result<HashMap<String, String>, String> {
-    let (text, _) = crate::git::answer(ran)?;
-    match ran.outcome {
-        paddock_proc::Outcome::Exited(end) if matches!(end.code(), Some(0 | 1)) => Ok(text
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
-            .collect()),
-        _ => Err(format!("git config: {}", crate::log_text::describe_output(ran))),
-    }
+/// What git answers when it is asked for them.
+pub fn git_values(run: &mut git_ask::Run<'_>) -> Result<HashMap<String, String>, String> {
+    let text = git_ask::settings_like(run, &[], r"^paddock\.health\.")?;
+    let pairs = text.lines().filter_map(|l| l.split_once(' '));
+    Ok(pairs.map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect())
 }

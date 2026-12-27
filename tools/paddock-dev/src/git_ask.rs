@@ -145,13 +145,15 @@ pub fn known_commit(run: &mut Run<'_>, name: &str) -> Result<String, String> {
     commit(run, name)?.ok_or_else(|| missing(name))
 }
 
+/// The words of [`is_cut`]: its answer holds for as long as the clone does.
+pub(crate) const IS_CUT: [&str; 2] = ["rev-parse", "--is-shallow-repository"];
+
 /// Whether the history of this clone is cut (a shallow clone), so that parents may be missing.
 pub fn is_cut(run: &mut Run<'_>) -> Result<bool, String> {
-    let args = ["rev-parse", "--is-shallow-repository"];
-    match found(run, &args)?.as_deref() {
+    match found(run, &IS_CUT)?.as_deref() {
         Some("true") => Ok(true),
         Some("false") => Ok(false),
-        said => Err(format!("git {} printed {said:?}, which is no answer", args.join(" "))),
+        said => Err(format!("git {} printed {said:?}, which is no answer", IS_CUT.join(" "))),
     }
 }
 

@@ -590,15 +590,22 @@ fn run_inner(
             );
         }
     };
-    // The checkout's credential header, passed through the environment (git >= 2.31), never on a command line. Read with the quiet
-    // probe: a checkout without one is fine.
-    let header = kc
-        .git(
-            false,
-            &["-C", ws_text, "config", "--local", "--get-regexp", r"^http\..*\.extraheader$"],
-        )
-        .ok()
-        .and_then(|t| t.lines().next().map(str::to_string))
+    // The checkout's credential header, passed through the environment (git >= 2.31), never on a command line. A checkout without one is
+    // fine.
+    let headers = kc.asked(ws_text, |run| git_ask::settings_like(run, &["--local"], r"^http\..*\.extraheader$"));
+    let headers = match headers {
+        Ok(found) => found,
+        Err(why) => {
+            let _ = write!(err, "{}", kc.err_text());
+            return step.fail(
+                format!("cannot read the login of the work folder {ws_text} ({why})."),
+                "run this step after actions/checkout, in the job's checkout.",
+            );
+        }
+    };
+    let header = headers
+        .lines()
+        .next()
         .and_then(|l| l.split_once(' ').map(|(_, v)| v.to_string()))
         .filter(|v| !v.is_empty());
     // The shared context is made again with the header (it is immutable behind the Arc).
