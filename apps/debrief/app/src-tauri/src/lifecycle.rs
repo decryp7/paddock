@@ -1004,10 +1004,10 @@ mod tests {
         assert!(!ended, "the normal exit path owns the teardown");
     }
 
-    /// PROBE: one copy, of the variant that the variable names.
+    /// PROBE: one copy, of the variant that the variable names; the store alone without one.
     #[test]
     fn probe_copy() {
-        let Ok(variant) = std::env::var("DEBRIEF_PROBE") else { return };
+        let variant = std::env::var("DEBRIEF_PROBE").unwrap_or_else(|_| "store".into());
         debrief_store_duck::probe::arm();
         match variant.as_str() {
             "store" => probe_store_alone(),
@@ -1038,23 +1038,40 @@ mod tests {
         .unwrap();
         store.open(std::slice::from_ref(&log)).unwrap().wait().unwrap();
         let _ = store.summary();
-        // The live tail and its follow-up loop: threads that nobody waits for.
-        for flush in [false, true] {
-            let (store, log) = (store.clone(), log.clone());
+        // The live tail and its follow-up loop: threads that nobody waits for. Each round of one starts the next of
+        // the other, so both are at work when the process ends.
+        let (to_tail, tail_turn) = std::sync::mpsc::channel::<()>();
+        let (to_flush, flush_turn) = std::sync::mpsc::channel::<()>();
+        let (rounds, round) = std::sync::mpsc::channel::<()>();
+        to_tail.send(()).unwrap();
+        std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
+        for (name, turn, next, paths, rounds) in [
+            ("probe-tail", tail_turn, to_flush, vec![log.clone()], None),
+            ("probe-flush", flush_turn, to_tail, vec![], Some(rounds)),
+        ] {
+            let store = store.clone();
             std::thread::Builder::new()
-                .name(if flush { "probe-flush" } else { "probe-tail" }.into())
-                .spawn(move || loop {
-                    let paths = if flush { vec![] } else { vec![log.clone()] };
-                    if store.append_tail(&paths).is_err() {
-                        return;
+                .name(name.into())
+                .spawn(move || {
+                    while turn.recv().is_ok() {
+                        if store.append_tail(&paths).is_err() || next.send(()).is_err() {
+                            return;
+                        }
+                        if let Some(rounds) = &rounds {
+                            // The test may have ended already.
+                            let _ = rounds.send(());
+                        }
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(if flush { 60 } else { 25 }));
                 })
                 .unwrap();
         }
-        std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(30)));
-        std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The stuck job: a thread that never ends by itself.
+        std::thread::spawn(|| loop {
+            std::thread::park();
+        });
+        for _ in 0..5 {
+            paddock_testkit::recv("a round of tail and flush", &round);
+        }
     }
 
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
