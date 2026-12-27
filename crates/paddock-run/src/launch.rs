@@ -1193,6 +1193,12 @@ impl Until {
     fn left(self) -> Duration {
         self.at.saturating_duration_since(Instant::now())
     }
+
+    /// What comes through `from` by then.
+    fn recv<T>(self, from: &Receiver<T>) -> Result<T, RecvTimeoutError> {
+        // clock: matter — what is written about a step that is over goes without it; what comes too late is said
+        from.recv_timeout(self.left())
+    }
 }
 
 /// The watcher's waits at the step's end, one after the other. They share the time that the launcher waits for the answer: what one of them
@@ -1496,7 +1502,7 @@ impl Watcher {
             say_to(&*self.printed.target, &format!("{what}: {why}"));
         }
         // clock: matter — a fact for the record, which goes without it
-        match key.map(|k| k.recv_timeout(times.key.left())) {
+        match key.map(|k| times.key.recv(&k)) {
             Some(Ok(Some(key))) => {
                 self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
             }

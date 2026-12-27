@@ -84,6 +84,7 @@ impl Disk {
         let beside = path.clone();
         Disk::asking(
             every,
+            // With `flush` instead, the time would be that of the memory. No test sees that: it needs a disk that holds back.
             move || answers(&path, File::sync_data),
             move || room(&folder, &beside),
         )

@@ -3018,6 +3018,53 @@ fn the_watcher_waits_as_long_as_the_launcher_says() {
     assert!(late.starts_with("it was not written within 0"), "{late}");
 }
 
+/// Facts that find no room wait for the disk as long as the launcher gives them, and not for a time of their own.
+#[test]
+fn the_facts_of_the_tools_wait_for_the_disk_as_long_as_the_launcher_says() {
+    let target = Arc::new(Errors::default());
+    let to: Arc<dyn Target> = target.clone();
+    let (_dir, _ends, mut watcher) = watcher(&to, None);
+    let (file, mut disk) = record::held_file();
+    watcher.writer = record::Writer::start(file).unwrap();
+    let fact = Reuse {
+        key: crate::programs::Key::new("ab12").unwrap(),
+        kind: Slug::new("test-pass").unwrap(),
+        answer: ReuseAnswer::Hit(None),
+    };
+    let line = crate::programs::FactLine {
+        at: 5,
+        fact: Fact::Reuse(fact),
+    };
+    // More than may wait for the disk at once.
+    let line = format!("{}\n", line.text());
+    let many = crate::programs::WAITING / 4 / line.len();
+    std::fs::write(&watcher.facts, line.repeat(many)).unwrap();
+    let end = Finish {
+        end: good(),
+        left: Vec::new(),
+        left_as: Outcome::Released,
+        still: Vec::new(),
+        totals: None,
+        facts: Vec::new(),
+    };
+    let (ask, asked) = channel();
+    let (say, answer) = channel();
+    ask.send(Ask::Finish(Box::new(end), EndTimes::of(HANG_GUARD), say))
+        .unwrap();
+    let since = Instant::now();
+    let watches = std::thread::spawn(move || watcher.watch(&asked));
+    paddock_testkit::wait::wait_until("the disk has taken nothing for a while", || {
+        // clock: data — longer than the time that the facts once had for themselves; a slow machine only makes it longer
+        since.elapsed() > LAST_LINES + AGAIN
+    });
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut disk, &mut text).unwrap();
+    let end = paddock_testkit::wait::recv("the end", &answer);
+    assert_eq!(end, Some(Ok(())));
+    watches.join().unwrap();
+    assert_eq!(text.matches("test-pass").count(), many);
+}
+
 /// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
 /// is gone and nobody will ask for the end, it stops.
 #[test]

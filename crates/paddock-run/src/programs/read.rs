@@ -52,8 +52,8 @@ impl StepRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Untaken {
     lines: u64,
-    /// The first one of a version that this reader does not know.
-    version: Option<u64>,
+    /// How many are of a version that this reader does not know, and the first such version.
+    version: Option<(u64, u64)>,
 }
 
 impl Untaken {
@@ -61,15 +61,20 @@ impl Untaken {
     pub fn add(&mut self, why: &Refusal) {
         self.lines += 1;
         if let Refusal::Version(v) = why {
-            self.version.get_or_insert(*v);
+            self.version.get_or_insert((0, *v)).0 += 1;
         }
     }
 
     /// `3 lines of <what> cannot be read`, with the version when that is the reason; `None` when all were taken.
     pub fn text(&self, what: &str) -> Option<String> {
-        let version = self
-            .version
-            .map_or_else(String::new, |v| format!(" ({})", Refusal::Version(v)));
+        let version = self.version.map_or_else(String::new, |(n, v)| {
+            let some = if n < self.lines {
+                format!("{n} of them: ")
+            } else {
+                String::new()
+            };
+            format!(" ({some}{})", Refusal::Version(v))
+        });
         (self.lines > 0).then(|| format!("{} lines of {what} cannot be read{version}", self.lines))
     }
 }

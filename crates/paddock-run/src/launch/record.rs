@@ -128,11 +128,7 @@ impl Lines {
     /// Its thread stays in the first line until the reader goes: a pipe that nobody reads is the disk that takes nothing.
     #[cfg(test)]
     pub fn stuck() -> (Lines, std::io::PipeReader) {
-        let (reader, writer) = std::io::pipe().unwrap();
-        #[cfg(unix)]
-        let to = File::from(std::os::fd::OwnedFd::from(writer));
-        #[cfg(windows)]
-        let to = File::from(std::os::windows::io::OwnedHandle::from(writer));
+        let (to, reader) = held_file();
         let lines = Lines::start(to, "launch-test").unwrap();
         // More than a pipe holds.
         lines.write("x".repeat(1 << 20));
@@ -150,6 +146,17 @@ impl Lines {
         drop(self.lines);
         ended(&self.done, most)
     }
+}
+
+/// A file that takes only a little until somebody reads the other end.
+#[cfg(test)]
+pub(super) fn held_file() -> (File, std::io::PipeReader) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    #[cfg(unix)]
+    let to = File::from(std::os::fd::OwnedFd::from(writer));
+    #[cfg(windows)]
+    let to = File::from(std::os::windows::io::OwnedHandle::from(writer));
+    (to, reader)
 }
 
 /// The thread `name` that writes what comes through `queue` into `to`, and at its end says how that went.
