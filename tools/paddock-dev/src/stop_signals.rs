@@ -143,10 +143,9 @@ mod tests {
         let stop = stop_flag();
         println!("listens");
         let input = std::thread::spawn(|| std::io::stdin().read_to_end(&mut Vec::new()));
-        while !stop.load(Ordering::SeqCst) && !input.is_finished() {
-            // pace: the test sends one or the other at once
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        paddock_testkit::wait::wait_until("a stop or the end of the input", || {
+            stop.load(Ordering::SeqCst) || input.is_finished()
+        });
         println!("{}", if came() { "was stopped" } else { "went on" });
     }
 
