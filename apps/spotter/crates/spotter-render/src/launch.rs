@@ -7,7 +7,7 @@ use crate::discover::{Browser, Flavor};
 use crate::page::Page;
 use crate::process::{self, Supervised};
 use crate::{Error, Result};
-use paddock_proc::{ExitInfo, Liveness, Patience, ProcessId, Terminated};
+use paddock_proc::{ExitInfo, Leftover, Liveness, Patience, ProcessId, Terminated};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -307,7 +307,7 @@ impl Chromium {
         let temp = match browser_temp(&dir) {
             Ok(t) => t,
             Err(e) => {
-                cleanup(&dir);
+                cleanup(&dir, &Leftover::Nobody);
                 return Err(Error::Launch(format!("the browser's temp folder could not be created: {e}")));
             }
         };
@@ -337,7 +337,7 @@ impl Chromium {
         let mut process = match spawned {
             Ok(p) => p,
             Err(e) => {
-                cleanup(&dir);
+                cleanup(&dir, &Leftover::Nobody);
                 return Err(Error::Launch(e.to_string()));
             }
         };
@@ -357,7 +357,7 @@ impl Chromium {
             Err(e) => {
                 alive.store(false, Ordering::Release);
                 process.terminate(CLOSE_GRACE);
-                cleanup(&dir);
+                cleanup(&dir, &end_browser(&mut process));
                 Err(e)
             }
         }
@@ -408,7 +408,8 @@ impl Chromium {
     /// itself behind on macOS (the code-sign clone), so every normal end goes through here. Idempotent.
     ///
     /// Returns how the end went: [`Terminated::Gone`] when the browser quit by itself and the end path never ran,
-    /// [`Terminated::Gracefully`] or [`Terminated::Killed`] when this call had to end it.
+    /// [`Terminated::Gracefully`] or [`Terminated::Killed`] when this call had to end it, [`Terminated::ToldToEnd`] when it was not seen
+    /// to end.
     pub fn close(&mut self) -> Terminated {
         self.close_within(CLOSE_GRACE)
     }
@@ -438,14 +439,15 @@ impl Chromium {
     /// Ends the browser at once.
     pub fn kill(&mut self) {
         self.alive.store(false, Ordering::Release);
-        lock(&self.process).kill().logged("the browser");
+        end_browser(&mut lock(&self.process)).logged("the browser");
     }
 }
 
 impl Drop for Chromium {
     fn drop(&mut self) {
         self.close();
-        cleanup(&self.dir);
+        let left = end_browser(&mut lock(&self.process));
+        cleanup(&self.dir, &left);
     }
 }
 
@@ -499,7 +501,23 @@ fn watchdog(root: Option<paddock_proc::ProcessId>, alive: Arc<AtomicBool>, ended
     });
 }
 
-fn cleanup(dir: &Path) {
+/// Ends the browser's tree now, and says who is left of it.
+fn end_browser(process: &mut Supervised) -> Leftover {
+    let left = process.kill();
+    #[cfg(test)]
+    let left = match tests::STAYS.get() {
+        true => Leftover::NotKnown("a test says so".into()),
+        false => left,
+    };
+    left
+}
+
+/// Removes the profile when nobody is `left` who may still use it. One that stays is named in the log, and nothing removes it later yet.
+fn cleanup(dir: &Path, left: &Leftover) {
+    if *left != Leftover::Nobody {
+        left.clone().logged(&format!("The browser (its profile {} stays)", dir.display()));
+        return;
+    }
     // Chrome may still be flushing for a moment after it was killed.
     for _ in 0..20 {
         if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
@@ -548,6 +566,11 @@ fn connect(dir: &Path, process: &mut Supervised, limit: Duration) -> Result<Conn
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
+        pub(super) static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// Whether `f` turns true within ten seconds.
     #[cfg(unix)]
     fn poll_for_ok(mut f: impl FnMut() -> bool) -> bool {
@@ -755,6 +778,43 @@ mod tests {
         let e = Chromium::launch(&exe, &headless(base.path())).err().unwrap();
         assert!(matches!(e, Error::Launch(_)), "{e}");
         assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
+    /// The profile is asked about at each end: a start that fails, and the drop of a running browser.
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_of_a_browser_that_may_still_run_stays() {
+        let exe = Browser {
+            flavor: crate::discover::Flavor::Chromium,
+            path: "/usr/bin/true".into(),
+        };
+        let left_by_a_failed_start = || {
+            let base = tempfile::tempdir().unwrap();
+            assert!(Chromium::launch(&exe, &headless(base.path())).is_err());
+            std::fs::read_dir(base.path()).unwrap().count()
+        };
+        let base = tempfile::tempdir().unwrap();
+        let left_by_a_drop = || {
+            let dir = unique_dir(base.path());
+            std::fs::create_dir(&dir).unwrap();
+            let (_tell, told) = std::sync::mpsc::channel();
+            let (conn, _peer) = crate::answer::tests::peer(told);
+            drop(Chromium {
+                conn: Arc::new(conn),
+                process: Mutex::new(Supervised::spawn(paddock_proc::command(&exe.path)).unwrap()),
+                dir: dir.clone(),
+                alive: Arc::new(AtomicBool::new(false)),
+                ended_by: Arc::new(AtomicU8::new(NONE)),
+                patience: Patience::default(),
+            });
+            dir.try_exists().unwrap()
+        };
+        STAYS.set(true);
+        assert_eq!(left_by_a_failed_start(), 1);
+        assert!(left_by_a_drop());
+        STAYS.set(false);
+        assert_eq!(left_by_a_failed_start(), 0, "nobody was left of that one");
+        assert!(!left_by_a_drop(), "nobody was left of that one");
     }
 
     #[test]

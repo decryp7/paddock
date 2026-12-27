@@ -1134,7 +1134,7 @@ mod tests {
             "{said}"
         );
         paddock_testkit::wait::wait_until("everything it started is gone", || {
-            paddock_proc::processes_mentioning(&mark).is_empty()
+            paddock_proc::processes_mentioning(&mark).is_some_and(|p| p.is_empty())
         });
     }
 

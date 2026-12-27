@@ -644,6 +644,77 @@ mod tests {
             assert_eq!(r.renderers.kept_profile_status().size_bytes, 0);
         }
 
+        /// The kept profile is held on for a browser that may still run, whichever way it was ended; nobody clears it or starts on it.
+        #[test]
+        fn the_kept_profile_of_a_browser_that_may_still_run_stays_in_use() {
+            use chromium_driver::fake::STAYS;
+            type End = fn(&Rig);
+            let starts_without_a_session = |r: &Rig| {
+                STAYS.set(true);
+                assert!(r.renderers.session_in("main", &Lease::default()).is_err());
+            };
+            let ends: [(&str, End); 4] = [
+                ("closed", |r| {
+                    research_step(r);
+                    STAYS.set(true);
+                    assert_eq!(r.renderers.finish("main"), Finish::Closed);
+                }),
+                ("killed", |r| {
+                    research_step(r);
+                    STAYS.set(true);
+                    r.renderers.kill_all();
+                }),
+                ("did not start", |r| {
+                    // The browser can't write its port file here, so it ends; it starts with the throwaway profile.
+                    let kept = r._dir.path().join("research-profile");
+                    std::fs::create_dir(kept.join("DevToolsActivePort")).unwrap();
+                    STAYS.set(true);
+                    let s = r.renderers.session_in("main", &Lease::default()).unwrap();
+                    STAYS.set(false);
+                    let note = s.profile_note().expect("the user is told");
+                    assert!(
+                        note.contains("did not start") && note.contains("Restart the computer") && !note.contains("Clear it"),
+                        "{note}"
+                    );
+                    drop(s);
+                    r.renderers.kill_all();
+                }),
+                ("showed no page", starts_without_a_session),
+            ];
+            for (how, end) in ends {
+                let r = rig(Mode::Obey, 1);
+                let kept = r._dir.path().join("research-profile");
+                r.renderers
+                    .set_kept_profile(Some(kept.clone()), true, crate::browser::profile::DEFAULT_MAX_BYTES);
+                std::fs::create_dir_all(&kept).unwrap();
+                std::fs::write(kept.join("Cookies"), "a sign-in").unwrap();
+                let use_browser = |exe: &std::path::Path| {
+                    r.renderers.set_sources(Sources {
+                        configured: Some(exe.to_path_buf()),
+                        installed: None,
+                    });
+                };
+                if how == "showed no page" {
+                    let dir = r._dir.path().join("no-page");
+                    std::fs::create_dir(&dir).unwrap();
+                    let fake = FakeBrowser::install(&dir, "browser::renderer::tests::fake_browser_process", Mode::NoPage, 1).unwrap();
+                    use_browser(&fake.exe);
+                }
+                end(&r);
+                STAYS.set(false);
+                use_browser(&r.fake.exe);
+                let e = r.renderers.clear_kept_profile().unwrap_err();
+                assert!(e.contains("may still use") && e.contains("Restart the computer"), "{how}: {e}");
+                assert!(kept.join("Cookies").is_file(), "{how}");
+                // Settings shows the same text, and no window to close.
+                let status = r.renderers.kept_profile_status();
+                assert_eq!((status.in_use, status.problem), (false, Some(e)), "{how}");
+                let (dir, _) = research_step(&r);
+                assert_ne!(dir, kept, "{how}: the next browser gets a throwaway profile");
+                r.renderers.kill_all();
+            }
+        }
+
         /// The browser watcher holds the session for a moment on every tick: the profile is free as soon as its browser
         /// closed, not when the last holder lets go of the session (run 7339 cleared it while a tick still held it).
         #[test]

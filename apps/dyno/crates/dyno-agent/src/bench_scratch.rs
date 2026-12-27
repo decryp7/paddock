@@ -1,9 +1,10 @@
 //! The disk test's scratch folder (ADR 0030 section 1): made by the agent inside a folder Dyno owns (the temp folder for the
 //! system drive, `<mount>/.dyno-bench-<run>` for another drive), recorded with its identity before the child starts, and removed
-//! when the kind ends, whatever the child did. If the agent itself dies mid-run, the next start removes a folder only when the
+//! when the kind ends, whatever the child did, unless the child may still run. If the agent itself dies mid-run, the next start removes a folder only when the
 //! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
+use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -113,6 +114,15 @@ impl ScratchFolder {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The end of a run: removes the folder when nobody is `left` of the runner. Else it and its record stay, and the agent removes it at its
+    /// next start ([`cleanup_leftovers`]), without asking whether the runner has ended by then.
+    pub fn remove_unless_used(self, left: Leftover) {
+        if left != Leftover::Nobody {
+            left.logged("the benchmark (its scratch folder stays until the agent's next start)");
+            std::mem::forget(self);
+        }
+    }
 }
 
 impl Drop for ScratchFolder {
@@ -130,22 +140,36 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// At the agent's start: removes the folders an earlier agent left (it died mid-run) whose identity still matches their record,
-/// and forgets every record. Returns what it removed, for the log.
+/// At the agent's start: removes the folders an earlier agent left (it died mid-run, or its runner might still have run) whose identity
+/// still matches their record, and forgets the records. A folder of ours that can't be removed keeps its record, for the start after this
+/// one. Returns what it removed, for the log.
 pub fn cleanup_leftovers(records: &Path) -> Vec<String> {
-    let all = read_records(records);
+    cleanup_with(records, |p| std::fs::remove_dir_all(p))
+}
+
+/// [`cleanup_leftovers`] over what removes a folder.
+fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> Vec<String> {
     let mut removed = Vec::new();
-    for r in &all {
+    let mut stay = Vec::new();
+    for r in read_records(records) {
         let p = Path::new(&r.path);
         let ours = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(FOLDER_PREFIX))
             && identity_of(p).as_deref() == Some(r.identity.as_str());
-        if ours && std::fs::remove_dir_all(p).is_ok() {
-            removed.push(r.path.clone());
+        if ours {
+            match remove(p) {
+                Ok(()) => removed.push(r.path),
+                Err(e) => {
+                    log::warn!("dyno-agent: a scratch folder could not be removed ({e}); the agent's next start tries again");
+                    stay.push(r);
+                }
+            }
         } else if p.exists() {
             log::info!("dyno-agent: a scratch folder record does not match what is on disk; the folder is left alone");
         }
     }
-    let _ = write_records(records, &[]);
+    if let Err(e) = write_records(records, &stay) {
+        log::warn!("dyno-agent: the scratch folder records could not be written: {e}");
+    }
     removed
 }
 
@@ -199,6 +223,26 @@ mod tests {
         assert_eq!(cleanup_leftovers(&rec), vec![p.to_string_lossy().into_owned()]);
         assert!(!p.exists());
         assert!(!rec.exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_removed_keeps_its_record_until_a_later_start_removes_it() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let folder = |n: &str| {
+            let p = d.path().join(format!("{FOLDER_PREFIX}{n}"));
+            std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
+            p
+        };
+        let (held, free) = (folder("held"), folder("free"));
+        let one_is_held = |p: &Path| match p == held {
+            true => Err(std::io::Error::other("a program has it open")),
+            false => std::fs::remove_dir_all(p),
+        };
+        assert_eq!(cleanup_with(&rec, one_is_held), vec![free.to_string_lossy().into_owned()]);
+        assert!(held.exists() && !free.exists());
+        assert_eq!(cleanup_leftovers(&rec), vec![held.to_string_lossy().into_owned()]);
+        assert!(!held.exists() && !rec.exists());
     }
 
     #[test]

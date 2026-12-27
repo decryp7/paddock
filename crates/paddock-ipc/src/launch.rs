@@ -21,8 +21,8 @@ use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline};
 use paddock_proc::{
-    Cpu, KEPT_ENV, Liveness, MemoryCap, Patience, Reading, StartJudge, StartState, Supervised,
-    liveness_of, tree_cpu,
+    Cpu, KEPT_ENV, Leftover, Liveness, MemoryCap, Patience, Reading, StartJudge, StartState,
+    Supervised, liveness_of, tree_cpu,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -207,8 +207,14 @@ impl Child {
         lock(&self.stdin).take();
     }
 
-    /// Closes the connection and the lifeline, gives it `grace` to exit, then ends its tree. Idempotent.
+    /// Closes the connection and the lifeline, gives it `grace` to exit, then ends its tree. Idempotent. Who is left only gets into the log:
+    /// whoever deletes something afterwards that the child used takes [`Child::end`].
     pub fn stop(&self, grace: Duration) {
+        self.end(grace).logged("a child process");
+    }
+
+    /// [`Child::stop`], and who is left.
+    pub fn end(&self, grace: Duration) -> Leftover {
         self.peer.close();
         self.close_stdin();
         let end = Instant::now().checked_add(grace);
@@ -216,13 +222,13 @@ impl Child {
         while process.is_running() && end.is_some_and(|e| Instant::now() < e) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        process.kill().logged("a child process");
+        end_tree(&mut process)
     }
 
     /// Ends its tree now.
     pub fn kill(&self) {
         self.peer.close();
-        lock(&self.process).kill().logged("a child process");
+        end_tree(&mut lock(&self.process)).logged("a child process");
     }
 }
 
@@ -230,6 +236,17 @@ impl Drop for Child {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Ends the tree of `process` now, and says who is left of it.
+fn end_tree(process: &mut Supervised) -> Leftover {
+    let left = process.kill();
+    #[cfg(feature = "test-support")]
+    let left = match crate::testing::STAYS.get() {
+        true => Leftover::NotKnown("a test says so".into()),
+        false => left,
+    };
+    left
 }
 
 /// The launch error for a bootstrap line that could not be written. A closed pipe means the child is already gone (a child
@@ -334,9 +351,39 @@ fn start_host(spec: &ChildSpec) -> Result<Host, IpcError> {
 /// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
 /// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. Once it has connected, only
 /// the hang guard (300 s) bounds its hello; a child that exits ends the wait. A connection from another process is refused at once.
-/// On any failure the child's tree is ended.
+/// On any failure the child's tree is ended. Who is left then only gets into the log: whoever deletes something afterwards that the child
+/// used takes [`launch_or_left`].
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
-    let mut host = start_host(spec)?;
+    launch_or_left(spec, handler).map_err(|failed| {
+        let (e, left) = *failed;
+        left.logged(&spec.peer.label);
+        e
+    })
+}
+
+/// [`launch`], and on a failure who is left of the child.
+pub fn launch_or_left(
+    spec: &ChildSpec,
+    handler: Arc<dyn Handler>,
+) -> Result<Child, Box<(IpcError, Leftover)>> {
+    let nobody = |e| Box::new((e, Leftover::Nobody));
+    let mut host = start_host(spec).map_err(nobody)?;
+    let mut process = spawn(spec).map_err(nobody)?;
+    match connect(spec, handler, &mut host, &mut process) {
+        Ok((pid, stdin, peer)) => Ok(Child {
+            process: Mutex::new(process),
+            stdin: Mutex::new(stdin),
+            status: Mutex::new(None),
+            clock: spec.peer.clock.clone(),
+            pid,
+            peer,
+            _host: host,
+        }),
+        Err(e) => Err(Box::new((e, end_tree(&mut process)))),
+    }
+}
+
+fn spawn(spec: &ChildSpec) -> Result<Supervised, IpcError> {
     let mut cmd = paddock_proc::command(&spec.program);
     if spec.clean_env {
         paddock_proc::clean_env(&mut cmd, KEPT_ENV);
@@ -375,6 +422,16 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
     if spec.lower_priority {
         process.lower_priority();
     }
+    Ok(process)
+}
+
+/// The start of `process` after its spawn: its pid, its lifeline and the connection. On a failure the caller ends it.
+fn connect(
+    spec: &ChildSpec,
+    handler: Arc<dyn Handler>,
+    host: &mut Host,
+    process: &mut Supervised,
+) -> Result<(u32, Option<ChildStdin>, Peer), IpcError> {
     let pid = process
         .id()
         .ok_or_else(|| IpcError::Spawn(format!("{} exited at once", spec.peer.label)))?;
@@ -393,7 +450,6 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
     let written = stdin.as_mut().map_or_else(no_stdin, |s| {
         s.write_all(line.as_bytes()).and_then(|()| s.flush())
     });
-    // On failure `process` is dropped, which ends its tree.
     written.map_err(|e| bootstrap_failure(&label, &e))?;
     let child_id = paddock_proc::ProcessId::of(pid);
     let mut look = StartLook::new(
@@ -415,15 +471,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
         look.look(liveness, || cpu_of(child_id))
     })?;
     let peer = Peer::start(conn, handler, spec.peer.clone())?;
-    Ok(Child {
-        process: Mutex::new(process),
-        stdin: Mutex::new(stdin),
-        status: Mutex::new(None),
-        clock: spec.peer.clock.clone(),
-        pid,
-        peer,
-        _host: host,
-    })
+    Ok((pid, stdin, peer))
 }
 
 #[cfg(test)]

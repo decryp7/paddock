@@ -66,7 +66,8 @@ const OWNER_ENV: &str = "PADDOCK_PROC_GUARDIAN_OWNER";
 /// The file in a guarded folder that names its owner (`<pid> <start µs>`): the guardian removes only a folder that has it,
 /// owned by the same user and naming the owner it serves.
 pub(crate) const MARKER: &str = ".paddock-proc-guardian";
-/// How often, and how many times, the guardian looks whether an ended group has emptied before it removes the folder.
+/// How often, and how many times, the guardian looks whether an ended group has emptied before it removes the folder. One that hasn't by then
+/// keeps its folder: a program that may still run uses it.
 const EMPTY_LOOK: Duration = Duration::from_millis(50);
 const EMPTY_LOOKS: u32 = 200;
 /// The line the guardian writes on its standard error once it has checked its owner and serves it (ADR 0119 WP-1): the
@@ -818,7 +819,9 @@ pub(crate) trait Ends {
 
 /// Reads the owner's lines until end of file, then ends what is still registered: the guardian's whole life. Only whole
 /// lines count: a last line without its newline (the owner died while writing it) is dropped. An ended group is looked
-/// at up to `looks` times for its last member to go before its folder is removed.
+/// at up to `looks` times for its last member to go before its folder is removed. The folder of a group that still has members, or
+/// that its keeper no longer holds, stays, and the log names it. A browser's profile stays until the next start of a browser: its sweep
+/// (`paddock_chromium::launch::sweep_profiles`) asks only whether the owner is gone. Nobody removes a scope's folder later.
 pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
     let mut input = input;
     let mut guarded: Vec<Guarded> = Vec::new();
@@ -882,23 +885,37 @@ pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
     ));
     for g in &guarded {
         if !ends.end_group(g) {
+            let folder = g.folder.as_ref().map(|f| format!("; left {}", f.display()));
             ends.log(&format!(
-                "left group {}: its keeper ({}) no longer holds it",
-                g.group, g.keeper
+                "left group {}: its keeper ({}) no longer holds it{}",
+                g.group,
+                g.keeper,
+                folder.unwrap_or_default()
             ));
             continue;
         }
         let mut n = 0;
-        while ends.group_exists(g.group) && n < looks {
+        let emptied = loop {
+            if !ends.group_exists(g.group) {
+                break true;
+            }
+            if n == looks {
+                break false;
+            }
             ends.pause();
             n += 1;
-        }
-        let state = if n < looks {
+        };
+        let state = if emptied {
             "emptied"
         } else {
             "still had members"
         };
         match &g.folder {
+            Some(f) if !emptied => ends.log(&format!(
+                "ended group {} ({state}); left {}: a program that may still run uses it",
+                g.group,
+                f.display()
+            )),
             Some(f) => match ends.remove(f) {
                 Ok(()) => ends.log(&format!(
                     "ended group {} ({state}) and removed {}",

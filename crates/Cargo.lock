@@ -4573,6 +4573,7 @@ dependencies = [
  "paddock-plugin-api",
  "paddock-plugin-package",
  "paddock-plugin-test",
+ "paddock-proc",
  "paddock-settings",
  "paddock-testkit",
  "paddock-view",

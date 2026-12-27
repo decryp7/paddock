@@ -17,6 +17,37 @@ Conventional Commits; one semver tag for the whole repo.
 - Nightly: `C100` and the five fuzz jobs fetch `./dev` instead of building it, and so does Debrief's licence job. The fuzz jobs use the nightly compiler
   only for the fuzzing. A test finds a job that starts `./dev` without the key for it.
 
+### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
+
+- `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in
+  the system on a dead disk. After 10 s the log now names it, and the wait gives up when nothing has moved for 5 minutes. The answer (`Leftover`)
+  names that program, and asking again gives the same answer until it has ended. A thread of its own collects it then. An app that quits
+  normally can still take these 5 minutes; before, it hung for good.
+- New: `Supervised::kill_saying`, where the caller hears whom it waits for, and `Terminated::ToldToEnd`: told to end, not known whether it has.
+- Asking `kill` a second time no longer says that nobody is left when a helper was left the first time.
+- The folder of a `Scope` stays when one of its programs may still run. Before, it was deleted under that program. The log names the folder.
+- The orphan guardian, too, leaves the folder of a group that has not emptied after 10 s.
+- `paddock_proc`: `processes_mentioning`, `processes_with_command_lines`, `processes_inside` and `own::look` answer `None` when the process table could not
+  be read, instead of an empty list. A `Scope` then keeps its folder, a test's reaper fails the test, and `./dev ci host-cleanup` warns.
+- `./dev worktree add` stops with a reason when it could not read which agent it works for. Before, the lock named no session, and such a lock
+  counts as given up after 7 days, although the agent may still work in the worktree.
+- A run of a `Scope` that was told to end and not seen to end keeps the folder, too. The summary says why it is not known who is left.
+- `paddock-chromium`: a throwaway profile stays when a program of the browser may still run, or when nobody could look for a helper that had
+  left its tree. A later start removes it; that sweep does not ask whether the browser still runs.
+- `paddock-chromium`: a browser that fails to start is now searched for helpers that left its tree, as one that is closed is, before its throwaway
+  profile goes. The self-test of Chrome for Testing on Windows keeps its profile under the same rule.
+- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` and an update stop it and
+  answer with an error that says what to do. Before, an update deleted the old files first and stopped the plugin afterwards. Not yet: `rescan`
+  forgets a plugin whose record can't be read, and a later `remove` then asks nobody.
+- `paddock-ipc`: new `launch_or_left`, which says with its error who is left of a child that did not start. `Child::end` says it of a running one.
+- `paddock-run`: a step whose command was told to end and doesn't is over after 5 minutes in which nothing moved; before, it waited for good. After
+  10 s a line names the command. The step keeps its result (limit, stop, silence), and the log and the record say who may still run.
+- `paddock-run`: when a program still holds the step's output when the step is over, a line in the log says that the last lines may be missing,
+  beside that program's name where it is known. On Windows a program that prints nothing can cause it, too.
+- `paddock-plugin-test`: the fixture's operation `quit_soon` is gone: it ended the process after 50 ms, whether its answer was out or not. `pid` answers
+  the process's id, and a test ends the process once it has the answer.
+- New: `Supervised::wait_told` waits by the same rule for a child that the caller has told to end, and leaves its status to be read.
+
 ### Services: each answer says what is true (roadmap 1822)
 
 - `paddock-service`, Linux: a unit whose file was removed while its program went on is restarted when it is registered again. Before, `enable --now` left the

@@ -6,6 +6,7 @@ use paddock_jobs::time::Clock;
 use paddock_plugin_api::compat::NamespaceSupport;
 use paddock_plugin_host::{FaultKind, Grants, HostError, Installed, Status, Supervisor};
 use paddock_plugin_test::fixture::{self, FixtureContract, FixtureReply, FixtureRequest};
+use paddock_proc::{ProcessId, kill_tree};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -467,10 +468,10 @@ fn tool_greeting(s: &Supervisor) -> serde_json::Value {
 fn build_a_process_that_ends_by_itself_is_noticed_as_a_crash_without_any_call() {
     let rig = Rig::new();
     let s = rig.supervisor("", Grants::none());
-    assert_eq!(
-        s.invoke(fixture::TOOL, "quit_soon", json!({})).unwrap(),
-        json!("quitting")
-    );
+    let pid = s.invoke(fixture::TOOL, "pid", json!({})).unwrap();
+    let plugin = ProcessId::of(pid.as_u64().unwrap().try_into().unwrap()).unwrap();
+    // The answer is here, so no call is under way.
+    kill_tree(plugin);
     assert!(s.wait_until_ended(paddock_testkit::HANG_GUARD));
     // Asking for the status is enough to notice: nothing calls the plugin.
     let Status::Restarting { why, .. } = s.status() else {

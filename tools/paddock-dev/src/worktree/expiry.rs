@@ -177,33 +177,47 @@ pub fn resolve_session(arg: Option<u32>, env: &dyn Fn(&str) -> Option<String>) -
             CliError::usage(format!("No process {pid} runs, so it cannot be the session of this worktree."))
                 .with_hint("Pass the pid of the long-lived agent process (--session-pid), or leave it out.")
         }),
-        None => Ok(detect_session()),
+        None => detect_session(
+            &paddock_proc::snapshot(),
+            std::process::id(),
+            paddock_proc::processes_with_command_lines,
+        ),
     }
 }
 
-/// The nearest `claude` ancestor of this process, by identity; `None` when there is none or the table cannot be read.
-fn detect_session() -> Option<ProcessId> {
-    let table = paddock_proc::snapshot();
-    let me = std::process::id();
+/// The nearest `claude` ancestor of `me`, by identity; `Ok(None)` when there is none. A process table that cannot be read is an error: a lock
+/// that names no session expires after 7 days, although the agent may still work.
+fn detect_session(
+    table: &paddock_proc::Table,
+    me: u32,
+    lines: impl FnOnce() -> Option<Vec<(ProcessId, String)>>,
+) -> Result<Option<ProcessId>, CliError> {
+    let not_known = || {
+        CliError::failure("The process table could not be read, so it is not known which session this worktree belongs to.")
+            .with_hint("Pass the pid of the long-lived agent process (--session-pid), or set PADDOCK_SESSION_PID=none: a lock without a session expires after 7 days.")
+    };
+    if table.is_empty() {
+        return Err(not_known());
+    }
     let mut ancestors = Vec::new();
     let mut at = me;
     // A bounded walk: a parent chain is a few levels deep, and `parent_of` ends it at the first unsound link.
     for _ in 0..64 {
-        let Some(parent) = paddock_proc::parent_of(&table, at) else { break };
-        if let Some(id) = paddock_proc::identity(&table, parent) {
+        let Some(parent) = paddock_proc::parent_of(table, at) else { break };
+        if let Some(id) = paddock_proc::identity(table, parent) {
             ancestors.push(id);
         }
         at = parent;
     }
     if ancestors.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let lines = paddock_proc::processes_with_command_lines();
+    let lines = lines().ok_or_else(not_known)?;
     let chain: Vec<(ProcessId, String)> = ancestors
         .into_iter()
         .filter_map(|id| lines.iter().find(|(i, _)| *i == id).map(|(i, l)| (*i, l.clone())))
         .collect();
-    pick_session(&chain)
+    Ok(pick_session(&chain))
 }
 
 #[cfg(test)]
@@ -276,6 +290,24 @@ mod tests {
             None,
             "a name that only contains claude is not it"
         );
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_no_missing_session() {
+        let entry = |pid, parent| paddock_proc::ProcEntry {
+            pid,
+            parent: Some(parent),
+            rss: 0,
+            started: Some(id(pid).started()),
+            is_thread: false,
+        };
+        let table = paddock_proc::table_from([entry(10, 1), entry(11, 10)]);
+        let claude = || Some(vec![(id(10), "/usr/local/bin/claude".to_string())]);
+        assert_eq!(detect_session(&table, 11, claude).unwrap(), Some(id(10)));
+        assert_eq!(detect_session(&table, 11, || Some(Vec::new())).unwrap(), None);
+        for blind in [detect_session(&table, 11, || None), detect_session(&Default::default(), 11, claude)] {
+            assert!(blind.unwrap_err().to_string().contains("could not be read"));
+        }
     }
 
     #[test]

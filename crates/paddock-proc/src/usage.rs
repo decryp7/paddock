@@ -176,6 +176,18 @@ pub(crate) fn snapshot_with(make: impl FnOnce() -> Result<System, sysinfo::Error
     table_of_listing(listed_at, sys.processes().values().map(Listed::of))
 }
 
+/// The process table, and after it a look at `what` of every process. In this order, a pid that is handed on between the two keeps the identity
+/// of the process that had it first. `None`: not known, because one of the two could not be read; this process at least is in both.
+pub(crate) fn read_with(
+    make: impl Fn() -> Result<System, sysinfo::Error>,
+    what: ProcessRefreshKind,
+) -> Option<(Table, System)> {
+    let table = snapshot_with(&make);
+    let mut sys = new_system_with(&make)?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+    (!table.is_empty() && !sys.processes().is_empty()).then_some((table, sys))
+}
+
 /// The time to read just before a caller reads a process list itself (its own sysinfo `System`), for
 /// [`table_of_listing`]: a process that started before it was in the list.
 pub fn listing_started() -> StartTime {

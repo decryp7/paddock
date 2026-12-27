@@ -6260,3 +6260,19 @@ And a removed unit file was taken for a service that doesn't run.
 
 **Enforced by:** the types `Answer` and `CanStart`, whose callers match every case, and the tests of each place. No check finds a new `bool` for three
 answers.
+
+## A folder was deleted although somebody might still use it (2026-12-27, roadmap 1814; ER-21, ER-28)
+
+**What happened.** The wait for a program that can't be ended got an end, and the code after it had always read "the wait is over" as "the program is gone".
+So it would have deleted profiles, scratch folders and plugin files under a running program. We made the delete after each kill ask first. Three
+reviews then found more places. Each one deleted, cleared or reused the same thing by another way, and nobody had asked there: an update, a
+failed start, the next start of the app, "Clear" in Settings.
+
+**What we learned.**
+- For each thing that is kept, list everybody who deletes, clears or reuses it, not only who kills. Make the list before the first repair.
+- Whoever ends a program hands out who is left (`paddock_proc::Leftover`). A `bool` or nothing at all leaves the next one guessing.
+- A record of something that stays is forgotten only when the thing is gone.
+- When a refusal has a new reason, look at what the window shows in that state. Debrief had the right text, and the button that leads to it was switched off.
+
+**Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change repaired. No check finds a new place that deletes without
+asking; what is still open is in roadmap 1839.

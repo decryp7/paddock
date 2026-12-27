@@ -78,6 +78,13 @@ A command whose whole process tree writes nothing, uses no CPU and does no I/O f
 and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either it is
 `step_silence_min` of the repository's settings, 30 minutes. A paused program is not hung.
 
+A command that was told to end and doesn't, for example one that hangs in the system on a dead disk, is named after 10 s. When nothing has moved for
+5 minutes, the step is over with the result that it has anyway, and its last lines and the record say who may still run.
+
+"The step's output was still held open when the step was over": a program that the step left behind still holds the pipe of its output, so the
+command's last lines may be missing. On Windows a program that prints nothing can cause it, too: it usually inherits the command's output, even when its
+own output is closed.
+
 Known gap: when our own watch over a step fails (a line says so), the step goes on with its time limit, a stop and the judge. Until its end it
 has no limit for silence, and time in which its output waited for us counts for the time limit.
 

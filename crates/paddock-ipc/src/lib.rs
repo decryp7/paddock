@@ -49,8 +49,10 @@ pub use handshake::{Client, Connection, Host, PeerCredentials};
 pub use identity::{
     AccountId, AdminRule, AuditHint, Caller, PeerError, PeerSource, TokenAdmin, caller_of,
 };
-pub use launch::{Bootstrap, Child, ChildSpec, launch};
+pub use launch::{Bootstrap, Child, ChildSpec, launch, launch_or_left};
 pub use limits::{AccountLimits, Busy, Permit, Weight};
+/// Who is left of a child that was ended ([`Child::end`]).
+pub use paddock_proc::Leftover;
 pub use peer::{
     CallCtx, CallStream, CancelProbe, Handler, NoCalls, Peer, PeerOptions, StreamEvent,
     decode_request, encode_reply, typed,

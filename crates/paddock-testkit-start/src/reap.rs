@@ -31,6 +31,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+const NOT_READ: &str =
+    "the process table could not be read, so who is left of the test is not known";
+
 /// The environment variable every child of a reaper carries, with the reaper's own random value.
 pub const TOKEN_VAR: &str = "PADDOCK_REAPER_ID";
 /// The first and the longest pause of the sampler between two looks at the process table. One look reads the whole table: 18 ms
@@ -212,7 +215,7 @@ impl Reaper {
                 unit.groups().iter().map(|g| g.pid()).collect::<Vec<_>>(),
             )
         };
-        let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]);
+        let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]).unwrap_or_default();
         let mine = seen.iter().find(|s| s.id == id);
         // Each root with whether `id` is below it; `None`: not known.
         let below_by_table: Vec<(u32, Option<bool>)> = roots
@@ -247,23 +250,27 @@ impl Reaper {
 
     /// The processes [`Reaper::reap`] would end now, and why, without ending them.
     pub fn candidates(&self) -> Vec<Ended> {
-        self.look().0
+        self.look().expect(NOT_READ).0
     }
 
     /// [`Reaper::candidates`], and the leaders of the groups of which it isn't known whether they are still the test's.
-    fn look(&self) -> (Vec<Ended>, Vec<ProcessId>) {
+    /// `None`: not known, because the process table could not be read.
+    fn look(&self) -> Option<(Vec<Ended>, Vec<ProcessId>)> {
         self.looks.fetch_add(1, Ordering::Relaxed);
         let unit = self
             .unit
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let found = members(&unit.look(), &unit);
+        let rows = unit.look();
+        #[cfg(all(test, unix))]
+        let rows = rows.filter(|_| !tests::BLIND.get());
+        let found = members(&rows?, &unit);
         let ended = found.members.into_iter().map(|m| Ended {
             id: m.id,
             how: how(m.why),
         });
-        (ended.collect(), found.not_known)
+        Some((ended.collect(), found.not_known))
     }
 
     /// Whether a process the reaper started, or saw below one, is still running: a member that needs no read of the process table.
@@ -273,6 +280,17 @@ impl Reaper {
             .iter()
             .chain(unit.below())
             .any(|id| !own::has_ended(*id))
+    }
+
+    /// Those that run of whom the reaper has the identity: all it can end when the process table can't be read.
+    fn known(&self) -> Vec<Ended> {
+        let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
+        let roots = unit.roots().iter().map(|id| (*id, Why::Root));
+        let below = unit.below().iter().map(|id| (*id, Why::Below));
+        let running = roots.chain(below).filter(|(id, _)| !own::has_ended(*id));
+        running
+            .map(|(id, why)| Ended { id, how: how(why) })
+            .collect()
     }
 
     fn reap_now(&mut self) -> Vec<Ended> {
@@ -287,7 +305,9 @@ impl Reaper {
                 self.what
             );
         }
-        let (todo, not_known) = self.look();
+        let looked = self.look();
+        let read = looked.is_some();
+        let (todo, not_known) = looked.unwrap_or_else(|| (self.known(), Vec::new()));
         for leader in not_known {
             eprintln!(
                 "reaper ({}): somebody runs in the process group {} and is not ended: whose the group is now is not known",
@@ -351,6 +371,14 @@ impl Reaper {
                 self.what
             );
         }
+        if !read {
+            eprintln!("reaper ({}): {NOT_READ}", self.what);
+        }
+        assert!(
+            read || std::thread::panicking(),
+            "reaper ({}): {NOT_READ}",
+            self.what
+        );
         todo
     }
 }
@@ -366,11 +394,12 @@ impl Owned for Reaper {
             // A child or a descendant the reaper knows is still running is a member by itself: nothing needs the process table (one read of
             // it, with every environment, took seconds on a loaded runner), so the bound is only these cheap checks and the sleeps. The
             // table is read once nothing known runs, to find what only it shows (a token carrier, a process naming a folder).
-            if !self.known_running() {
-                let (seen, not_known) = self.look();
-                if not_known.is_empty() && seen.iter().all(|e| own::has_ended(e.id)) {
-                    return Waited::Gone;
-                }
+            if !self.known_running()
+                && let Some((seen, not_known)) = self.look()
+                && not_known.is_empty()
+                && seen.iter().all(|e| own::has_ended(e.id))
+            {
+                return Waited::Gone;
             }
             if began.elapsed() >= bound {
                 return Waited::Bound;
@@ -502,6 +531,24 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
+
+    thread_local! {
+        /// Whether the reaper can't read the process table on this thread.
+        pub(super) static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn without_the_table_the_known_children_are_ended_and_the_test_fails() {
+        let r = Reaper::new("no table");
+        let mut cmd = paddock_proc::command("sleep");
+        cmd.arg("20");
+        let mut child = r.spawn(&mut cmd).expect("sleep starts");
+        BLIND.set(true);
+        let reaped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.reap()));
+        BLIND.set(false);
+        assert!(reaped.is_err(), "who else is left is not known");
+        assert!(!child.wait().unwrap().success(), "it was ended");
+    }
 
     #[test]
     fn wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end() {

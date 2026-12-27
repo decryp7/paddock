@@ -69,6 +69,12 @@ impl Leftover {
         )
     }
 
+    /// The answer by a new look at those it names. What was not known stays so.
+    pub fn again(self) -> Leftover {
+        let (ids, others) = self.parts();
+        Leftover::of(&ids).and(Leftover::made(Vec::new(), others))
+    }
+
     /// The answer about all but `one`.
     pub(crate) fn without(self, one: Option<ProcessId>) -> Leftover {
         let (mut ids, others) = self.parts();

@@ -10,7 +10,7 @@ use tungstenite::Message;
 
 /// A loopback DevTools peer for one command: it answers once told (`Some(())`), or closes the connection (`None`, or the
 /// sender dropped). Returns the connection to it and its thread.
-fn peer(told: Receiver<Option<()>>) -> (Connection, std::thread::JoinHandle<()>) {
+pub(crate) fn peer(told: Receiver<Option<()>>) -> (Connection, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let h = std::thread::spawn(move || {

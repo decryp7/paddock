@@ -7,6 +7,7 @@ use crate::installed::{Inspection, Installed, PluginsDir};
 use crate::services::RunningTask;
 use crate::status::Status;
 use crate::supervisor::Supervisor;
+use paddock_ipc::Leftover;
 use paddock_plugin_package::{PackageError, PermissionRequest, TrustPolicy};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -140,8 +141,8 @@ impl PluginHost {
         self.dir.inspect(path, trust, &self.cfg.info)
     }
 
-    /// Installs or updates from the package at `path` that the user reviewed as `digest`. The old process is stopped; the new
-    /// program is verified again before its first start.
+    /// Installs or updates from the package at `path` that the user reviewed as `digest`. The old process is stopped first, and nothing is
+    /// installed when one of the old processes may still run; the new program is verified again before its first start.
     pub fn install(
         &self,
         path: &Path,
@@ -149,15 +150,23 @@ impl PluginHost {
         digest: &str,
         grants: Grants,
     ) -> Result<Installed, PackageError> {
+        let package = self.inspect(path, trust)?;
+        // One that cannot be installed is refused below, and stops nobody.
+        if package.digest == digest && package.installable().is_ok() {
+            self.end_or_refuse(package.manifest.id.as_str())?;
+        }
         let installed = self
             .dir
             .install(path, trust, &self.cfg.info, digest, grants)?;
         let id = installed.manifest.id.to_string();
-        if let Some(old) = lock(&self.plugins).remove(&id) {
-            old.stop();
+        let new = Supervisor::new(self.cfg.clone(), installed.clone());
+        let old = lock(&self.plugins).remove(&id);
+        if let Some(old) = old {
+            // A call since then may have started the old version again. A later removal asks about its processes, too.
+            new.also_left(old.end());
         }
         lock(&self.unreadable).remove(&id);
-        lock(&self.plugins).insert(id, Supervisor::new(self.cfg.clone(), installed.clone()));
+        lock(&self.plugins).insert(id, new);
         Ok(installed)
     }
 
@@ -186,11 +195,24 @@ impl PluginHost {
         }
     }
 
-    /// Removes a plugin: its process is stopped and its folders deleted (its data too unless `keep_data`).
-    pub fn remove(&self, id: &str, keep_data: bool) -> Result<(), PackageError> {
-        if let Some(s) = lock(&self.plugins).remove(id) {
-            s.stop();
+    /// Ends the processes of `id`, before its files are deleted or replaced. An error when one of them may still run.
+    fn end_or_refuse(&self, id: &str) -> Result<(), PackageError> {
+        let left = self.get(id).map_or(Leftover::Nobody, |s| s.end());
+        if left == Leftover::Nobody {
+            return Ok(());
         }
+        left.logged(&format!("plugin {id}, whose files are to be deleted,"));
+        Err(PackageError::Io(format!(
+            "Plugin {id} was stopped, but one of its programs may still run, so its files stay as they are. Try again later, or after a \
+             restart of the computer."
+        )))
+    }
+
+    /// Removes a plugin: its process is stopped and its folders deleted (its data too unless `keep_data`). The plugin stays, stopped, when
+    /// one of its processes may still run.
+    pub fn remove(&self, id: &str, keep_data: bool) -> Result<(), PackageError> {
+        self.end_or_refuse(id)?;
+        lock(&self.plugins).remove(id);
         self.cfg.quarantine.release(id);
         self.dir.remove(id, keep_data)
     }
@@ -200,5 +222,33 @@ impl PluginHost {
         for s in lock(&self.plugins).values() {
             s.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_that_may_still_run_keeps_its_files() {
+        let (s, _, dir) = crate::supervisor::tests::supervisor();
+        let id = s.id().to_string();
+        let files = dir.path().join("plugins").join(&id);
+        std::fs::create_dir_all(&files).unwrap();
+        let host = PluginHost {
+            dir: PluginsDir::new(dir.path().join("plugins"), s.config().clock.clone()),
+            cfg: s.config(),
+            plugins: Mutex::new(BTreeMap::from([(id.clone(), s.clone())])),
+            unreadable: Mutex::default(),
+        };
+        s.also_left(Leftover::NotKnown("a test says so".into()));
+        for _ in 0..2 {
+            let why = host.remove(&id, false).unwrap_err().to_string();
+            assert!(why.contains("may still run"), "{why}");
+            assert!(files.try_exists().unwrap() && host.get(&id).is_some());
+        }
+        s.forget_left();
+        host.remove(&id, false).unwrap();
+        assert!(!files.try_exists().unwrap() && host.get(&id).is_none());
     }
 }

@@ -44,8 +44,6 @@ pub trait Danger: Send + Sync {
     fn crash(&self);
     /// Blocks forever and ignores everything, the cancel included.
     fn hang(&self);
-    /// Ends the process a moment after the reply went out.
-    fn quit_soon(&self);
     /// Ends the process with `code`.
     fn exit(&self, code: i32);
 }
@@ -67,9 +65,6 @@ impl Danger for Quiet {
     }
     fn hang(&self) {
         lock(&self.0).push("hang".into());
-    }
-    fn quit_soon(&self) {
-        lock(&self.0).push("quit_soon".into());
     }
     fn exit(&self, code: i32) {
         lock(&self.0).push(format!("exit {code}"));
@@ -196,7 +191,7 @@ impl Tool for FixtureTool {
                     ),
                 )),
             )
-            .op(OpSpec::new("quit_soon", "End the process soon"))
+            .op(OpSpec::new("pid", "The process's id"))
             .op(OpSpec::new("log", "Log a line")
                 .args(Schema::object().field("line", Schema::text(5000))))
             .op(OpSpec::new("root", "Elevated only").elevated())
@@ -266,10 +261,7 @@ impl Tool for FixtureTool {
                 std::fs::read_to_string(PathBuf::from(args["path"].as_str().unwrap_or("")))
                     .unwrap_or_default()
             )),
-            "quit_soon" => {
-                self.danger.quit_soon();
-                Ok(json!("quitting"))
-            }
+            "pid" => Ok(json!(std::process::id())),
             "log" => {
                 ctx.log(args["line"].as_str().unwrap_or(""));
                 Ok(json!("logged"))
@@ -577,7 +569,7 @@ targets = ["{target}"]
 [[contributions]]
 kind = "tool"
 id = "{TOOL}"
-actions = [{{ id = "echo" }}, {{ id = "greet" }}, {{ id = "fail" }}, {{ id = "deny" }}, {{ id = "panic" }}, {{ id = "crash" }}, {{ id = "hang" }}, {{ id = "big" }}, {{ id = "read" }}, {{ id = "task" }}, {{ id = "save" }}, {{ id = "lift" }}, {{ id = "open" }}, {{ id = "quit_soon" }}, {{ id = "log" }}, {{ id = "root" }}]
+actions = [{{ id = "echo" }}, {{ id = "greet" }}, {{ id = "fail" }}, {{ id = "deny" }}, {{ id = "panic" }}, {{ id = "crash" }}, {{ id = "hang" }}, {{ id = "big" }}, {{ id = "read" }}, {{ id = "task" }}, {{ id = "save" }}, {{ id = "lift" }}, {{ id = "open" }}, {{ id = "pid" }}, {{ id = "log" }}, {{ id = "root" }}]
 
 [[contributions]]
 kind = "settings"

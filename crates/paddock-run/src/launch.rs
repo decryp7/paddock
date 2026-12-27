@@ -388,6 +388,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         below_unread: false,
         unread: None,
         killed: false,
+        gave_up: false,
         stopped_at: None,
         said_waiting: false,
         looked: None,
@@ -444,6 +445,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         output.drain(&mut by, &mut *stop)
     }));
     let through = drained.unwrap_or_else(|_| output.drain(&mut by, &mut || None));
+    let held = output.is_held_open().then_some(HELD_OPEN);
     // While the step's own lines are stuck, one more would hold this process too.
     let tell = |what: &str| {
         if through {
@@ -465,8 +467,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             "a part of what this step printed is lost, and its own result says nothing of it: {why}"
         ));
     }
-    if let Some(names) = names {
-        tell(&names);
+    // Who holds the output is most often who was left: one line for both.
+    if names.is_some() || held.is_some() {
+        let both: Vec<&str> = names.as_deref().into_iter().chain(held).collect();
+        tell(&both.join(". "));
     }
     if let Some(told) = told_of(&leftover) {
         tell(&told);
@@ -515,6 +519,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
+
+/// Somebody held the pipe of the step's output when the launcher stopped reading it. On Windows that can also be a helper whose own output is
+/// closed: it inherits the command's output with the other handles.
+const HELD_OPEN: &str = "The step's output was still held open when the step was over, so its last lines may be missing here";
 
 /// Ends the step's tree and what it left outside of it (`left`), and says who still runs.
 fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
@@ -637,6 +645,8 @@ thread_local! {
     static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the system says nothing of the command to the launcher on this thread.
     static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the launcher on this thread gives up on a command that it told to end: no test can make one that the system does not end.
+    static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
     static LOOKS: std::cell::RefCell<Vec<(Instant, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -771,8 +781,9 @@ struct Turn<'a, 'b> {
     below_unread: bool,
     /// Why the system did not say whether the command had ended, the first time.
     unread: Option<String>,
-    /// It was told to end.
+    /// It was told to end, and whether nobody waits any more for one that hasn't.
     killed: bool,
+    gave_up: bool,
     /// When it was told to stop, and whether it has been said since what that waits for.
     stopped_at: Option<Instant>,
     said_waiting: bool,
@@ -782,9 +793,13 @@ struct Turn<'a, 'b> {
 }
 
 impl Turn<'_, '_> {
-    /// The command's status once it has ended, before it is reaped; `None` when the system does not say which.
+    /// The command's status once it has ended, before it is reaped; `None` when the system does not say which, or when it was told to end and
+    /// the wait gave up on it.
     fn wait(&mut self) -> Option<ExitStatus> {
         loop {
+            if self.gave_up {
+                return None;
+            }
             let ended = self.ended();
             if let Some(status) = ended.filter(|_| !self.stop_waits()) {
                 return status;
@@ -854,8 +869,14 @@ impl Turn<'_, '_> {
     fn wait_plainly(&mut self) -> Option<ExitStatus> {
         let mut hears = true;
         loop {
+            if self.gave_up {
+                return None;
+            }
             if let Some(status) = self.ended() {
                 return status;
+            }
+            if self.killed {
+                self.wait_told();
             }
             let stop = std::panic::AssertUnwindSafe(|| (self.stop)());
             let stop = if hears {
@@ -913,18 +934,38 @@ impl Turn<'_, '_> {
         self.child.peek()
     }
 
-    /// Ends the command and what is below it now.
+    /// Ends the command and what is below it now, and waits for the command's end.
     fn end(&mut self) {
         self.kill_at = None;
         self.killed = true;
+        let target = self.target;
         #[expect(
             clippy::let_underscore_must_use,
             reason = "who is left is asked at the end of the step"
         )]
         let _ = match self.child.process() {
             Some(id) => kill_tree(id).left(),
-            None => self.child.kill(),
+            None => self.child.kill_saying(&mut |line| say_to(target, line)),
         };
+        self.wait_told();
+    }
+
+    /// Waits for the end of the command that was told to end: the person hears after 10 s whom the step waits for, and the wait gives up when
+    /// nothing has moved for 5 minutes ([`Supervised::wait_told`]).
+    fn wait_told(&mut self) {
+        let name = self.child.process().map_or_else(|| "?".into(), named);
+        let (output, target) = (self.output, self.target);
+        let mut say = |line: &str| {
+            if !output.is_writing() {
+                say_to(target, &format!("{name}: {line}"));
+            }
+        };
+        self.gave_up = !self.child.wait_told(&mut say);
+        #[cfg(test)]
+        if STAYS.get() {
+            say("a line about the wait");
+            self.gave_up = true;
+        }
     }
 }
 

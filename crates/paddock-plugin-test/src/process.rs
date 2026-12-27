@@ -19,14 +19,6 @@ impl Danger for Real {
         }
     }
 
-    fn quit_soon(&self) {
-        // The reply goes out first; then the process ends by itself, with no call in flight.
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            std::process::exit(7);
-        });
-    }
-
     fn exit(&self, code: i32) {
         std::process::exit(code);
     }

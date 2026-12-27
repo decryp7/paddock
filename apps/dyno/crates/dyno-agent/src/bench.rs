@@ -26,6 +26,7 @@ use dyno_core::bench::{
 use dyno_core::protocol::{AgentError, ErrorCode};
 use paddock_bench::{Clock, SystemClock};
 use paddock_jobs::{CancelReason, JobContext, JobError, Phase};
+use paddock_proc::Leftover;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,8 +51,8 @@ const POWER_EVERY_TICKS: u32 = 4;
 /// Runs one kind somewhere else. A port so tests need no real process.
 pub trait BenchLauncher: Send + Sync {
     /// Measures `req.kind`, reporting through `events` and ending the child when `events.stop()` says so. Never panics; every
-    /// failure is a [`BenchStatus`].
-    fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> BenchStatus;
+    /// failure is a [`BenchStatus`]. The second value is who is left of the child: the scratch folder stays for whoever may still run.
+    fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover);
 
     /// Cleans up what an earlier agent left behind (Linux: units it started). Called once when the history is loaded.
     fn cleanup_leftovers(&self) {}
@@ -350,13 +351,12 @@ impl BenchLauncher for ProcessLauncher {
         serde_json::from_str(&out.stdout().map_err(|e| unread(&e))?).map_err(|e| unread(&e))
     }
 
-    fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> BenchStatus {
+    fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
         let exe = self.exe_for(req.kind);
         if !exe.is_file() {
             log::warn!("dyno-agent: benchmark {}: the runner is not in the installation", req.kind.name());
-            return BenchStatus::Unavailable {
-                reason: RUNNER_MISSING.into(),
-            };
+            let reason = RUNNER_MISSING.into();
+            return (BenchStatus::Unavailable { reason }, Leftover::Nobody);
         }
         let mut args = ProcessLauncher::runner_args(req);
         let unit_name = self.units.then(|| unit::unit_name(&format!("{}-{}", req.run_id, req.kind.name())));
@@ -398,11 +398,10 @@ impl BenchLauncher for ProcessLauncher {
         let t = Instant::now();
         let mut child = match ProcessChild::spawn(cmd, handle) {
             Ok(c) => c,
-            Err(e) => {
+            Err((e, left)) => {
                 log::warn!("dyno-agent: run {} {}: the runner did not start: {e}", req.run_id, req.kind.name());
-                return BenchStatus::Failed {
-                    reason: format!("Dyno could not start the benchmark runner ({e})."),
-                };
+                let reason = format!("Dyno could not start the benchmark runner ({e}).");
+                return (BenchStatus::Failed { reason }, left);
             }
         };
         log::info!("dyno-agent: run {} {}: pid {:?}", req.run_id, req.kind.name(), child.pid());
@@ -429,9 +428,10 @@ impl BenchLauncher for ProcessLauncher {
                     req.run_id
                 ),
                 InvocationWait::Stopped(stop) => {
-                    child.end();
+                    let left = child.end();
+                    left.clone().logged("the benchmark");
                     forget_record(&self.records, name);
-                    return bench_child::stopped(&stop, req.kind);
+                    return (bench_child::stopped(&stop, req.kind), left);
                 }
             }
             if let Err(e) = child.send_go() {
@@ -460,7 +460,7 @@ impl BenchLauncher for ProcessLauncher {
             req.kind.name(),
             t.elapsed().as_millis()
         );
-        status
+        (status, child.end())
     }
 
     fn cleanup_leftovers(&self) {
@@ -1022,7 +1022,8 @@ impl BenchCentre {
                 .map(|b| b / (1024 * 1024)),
             gpu_adapter: (kind == BenchKind::Gpu).then_some(plan.gpu_adapter).flatten(),
         };
-        let status = self.launch(&req, events);
+        // It has no folder that a program left behind could still use, and the log names one already.
+        let (status, _) = self.launch(&req, events);
         if sustained_secs.is_some() {
             events.finish_sustained(status)
         } else {
@@ -1098,19 +1099,20 @@ impl BenchCentre {
             available_mib: None,
             gpu_adapter: None,
         };
-        let status = self.launch(&req, events);
-        drop(folder);
+        let (status, left) = self.launch(&req, events);
+        folder.remove_unless_used(left);
         (disk_target::mark(status, target), false)
     }
 
     /// Hands the request to the launcher; a panic in it is one failed kind.
-    fn launch(&self, req: &ChildRequest, events: &RunEvents) -> BenchStatus {
+    fn launch(&self, req: &ChildRequest, events: &RunEvents) -> (BenchStatus, Leftover) {
         let launcher = &self.inner.launcher;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| launcher.run(req, events))).unwrap_or_else(|_| {
             log::error!("dyno-agent: run {} {}: the launcher panicked", req.run_id, req.kind.name());
-            BenchStatus::Failed {
+            let status = BenchStatus::Failed {
                 reason: "The benchmark runner crashed.".into(),
-            }
+            };
+            (status, Leftover::NotKnown("the launcher panicked before it said so".into()))
         })
     }
 }
@@ -1147,6 +1149,8 @@ mod tests {
         seen: Arc<Mutex<Vec<PathBuf>>>,
         /// A sustained run reports a sample a second for this many seconds (zero: it answers at once).
         sustained_for: u32,
+        /// Who is left of its program.
+        left: Leftover,
     }
 
     impl Fake {
@@ -1159,12 +1163,19 @@ mod tests {
                 until_stopped: false,
                 seen: Arc::default(),
                 sustained_for: 0,
+                left: Leftover::Nobody,
             }
         }
     }
 
     impl BenchLauncher for Fake {
-        fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> BenchStatus {
+        fn run(&self, req: &ChildRequest, events: &dyn ChildEvents) -> (BenchStatus, Leftover) {
+            (self.answer(req, events), self.left.clone())
+        }
+    }
+
+    impl Fake {
+        fn answer(&self, req: &ChildRequest, events: &dyn ChildEvents) -> BenchStatus {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if req.kind == BenchKind::Disk {
                 lock(&self.seen).push(req.scratch.clone());
@@ -1548,6 +1559,30 @@ mod tests {
         assert_eq!(lock(&seen).len(), 1);
         assert_eq!(std::fs::read_dir(a.path()).unwrap().count(), 0, "the folder is gone after Cancel");
         assert!(!tmp.path().join("bench-scratch.json").exists());
+    }
+
+    #[test]
+    fn the_scratch_folder_stays_for_a_runner_that_may_still_run_and_goes_at_the_next_start() {
+        for (left, panic_on) in [
+            (Leftover::NotKnown("a test says so".into()), None),
+            (Leftover::Nobody, Some(BenchKind::Disk)),
+        ] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let drive = paddock_testkit::private_tempdir().unwrap();
+            let folders = || std::fs::read_dir(drive.path()).unwrap().count();
+            let fake = Fake {
+                left,
+                panic_on,
+                ..Fake::plain()
+            };
+            let c = disk_centre(tmp.path(), vec![volume(drive.path(), "Alpha")], Some((TB, TB / 2)), fake);
+            start_disk(&c, &[drive.path()]);
+            wait_idle(&c);
+            assert_eq!(folders(), 1);
+            drop(c);
+            let _ = BenchCentre::load(tmp.path().join("bench.json"), tmp.path().to_path_buf(), Box::new(Fake::plain()));
+            assert_eq!(folders(), 0, "the next start of the agent finds it by its record");
+        }
     }
 
     #[test]
@@ -1950,7 +1985,8 @@ mod tests {
                 None
             }
         }
-        let s = ProcessLauncher::at(tmp.path().join("absent")).run(&req, &Silent);
+        let (s, left) = ProcessLauncher::at(tmp.path().join("absent")).run(&req, &Silent);
+        assert_eq!(left, Leftover::Nobody);
         assert!(matches!(s, BenchStatus::Unavailable { reason } if reason == RUNNER_MISSING && !reason.contains("reinstall Dyno")));
     }
 

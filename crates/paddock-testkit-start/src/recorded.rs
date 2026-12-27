@@ -248,6 +248,7 @@ mod tests {
         );
         // This process's parent and pid 1 are not children of this test.
         let parent = paddock_proc::own::look(None, &[])
+            .unwrap()
             .into_iter()
             .find(|r| r.id.pid() == std::process::id())
             .and_then(|r| r.parent)
