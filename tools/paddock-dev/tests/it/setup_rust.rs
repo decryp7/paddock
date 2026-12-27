@@ -767,6 +767,7 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
         "paddock-dev/bin/h/tool",
         "npm/_cacache/x",
         "a/b/c/entry",
+        "b/shut/entry",
         "angular/e2e/y",
         "sccache-s3/a/b/c/entry",
         "lanes/s3.lock",
@@ -774,10 +775,13 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
     ] {
         put(rel);
     }
-    for old in ["paddock-dev", "npm", "a", "sccache-s3", "lanes", "unrelated"] {
+    for old in ["paddock-dev", "npm", "a", "b", "sccache-s3", "lanes", "unrelated"] {
         age_folders(&mount.join(old), 3);
     }
-    // angular/ is young: a job of the old design is using it right now.
+    // angular/ is young: a job of the old design is using it right now. Whether one uses b/ cannot be looked at.
+    let shut = mount.join("b/shut");
+    let _shut = paddock_testkit::shut_folder(&shut, 0o000);
+    let may_look = std::fs::read_dir(&shut).is_ok();
     let mount_text = mount.display().to_string();
     let extra = [
         ("RUNNER_OS", "Linux"),
@@ -809,6 +813,12 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
         "logged: {}",
         rs.out
     );
+    if may_look {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file or folder", "run it as another user");
+    }
+    assert!(paddock_testkit::path::is_dir(&shut), "{}", rs.out);
+    let named = format!("the old {} stays", mount.join("b").display());
+    assert!(rs.out.contains(&named) && rs.out.contains("cannot be read"), "{}", rs.out);
 }
 
 #[test]
