@@ -177,7 +177,8 @@ cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` i
 - **Owner, lock, size, eviction (ER-51).** Owner: `./dev deps` (`owner.json` in the folder). One kernel file lock per key
   (`<name>.lock`), exclusive while an entry is built and stored, shared while one is only cloned out, so two builders of one key
   build once and an entry is never read half made. An entry is made in a staging folder and renamed into place; `entry.json` records
-  its folders and file count, and an entry that fails the check is removed and rebuilt. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
+  its folders and file count, and an entry that fails the check is removed and rebuilt. An entry of `ui/dist` holds no stamps: a tree
+  gets them after everything else, so a copy that was stopped half way is made again. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
   over it, the least recently used entry (folder modification time, set on every hit) goes first, never the one just used or one
   whose lock is held. Every deletion goes through `safe_remove`.
 - **Measurements:** [docs/benchmarks.md](benchmarks.md#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache).

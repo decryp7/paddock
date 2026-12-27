@@ -6229,3 +6229,18 @@ sccache client prints counters of 0 when no server answers, and four readers too
 
 **Enforced by:** conformance C203 for programs, `tools/paddock-dev/src/sccache_answer.rs` as the one reader, and the tests of
 `paddock_testkit::path` and `paddock_testkit::exe`. Nothing finds the single look by itself: a check would have missed four of the five places.
+
+## A question that failed was read as "no" (2026-12-27, roadmap 1817; ER-21, ER-33)
+
+**What happened.** A look at a file, or a question to git, has three answers: yes, no and "not known". About a hundred places had room for two.
+A folder nobody may open then counted as gone, and a git that could not read its settings as one without settings. Some of these answers led to
+a delete, a clean or a skipped check.
+
+**What we learned.**
+- Only `NotFound` is a no. Ask through `paddock_env::there`, which keeps the three apart.
+- git says no with exit code 1, and with the same code that it can't read a ref. `tools/paddock-dev/src/git_ask.rs` knows the difference; ask there.
+- A copy that can be cut off gets its "finished" sign last.
+- A reason without a next step leaves the person alone. The place that knows what failed writes both.
+
+**Enforced by:** conformance C204 for the questions to git in `tools/paddock-dev`, and the tests at each place. Nothing finds a new file look that
+drops its error in that tool: C202 reads `crates/` only.

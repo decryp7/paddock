@@ -14,7 +14,7 @@
 //!    `linux-units: passed` and exits 0. Failing tests are a finding and cargo that cannot start is a broken check; [`MODE`]`.exit` (rule
 //!    113, user decision 288) turns them into an exit code: report-only, a finding is one `::warning::` line and exit
 //!    0, a check that could not run is `::error::` and exit 7. The job has no `continue-on-error` (it hid the broken case as well).
-//!    Step 3, no manager, is "measured nothing": exit 6 ([`MODE`]`.exit`). In CI it never gets there: the workflow's plan job runs
+//!    Step 3, no manager, is "measured nothing": exit 6 ([`MODE`]`.exit`). In CI it gets there only when the probe did not know: the plan job runs
 //!    `dev ci dyno-linux-units --probe` first (`manager=true|false` to `$GITHUB_OUTPUT`) and `linux-units` runs only when its `if:` reads
 //!    `true`, so with no manager the job shows as skipped, never green or red (user decision 293, which replaces decision 159's notice).
 //!
