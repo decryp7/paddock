@@ -599,7 +599,7 @@ fn run_inner(
             let _ = write!(err, "{}", kc.err_text());
             return step.fail(
                 format!("cannot read the login of the work folder {ws_text} ({why})."),
-                "run this step after actions/checkout, in the job's checkout.",
+                "run `git config --list` in that folder: it names what git cannot read.",
             );
         }
     };
@@ -696,11 +696,15 @@ fn run_inner(
             .git(false, &["-C", &stable_text, "count-objects", "-v"])
             .map(|t| clone_kib_of(&t))
             .unwrap_or(0);
-        let bad = flow.foreign_key();
-        if !bad.is_empty() {
-            step.warn(format!(
-                "the clone at {stable_text} carries the local git config key '{bad}', which this script did not write; starting again."
-            ));
+        let foreign = match flow.foreign_key() {
+            Ok(bad) if bad.is_empty() => None,
+            Ok(bad) => Some(format!(
+                "the clone at {stable_text} carries the local git config key '{bad}', which this script did not write"
+            )),
+            Err(why) => Some(why),
+        };
+        if let Some(why) = foreign {
+            step.warn(format!("{why}; starting again."));
             mode_created = true;
         } else if kib > max_mib * 1024 {
             step.say(format!(
@@ -939,13 +943,13 @@ impl Flow {
                 .is_ok_and(|u| u == self.url))
     }
 
-    /// The first local config key outside the allow-list (empty when there is none).
-    fn foreign_key(&self) -> String {
+    /// The first local config key outside the allow-list (empty when there is none), or why the settings could not be read.
+    fn foreign_key(&self) -> Result<String, String> {
         let t = self.stable_text();
         self.kc
             .git(false, &["-C", &t, "config", "--local", "--list"])
             .map(|l| foreign_key_of(&l))
-            .unwrap_or_default()
+            .map_err(|why| format!("the local git config of {t} could not be read ({why})"))
     }
 
     /// Nothing a job could have planted in `.git` is left to act: hooks (also never run: core.hooksPath), attributes, excludes, replace
@@ -1155,7 +1159,10 @@ impl Flow {
             self.kc.note(&msg);
             Err(msg)
         };
-        let bad = self.foreign_key();
+        let bad = match self.foreign_key() {
+            Ok(bad) => bad,
+            Err(why) => return fail(why),
+        };
         if !bad.is_empty() {
             return fail(format!("the local git config key '{bad}' is not one this script writes"));
         }
@@ -1498,5 +1505,26 @@ mod tests {
         flow.clean().unwrap();
         assert_eq!(cleans(), 1, "control");
         assert!(link.symlink_metadata().is_err() && kept.try_exists().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_whose_settings_git_cannot_list_does_not_pass_the_check() {
+        use paddock_testkit::{Actions, Case, StandIn};
+        let bin = tempfile::tempdir().unwrap();
+        let git = |list: Actions| {
+            StandIn::new(bin.path(), "git")
+                .when(&Case::new().args_text_contains("--local --list"), list)
+                .when(&Case::new().args_text_contains("rev-parse HEAD"), Actions::new().stdout("c0"))
+                .install()
+                .unwrap();
+        };
+        let mut flow = flow_of(kc_with_git(bin.path(), &[]));
+        flow.sha = "c0".into();
+        git(Actions::new());
+        flow.verify().unwrap();
+        git(Actions::new().exit(3));
+        let why = flow.verify().unwrap_err();
+        assert!(why.contains("could not be read") && why.contains('3'), "{why}");
     }
 }

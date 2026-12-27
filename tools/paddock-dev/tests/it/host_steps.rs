@@ -1740,6 +1740,47 @@ fn kept_clone_makes_the_clone_again_when_it_is_foreign() {
     assert!(seen.stdout.contains("(created, profile lean"), "{}", seen.stdout);
 }
 
+/// The machine's real git, but for the calls that the test answers.
+fn git_that(fx: &Fx, case: &Case, answer: Actions) {
+    let real = String::from_utf8(TestCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    fx.stand_in("bin/git")
+        .answers(Actions::new().execs(&Exec::program(real.trim())))
+        .when(case, answer)
+        .install()
+        .unwrap();
+}
+
+#[test]
+fn kept_clone_makes_the_clone_again_when_its_settings_cannot_be_listed() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let fx = kept_fixture_one();
+    run_kept(&fx, &step, true);
+    fresh_job(&fx);
+    // Once: the check of the new clone lists its settings too.
+    let asked = fx.p("asked");
+    let once = Case::new().args_text_contains("--local --list").file_missing(&asked);
+    git_that(&fx, &once, Actions::new().writes(&asked, "").exit(3));
+    let seen = run_kept(&fx, &step, true);
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.stdout.contains("could not be read") && seen.stdout.contains("starting again"),
+        "{}",
+        seen.stdout
+    );
+    assert!(seen.stdout.contains("(created, profile lean"), "{}", seen.stdout);
+}
+
+#[test]
+fn kept_clone_stops_when_the_login_of_the_work_folder_cannot_be_read() {
+    let fx = kept_fixture_one();
+    let login = Case::new().args_text_contains("extraheader");
+    git_that(&fx, &login, Actions::new().stderr("fatal: bad config line 8").exit(128));
+    let seen = run_one(&fx, &kept_step("macOS", "lean", vec![]), true);
+    assert_ne!(seen.code, 0, "{seen:?}");
+    let said = &seen.stdout;
+    assert!(said.contains("bad config line 8") && said.contains("git config --list"), "{said}");
+}
+
 #[test]
 fn kept_clone_makes_the_clone_again_when_it_is_unmarked() {
     // The marker is missing (an older layout's checkout): never reused.
