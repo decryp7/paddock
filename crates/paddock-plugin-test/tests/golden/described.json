@@ -247,8 +247,8 @@
           "poll": false
         },
         {
-          "name": "quit_soon",
-          "title": "End the process soon",
+          "name": "pid",
+          "title": "The process's id",
           "args": {
             "type": "object",
             "fields": [],

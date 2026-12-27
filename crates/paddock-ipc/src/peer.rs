@@ -2047,6 +2047,27 @@ mod tests {
         );
     }
 
+    /// An answer that came right before the end of the connection is the call's answer, also when its caller looks only after the close.
+    #[test]
+    fn an_answer_right_before_the_end_reaches_its_caller() {
+        let (ours, mut theirs) = endpoint::pair().unwrap();
+        let limit = FrameLimit::default();
+        let peer = Peer::start(
+            Connection::raw(ours, limit),
+            Arc::new(NoCalls),
+            PeerOptions::new("the plugin"),
+        )
+        .unwrap();
+        let (id, rx) = peer.begin(b"ask".to_vec(), 0, None).unwrap();
+        frame::read_frame(&mut theirs, limit).unwrap();
+        let body = b"answer".to_vec();
+        let answer = frame::encode(&Frame::Reply { id, body }, limit).unwrap();
+        theirs.write_all(&answer).unwrap();
+        drop(theirs);
+        assert!(peer.wait_closed(Some(paddock_testkit::HANG_GUARD)));
+        assert!(matches!(rx.try_take(), Some(Event::Reply(b)) if b == b"answer"));
+    }
+
     /// A writer whose every write fails, while the reader is still reading its stream.
     struct Failing;
 

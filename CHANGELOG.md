@@ -31,6 +31,8 @@ Conventional Commits; one semver tag for the whole repo.
   10 s a line names the command. The step keeps its result (limit, stop, silence), and the log and the record say who may still run.
 - `paddock-run`: when a program still holds the step's output when the step is over, a line in the log says that the last lines may be missing,
   beside that program's name where it is known. On Windows a program that prints nothing can cause it, too.
+- `paddock-plugin-test`: the fixture's operation `quit_soon` is gone: it ended the process after 50 ms, whether its answer was out or not. `pid` answers
+  the process's id, and a test ends the process once it has the answer.
 - New: `Supervised::wait_told` waits by the same rule for a child that the caller has told to end, and leaves its status to be read.
 
 ### Services: each answer says what is true (roadmap 1822)

@@ -561,7 +561,6 @@ fn the_dangerous_operations_are_only_recorded_when_the_fixture_runs_in_this_proc
         json!("crash returned")
     );
     assert_eq!(tool(&h, "hang", json!({})).unwrap(), json!("hang returned"));
-    assert_eq!(tool(&h, "quit_soon", json!({})).unwrap(), json!("quitting"));
     assert_eq!(
         h.extension::<FixtureContract>(1, &FixtureRequest::Hang)
             .unwrap(),
@@ -572,10 +571,7 @@ fn the_dangerous_operations_are_only_recorded_when_the_fixture_runs_in_this_proc
             .unwrap(),
         FixtureReply::Text("exit 3 returned".into())
     );
-    assert_eq!(
-        quiet.asked(),
-        ["crash", "hang", "quit_soon", "hang", "exit 3"]
-    );
+    assert_eq!(quiet.asked(), ["crash", "hang", "hang", "exit 3"]);
 }
 
 #[test]

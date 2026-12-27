@@ -30,4 +30,5 @@ paddock-ipc = { workspace = true, features = ["test-support"] }
 paddock-jobs = { workspace = true, features = ["test-support"] }
 paddock-testkit = { workspace = true }
 paddock-plugin-test = { workspace = true }
+paddock-proc = { workspace = true }
 tempfile = "3"
