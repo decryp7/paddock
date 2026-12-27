@@ -95,6 +95,7 @@ modules = [
     "roadmap",
     "run_step",
     "safe_remove",
+    "sccache_answer",
     "sccache_endpoint",
     "slots",
     "start_check",

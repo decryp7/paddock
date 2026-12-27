@@ -28,6 +28,7 @@ use crate::ci_isolation::{self, Ctx, Sinks, home};
 use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::{server_env, start_server};
 use crate::log_text::error_line;
+use crate::sccache_answer::{self, Answer};
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off, release_run};
@@ -988,7 +989,9 @@ impl Step<'_> {
                 .join(format!("paddock-sccache-start-{}-{}.log", std::process::id(), nanos()));
             let started = start_server(call, &log, |c| self.run(c));
             let up = matches!(&started, Ok(r) if r.success);
-            answers = up && matches!(self.run(&call("--show-stats")), Ok(r) if r.success);
+            // `--start-server` can end well and its server be gone a moment later: only numbers of a server are an answer.
+            let answer = up.then(|| sccache_answer::ask(|more| self.run(&call(sccache_answer::QUESTION).args(more))));
+            answers = matches!(answer, Some(Answer::Numbers(_)));
             if answers {
                 break;
             }
@@ -998,6 +1001,11 @@ impl Step<'_> {
             {
                 let t = tail(&r.stderr, TAIL_LINES);
                 self.say(t);
+            }
+            match answer {
+                Some(Answer::NoServer) => self.say("sccache: the server started, and now nobody answers."),
+                Some(Answer::NotKnown(why)) => self.say(format!("sccache: whether the server answers is not known: {why}")),
+                _ => {}
             }
         }
         if !answers {

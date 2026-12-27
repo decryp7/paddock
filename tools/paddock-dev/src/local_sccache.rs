@@ -24,6 +24,7 @@ mod probe;
 
 use crate::ci_setup_rust::{SCCACHE_VERSION, pin_for, sha256_file};
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall, tail};
+use crate::sccache_answer::{self, Answer, cache_mode};
 use crate::tool_cache;
 use paddock_ci_config::settings::declared::{
     PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_PREFIX, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SSL,
@@ -76,8 +77,8 @@ pub fn server_port(env: &HashMap<String, String>) -> String {
         .unwrap_or_else(|| DEFAULT_PORT.to_string())
 }
 
-/// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). A connect has no side effect, unlike
-/// `--show-stats`, which starts a server when none runs (ER-45). Which server it is, ours or not, is decided by its stats.
+/// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). Which server it is, ours or not, is decided by
+/// what it answers ([`sccache_answer`]).
 pub fn listening(env: &HashMap<String, String>) -> bool {
     let Ok(port) = server_port(env).parse::<u16>() else {
         return false;
@@ -275,7 +276,7 @@ impl Backend {
         }
     }
 
-    /// Whether `--show-stats` says the running server uses this very cache (a server with another backend, bucket, prefix or folder is
+    /// Whether its statistics say the running server uses this very cache (a server with another backend, bucket, prefix or folder is
     /// somebody else's, and is left alone). The comparison is exact: the quoted folder as sccache prints it
     /// (`Local disk: "<dir>"`), and for S3 `s3, name: <bucket>, prefix: /<prefix>/`. A prefix of its own never matches another's, and
     /// the folder `/a/b` never matches `/a/b2` or `/x/a/b`. (sccache's stats do not print the S3 endpoint.)
@@ -626,6 +627,14 @@ impl Server<'_> {
             matches!(self.backend, Backend::S3(_) | Backend::Tiered { .. }),
             creds,
         )
+    }
+
+    /// What the server answers, with `limit` for each question instead of the usual one.
+    fn ask(&self, env: &HashMap<String, String>, limit: Option<Duration>) -> Answer {
+        sccache_answer::ask(|more| {
+            let call = self.call(sccache_answer::QUESTION).args(more);
+            limit.map_or(call.clone(), |l| call.timeout(l)).run(env, &mut std::io::sink())
+        })
     }
 }
 
@@ -1241,13 +1250,8 @@ fn ready_vars(bin: &Path, backend: &Backend, basedirs: &[(String, String)]) -> V
     vars
 }
 
-/// The mode the running server says it runs in (`--show-adv-stats`: `Effective cache mode            ReadWrite`).
-pub fn cache_mode(stats: &str) -> Option<&str> {
-    stats.lines().find_map(|l| l.strip_prefix("Effective cache mode")).map(str::trim)
-}
-
 /// `--start-server` on a port that already has a server (the next agent's or the Mac runner's) fails with "Address in use": that is
-/// a running server, and the answer of `--show-stats` decides whether it is ours.
+/// a running server, and what it answers decides whether it is ours.
 pub fn already_running(ran: &crate::ci_tool::Ran) -> bool {
     !ran.success && ran.stderr.contains("Address in use")
 }
@@ -1591,11 +1595,25 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             );
             return off(bypass_text(&port_text, None), true);
         }
-        let (start, stats) = match (start, stats) {
-            (Ok(s), Ok(t)) if s.success && t.success => match t.stdout {
-                Ok(said) => (s, said),
-                Err(cut) => return off(format!("what the sccache server says is not known: {cut}. {where_log}."), true),
-            },
+        let stats = match (start, stats) {
+            (Ok(s), Ok(t)) if s.success && t.success => {
+                let again = |more| {
+                    let call = asker.call(sccache_answer::QUESTION).args(more).timeout(look.limits.stats);
+                    call.run(env, &mut std::io::sink())
+                };
+                match sccache_answer::read(Ok(t), again) {
+                    Answer::Numbers(said) => said,
+                    Answer::NoServer => {
+                        return off(
+                            format!("the sccache server is gone: nobody answers on port {port_text}. {where_log}."),
+                            true,
+                        );
+                    }
+                    Answer::NotKnown(why) => {
+                        return off(format!("what the sccache server says is not known: {why}. {where_log}."), true);
+                    }
+                }
+            }
             (Ok(s), _) if !s.success => {
                 return off(
                     format!(
@@ -1614,7 +1632,6 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                 );
             }
         };
-        let _ = start;
         // A server of ours that no longer matches what this run wants is never stopped here (user decision 723): one warning names the
         // mismatch and the explicit command that puts it right.
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
@@ -1793,20 +1810,16 @@ fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>,
     if (look.has_children)(port) {
         return Idle::Busy;
     }
-    let first = server.call("--show-adv-stats").run(env, &mut std::io::sink());
+    let first = server.ask(env, None);
     std::thread::sleep(look.idle_window);
-    let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
-    match (first, second) {
-        (Ok(a), Ok(b)) if a.success && b.success => match (a.stdout, b.stdout) {
-            (Ok(a), Ok(b)) => match (compile_requests(&a), compile_requests(&b)) {
-                (Some(x), Some(y)) if x == y => Idle::Quiet,
-                (Some(_), Some(_)) => Idle::Busy,
-                _ => Idle::Unreadable(tail(&b, 2)),
-            },
-            (Err(cut), _) | (_, Err(cut)) => Idle::Unreadable(cut),
+    match (first, server.ask(env, None)) {
+        (Answer::Numbers(a), Answer::Numbers(b)) => match (compile_requests(&a), compile_requests(&b)) {
+            (Some(x), Some(y)) if x == y => Idle::Quiet,
+            (Some(_), Some(_)) => Idle::Busy,
+            _ => Idle::Unreadable(tail(&b, 2)),
         },
-        (Ok(a), Ok(b)) => Idle::Unreadable(tail(if a.success { &b.stderr } else { &a.stderr }, 3)),
-        (Err(e), _) | (_, Err(e)) => Idle::Unreadable(e.to_string()),
+        (Answer::NotKnown(why), _) | (_, Answer::NotKnown(why)) => Idle::Unreadable(why),
+        (Answer::NoServer, _) | (_, Answer::NoServer) => Idle::Unreadable(format!("nobody answers on port {port}")),
     }
 }
 

@@ -835,7 +835,11 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
             std::fs::write(fx.p(&format!("cgroup/{f}")), v).unwrap();
         }
     };
-    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let shim = |fx: &Fx| {
+        fx.shim("sccache", |a| {
+            a.stdout("Compile requests 10").stdout("Effective cache mode            ReadWrite")
+        })
+    };
     let ok = same(
         &|fx| {
             shim(fx);
@@ -887,10 +891,14 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
 
 #[test]
 fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
-    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let shim = |fx: &Fx| {
+        fx.shim("sccache", |a| {
+            a.stdout("Compile requests 10").stdout("Effective cache mode            ReadWrite")
+        })
+    };
     let own = same(&shim, &sccache_stats(Some("4501")));
     assert_eq!(
-        own.calls, "sccache --show-stats token=\nsccache --stop-server token=",
+        own.calls, "sccache --show-adv-stats token=\nsccache --stop-server token=",
         "the token never reaches sccache"
     );
     assert!(own.stdout.contains("Compile requests 10"), "{own:?}");
@@ -915,7 +923,12 @@ fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
     );
     same(&|_| {}, &sccache_stats(None));
     let broken = same(&|fx| fx.shim("sccache", |a| a.exit(2)), &sccache_stats(Some("4501")));
-    assert!(broken.stdout.contains("::notice::sccache statistics are unavailable"), "{broken:?}");
+    assert!(
+        broken
+            .stdout
+            .contains("::notice::sccache-stats: not measured: sccache ended with exit 2"),
+        "{broken:?}"
+    );
 }
 
 // ---- build-folder ----

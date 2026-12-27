@@ -1,4 +1,4 @@
-//! `dev ci sccache-stats`: prints `sccache --show-stats` (the hit rate) in the job log and stops the job's own server (the port
+//! `dev ci sccache-stats`: prints `sccache --show-adv-stats` (the hit rate) in the job log and stops the job's own server (the port
 //! of the `sccache-stats` action; the last step of a job, with `if: always()`). Does nothing when sccache is absent. A server on
 //! the default port is never stopped: only CI's own server, whose address setup-rust sets (`SCCACHE_SERVER_UDS`, or `SCCACHE_SERVER_PORT`
 //! on Windows: [`crate::sccache_endpoint`]).
@@ -11,6 +11,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
+use crate::sccache_answer::{self, Answer};
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use paddock_env::{There, there};
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ const ERROR_LOG_LINES: usize = 20;
 const MISS_WARNING_ABOVE: u64 = 20;
 
 /// The value of the stats line that starts with exactly `label` (`Cache hits   277`, not `Cache hits rate   82.69 %` or
-/// `Cache hits (Rust)   271`), as `sccache --show-stats` prints it. `None` when no such line has a whole number.
+/// `Cache hits (Rust)   271`), as sccache prints it. `None` when no such line has a whole number.
 fn stat(text: &str, label: &str) -> Option<u64> {
     // skip-ok: the doc says it: a line that merely starts with the label (`Cache hits rate`) is another counter, and `None` is "not measured".
     text.lines()
@@ -199,15 +200,17 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
         return 0;
     }
     let mut log = Vec::new();
-    let stats = ToolCall::new("sccache")
-        .args(["--show-stats"])
-        .pass(["SCCACHE_*"])
-        .timeout(STATS_TIMEOUT);
-    let ran = stats.run(env, &mut log);
+    let answer = sccache_answer::ask(|more| {
+        ToolCall::new("sccache")
+            .args([sccache_answer::QUESTION])
+            .args(more)
+            .pass(["SCCACHE_*"])
+            .timeout(STATS_TIMEOUT)
+            .run(env, &mut log)
+    });
     step.out.write_all(&log).ok();
-    let said = ran.and_then(|r| if r.success { Ok(r.stdout) } else { Err(r.how) });
-    match said {
-        Ok(Ok(said)) => {
+    match answer {
+        Answer::Numbers(said) => {
             step.say(said.trim_end());
             let number = |label: &str| stat(&said, label).map(serde_json::Value::from);
             keep_metrics(
@@ -240,8 +243,10 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
                 step.say(line);
             }
         }
-        Ok(Err(cut)) => step.say(format!("::notice::not measured: {cut}")),
-        Err(_) => step.say("::notice::sccache statistics are unavailable (the cache server was not reachable)."),
+        Answer::NoServer => step.say(
+            "::notice::sccache-stats: not measured: the job's server answers no more, so its hits are not known. Next step: read its error log below, or the log of the setup-rust step.",
+        ),
+        Answer::NotKnown(why) => step.say(format!("::notice::sccache-stats: not measured: {why}")),
     }
     job_end(env, &mut step, true);
     0
@@ -462,6 +467,8 @@ mod tests {
     use std::path::Path;
 
     /// What every fake `sccache` appends to `calls` for a call: the arguments and the two variables that must (not) arrive.
+    /// The line that only a server's answer has.
+    const MODE: &str = "Effective cache mode            ReadWrite";
     const CALL_LINE: &str = "sccache {args} port={env:SCCACHE_SERVER_PORT|} token={env:GITHUB_TOKEN|}\n";
 
     fn go(dir: &Path, vars: &[(&str, &str)]) -> (i32, String, String) {
@@ -610,7 +617,7 @@ Multi-level cache levels              2
         let d = crate::ci_host::canonical_tempdir();
         let calls = d.path().join("calls").display().to_string();
         StandIn::new(d.path(), "sccache")
-            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(KEPT_FOLDER))
+            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(KEPT_FOLDER).stdout(MODE))
             .install()
             .unwrap();
         let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
@@ -650,7 +657,7 @@ Multi-level cache levels              2
         let d = crate::ci_host::canonical_tempdir();
         let calls = d.path().join("calls").display().to_string();
         StandIn::new(d.path(), "sccache")
-            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(COLD))
+            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(COLD).stdout(MODE))
             .install()
             .unwrap();
         let (code, out, _) = go(
@@ -671,7 +678,8 @@ Multi-level cache levels              2
             .answers(
                 Actions::new()
                     .appends_with(&d.path().join("calls").display().to_string(), CALL_LINE)
-                    .stdout(WARM),
+                    .stdout(WARM)
+                    .stdout(MODE),
             )
             .install()
             .unwrap();
@@ -685,14 +693,19 @@ Multi-level cache levels              2
         let d = crate::ci_host::canonical_tempdir();
         let calls = d.path().join("calls").display().to_string();
         StandIn::new(d.path(), "sccache")
-            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout("Compile requests 10"))
+            .answers(
+                Actions::new()
+                    .appends_with(&calls, CALL_LINE)
+                    .stdout("Compile requests 10")
+                    .stdout(MODE),
+            )
             .install()
             .unwrap();
         let (code, out, calls) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
         assert_eq!(code, 0);
         assert!(out.contains("Compile requests 10"), "{out}");
         assert_eq!(
-            calls, "sccache --show-stats port=4501 token=\nsccache --stop-server port=4501 token=\n",
+            calls, "sccache --show-adv-stats port=4501 token=\nsccache --stop-server port=4501 token=\n",
             "the token never reaches sccache"
         );
         // No port of the job's own: never a call, so never the numbers of a server on the default port (a developer's or another job's).
@@ -720,7 +733,8 @@ Multi-level cache levels              2
             .answers(
                 Actions::new()
                     .appends_with(&calls, "sccache {args} uds={env:SCCACHE_SERVER_UDS|} token={env:GITHUB_TOKEN|}\n")
-                    .stdout("Compile requests 3"),
+                    .stdout("Compile requests 3")
+                    .stdout(MODE),
             )
             .install()
             .unwrap();
@@ -729,7 +743,7 @@ Multi-level cache levels              2
         assert!(out.contains("Compile requests 3"), "{out}");
         assert_eq!(
             calls,
-            "sccache --show-stats uds=/s/pd-1/paddock-sccache.sock token=\nsccache --stop-server uds=/s/pd-1/paddock-sccache.sock token=\n"
+            "sccache --show-adv-stats uds=/s/pd-1/paddock-sccache.sock token=\nsccache --stop-server uds=/s/pd-1/paddock-sccache.sock token=\n"
         );
     }
 
@@ -755,10 +769,7 @@ Multi-level cache levels              2
             out.contains("not measured: the job's server did not start (start-failed-twice)"),
             "{out}"
         );
-        assert_eq!(
-            calls, "",
-            "no --show-stats and no --stop-server: there is no server of this job to ask"
-        );
+        assert_eq!(calls, "", "no question and no --stop-server: there is no server of this job to ask");
         assert!(
             !out.contains("Compile requests"),
             "empty stats are never printed as a result: {out}"
@@ -776,7 +787,7 @@ Multi-level cache levels              2
         let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
         assert_eq!(code, 0);
         assert!(
-            out.contains("::notice::sccache statistics are unavailable (the cache server was not reachable)."),
+            out.contains("::notice::sccache-stats: not measured: sccache ended with exit 2"),
             "{out}"
         );
         let d = crate::ci_host::canonical_tempdir();
@@ -889,7 +900,7 @@ Multi-level cache levels              2
         let d = crate::ci_host::canonical_tempdir();
         let calls = d.path().join("calls").display().to_string();
         StandIn::new(d.path(), "sccache")
-            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(REFUSED))
+            .answers(Actions::new().appends_with(&calls, CALL_LINE).stdout(REFUSED).stdout(MODE))
             .install()
             .unwrap();
         let log = d.path().join("sccache-error.log");
@@ -952,7 +963,8 @@ Multi-level cache levels              2
             .answers(
                 Actions::new()
                     .appends_with(&calls, CALL_LINE)
-                    .stdout("Compile requests 15\nCache hits                            12\nCache misses                           3\nNon-cacheable calls  9\n\nNon-cacheable reasons:\nmultiple input files   7\nincremental            2\n\nCache size  1 GiB"),
+                    .stdout("Compile requests 15\nCache hits                            12\nCache misses                           3\nNon-cacheable calls  9\n\nNon-cacheable reasons:\nmultiple input files   7\nincremental            2\n\nCache size  1 GiB")
+                    .stdout(MODE),
             )
             .install()
             .unwrap();
@@ -989,24 +1001,45 @@ Multi-level cache levels              2
     /// record then has no cache numbers at all: not measured, never a zero that reads as "no hits" (ER-33).
     #[test]
     fn a_server_that_does_not_answer_leaves_no_cache_numbers_in_the_record() {
-        let d = crate::ci_host::canonical_tempdir();
-        let calls = d.path().join("calls").display().to_string();
-        StandIn::new(d.path(), "sccache")
-            .answers(Actions::new().appends_with(&calls, CALL_LINE).stderr("connection refused").exit(1))
-            .install()
-            .unwrap();
-        let temp = d.path().join("runner-temp");
-        let (code, out, _) = go(
-            d.path(),
-            &[("SCCACHE_SERVER_PORT", "4501"), ("RUNNER_TEMP", temp.to_str().unwrap())],
-        );
-        assert_eq!(code, 0);
-        assert!(out.contains("statistics are unavailable"), "{out}");
-        let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
-        assert!(
-            !kept.try_exists().unwrap() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
-            "no hits are invented"
-        );
+        // The client itself ends with 0 when nobody answers, and prints counters of 0.
+        const MADE_UP: &str =
+            "Compile requests                      0\nCache hits                            0\nCache misses                          0";
+        for (answers, json, why) in [
+            (
+                Actions::new().stderr("connection refused").exit(1),
+                "",
+                "sccache ended with exit 1: connection refused",
+            ),
+            (
+                Actions::new().stdout(MADE_UP),
+                r#"{"effective_cache_mode":null}"#,
+                "the job's server answers no more",
+            ),
+            (Actions::new().stdout(MADE_UP), "{}", "does not say whether a server answered"),
+        ] {
+            let d = crate::ci_host::canonical_tempdir();
+            StandIn::new(d.path(), "sccache")
+                .answers(answers)
+                .when_args(&["--show-adv-stats", "--stats-format=json"], Actions::new().stdout(json))
+                .install()
+                .unwrap();
+            let temp = d.path().join("runner-temp");
+            let (code, out, _) = go(
+                d.path(),
+                &[("SCCACHE_SERVER_PORT", "4501"), ("RUNNER_TEMP", temp.to_str().unwrap())],
+            );
+            assert_eq!(code, 0);
+            assert!(
+                out.contains("::notice::sccache-stats: not measured: ") && out.contains(why),
+                "{out}"
+            );
+            assert!(!out.contains("Cache hits"), "{out}");
+            let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
+            assert!(
+                !kept.try_exists().unwrap() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
+                "no hits are invented"
+            );
+        }
     }
 
     #[test]

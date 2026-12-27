@@ -197,7 +197,8 @@ Do not export `RUSTC_WRAPPER` in the profile: `eval "$(./dev sccache env)"` sets
 (`SCCACHE_DIR`: `<dev-targets>/sccache`, next to the per-worktree target folders; see "Where things live"). It caches
 the dependencies (registry crates, build scripts' C code), which is most of a cold build of a new worktree. It cannot
 cache the workspace's own crates in a debug build (incremental) or any link, so an edit-and-test cycle gains nothing
-from it. When `sccache --show-stats` stays at 0 requests while builds run, the server is broken: `sccache --stop-server`
+from it. When `sccache --show-adv-stats` stays at 0 requests while builds run, or its line `Effective cache mode` is missing (then no server answered,
+and the zeros are made up), the server is broken: `sccache --stop-server`
 (the next build starts it again with the current environment) and check that `RUSTC_WRAPPER` and `SCCACHE_DIR` are set
 in the shell that builds. A server started from a shell without `SCCACHE_DIR` writes to `~/Library/Caches/Mozilla.sccache`
 on the system disk.
@@ -396,7 +397,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   cache) for Linux x86_64/aarch64, macOS aarch64 and Windows x86_64. Bump the version and the four SHA-256 values together.
 - It also sets `CARGO_INCREMENTAL=0` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, so an unreachable cache slows a build and
   never fails it.
-- Hit rates: the `sccache-stats` step at the end of each job prints `sccache --show-stats`; look at "Cache hits rate". A
+- Hit rates: the `sccache-stats` step at the end of each job prints `sccache --show-adv-stats`; look at "Cache hits rate". A
   cold first run is all misses; later runs of the same crates should mostly hit.
 
 ## The `./dev` binary: three tiers and the early Windows build (ADR 0126)
