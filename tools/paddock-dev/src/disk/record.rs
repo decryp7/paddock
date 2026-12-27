@@ -135,7 +135,11 @@ impl Record {
 
     /// Reads a record from its text; the error says what is wrong.
     pub fn parse(text: &str) -> Result<Record, String> {
-        let table: toml::Table = text.parse().map_err(|e| format!("not TOML: {e}"))?;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            // On one line, because it goes into `::warning::` lines: where it is, and what is wrong.
+            let whole = e.to_string();
+            format!("not TOML: {}: {}", whole.lines().next().unwrap_or_default(), e.message())
+        })?;
         let s = |k: &str| table.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let kind = Kind::parse(&s("kind")).ok_or_else(|| format!("unknown kind `{}`", s("kind")))?;
         let time = |k: &str| parse_utc(&s(k)).ok_or_else(|| format!("`{k}` is not a UTC time"));
@@ -203,7 +207,7 @@ pub fn exclude_in_repo(common_dir: &Path) -> Result<(), String> {
         There::No => Vec::new(),
         There::NotKnown(e) => {
             return Err(format!(
-                "cannot read {}: {e}; it is left as it is. Give this user the right to read it, or add the line {line} to it by hand",
+                "cannot read {}: {e}; it is left as it is. Next step: make it a text file that this user may read, then run this again",
                 file.display()
             ));
         }

@@ -58,10 +58,7 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     if let Some(top) = &top {
         match crate::kept_folders::test_tmp(top, &get) {
             Ok(tmp) => set.extend(tmp.map(|t| ("TMPDIR".to_string(), t.into_os_string()))),
-            Err(why) => eprintln!(
-                "::warning::run: {why}. Next: the step keeps this shell's TMPDIR; set {} or `git config paddock.worktreeRoot`.",
-                crate::places::DEV_TARGETS_ENV
-            ),
+            Err(why) => eprintln!("::warning::run: the step keeps this shell's TMPDIR: {why}."),
         }
     }
     if let Some(d) = dev_targets.as_ref().filter(|_| !env.contains_key(crate::places::DEV_TARGETS_ENV)) {

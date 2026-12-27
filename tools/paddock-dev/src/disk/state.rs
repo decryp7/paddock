@@ -305,6 +305,43 @@ mod tests {
         }
     }
 
+    /// The same for a folder that serves a clean, pushed worktree: git finds nothing to lose there, and only the time that cannot be read keeps it
+    /// from counting as done.
+    #[test]
+    fn a_folder_of_a_finished_worktree_whose_time_cannot_be_read_is_unsaved() {
+        let d = tempfile::tempdir().unwrap();
+        let git = git_at(d.path());
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git.text(args).unwrap();
+        }
+        let ctx = Context {
+            now: u64::MAX,
+            live_secs: 1,
+            process_folders: Some(Vec::new()),
+        };
+        let mut rec = Record::new(Kind::Build, "builder:test");
+        rec.link = d.path().display().to_string();
+        for (dir, state) in [(d.path(), State::Merged), (Path::new("a\0b"), State::Unsaved)] {
+            assert_eq!(inspect(dir, Some(&rec), &ctx).state, state, "{dir:?}");
+        }
+    }
+
     #[test]
     fn no_record_is_an_orphan_whatever_else_is_true() {
         assert_eq!(

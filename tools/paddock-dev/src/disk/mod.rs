@@ -174,7 +174,11 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
                 ),
             ))
         }
-        Ok(None) | Err(_) => {
+        Err(why) => Err(CliError::refused(format!(
+            "{}.",
+            crate::kept_folders::not_known_whose(&a.dir, &why, crate::kept_folders::Next::Again)
+        ))),
+        Ok(None) => {
             let owner = a
                 .owner
                 .clone()
@@ -195,6 +199,32 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
 
 #[cfg(test)]
 mod tests {
+    /// `disk record` replaces no record that it cannot read. The way out that it names works.
+    #[test]
+    fn a_record_that_cannot_be_read_is_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let file = super::record::path_of(d.path());
+        std::fs::write(&file, "= = =").unwrap();
+        let args = super::RecordArgs {
+            dir: d.path().to_path_buf(),
+            kind: "build".into(),
+            owner: Some("me".into()),
+            branch: String::new(),
+            head: String::new(),
+            link: String::new(),
+        };
+        let e = super::record_command(&args).unwrap_err();
+        assert!(
+            e.message.contains("unreadable") && e.message.contains("run this again"),
+            "{}",
+            e.message
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "= = =");
+        std::fs::remove_file(&file).unwrap();
+        super::record_command(&args).unwrap();
+        assert_eq!(super::record::read(d.path()).unwrap().unwrap().owner, "me");
+    }
+
     #[test]
     fn a_line_has_its_time_after_an_annotations_mark() {
         let at = jiff::Timestamp::from_second(1_766_700_000).unwrap();

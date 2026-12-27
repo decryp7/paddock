@@ -1206,8 +1206,9 @@ fn prune_run_logs_with(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let within_a_week = now_ms.saturating_sub(written_ms) <= crate::tool_cache::FOREIGN_HOLD_MAX_AGE_MS;
-        let Some(pid) = text.lines().next().and_then(|l| l.trim().parse::<u32>().ok()) else {
-            // `claim_run_logs` makes the file and then fills it, so a full disk leaves it empty while the run goes on. No run lasts a week.
+        let Some(pid) = text.split_once('\n').and_then(|(l, _)| l.trim().parse::<u32>().ok()) else {
+            // `claim_run_logs` makes the file and then fills it, so a full disk leaves it empty or cut while the run goes on: a number without
+            // the end of its line may be the start of another. No run lasts a week.
             return Ok(within_a_week);
         };
         // Gone only when the process table says so; unreadable counts as running (never pruned on a failed read).
@@ -1261,11 +1262,21 @@ fn prune_run_logs_with(
     }
 }
 
-/// Marks `dir` (this run's log folder) as a push in progress: its owner file holds this process's pid. Best effort.
+/// Marks `dir` (this run's log folder) as a push in progress: its owner file holds this process's pid. Best effort: without it the run goes on, and
+/// that is said on the error output.
 pub fn claim_run_logs(dir: &Path) {
-    if std::fs::create_dir_all(dir).is_ok() {
-        let _ = std::fs::write(dir.join("owner"), format!("{}\n", std::process::id()));
+    if let Err(e) = claim(dir) {
+        eprintln!(
+            "::warning::run logs: {} does not say that this run uses it ({e}), so a later push may remove it while this run goes on. Next step: \
+             make room there and see that this user may write there",
+            dir.display()
+        );
     }
+}
+
+fn claim(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("owner"), format!("{}\n", std::process::id()))
 }
 
 /// A token no other run has: process id and clock.
@@ -2531,15 +2542,32 @@ mod tests {
         }
 
         /// Name, owner file, age in days, and whether it stays.
-        const RUNS: [(&str, Option<&str>, u64, bool); 7] = [
+        const RUNS: [(&str, Option<&str>, u64, bool); 9] = [
             ("unread", Some("<unread>"), 30, true),
             ("empty", Some(""), 6, true),
             ("no-pid", Some("x\n"), 6, true),
             ("empty-old", Some(""), 8, false),
             ("no-pid-old", Some("x\n"), 8, false),
+            // Cut after two digits of a longer pid.
+            ("cut", Some("42"), 6, true),
+            ("cut-old", Some("42"), 8, false),
             ("missing", None, 6, false),
             ("gone", Some("4242\n"), 6, false),
         ];
+
+        /// A run that cannot say that it uses its folder (a file in the folder's place) hears why.
+        #[test]
+        fn a_run_folder_that_cannot_be_claimed_is_an_error() {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("run_folder");
+            claim(&dir).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("owner")).unwrap(),
+                format!("{}\n", std::process::id())
+            );
+            std::fs::write(d.path().join("file"), "x").unwrap();
+            assert!(claim(&d.path().join("file")).is_err());
+        }
 
         /// A log folder that cannot be listed (a file in its place) is named; one that is not there is no news.
         #[test]

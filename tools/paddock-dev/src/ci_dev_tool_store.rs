@@ -304,8 +304,9 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
     }
     if unread > 0 {
         say(format!(
-            "{} holds at least {bytes} bytes: {unread} thing(s) in it cannot be read and are not counted, so it may be over its limit of {}",
+            "{} holds at least {bytes} bytes: {unread} thing(s) in it cannot be read and are not counted, so it may be over its limits of {} entries and {} bytes",
             store.display(),
+            limits.entries,
             limits.bytes
         ));
     }
@@ -542,7 +543,7 @@ mod tests {
             assert_eq!(store.join(&temp).try_exists().unwrap(), what == "time", "{what}");
             let count = match what {
                 "time" => "holds at least 6 bytes: 2 thing(s)",
-                "size" => "holds at least 6 bytes: 1 thing(s)",
+                "size" => "not counted, so it may be over its limits of 1 entries and",
                 _ => "",
             };
             assert!(said.last().map_or(count.is_empty(), |l| l.contains(count)), "{what}: {said:?}");

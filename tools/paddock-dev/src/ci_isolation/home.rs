@@ -411,7 +411,12 @@ mod tests {
         let (code, _, err) = go(&c, &["path", "src", "x"]);
         assert_eq!(code, 0, "{err}");
         assert_eq!(std::fs::read_to_string(&record).unwrap(), "= = =");
-        assert!(err.contains("is unreadable") && err.contains("Next step"), "{err}");
+        // One annotation is one line, so the next step stands in the same one.
+        assert!(
+            err.lines()
+                .any(|l| l.starts_with("::warning::") && l.contains("is unreadable") && l.contains("Next step")),
+            "{err}"
+        );
         // The control: without one, the job writes its own.
         let (code, p, err) = go(&c, &["path", "src", "y"]);
         assert_eq!((code, err.as_str()), (0, ""));

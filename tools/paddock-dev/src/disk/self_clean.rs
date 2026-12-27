@@ -27,6 +27,8 @@ pub const KEY_STARTED: &str = "scheduled_clean_started";
 const KEY_OLD_CHECKOUTS: &str = "last_clean_started";
 /// How far ahead of the clock a heavy step puts that time, so that no old checkout cleans for as long after the last heavy step.
 const OLD_HOLD_SECS: u64 = 30 * 86_400;
+/// The `meta` key of the time a heavy step last named a lock that cannot be read ([`Outcome::LockNotKnown`]).
+const KEY_LOCK_SAID: &str = "clean_lock_not_known_said";
 
 /// A stamp this far ahead of now is no fault of the clock worth a clean.
 pub const AHEAD_SECS: u64 = 3_600;
@@ -157,6 +159,8 @@ pub enum Outcome {
     NotLanded(String, Why),
     /// A clean was started (pid).
     Started(u32, Why),
+    /// Whether another clean holds the lock is not known, and why: said once a day.
+    LockNotKnown(String),
     /// The state could not be read or the clean not started: warned once, the command goes on.
     Failed(String),
 }
@@ -186,7 +190,7 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
         Ok(true) => {}
         Ok(false) => return Outcome::Busy,
         // Said by the step itself: no clean starts, so no log would ever tell why.
-        Err(why) => return Outcome::Failed(why),
+        Err(why) => return Outcome::LockNotKnown(why),
     }
     match (d.spawn)(&why) {
         Ok(pid) => Outcome::Started(pid, why),
@@ -293,9 +297,23 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         ),
         Outcome::NotLanded(not, why) => eprintln!("disk clean: due ({why}), not started: {not}."),
         Outcome::Failed(_) => return warn_once(outcome),
+        Outcome::LockNotKnown(why) if first_today(&index, d.now) => {
+            eprintln!("::warning::disk clean (scheduled): not started: {why}. This command goes on; this is said once a day.");
+        }
         _ => {}
     }
     outcome
+}
+
+/// Whether the lock that cannot be read has not been named within the last day, and marks it as named now. Only main's tool gets here. Where
+/// the mark cannot be read or written it is named again: too often is better than never.
+fn first_today(index: &Path, now: u64) -> bool {
+    let said = Index::open_read_only(index).ok().and_then(|i| i.meta(KEY_LOCK_SAID).ok().flatten());
+    if said.is_some_and(|t| t <= now && now - t < 86_400) {
+        return false;
+    }
+    let _ = Index::open(index).and_then(|i| i.set_meta(KEY_LOCK_SAID, now));
+    true
 }
 
 /// The file the scheduled clean writes its log to (overwritten by the next one), in the folder the index lives in.
@@ -635,8 +653,12 @@ mod tests {
                     spawn: &|_| panic!("started"),
                 },
             );
-            assert!(matches!(&o, Outcome::Failed(_)), "{o:?}");
+            assert!(matches!(&o, Outcome::LockNotKnown(_)), "{o:?}");
         }
+        // The step names it once a day.
+        let day = 86_400;
+        let said = [NOW, NOW + 1, NOW + day - 1, NOW + day, NOW + day + 1].map(|at| first_today(&index, at));
+        assert_eq!(said, [true, false, false, true, false]);
         let args = super::super::clean::CleanArgs {
             common: CommonArgs {
                 roots: vec![root.clone()],

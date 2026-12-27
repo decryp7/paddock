@@ -171,7 +171,7 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     for (row, unread) in par_map(&found, s.jobs, |f| row_of(f, &ctx)) {
         if let Some(why) = unread {
             snap.notes.push(format!(
-                "{}: {why}; it counts as {} until this user may look there",
+                "{}: {why}; it counts as {}. Next step: give this user the right to look there",
                 row.path, row.state
             ));
         }
