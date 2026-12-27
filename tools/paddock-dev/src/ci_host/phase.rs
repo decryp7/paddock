@@ -10,8 +10,8 @@
 
 use super::Step;
 use paddock_env::{There, there};
-use paddock_proc::hang::{HangWatch, Verdict};
-use paddock_proc::{Leftover, Presence, ProcessId, Progress, STALL};
+use paddock_proc::gone::{self, ThisMachine, wait_gone_on};
+use paddock_proc::{Leftover, Presence, ProcessId, STALL};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -45,66 +45,34 @@ pub struct EndedAll {
     pub left: Vec<(ProcessId, Presence)>,
     /// Programs it could not identify and so did not end.
     pub unidentified: usize,
+    /// Why it is not known who else belonged to them: such a program was perhaps never told to end.
+    pub unread: Vec<String>,
+}
+
+/// What the end of one program and those below it answers.
+struct Told {
+    /// Who was told to end.
+    programs: Vec<ProcessId>,
+    /// Who still ran a moment later.
+    left: Leftover,
+    /// See [`EndedAll::unread`].
+    unread: Option<String>,
 }
 
 /// What [`Held::end_all`] asks of the machine. The tests have one with a clock of its own and no real program.
-trait Machine {
-    /// Whether the program still runs.
-    fn look(&self, id: ProcessId) -> Presence;
-    /// Ends the program and those below it. Answers who was told to end, and who still runs a moment later.
-    fn end(&self, id: ProcessId) -> (Vec<ProcessId>, Leftover);
-    /// The time since some fixed moment.
-    fn now(&self) -> Duration;
-    /// Pauses between two looks.
-    fn pause(&self, pause: Duration);
+trait Machine: gone::Machine {
+    /// Ends the program and those below it.
+    fn end(&self, id: ProcessId) -> Told;
 }
-
-/// The machine this runs on; the moment is when it was made.
-struct ThisMachine(Instant);
 
 impl Machine for ThisMachine {
-    fn look(&self, id: ProcessId) -> Presence {
-        id.presence()
-    }
-
-    fn end(&self, id: ProcessId) -> (Vec<ProcessId>, Leftover) {
+    fn end(&self, id: ProcessId) -> Told {
         let tree = paddock_proc::kill_tree(id);
-        (tree.programs.iter().map(|(id, _)| *id).collect(), tree.left())
-    }
-
-    fn now(&self) -> Duration {
-        self.0.elapsed()
-    }
-
-    fn pause(&self, pause: Duration) {
-        std::thread::sleep(pause);
-    }
-}
-
-/// Waits until every program of `told` is known to have ended, and answers those of which that isn't known, with the last look at each. A
-/// slow machine only makes it wait longer. It gives up when no more of them have ended for [`STALL`], the time after which everything here
-/// counts as hung. That time is counted look by look ([`HangWatch`]), so a machine that stands still, and lets nobody look, doesn't use it
-/// up.
-fn not_seen_to_end(told: Vec<ProcessId>, on: &impl Machine) -> Vec<(ProcessId, Presence)> {
-    let micros = || u64::try_from(on.now().as_micros()).unwrap_or(u64::MAX);
-    let all = told.len();
-    let mut left: Vec<_> = told.into_iter().map(|id| (id, Presence::Unknown)).collect();
-    let mut watch = HangWatch::new(STALL, micros());
-    let mut pause = Duration::from_millis(1);
-    loop {
-        // per-item: the programs of one abandoned phase, and only those that have not ended yet
-        left.retain_mut(|(id, seen)| {
-            *seen = on.look(*id);
-            *seen != Presence::Gone
-        });
-        // What a program does after it was told to end is no progress: the only one is that one more has ended.
-        let gone = (all - left.len()) as u64;
-        let seen = watch.observe(micros(), gone, || Some(Progress::from(0)));
-        if left.is_empty() || matches!(seen, Verdict::Hung(_)) {
-            return left;
+        Told {
+            programs: tree.programs.iter().map(|(id, _)| *id).collect(),
+            unread: tree.unread().map(str::to_string),
+            left: tree.left(),
         }
-        on.pause(pause);
-        pause = (pause * 2).min(Duration::from_millis(100));
     }
 }
 
@@ -131,13 +99,13 @@ impl Held {
     }
 
     /// Ends every program noted so far and every one noted later; returns once they are gone, however long the machine takes for it. Those
-    /// that were not seen to end are in [`EndedAll::left`].
-    pub fn end_all(&self) -> EndedAll {
-        self.end_all_on(&ThisMachine(Instant::now()))
+    /// that were not seen to end are in [`EndedAll::left`]. `say` hears whom it waits for when that takes longer.
+    pub fn end_all(&self, say: &mut dyn FnMut(&str)) -> EndedAll {
+        self.end_all_on(&ThisMachine::now(), say)
     }
 
     /// [`Held::end_all`] on this machine or a test's.
-    fn end_all_on(&self, on: &impl Machine) -> EndedAll {
+    fn end_all_on(&self, on: &impl Machine, say: &mut dyn FnMut(&str)) -> EndedAll {
         let began = on.now();
         let (running, unidentified) = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -147,33 +115,37 @@ impl Held {
         // Only a program still running is looked at: reading the process table to end a tree costs about a second on a loaded machine
         // (measured, lessons.md), and most programs of a phase have ended by the time it is abandoned. `kill_tree` reads the tree and
         // answers every process it ended, so the table is read once per running program.
-        let mut told = Vec::new();
-        // per-item: the programs of one abandoned phase that still run
-        for id in running.into_iter().filter(|id| on.look(*id) != Presence::Gone) {
-            let (ids, left) = on.end(id);
-            told.extend(ids);
-            // Those of its group too: they were told to end with it. Why others are not known is left out: `kill_tree` has logged it, and
-            // it is the state of a moment after the end, not of the end of this wait (roadmap 1807).
-            if let Leftover::Programs(ids, _) = left {
+        let (mut told, mut unread) = (Vec::new(), Vec::new());
+        // per-item: the programs of one abandoned phase that still run; each is looked at right before its end, which may have come with the
+        // end of the one before
+        for id in running.into_iter().filter(|id| on.look(&[*id]) != [Presence::Gone]) {
+            let end = on.end(id);
+            told.extend(end.programs);
+            unread.extend(end.unread);
+            // Those of its group too: they were told to end with it. Why others are not known is left out: it is the state of a moment
+            // after the end, not of the end of this wait.
+            if let Leftover::Programs(ids, _) = end.left {
                 told.extend(ids);
             }
         }
         told.sort_unstable();
         told.dedup();
         let all = told.len();
-        let left = not_seen_to_end(told, on);
+        let left = wait_gone_on(on, &told, say);
         EndedAll {
             ended: all - left.len(),
             took: on.now().saturating_sub(began),
             left,
             unidentified,
+            unread,
         }
     }
 }
 
 /// Ends what an abandoned phase's programs left running, and says so in the step's log (ER-27: how many, and how long it took).
 fn end_abandoned(step: &mut Step<'_>, label: &str, held: &Held) {
-    let done = held.end_all();
+    let name = step.name;
+    let done = held.end_all(&mut |line| step.say(format!("{name}: {label}: {line}")));
     if done.ended > 0 {
         step.say(format!(
             "{}: {label}: ended {} program(s) of the abandoned phase in {} ms",
@@ -204,6 +176,12 @@ fn warnings(done: &EndedAll) -> Vec<String> {
                  still runs; {HOLDS}"
             ),
         });
+    }
+    for why in &done.unread {
+        out.push(format!(
+            "it is not known whether the abandoned phase had more programs, and such a one was not told to end: {why}. Next: look on the \
+             runner whether one still runs; {HOLDS}"
+        ));
     }
     if done.unidentified > 0 {
         out.push(format!(
@@ -441,7 +419,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let held = Held::default();
         let first = sleeper(dir.path(), &held);
-        let done = held.end_all();
+        let done = held.end_all(&mut |_| {});
         assert_eq!(
             (done.ended >= 1, done.left.is_empty(), done.unidentified),
             (true, true, 0),
@@ -454,35 +432,31 @@ mod tests {
     }
 
     /// A machine without real programs: each program (pid 1, 2, ...) ends when the test's own clock reaches its time (`None`: never), and
-    /// until then a look at it says `until`. Every look and pause moves the clock.
+    /// until then a look at it says `until`. Every pause moves the clock.
     struct Script {
         clock: std::cell::Cell<Duration>,
-        look: Duration,
         ends_at: Vec<Option<Duration>>,
         until: Presence,
         left: Leftover,
+        unread: Option<String>,
     }
 
     impl Script {
         fn new(ends_at: Vec<Option<Duration>>) -> Script {
             Script {
                 clock: std::cell::Cell::default(),
-                look: Duration::ZERO,
                 ends_at,
                 until: Presence::Running,
                 left: Leftover::Nobody,
+                unread: None,
             }
-        }
-
-        fn ids(&self) -> Vec<ProcessId> {
-            (1..).zip(&self.ends_at).map(|(pid, _)| script_id(pid)).collect()
         }
 
         /// Ends the first program as a phase's, on this machine.
         fn end_the_first(&self) -> EndedAll {
             let held = Held::default();
             held.note(Some(script_id(1)));
-            held.end_all_on(self)
+            held.end_all_on(self, &mut |_| {})
         }
     }
 
@@ -491,15 +465,23 @@ mod tests {
     }
 
     impl Machine for Script {
-        fn look(&self, id: ProcessId) -> Presence {
-            match self.ends_at[id.pid() as usize - 1] {
-                Some(at) if self.clock.get() >= at => Presence::Gone,
-                _ => self.until,
+        fn end(&self, id: ProcessId) -> Told {
+            Told {
+                programs: vec![id],
+                left: self.left.clone(),
+                unread: self.unread.clone(),
             }
         }
+    }
 
-        fn end(&self, id: ProcessId) -> (Vec<ProcessId>, Leftover) {
-            (vec![id], self.left.clone())
+    impl gone::Machine for Script {
+        fn look(&self, ids: &[ProcessId]) -> Vec<Presence> {
+            ids.iter()
+                .map(|id| match self.ends_at[id.pid() as usize - 1] {
+                    Some(at) if self.clock.get() >= at => Presence::Gone,
+                    _ => self.until,
+                })
+                .collect()
         }
 
         fn now(&self) -> Duration {
@@ -507,7 +489,7 @@ mod tests {
         }
 
         fn pause(&self, pause: Duration) {
-            self.clock.set(self.clock.get() + pause + self.look);
+            self.clock.set(self.clock.get() + pause);
         }
     }
 
@@ -564,37 +546,32 @@ mod tests {
         assert!(warnings(&EndedAll::default()).is_empty());
     }
 
+    /// Who is still on its way out a moment after the end is waited for; only a list that nobody could read becomes a warning.
     #[test]
-    fn a_program_that_ends_late_has_ended_and_one_that_never_does_is_not_known_to_have() {
-        let s = Duration::from_secs;
-        let quick = Duration::ZERO;
-        for (ends_after, look, left, what) in [
-            (vec![], quick, 0, "nothing to wait for"),
-            (vec![Some(s(0))], quick, 0, "it had ended before the first look"),
-            (vec![Some(LATE)], quick, 0, "it ended late"),
-            (vec![Some(s(290))], quick, 0, "it ended just before the wait is given up"),
-            (vec![Some(s(250)), Some(s(500)), Some(s(750))], quick, 0, "one after the other"),
-            (vec![Some(s(3600))], s(1200), 0, "a machine that stands still between two looks"),
-            (vec![None], quick, 1, "it never ends"),
-            (vec![Some(s(20)), None], quick, 1, "one of two never ends"),
-        ] {
-            // Without an end, the wait has one: the time without an end, a look or two more, and what went before.
-            let latest = ends_after.iter().flatten().max().copied().unwrap_or_default() + STALL + s(5) + look * 2;
-            let on = Script {
-                look,
-                ..Script::new(ends_after)
-            };
-            let (still, at) = (not_seen_to_end(on.ids(), &on).len(), on.now());
-            assert_eq!(still, left, "{what}, after {at:?}");
-            assert!(at <= latest, "{what}: {at:?}");
-        }
+    fn ending_a_phase_warns_about_a_list_that_could_not_be_read_and_not_about_a_slow_end() {
+        let slow = Script {
+            left: Leftover::NotKnown("pid 7 is on its way out".into()),
+            ..Script::new(vec![Some(LATE)])
+        };
+        assert_eq!(warnings(&slow.end_the_first()), [""; 0]);
+        let blind = Script {
+            unread: Some("nobody could list it".into()),
+            ..Script::new(vec![Some(LATE)])
+        };
+        let said = warnings(&blind.end_the_first());
+        assert!(
+            said.len() == 1
+                && said[0].contains("not known whether the abandoned phase had more programs")
+                && said[0].contains("nobody could list it"),
+            "{said:?}"
+        );
     }
 
     #[test]
     fn a_program_without_a_readable_start_time_is_counted_and_never_ended_by_a_guess() {
         let held = Held::default();
         held.note(None);
-        let done = held.end_all();
+        let done = held.end_all(&mut |_| {});
         assert_eq!((done.ended, done.unidentified), (0, 1));
     }
 

@@ -522,7 +522,7 @@ mod tests {
         let call = super::ToolCall::new(program).args(args).held_by(held.clone());
         let env = crate::process_env::vars().collect();
         assert!(call.run(&env, &mut Vec::new()).unwrap().success);
-        held.end_all();
+        held.end_all(&mut |_| {});
         let why = call.run(&env, &mut Vec::new()).unwrap_err();
         assert!(why.contains("given up"), "{why}");
     }

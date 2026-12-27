@@ -21,7 +21,7 @@
 //! process its identity, pid plus start time, on every OS), the command lines are matched here, and each match is ended through
 //! `paddock_proc::terminate` with that identity (rule 53): a match listed first and ended seconds later (each one may take up to
 //! [`GRACE`]) whose pid went to another process meanwhile is left alone, because the identity no longer matches. Asked to stop,
-//! then ended after a grace of [`GRACE`]. The shell sent `pkill -f`'s SIGTERM only, so a process that ignored it stayed; now it goes. Afterwards the leak check
+//! then ended after a grace of [`GRACE`], and waited for until all of them are gone (`paddock_proc::wait_gone`). The shell sent `pkill -f`'s SIGTERM only, so a process that ignored it stayed; now it goes. Afterwards the leak check
 //! lists any process that still matches one of the job's patterns (a `::warning::` with its pid and command line). Drivers that
 //! live outside the job's folders (`tauri-driver` in `~/.cargo/bin`, `safaridriver`, `WebKitWebDriver`) cannot be scoped by a path
 //! and are never ended by name (another job may own one): the suite that starts one stops it, and a pattern can still find it
@@ -33,7 +33,7 @@ use crate::safe_remove;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_JOB_TEMP, PADDOCK_PS};
 use paddock_env::{There, there};
-use paddock_proc::{ProcessId, StartTime};
+use paddock_proc::{Presence, ProcessId, StartTime};
 use regex::Regex;
 use std::collections::HashMap;
 use std::io::Write;
@@ -81,8 +81,10 @@ pub trait Procs {
     /// Every process with a command line, from a fresh reading, each with the identity taken in that reading.
     fn list(&self) -> Vec<Proc>;
     /// Ends the process `id` names: asked to stop, then ended after [`GRACE`], but only while its pid still belongs to it. A pid
-    /// handed on to another process since the listing is left alone. Whether this call ended it.
+    /// handed on to another process since the listing is left alone. Whether this call told it to end.
     fn end(&self, id: ProcessId) -> bool;
+    /// Waits until all of `told` have ended, and answers those that were not seen to end. `say` hears whom it waits for.
+    fn wait_gone(&self, told: &[ProcessId], say: &mut dyn FnMut(&str)) -> Vec<(ProcessId, Presence)>;
 }
 
 /// The machine this process runs on.
@@ -133,6 +135,10 @@ impl Procs for OsProcs<'_> {
             paddock_proc::terminate(id, GRACE),
             paddock_proc::Terminated::Gracefully | paddock_proc::Terminated::Killed
         )
+    }
+
+    fn wait_gone(&self, told: &[ProcessId], say: &mut dyn FnMut(&str)) -> Vec<(ProcessId, Presence)> {
+        paddock_proc::wait_gone(told, say)
     }
 }
 
@@ -202,11 +208,19 @@ pub fn run_with(
             Ok(scoped) => match Regex::new(&scoped) {
                 Ok(re) => {
                     let found = matching(procs.list(), &re, own_pid);
-                    let ended = found.iter().filter(|f| procs.end(f.id)).count();
+                    let told: Vec<ProcessId> = found.iter().map(|f| f.id).filter(|id| procs.end(*id)).collect();
+                    let left = procs.wait_gone(&told, &mut |line| step.say(format!("host-cleanup: {line}")));
                     step.say(format!(
-                        "host-cleanup: pattern {scoped}: {} process(es) found, {ended} ended",
-                        found.len()
+                        "host-cleanup: pattern {scoped}: {} process(es) found, {} ended",
+                        found.len(),
+                        told.len() - left.len()
                     ));
+                    // One that still runs is named by the leak check below, which reads the table again.
+                    for (id, _) in left.iter().filter(|(_, seen)| *seen != Presence::Running) {
+                        step.warn(format!(
+                            "{id} was told to end and could not be looked at, so whether it still runs is not known. Next: look on the runner"
+                        ));
+                    }
                     scoped_patterns.push(re);
                 }
                 Err(e) => step.warn(format!(
@@ -293,11 +307,14 @@ mod tests {
 
     /// A scripted process table. Each process has the start time it was listed with; `handed_on` are pids that another process
     /// takes over right after the table was listed (the pid is the same, the start time is not). Ending a process whose identity no
-    /// longer matches the table is refused, as `paddock_proc::terminate` does. A `stubborn` process stays after being ended.
+    /// longer matches the table is refused, as `paddock_proc::terminate` does. A `stubborn` process stays after being ended,
+    /// a `slow` one until it is waited for, and a look at a `hidden` one says nothing.
     struct Fake {
         table: RefCell<Vec<(ProcessId, String, String)>>,
         ended: RefCell<Vec<u32>>,
         stubborn: Vec<u32>,
+        slow: Vec<u32>,
+        hidden: Vec<u32>,
         handed_on: Vec<u32>,
     }
 
@@ -311,6 +328,8 @@ mod tests {
                 table: RefCell::new(table),
                 ended: RefCell::default(),
                 stubborn: Vec::new(),
+                slow: Vec::new(),
+                hidden: Vec::new(),
                 handed_on: Vec::new(),
             }
         }
@@ -336,13 +355,23 @@ mod tests {
             }
             seen
         }
+        fn wait_gone(&self, told: &[ProcessId], _: &mut dyn FnMut(&str)) -> Vec<(ProcessId, Presence)> {
+            self.table.borrow_mut().retain(|(id, _, _)| !self.slow.contains(&id.pid()));
+            let look = |id: &ProcessId| match self.hidden.contains(&id.pid()) {
+                true => Presence::Unknown,
+                false if self.table.borrow().iter().any(|(there, _, _)| there == id) => Presence::Running,
+                false => Presence::Gone,
+            };
+            let seen = told.iter().map(|id| (*id, look(id)));
+            seen.filter(|(_, look)| *look != Presence::Gone).collect()
+        }
         fn end(&self, id: ProcessId) -> bool {
             let now = self.table.borrow().iter().find(|(p, _, _)| p.pid() == id.pid()).map(|(p, _, _)| *p);
             if now != Some(id) {
                 return false;
             }
             self.ended.borrow_mut().push(id.pid());
-            if !self.stubborn.contains(&id.pid()) {
+            if !self.stubborn.contains(&id.pid()) && !self.slow.contains(&id.pid()) {
                 self.table.borrow_mut().retain(|(p, _, _)| p.pid() != id.pid());
             }
             true
@@ -445,6 +474,26 @@ mod tests {
             "the table's own padding after two spaces: {out}"
         );
         assert!(!out.contains(" 42 ") && !out.contains(" 43 "), "{out}");
+    }
+
+    /// A process that a slow machine takes long to end is no leak, and one that nobody can look at is not said to have ended.
+    #[test]
+    fn a_process_that_ends_late_has_ended_and_one_that_nobody_can_look_at_is_not_known_to_have() {
+        let sc = scene();
+        let mut fake = Fake::new(&[
+            "  41 /ci/target-pitwall-app-s2/debug/pitwall-server --late",
+            "  42 /ci/target-pitwall-app-s2/debug/pitwall-server --hidden",
+        ]);
+        (fake.slow, fake.hidden) = (vec![41], vec![42]);
+        let (code, out, _) = go(&sc, &args("pitwall", &["{build}[/\\\\]debug[/\\\\]pitwall-server"]), &fake);
+        assert_eq!(code, 0);
+        assert!(out.contains("2 process(es) found, 1 ended"), "{out}");
+        assert!(!out.contains("still running"), "{out}");
+        let warned = |pid: &str| {
+            out.lines()
+                .any(|l| l.contains(pid) && l.contains("whether it still runs is not known"))
+        };
+        assert!(warned("pid 42 ") && !warned("pid 41 "), "{out}");
     }
 
     #[test]

@@ -114,6 +114,8 @@ fn norm(text: &str, fx: &Fx) -> String {
     // The Rust phase says how many programs of an abandoned phase it ended and how long that took (ER-27); the shell's `bounded` ends
     // the function's tree and says nothing.
     let ended_line = regex::Regex::new(r": ended \d+ program\(s\) of the abandoned phase in \d+ ms$").unwrap();
+    // Only a slow machine makes it say this.
+    let waits_line = regex::Regex::new(r": waiting for the end of pid \d+ .* gives up when no more of them have ended").unwrap();
     // The host's load at the job's end is a reading of the moment: the two runs cannot see the same one (ER-27).
     // The Rust command reads every OS; the shell twin reads /proc and sysctl only: the figures and the words of a reading that one of them
     // could not take are masked, the line itself stays.
@@ -135,6 +137,7 @@ fn norm(text: &str, fx: &Fx) -> String {
                 // The Rust phase's error output names the git it ended at its limit; the shell's is empty (it killed the process).
                 && !timed_out_line.is_match(l)
                 && !ended_line.is_match(l)
+                && !waits_line.is_match(l)
         })
         .map(|l| {
             let l = dur.replace_all(l, " in N s").to_string();
