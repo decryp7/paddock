@@ -95,12 +95,12 @@ pub fn fetch(
     loop {
         n += 1;
         forget(dest);
+        // The rest after the URL, so the positions of these do not move (curl takes options anywhere).
         let mut call = base
             .clone()
-            .args(SILENT_SERVER)
-            .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url]);
+            .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url])
+            .args(SILENT_SERVER);
         if !base.has_arg("--connect-timeout") {
-            // After the URL, so the positions of the others do not move (curl takes options anywhere).
             call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
         }
         let begun = clock.elapsed();
