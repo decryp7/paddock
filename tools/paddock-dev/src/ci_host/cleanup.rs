@@ -484,17 +484,16 @@ mod tests {
         let mut fake = Fake::new(&[
             "  41 /ci/target-pitwall-app-s2/debug/pitwall-server --late",
             "  42 /ci/target-pitwall-app-s2/debug/pitwall-server --hidden",
+            "  43 /ci/target-pitwall-app-s2/debug/pitwall-server --stays",
         ]);
-        (fake.slow, fake.hidden) = (vec![41], vec![42]);
+        (fake.slow, fake.hidden, fake.stubborn) = (vec![41], vec![42], vec![43]);
         let (code, out, _) = go(&sc, &args("pitwall", &["{build}[/\\\\]debug[/\\\\]pitwall-server"]), &fake);
         assert_eq!(code, 0);
-        assert!(out.contains("2 process(es) found, 1 ended"), "{out}");
-        assert!(!out.contains("still running"), "{out}");
-        let warned = |pid: &str| {
-            out.lines()
-                .any(|l| l.contains(pid) && l.contains("whether it still runs is not known"))
-        };
-        assert!(warned("pid 42 ") && !warned("pid 41 "), "{out}");
+        assert!(out.contains("3 process(es) found, 1 ended"), "{out}");
+        let warned = |pid: &str, words: &str| out.lines().any(|l| l.contains(pid) && l.contains(words));
+        assert!(warned("pid 42 ", "whether it still runs is not known"), "{out}");
+        assert!(warned("pid 43 ", "was told to end and still runs"), "{out}");
+        assert!(!warned("pid 41 ", "told to end"), "{out}");
     }
 
     #[test]
