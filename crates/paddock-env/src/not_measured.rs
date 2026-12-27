@@ -66,8 +66,9 @@ pub fn path_from_env() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Appends `record` to `path`. Never panics: a record that cannot be written is reported to the caller, which prints it, so the
-/// test's own line is still the evidence. One line is one `write`, so tests that append at the same time do not tear each other's lines.
+/// Appends `record` to `path`. A record that cannot be written is an error for the caller, `paddock_testkit::not_measured!`, which then fails the
+/// test: without the record nobody would know that it could not look. One line is one `write`, so tests that append at the same time do not
+/// tear each other's lines.
 ///
 /// # Errors
 /// The folder or the file cannot be created or written.
