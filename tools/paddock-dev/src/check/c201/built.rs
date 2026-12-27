@@ -87,15 +87,18 @@ pub fn only_in_a_test_build(files: &[(&str, &str)]) -> BTreeSet<String> {
             break;
         }
     }
-    // One that shipped code declares too is shipped.
-    for (parent, children, for_tests) in &declared {
-        if !for_tests && !found.contains(*parent) && !in_tests_folder(parent) {
-            children.iter().for_each(|c| {
-                found.remove(c);
-            });
+    // One that shipped code declares too is shipped, and so is what that one declares.
+    loop {
+        let before = found.len();
+        for (parent, children, for_tests) in &declared {
+            if !for_tests && !found.contains(*parent) && !in_tests_folder(parent) {
+                found.retain(|f| !children.contains(f));
+            }
+        }
+        if found.len() == before {
+            break found;
         }
     }
-    found
 }
 
 #[cfg(test)]
@@ -118,6 +121,8 @@ mod tests {
                 "mod deep;\n#[path = \"../shared/x.rs\"]\n#[allow(dead_code)]\nmod x;\n#[path = \"../shared/both.rs\"]\nmod both;\n",
             ),
             ("a/src/tests/deep.rs", "mod deeper;\n"),
+            // Read before the shipped file that declares it.
+            ("a/shared/both.rs", "mod inner;\n#[cfg(test)]\nmod checks;\n"),
             (
                 "a/src/setup_tests.rs",
                 "mod part;\n// mod gone;\n#[path = \"../shared/both.rs\"]\n// why it is shared\n#[allow(dead_code)]\npub mod both;\n#[cfg(any(test, feature = \"test-support\"))]\npub mod support;\n",
@@ -136,6 +141,8 @@ mod tests {
             ("a/src/tests/deep/deeper.rs", true),
             ("a/shared/x.rs", true),
             ("a/shared/both.rs", false),
+            ("a/shared/both/inner.rs", false),
+            ("a/shared/both/checks.rs", true),
             ("a/src/setup_tests/support.rs", false),
             ("a/src/nobody_declares_me_tests.rs", false),
         ] {
