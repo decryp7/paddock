@@ -5,6 +5,8 @@
   30 minutes for a step and 15 for a test, where 699 said 5 for all.
   Changed by decision 1744 of 25 December 2026: the watcher around each test is not built. A single test keeps the 15 minutes of time of
   707 (a), which 711 had replaced.
+  Amended by [0131-a-slow-machine-only-takes-longer-2026-12-27](amendments/0131-a-slow-machine-only-takes-longer-2026-12-27.md) (Proposed,
+  roadmap 1807): the ends of a run without a time limit, and the one wait for the end of programs.
 - Enforcing checks (ER-6):
   - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own; benchmarks
     have 30 minutes in the profile `bench`), landed

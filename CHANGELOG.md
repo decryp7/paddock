@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A slow machine makes work slower, never wrong (roadmap 1807, first part)
+
+- `paddock-proc`, a run with `Limits::hang_guarded`: "spins" is now judged by 15 minutes of processor time, not of the clock. Two ways to wait for
+  ever have an end: nobody can look at the program for 5 minutes, and a helper holds the output for 5 minutes after the program itself has ended. A
+  program that asks again and again without output ends after 60 minutes.
+- New `Output::not_known`: the run was ended, and whether the program had stopped is not known, with the reason. `Outcome` has no new case.
+- New `paddock_proc::wait_gone`: waits for the end of programs that were told to end, with one look for all, and names whom it waits for. A CI
+  step's abandoned phase and the host clean-up use it; the clean-up no longer calls a process a leak that only ends late.
+- New `TreeEnding::unread`: why it is not known whether a tree had more programs. An abandoned phase warns about it.
+
 ### Tests: a look at something half made is no fault (roadmap 1821)
 
 - `paddock-testkit`: `exe::write_program` and `StandIn::install` make the program beside its place and rename it, so it is there whole or not at

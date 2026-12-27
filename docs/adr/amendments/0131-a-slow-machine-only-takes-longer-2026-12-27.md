@@ -1,0 +1,35 @@
+# Amendment to ADR 0131 (2026-12-27): a slow machine only makes work take longer
+
+- Status: Proposed (decision 1807 of 27 December 2026).
+- Amends: ADR [0131](../0131-hangs-are-found-by-progress-no-wall-clock-decides-a-result.md) decisions 3 and 5, for programs that our code starts
+  with `Limits::hang_guarded`, and the wait of ADR [0103](../0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md)
+  (amendment of roadmap 1821) for the programs of an abandoned phase.
+- Enforcing checks: the tests of `crates/paddock-proc/src/run_watch.rs`, `run.rs`, `gone.rs` and `tree.rs`, and of
+  `tools/paddock-dev/src/ci_host/phase.rs` and `cleanup.rs`. The wider C201 is the last part of roadmap 1807 and not built yet.
+- Evidence head (ADR 0091), read 2026-12-27: `origin/main` = `c74b250a8dc998d6158d9141d0bb8bbbaf13d427`. No claim here is about released code.
+
+## What changes
+
+A run without a time limit of its own ends in one of these ways. None depends on how fast the machine is.
+
+| What is seen | When it ends | Its answer |
+|---|---|---|
+| The program ends by itself and its output is closed | at once | its exit code |
+| Nothing in the tree moves | after 5 minutes (`STALL`), as before | hung |
+| It uses the processor, and nothing else happens | after 15 minutes **of processor time** (`SPIN`); before, 15 minutes of the clock | spins |
+| Nobody can look at it for 5 minutes, and no output comes | then; before, never | not known |
+| It asks again and again and prints nothing | after 60 minutes without output; before, never | not known |
+| It has ended, and a helper it left behind holds its output | 5 minutes after its own end; before, when the helper ended | its exit code, and the output is marked as not whole |
+
+"Not known" is an answer of its own (`Output::not_known`). It never says that the program hung, and it is never a pass.
+
+`paddock_proc::wait_gone` is the one wait for the end of programs that were told to end. It looks at all of them at once and gives up when no more
+of them have ended for 5 minutes. After 10 s, and then every minute, it names whom it waits for. The end of an abandoned phase and the host clean-up use it.
+
+`TreeEnding::unread` says when a list of programs could not be read. Such a program was perhaps never told to end, so the phase warns about it. Who
+was only slow to end is not in it.
+
+## What it costs
+
+A program that hangs in one of the two new ways costs up to 5 or 60 minutes, where it held its caller for ever. One that spins on a busy machine is
+found later than before, because its processor time grows more slowly.
