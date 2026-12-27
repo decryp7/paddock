@@ -125,6 +125,7 @@ pub struct AddArgs {
     session_pid: Option<u32>,
     /// The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap
     /// (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken.
+    /// A branch `measure/<name>` never lands: it takes no place and has no entry.
     #[arg(long, value_name = "NUMBER", conflicts_with = "detach")]
     entry: Option<u32>,
     /// Pass the roadmap's limit, with the reason. There is one urgent entry in all.

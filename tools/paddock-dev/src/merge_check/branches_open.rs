@@ -102,7 +102,7 @@ pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) 
     }
     let owners = owners(&src.worktrees().unwrap_or_default());
     let mut out = Vec::new();
-    for b in all.iter().filter(|b| !b.of_a_tool() && !in_train.contains(&b.name)) {
+    for b in all.iter().filter(|b| !b.never_lands() && !in_train.contains(&b.name)) {
         // per-item: the record is one small file of this head (and a trial lookup is one request, only with --trials)
         let record = match src.pass_record(&b.head, base) {
             Some(id) => Record::PrePush(id),

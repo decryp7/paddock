@@ -43,6 +43,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 - **One roadmap (decisions 909, 910 and 913 of 2026-12-22): `./dev roadmap`.** Decisions, work and todos are entries of one type in one folder
   (`git config devkit.roadmap <folder>`, else `roadmap/` in the main checkout; without either, nothing here applies). `./dev worktree add <name>
   [--entry <number>] [--urgent "<reason>"]` starts the entry and is refused, before anything is made, while the one place in building is taken;
+  a branch `measure/<name>` never lands, so it takes no place and has no entry (decision 1827 of 2026-12-27);
   `./dev worktree drop` of a pushed branch hands it back for review; `./dev roadmap cleared <number> --head <commit> --review <file>` records the
   one commit a review cleared, and `./dev land <branch>` lands at that commit and closes the entry; a decision stays open under "judge" until a person closes it. What
   brings an entry on from every state is one table (`crates/devkit-roadmap/src/ways.rs`), and `./dev roadmap show <number>` prints its row. The
