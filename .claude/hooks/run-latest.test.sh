@@ -5,10 +5,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 L="$here/../../scripts/run-latest.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/run-latest-test.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
-export HOME="$T/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
+export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-# No background maintenance: it would hold a repository after `git commit` has ended (docs/lessons.md, 2026-12-20).
-export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
+# No background maintenance: it would hold a repository after `git commit` or `git push` has ended (docs/lessons.md, 2026-12-20). In a file, because
+# git takes GIT_CONFIG_COUNT away from the side that receives a local push.
+printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n' >"$GIT_CONFIG_GLOBAL"
 unset CLAUDE_PROJECT_DIR RUN_LATEST_REPO RUN_LATEST_REF RUN_LATEST_FETCH_MINUTES
 mkdir -p "$HOME"
 fail=0

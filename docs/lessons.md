@@ -6049,8 +6049,9 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.
 - **Third sight (2026-12-27, run 12801, roadmap 1846):** `conformance/test/kept-clone.test.mjs`, whose git has a HOME of its own. Shown on Linux (run 12806): the
   lock was there after 240 of 960 commits, after none of 960 with the two settings; and beside a maintenance that comes and goes, 1 of 150 clones
-  failed with run 12801's error and 19 copied the lock. The JavaScript tests that commit get the settings from `conformance/test/helpers.mjs` now, the
-  one shell test that commits sets them itself. No check for these: they go with 1707.
+  failed with run 12801's error and 19 copied the lock. The JavaScript tests that commit get the settings from `conformance/test/helpers.mjs` now. git takes
+  them away from the side that receives a local push, so a test that pushes keeps them in a config file: `kept-clone.test.mjs`, and
+  `run-latest.test.sh`, the one shell test that commits. No check for these: they go with 1707.
 
 ## A control measured on Windows showed a design's count was wrong: measure a positive control once on the real OS before it goes into a design (2026-12-02, fix/pitcrew-pipe-owner, ER-33, ER-28)
 The pipe-owner design expected 42 pipe instances after 40 rounds in which the server end dropped without `DisconnectNamedPipe` while the clients kept their handles, from the vendor text ("an instance exists as long as a server or client process has an open handle"). The control test of the first CI trial (run 9595, Windows) got 2: `GetNamedPipeHandleState` stops counting an instance when its server end is closed, whatever a client holds. The test with the disconnect was green, but would have been green without it. The earlier fake that freed the count on drop was the same mistake in the other direction: an author's assumption about the OS written into a test double. The disconnect's real job (fact 2) is to finish a pending write that holds the server handle (T4), and the old 33-handle stop (ratchet I26) is the instance cap of 33 with live server ends (probe `i26_...`), not kept client handles.
