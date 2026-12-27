@@ -335,7 +335,7 @@ fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say(
     assert_eq!(
         text,
         "run 7: 0 of 3 jobs failed, 3 passed, 0 not measured, 0 not known, 0 cancelled, 0 did not run, 0 not finished\n\
-         Nothing failed. 1 test could not look. Of 2 jobs it is not known whether every test could look.\n\
+         no failed job in the 3 jobs that were read. 1 test could not look. Of 2 jobs it is not known whether every test could look.\n\
          \n\
          crate (linux): 1 test could not look\n\
          \x20 shop cart::adds: no gauge here. Next: install one\n\
@@ -361,7 +361,7 @@ fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say(
         text.ends_with("\nno test that says it could not look in the 1 whole log that was read"),
         "{text}"
     );
-    assert!(text.contains("\nNothing failed.\n"), "{text}");
+    assert!(text.contains("\nno failed job in the 1 job that was read.\n"), "{text}");
 }
 
 /// A run whose jobs were all left out, or that has none, is not one in which nothing failed.
@@ -371,7 +371,10 @@ fn a_run_without_a_job_that_ran_is_not_called_good() {
     for jobs in [vec![], vec![job(4, "apps", "skipped", json!([]))]] {
         serve(&mut f, "success", &jobs);
         let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
-        assert!(text.contains("\nNo job ran, so nothing is known.\n"), "{text}");
+        assert!(
+            text.contains("\nnot measured whether there is any failed job: no job was read.\n"),
+            "{text}"
+        );
     }
 }
 
@@ -418,12 +421,21 @@ fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed()
     let good = |id: u64, name: &str, word: &str| job(id, name, word, json!([step("Tests", word, "10:00:50", "10:02:01")]));
     f.log(4, &log_of(&["fine", OVER]));
     f.log(5, &log_of(&["fine", OVER]));
-    let more = [good(4, "stopped", "cancelled"), good(5, "docs", "success")];
+    let more = [
+        good(4, "stopped", "cancelled"),
+        good(5, "docs", "success"),
+        job(6, "runs", "", json!([])),
+    ];
     serve(&mut f, "failure", &[&jobs[..], &more].concat());
-    for of in ["blind", "odd", "stopped"] {
+    for (of, why) in [
+        ("blind", "not measured"),
+        ("odd", "not known"),
+        ("stopped", "cancelled"),
+        ("runs", "not finished"),
+    ] {
         let text = errors(&mut client(&mut f), RUN, &[of.into(), "docs".into()]).unwrap().1;
-        let says = "\nNo job is known to have failed, but not every job was measured.";
-        assert!(text.contains(says), "{of}: {text}");
+        let says = format!("\nno failed job in the 1 job that was read; not read: 1 ({of}: {why}).");
+        assert!(text.contains(&says), "{of}: {text}");
     }
 }
 
@@ -461,7 +473,10 @@ fn recorded_runs_say_not_measured_and_not_known() {
         text.starts_with("run 12730: 0 of 20 jobs failed, 19 passed, 0 not measured"),
         "{text}"
     );
-    assert!(text.contains("\nNothing failed. 17 tests could not look.\n"), "{text}");
+    assert!(
+        text.contains("\nno failed job in the 19 jobs that were read. 17 tests could not look.\n"),
+        "{text}"
+    );
     let jobs: Vec<&str> = text
         .lines()
         .filter(|l| l.ends_with(" could not look") && !l.starts_with(' '))
@@ -479,7 +494,10 @@ fn recorded_runs_say_not_measured_and_not_known() {
         text.starts_with("run 12634: 0 of 1 jobs failed, 0 passed, 1 not measured"),
         "{text}"
     );
-    assert!(text.contains("but not every job was measured. 2 tests could not look.\n"), "{text}");
+    assert!(
+        text.contains("; not read: 1 (run-test (ubuntu-latest): not measured). 2 tests could not look.\n"),
+        "{text}"
+    );
     assert!(
         text.contains("::eviction_passes_by_an_entry_that_cannot_be_removed: root may remove it (next: run it as another user)"),
         "{text}"
@@ -503,6 +521,34 @@ fn a_failed_try_without_a_time_of_day_is_looked_up_at_no_machine() {
     // nextest names it again behind its sum; that is no try.
     let again = format!("2026-12-26T09:16:44.0000000Z {line}\n2026-12-26T09:20:00.0000000Z {line}\n");
     assert_eq!(red(&again), 1);
+}
+
+/// The shape of run 12822: a check named eight places, and the view showed two as if there were no more.
+#[test]
+fn what_a_failed_test_said_is_not_cut_without_a_word() {
+    let mut f = red_run();
+    let said = |places: usize| {
+        let mut lines = vec![
+            "thread 'views::none' (7) panicked at tests/it/views.rs:9:5:".to_string(),
+            "say it another way:".into(),
+        ];
+        lines.extend((1..=places).map(|n| format!("src/{n}.rs: \"nothing\"")));
+        lines.push("note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace".into());
+        let first = "    Starting 1 test across 1 binary\n        FAIL [   0.100s] (1/1) shop::it views::none";
+        let last = "     Summary [   0.100s] 1 test run: 0 passed, 1 failed, 0 skipped";
+        format!("{first}\n{}\n{last}", lines.join("\n"))
+    };
+    let mut text = |places| {
+        let log: Vec<String> = said(places).lines().map(String::from).collect();
+        f.log(1, &log_of(&log.iter().map(String::as_str).collect::<Vec<_>>()));
+        errors(&mut client(&mut f), RUN, &[]).unwrap().1
+    };
+    let eight = text(8);
+    assert!(
+        eight.contains("    src/2.rs: \"nothing\"\n    (and 6 more lines of its message)\n"),
+        "{eight}"
+    );
+    assert!(!text(2).contains("of its message"));
 }
 
 /// The lines of run 11815, the paths shortened.
@@ -534,7 +580,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20   tests/it/network.rs:506:5:\n\
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
         \x20 the machines from 10:00:54 to 10:01:00 UTC, while the test ran and failed:\n\
-        \x20   a-runner (this job): no reading of it; a step of it without a reading for 1m11s\n\
+        \x20   a-runner (this job): not measured: there is no reading of it; a step of it without a reading for 1m11s\n\
         \x20   not known of 1 jobs that ran then: docs: it sent no record, and its record step did not run\n\
         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";

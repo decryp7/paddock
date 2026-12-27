@@ -208,6 +208,7 @@ pub(super) fn disk_text(answer: DiskAnswer) -> String {
     };
     match answer {
         DiskAnswer::After(micros) => long(micros),
+        // says-none: the reading itself says that a test of the disk was open
         DiskAnswer::NotYet(micros) => format!("none after {}", long(micros)),
     }
 }

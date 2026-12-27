@@ -22,7 +22,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
   without a reading. One sentence says whether this machine was full, or was not and another one was, and for how long nobody looked at it. It
   names no cause: that two machines share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`), and
-  the line says of what: memory or processors. A number that only some readings have, and a record that is not whole, are said as that.
+  the line says of what: memory or processors. A number that only some readings have, and a record that is not whole, are said as that. A
+  machine on which no step with a record was under way then is said to be one that nobody looked at.
+- What a failed test said is cut after 3 lines, as before; now the view says how many more there are.
 - `./dev runs log <run> --errors` names the tests that could not look, each with its reason, also in a run where nothing failed. A job that ended
   because it could not look is "not measured", and one whose end the server calls by an unknown word is "not known"; both were "failed".
   Where a log stops too early, has no whole closing line, or a closing line names a test that has no line of its own (a test can print one, too), it

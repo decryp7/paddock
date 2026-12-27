@@ -114,7 +114,23 @@ uses it, results in
   | `sync_data` | 3.5 to 3.6 ms | 4.1 to 31.9 ms | 1.1 to 1.45 ms | 0.022 to 0.029 % |
   | `fsync` | 1.3 to 1.4 ms | not kept | 1.0 to 1.3 ms | 0.021 to 0.026 % |
 
-- **Notes:** Linux and Windows are not measured. Open: the first CI trial of roadmap 1830 measures them on the runners.
+- **On the runners:** CI run 12822 of a07e3010c2, from the record in each job's artifact (`DiskAnswerMicros` and `DiskAnswered` of its `sample`
+  lines); the other jobs of the run ran beside them. A reading holds the longest answer since the one before.
+
+  | Job | Readings | Median | Longest | Without an answer | Time under way | Growth |
+  |---|---|---|---|---|---|---|
+  | crate (ubuntu-latest) | 20 in 164 s | 24.6 ms | 155 ms | 0 | 0.47 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 1/3) | 29 in 265 s | 15.3 ms | 261 ms | 0 | 0.56 % | 18 KB/h |
+  | paddock-dev (ubuntu-latest, 2/3) | 27 in 217 s | 15.3 ms | 154 ms | 0 | 0.52 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 3/3) | 23 in 200 s | 18.6 ms | 475 ms | 1 | 0.87 % | 19 KB/h |
+  | crate (windows-latest) | 11 in 83 s | 7.8 ms | 591 ms | 0 | 0.95 % | 21 KB/h |
+  | paddock-dev (windows-latest) | 49 in 310 s | 9.3 ms | 1798 ms | 0 | 0.98 % | 25 KB/h |
+  | crate (macos-latest) | 7 in 62 s | 13.4 ms | 20 ms | 0 | 0.15 % | 18 KB/h |
+  | paddock-dev (macos-latest) | 40 in 228 s | 8.6 ms | 65 ms | 0 | 0.21 % | 28 KB/h |
+
+  "Growth" is what the two new values add to the record, uncompressed. "Time under way" is the sum of these answers against the time of the steps: a
+  test is one thread that mostly waits for the disk.
+- **Notes:** the processor time of a test on Linux and Windows is not measured: no record holds it. "Time under way" is not that share.
 
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 

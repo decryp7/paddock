@@ -501,6 +501,7 @@ fn blinds_of(c: &mut Client<'_>, passed: &[&TimedJob], red: &[RedJob]) -> Vec<(S
         tests: Vec::new(),
         not_known: vec![why],
     };
+    // says-none: the reason why a log is not read
     let gone = || without("the server has no log of it".into());
     let mut out: Vec<(String, Blinds)> = red
         .iter()
@@ -652,14 +653,20 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         passed.len()
     )];
     let (could_not, blind_text) = blind_lines(&blinds);
-    let none_failed = match (failed, going, blind + unknown + cancelled, passed.len()) {
-        (1.., ..) => None,
-        (0, 1.., ..) => Some("Nothing has failed so far."),
-        (0, 0, 1.., _) => Some("No job is known to have failed, but not every job was measured."),
-        (0, 0, 0, 0) => Some("No job ran, so nothing is known."),
-        (0, 0, 0, 1..) => Some("Nothing failed."),
-    };
-    text.extend(none_failed.map(|none| std::iter::once(none.to_string()).chain(could_not).collect::<Vec<_>>().join(" ")));
+    let none_failed = (failed == 0).then(|| {
+        let not_over = of.iter().filter_map(|j| match j.outcome {
+            JobOutcome::Cancelled => Some(format!("{}: cancelled", j.name)),
+            JobOutcome::Unfinished => Some(format!("{}: not finished", j.name)),
+            _ => None,
+        });
+        let red = red.iter().map(|j| match j.ending {
+            Ending::NotKnown(_) => format!("{}: not known", j.name),
+            Ending::Failed | Ending::NotMeasured => format!("{}: not measured", j.name),
+        });
+        let looked = Looked::at(&passed, "job", "jobs").without(red.chain(not_over));
+        format!("{}.", looked.none("failed job"))
+    });
+    text.extend(none_failed.map(|none| std::iter::once(none).chain(could_not).collect::<Vec<_>>().join(" ")));
     let mut rows = Vec::new();
     for (j, (at_red, machines)) in red.iter().zip(machines) {
         let reason = match &j.error {
@@ -828,7 +835,8 @@ fn failed_step(j: &JobTimes) -> Option<StepSpan> {
     })
 }
 
-/// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try.
+/// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try, and how many
+/// lines of it are left out.
 fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
     const MESSAGE: usize = 3;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -852,6 +860,13 @@ fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
             && let Some(l) = lines.next_if(|l| !over(l))
         {
             said.push(l.trim().to_string());
+        }
+        let mut more = 0;
+        while lines.next_if(|l| !over(l)).is_some() {
+            more += 1;
+        }
+        if more > 0 {
+            said.push(format!("(and {} of its message)", counted(more, "more line", "more lines")));
         }
         out.entry(test.into()).or_insert(said);
     }

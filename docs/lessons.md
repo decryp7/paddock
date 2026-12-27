@@ -6308,6 +6308,8 @@ whose record was cut and looked calm; a closing line that a test had printed and
 - Beside a smallest or largest value stands how many readings did not have one.
 - A place in a log does not prove who wrote a line: nextest prints the output of a failed test again, behind its sum. Ask for something that only the
   writer can print.
+- A view that shows the first lines of something says how many more there are. In run 12822 a check named eight places, the view showed two, and two
+  were passed on as all of them.
 
 **Enforced by:** a test for each of these sentences in `tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in
 `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.

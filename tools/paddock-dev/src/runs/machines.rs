@@ -78,6 +78,8 @@ struct Machine<'a> {
     without: [usize; 3],
     /// A part of the record of a job that ran on it then is missing.
     cut: bool,
+    /// A step with a record was under way then.
+    under_way: bool,
 }
 
 /// How a machine was, as far as it is known.
@@ -115,6 +117,7 @@ impl<'a> Machine<'a> {
             gap = gap.max(end - before);
         }
         if end >= from && step.at <= to {
+            self.under_way = true;
             self.cut |= step.lines_missing();
         }
         self.gap = self.gap.max((gap >= GAP).then_some(gap));
@@ -185,8 +188,11 @@ impl<'a> Machine<'a> {
     fn text(&self) -> String {
         let mut out = Vec::new();
         let [busy, pressure, memory] = self.without.map(|n| partly(n, self.readings));
-        if self.readings == 0 {
-            out.push("no reading of it".to_string());
+        if self.readings == 0 && !self.under_way && !self.cut {
+            // says-none: the records of its jobs are here and name each of their steps
+            out.push("no step with a record was under way on it then, so nobody looked at it".to_string());
+        } else if self.readings == 0 {
+            out.push("not measured: there is no reading of it".to_string());
         } else {
             let all = self.cores.map_or_else(String::new, |n| format!(" of {n}"));
             out.push(match self.busy {
@@ -204,6 +210,7 @@ impl<'a> Machine<'a> {
             });
             let disk = match self.disk.longest {
                 Some(d @ DiskAnswer::After(_)) => format!("the disk answered within {}", disk_text(d)),
+                // says-none: the reading itself says that a test of the disk was open
                 Some(DiskAnswer::NotYet(m)) => format!("no answer of the disk for {}", human(Micros::try_from(m).unwrap_or(Micros::MAX))),
                 None => "the disk not measured".into(),
             };
@@ -583,6 +590,26 @@ mod tests {
             (&machines[0]["recordNotWhole"], &machines[1]["recordNotWhole"]),
             (&json!(false), &json!(true))
         );
+    }
+
+    /// Run 12822: both jobs of the machine built the tool, which is not a step with a record. Without a part of the record it isn't known.
+    #[test]
+    fn a_machine_without_a_recorded_step_at_that_time_says_so() {
+        let mut later = step(Some(16), &[(50, Some(300), Some(20))]);
+        later.at = 40 * S;
+        let mut own = record(vec![later]);
+        let line = |own: &JobPrograms| at_red(&[on("tests", "small", Ok(own))], "tests", &[red("parts a", 5, 15)]).0[1].clone();
+        let says = "no step with a record was under way on it then, so nobody looked at it";
+        assert!(line(&own).ends_with(says), "{}", line(&own));
+        own.lose_a_step();
+        assert!(
+            line(&own).contains("not measured: there is no reading of it; a part of its record is missing"),
+            "{}",
+            line(&own)
+        );
+        // One was under way, and it has no reading.
+        let quick = record(vec![step(Some(16), &[])]);
+        assert!(line(&quick).contains("not measured: there is no reading of it"), "{}", line(&quick));
     }
 
     /// A number that only some readings have says so; the others may have been the full ones.
