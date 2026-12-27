@@ -32,7 +32,7 @@ was only slow to end is not in it.
 
 ## Locks
 
-`paddock_proc::waiting_lock` is the one wait for a file lock that another program holds. Nine waits with ends from 15 s to 90 minutes use it now. The
+`paddock_proc::waiting_lock` is the one wait for a file lock that another program holds. Twelve waits with ends from 15 s to more than 90 minutes use it now. The
 kernel frees a lock when its holder ends, so the wait needs no short end.
 
 - **The holder names itself** in `<lock>.holder`: process id, start time, since when, and what it does. The waiter says this at once and then every
