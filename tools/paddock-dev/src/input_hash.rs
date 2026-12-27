@@ -572,7 +572,6 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use std::time::Duration;
 
     /// The binary embeds the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and build.rs keeps
     /// `rerun-if-env-changed` for it), and nothing when none was passed.
@@ -1058,7 +1057,7 @@ mod tests {
                 crate::test_sleeper::reported(&report).is_some()
             }));
         };
-        let err = run_input_noting(cmd, b"x", Limits::new(Duration::from_millis(500)), &wait_for_grandchild).unwrap_err();
+        let err = run_input_noting(cmd, b"x", Limits::new(std::time::Duration::from_millis(500)), &wait_for_grandchild).unwrap_err();
         assert!(
             reported_in_time.get(),
             "the grandchild never reported its identity, so the limit was not tested"

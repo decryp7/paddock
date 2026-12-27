@@ -21,7 +21,7 @@ app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside th
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh store-restore EXPRESSION
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh summary EXPRESSION EXPRESSION EXPRESSION EXPRESSION EXPRESSION
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
-app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
+app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION --lock-wait-secs 300 $REPLACE
 app-release.yml bundle: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
 app-release.yml bundle: ./.gitea/actions/host-cleanup > foreign code beside the credential: bash ACTION_PATH/../../../dev ci host-cleanup ${args[@]}
 app-release.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../dev ci isolation $MODE
@@ -75,7 +75,7 @@ debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the cr
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh store-restore EXPRESSION
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh summary EXPRESSION EXPRESSION EXPRESSION EXPRESSION EXPRESSION
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
-debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
+debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION --lock-wait-secs 300 $REPLACE
 debrief.yml bundle: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
 debrief.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../dev ci isolation $MODE
 debrief.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
