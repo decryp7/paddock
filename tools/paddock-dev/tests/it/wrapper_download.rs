@@ -498,6 +498,39 @@ fn a_tool_that_a_branch_left_in_the_cache_is_not_taken_for_mains() {
     assert!(!s.built());
 }
 
+/// A tool of main's whose checksum nobody can tell: the kept one is empty, and there is no program that reads one, or it cannot read the
+/// tool. Two unknowns are not equal: the run ends.
+#[test]
+fn a_checksum_that_is_not_known_is_no_match() {
+    let s = setup();
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    let (code, _, err) = s.run(&store_of_mains(&s, MAINS, None), &env);
+    assert_eq!(code, 0, "{err}");
+    let empty = Server::start(vec![]);
+    let (code, out, err) = s.run(&empty, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "it is main's: {err}");
+    let shims = s.f.cargo_home.path().join("shims");
+    for program in ["sha256sum", "shasum"] {
+        let no_sum = StandIn::new(&shims, program).answers(Actions::new().stderr("cannot read it").exit(1));
+        no_sum.install().unwrap();
+    }
+    let kept = s
+        .scratch
+        .path()
+        .join("home/bin-main")
+        .join(MAINS)
+        .join(".paddock-dev-test-host.sum");
+    for sum in [std::fs::read_to_string(&kept).unwrap(), String::new()] {
+        std::fs::write(&kept, &sum).unwrap();
+        let (code, out, err) = s.run(&empty, &env);
+        assert_eq!((code, out.as_str()), (1, ""), "kept `{sum}`: {err}");
+    }
+    // Nor is a download whose checksum cannot be read taken.
+    let (code, out, err) = s.run(&store_of_mains(&s, MAINS, None), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("has checksum unknown"), "{err}");
+}
+
 /// Every way the named tool can be missing or wrong ends the run: no build, no tool of the CI tier, no cached tool of another hash.
 #[test]
 fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {

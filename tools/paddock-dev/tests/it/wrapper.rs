@@ -918,6 +918,10 @@ fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
 #[cfg(unix)]
 #[test]
 fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
+    const LOCK: [&str; 2] = [
+        ".paddock-install-1.90.0.machine-lock",
+        ".paddock-install-1.90.0.machine-lock.holder",
+    ];
     let windows = |shims: &Path| {
         StandIn::new(shims, "uname")
             .stdout("MINGW64_NT-10.0")
@@ -956,7 +960,7 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
             1,
             "{err}"
         );
-        assert_eq!(files(&f), [".paddock-install-1.90.0.machine-lock"], "{err}");
+        assert_eq!(files(&f), LOCK, "{err}");
     }
     for (how, want) in [(Rustup::InstallsOk, 0), (Rustup::Fails, 1)] {
         let f = Fixture::new();
@@ -966,7 +970,7 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(want), "{err}");
         assert_eq!(err.matches("::error::").count(), want as usize, "{err}");
-        assert_eq!(files(&f), [".paddock-install-1.90.0.machine-lock"], "{err}");
+        assert_eq!(files(&f), LOCK, "{err}");
     }
 }
 

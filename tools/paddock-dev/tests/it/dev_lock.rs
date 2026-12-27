@@ -233,36 +233,26 @@ fn a_wait_has_an_end_and_says_so() {
     assert_eq!(end(holder).0, Some(0));
 }
 
-/// The next step of that message names the process that holds the lock. The command is run here as the message prints it.
-#[cfg(windows)]
+/// That message names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
+/// Git's Unix layer). A record that says nothing is "not known".
 #[test]
-fn the_command_in_the_message_finds_the_holder() {
+fn the_message_after_the_wait_names_the_holder() {
     let sides = sides!();
     let lock = Lock::new();
-    let holder = lock.holder(&sides[0], "true");
-    let (_, _, err) = end(lock.run(&sides[1], "0", "echo in"));
-    let command = err
-        .split_once("in PowerShell: ")
-        .and_then(|(_, rest)| rest.split_once("), then run ./dev"))
-        .expect(&err)
-        .0;
-    let found = || {
-        let out = TestCommand::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", command])
-            .output()
-            .unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let rows = text
-            .lines()
-            .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-            .count();
-        (rows, text)
-    };
-    let (rows, text) = found();
-    assert_eq!(rows, 1, "`{command}` printed: {text}");
+    let after = |lock: &Lock| end(lock.run(&sides[1], "0", "echo in")).2;
+    assert_eq!(end(lock.run(&sides[0], MOST, "true")).0, Some(0), "an earlier holder");
+    let mut holder = lock.run(&sides[0], MOST, "cat /proc/$PPID/winpid 2>/dev/null || echo $PPID; read -r go; true");
+    let mut id = String::new();
+    BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut id).unwrap();
+    let err = after(&lock);
+    assert!(err.contains(&format!(". Process {} holds it. Next step:", id.trim())), "{err}");
+    std::fs::write(lock.dir.path().join("the.lock.holder"), "").unwrap();
+    let err = after(&lock);
+    assert!(
+        err.contains("Which process holds it is not known") && err.contains("Next step:"),
+        "{err}"
+    );
     assert_eq!(end(holder).0, Some(0));
-    let (rows, text) = found();
-    assert_eq!(rows, 0, "nobody holds it any more: {text}");
 }
 
 /// "Another run holds it" is the only answer that is waited out. A lock that cannot be asked for is not a free one.

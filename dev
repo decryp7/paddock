@@ -182,6 +182,8 @@ run_bounded() {
 # git-private), so two jobs held "the" lock at once and built one tool twice (run 12351; measured in run 12361). `fcntl(..., 0x99, 1)`
 # (F_LCK_MANDATORY of Cygwin's fcntl.h) makes it a lock of Windows itself; "held" is then EBUSY. It is asked for again every half second:
 # that Cygwin's waiting form of this lock works is not measured. tests/it/dev_lock.rs runs this text.
+# Who has the lock writes its process id, on Windows the one that Windows knows, into <file>.holder (nobody else can read a file that is
+# locked there). Only the message after a wait that was too long reads it: whether the lock is held is the kernel's answer alone.
 # shellcheck disable=SC2016 # perl's variables, not the shell's
 under_lock_pl='
   my ($file, $most, $what) = (shift, shift, shift);
@@ -196,16 +198,23 @@ under_lock_pl='
     print STDERR "dev: another run is $what on this host; waiting for it (lock $file, at most $most s).\n" unless defined $since;
     $since = time unless defined $since;
     if (time - $since >= $most) {
-      (my $name = $file) =~ s{.*[/\\]}{};
-      my $who = $^O eq "msys" || $^O eq "cygwin"
-        ? "in PowerShell: Get-CimInstance Win32_Process | Where-Object Name -eq perl.exe | Where-Object CommandLine -like \"*$name*\" | Select-Object ProcessId, CreationDate"
-        : "lsof $file";
-      print STDERR "::error::./dev waited $most s for the lock $file. Next step: see which process holds it ($who), then run ./dev again.\n";
+      my $id = "";
+      if (open(my $r, "<", "$file.holder")) { $id = <$r> // ""; }
+      my $who = $id =~ /^([0-9]+)\n/ ? "Process $1 holds it" : "Which process holds it is not known ($file.holder does not say it)";
+      print STDERR "::error::./dev waited $most s for the lock $file. $who. Next step: see what that run is doing, or let it end, then run ./dev again.\n";
       exit 75;
     }
     select(undef, undef, undef, 0.5);
   }
   print STDERR "dev: waited ", time - $since, " s for the other run.\n" if defined $since;
+  my $id = $$;
+  if ($^O eq "msys" || $^O eq "cygwin") {
+    $id = "";
+    if (open(my $w, "<", "/proc/$$/winpid")) { $id = <$w> // ""; chomp $id; }
+  }
+  # The lock is held also where this cannot be written.
+  my $h;
+  (open($h, ">", "$file.holder") and print $h "$id\n" and close $h) or print STDERR "dev: cannot write $file.holder ($!): a run that waits cannot say who holds the lock.\n";
   my $rc = system(@ARGV);
   exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
 '
@@ -704,9 +713,9 @@ dirty=$(git -C "$root" status --porcelain --untracked-files=all -- $inputs)
 
 # PADDOCK_DEV_EXACT_HASH: this job runs the tool of that hash and no other, and it comes from main's store, which only main's CI writes.
 # It is kept in a folder of its own, bin-main, that nothing but this download fills: in `bin` lie the tools that branches built too, and a
-# tool says of itself what hash it has. Each use compares it with the checksum that came with it. Nothing is built, and a tool that cannot
-# be had ends the run. `ci run-test` names
-# main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
+# tool says of itself what hash it has. `dev` compares it with the checksum that came with it when it looks the tool up, not at each start of
+# a tool that a job has pinned. That finds a damaged or a swapped file; it doesn't stop a job of the same user, which can write both files.
+# Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
 # without a read token: they build their own (ADR 0022).
 exact=${PADDOCK_DEV_EXACT_HASH:-}
 if [ -n "$exact" ]; then
@@ -758,14 +767,18 @@ fi
 name="paddock-dev-$host$exe"
 
 # sum_of <file>: its SHA-256. Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex
-# only (run 9497).
+# only (run 9497). Fails, and prints nothing, when the file cannot be read or no such program is here: two unknown sums are not equal.
 sum_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    _sum=$(sha256sum "$1" | awk '{print $1}')
-    printf '%s\n' "${_sum#\\}"
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
+  if command -v sha256sum >/dev/null 2>&1; then _sum=$(sha256sum "$1"); else _sum=$(shasum -a 256 "$1"); fi || return 1
+  _sum=${_sum#\\}
+  _sum=${_sum%% *}
+  [ -n "$_sum" ] && printf '%s\n' "$_sum"
+}
+
+# is_mains <file>: it is the file that main's store gave: the checksum kept beside it is there, and it is this file's.
+is_mains() {
+  _kept=$(cat "$cache/.$name.sum" 2>/dev/null) && [ -n "$_kept" ] || return 1
+  _is=$(sum_of "$1") && [ "$_is" = "$_kept" ]
 }
 export PADDOCK_DEV_WRAPPER_HASH="$hash"
 
@@ -978,7 +991,7 @@ download_prebuilt() {
     esac
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
-  _got=$(sum_of "$_dl/$name")
+  _got=$(sum_of "$_dl/$name") || _got=
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
     echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
     rm -rf "$_dl"
@@ -1097,8 +1110,8 @@ cache="$home/$binroot/$hash"
 # replaces it by an atomic rename, and a failed probe is no proof (a slow `--version` on a loaded machine), while another run may
 # have pinned this path (`--print-binary`) or be about to start it.
 stale=
-if [ -e "$cache/$name" ] && [ -n "$exact" ] && [ "$(sum_of "$cache/$name")" != "$(cat "$cache/.$name.sum" 2>/dev/null)" ]; then
-  echo "dev: the cached tool binary $cache/$name is not the file that main's store gave (its checksum differs or is missing); downloading it again." >&2
+if [ -e "$cache/$name" ] && [ -n "$exact" ] && ! is_mains "$cache/$name"; then
+  echo "dev: the cached tool binary $cache/$name is not the file that main's store gave (its checksum differs or is not known); downloading it again." >&2
   stale=1
 elif [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
   echo "dev: the cached tool binary $cache/$name does not run or is not for hash $hash; rebuilding it." >&2
