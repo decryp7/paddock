@@ -1,0 +1,200 @@
+//! `under_lock` of `./dev`: one run at a time on the whole machine (roadmap 1778). The tests run the text of `dev` itself, on every system.
+//!
+//! On Windows each CI job may start its programs from its own copy of Git, and Git's Unix layer keeps a lock in a list of its own copy: two
+//! jobs held one lock at once and built one tool twice. So there each test runs with the holder and the waiter in different copies.
+//!
+//! No clock decides here: a waiter that says nothing has ended or got the lock, and both are read from its pipes.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use paddock_testkit::{TestChild, TestCommand};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// The lock's own part of `dev`: perl's text and the function that starts it.
+fn lock_text() -> String {
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev");
+    let text = std::fs::read_to_string(dev).unwrap().replace("\r\n", "\n");
+    let from = text.find("\nunder_lock_pl='").expect("perl's text in dev") + 1;
+    let rest = &text[from..];
+    let function = rest.find("\nunder_lock() {").expect("the function in dev") + 1;
+    let end = function + rest[function..].find('\n').unwrap();
+    rest[..end].to_string()
+}
+
+/// The folders whose programs the holder and the waiter use: this system's own twice, on Windows two copies of Git.
+#[cfg(not(windows))]
+fn two_sides() -> Option<[Option<PathBuf>; 2]> {
+    Some([None, None])
+}
+
+/// The Git this job runs with (the runner's private copy) and the installed one it was copied from. `None`: this Git is no copy, so there is
+/// no second one to look at.
+#[cfg(windows)]
+fn two_sides() -> Option<[Option<PathBuf>; 2]> {
+    let out = TestCommand::new("git").arg("--exec-path").output().unwrap();
+    let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let copy = exec.ancestors().nth(3).unwrap().to_path_buf();
+    let owner = copy.join(paddock_dev::ci_isolation::git_copies::OWNER_FILE);
+    if !owner.try_exists().unwrap() {
+        return None;
+    }
+    let owner = std::fs::read_to_string(owner).unwrap();
+    let installed = owner
+        .lines()
+        .find_map(|l| l.strip_prefix("installed="))
+        .expect("the copy names the installed Git");
+    Some([copy, PathBuf::from(installed)].map(|git| Some(git.join("usr").join("bin"))))
+}
+
+macro_rules! sides {
+    () => {
+        match two_sides() {
+            Some(sides) => sides,
+            None => paddock_testkit::not_measured!("this Git is no private copy, so there is no second copy that could overlook its lock"),
+        }
+    };
+}
+
+struct Lock {
+    dir: tempfile::TempDir,
+}
+
+impl Lock {
+    fn new() -> Lock {
+        Lock::of(&lock_text())
+    }
+
+    fn of(text: &str) -> Lock {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lock.sh"), format!("{text}\nunder_lock \"$@\"\n")).unwrap();
+        Lock { dir }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("the.lock")
+    }
+
+    /// Runs the shell text `under` under the lock, with the programs of `side`. In it `$DONE` names a file that the holder makes last.
+    fn run(&self, side: &Option<PathBuf>, most: &str, under: &str) -> TestChild {
+        let mut c = match side {
+            Some(bin) => {
+                let mut c = TestCommand::new(bin.join("sh.exe"));
+                c.path_first(bin);
+                c
+            }
+            None => TestCommand::new("sh"),
+        };
+        c.arg(self.dir.path().join("lock.sh"))
+            .arg(self.file())
+            .args([most, "building it", "sh", "-c", under])
+            .env("DONE", self.dir.path().join("done"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c.spawn().unwrap()
+    }
+
+    /// A run that has the lock and keeps it until it is told to go on.
+    fn holder(&self, side: &Option<PathBuf>, then: &str) -> TestChild {
+        let mut holder = self.run(side, "60", &format!("echo in; read -r go; {then}"));
+        let mut line = String::new();
+        BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "in", "the first run gets the lock");
+        holder
+    }
+}
+
+/// Reads until the run says that it waits; what it said instead when it ended.
+fn says_that_it_waits(waiter: &mut TestChild) -> Result<(), String> {
+    let mut err = BufReader::new(waiter.stderr.as_mut().unwrap());
+    let mut said = String::new();
+    while err.read_line(&mut said).unwrap() > 0 {
+        if said.contains("another run is building it on this host; waiting for its build") {
+            return Ok(());
+        }
+    }
+    Err(said)
+}
+
+/// What the run printed, and its exit code.
+fn end(mut run: TestChild) -> (Option<i32>, String, String) {
+    drop(run.stdin.take());
+    let (mut out, mut err) = (String::new(), String::new());
+    run.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    run.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    (run.wait().unwrap().code(), out.trim().to_string(), err)
+}
+
+#[test]
+fn a_second_run_waits_until_the_first_one_is_done_and_the_exit_code_is_the_commands() {
+    let sides = sides!();
+    for (held_by, asked_by) in [(0, 1), (1, 0), (0, 0)] {
+        let lock = Lock::new();
+        let mut holder = lock.holder(&sides[held_by], "echo x >\"$DONE\"; exit 7");
+        let mut waiter = lock.run(&sides[asked_by], "60", "[ -e \"$DONE\" ] && echo after || echo beside");
+        if let Err(said) = says_that_it_waits(&mut waiter) {
+            panic!("two runs had the lock at once (holder {held_by}, asked by {asked_by}): {said}");
+        }
+        holder.stdin.take().unwrap().write_all(b"go\n").unwrap();
+        assert_eq!(end(holder).0, Some(7));
+        let (code, out, err) = end(waiter);
+        assert_eq!((code, out.as_str()), (Some(0), "after"), "{err}");
+    }
+}
+
+/// The holder ends without a word, and what it had started goes on: the lock is free at once, for the other copy of Git too.
+#[test]
+fn a_holder_that_was_killed_leaves_no_lock_behind() {
+    let sides = sides!();
+    let lock = Lock::new();
+    // The parent of the command is the perl that holds the lock, a program of this test; 1 would mean that it is gone already.
+    let mut holder = lock.holder(&sides[0], "[ \"$PPID\" -gt 1 ] && kill -9 \"$PPID\"; read -r go; echo x >\"$DONE\"");
+    let mut waiter = lock.run(&sides[1], "60", "[ -e \"$DONE\" ] && echo after || echo while-it-goes-on");
+    says_that_it_waits(&mut waiter).unwrap();
+    let mut told = holder.stdin.take().unwrap();
+    told.write_all(b"go\n").unwrap();
+    let (code, out, err) = end(waiter);
+    assert_eq!((code, out.as_str()), (Some(0), "while-it-goes-on"), "{err}");
+    drop(told);
+    assert_ne!(end(holder).0, Some(0), "its perl was killed");
+}
+
+#[test]
+fn a_wait_has_an_end_and_says_so() {
+    let sides = sides!();
+    let lock = Lock::new();
+    let holder = lock.holder(&sides[0], "true");
+    let (code, out, err) = end(lock.run(&sides[1], "0", "echo in"));
+    assert_eq!((code, out.as_str()), (Some(75), ""), "{err}");
+    assert!(err.contains("::error::./dev waited 0 s for the lock"), "{err}");
+    assert_eq!(end(holder).0, Some(0));
+}
+
+/// "Another run holds it" is the only answer that is waited out. A lock that cannot be asked for is not a free one.
+#[test]
+fn a_lock_that_cannot_be_asked_for_ends_the_run_and_the_command_does_not_run() {
+    let sides = sides!();
+    let lock = Lock::new();
+    std::fs::create_dir(lock.file()).unwrap();
+    let (code, out, err) = end(lock.run(&sides[0], "60", "echo in"));
+    assert_eq!(out, "", "{err}");
+    assert_ne!(code, Some(0));
+    assert!(
+        err.contains("::error::./dev cannot open the lock") && err.contains("Next step:"),
+        "{err}"
+    );
+}
+
+/// The same when Git's Unix layer refuses to make it a lock of the whole machine: a call that it does not know, in place of the real one.
+#[cfg(windows)]
+#[test]
+fn a_lock_that_cannot_be_the_machines_ends_the_run() {
+    let sides = sides!();
+    let text = lock_text();
+    assert_eq!(text.matches("0x99").count(), 1);
+    let (code, out, err) = end(Lock::of(&text.replace("0x99", "0x7777")).run(&sides[0], "60", "echo in"));
+    assert_eq!(out, "", "{err}");
+    assert_ne!(code, Some(0));
+    assert!(err.contains("a lock for the whole machine"), "{err}");
+}

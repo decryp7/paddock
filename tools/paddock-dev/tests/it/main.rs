@@ -76,6 +76,7 @@ mod coverage_profiles;
 mod deny_flags;
 mod dev_bin;
 mod dev_kit_steps;
+mod dev_lock;
 mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
