@@ -5532,4 +5532,5 @@ agents (1-minute load 11 to 27), so the times are an indication; the numbers of 
 | 4, test children of `paddock-proc` without a profile | 7058 | 0 | 0 | 95.68 % |
 
 - The chain test alone: 48 of 120 runs left a damaged file; without the children's profiles 0 of 120.
-- The look itself takes 0.3 s for 7501 files of 272 bytes (dev Mac, 27 December 2026); with the real files it is not measured.
+- `./dev coverage-profiles` over the profiles of a suite (7147 files, 2.2 GB, load 24 to 34, runs 12602 and 12604): 4.4 to 5.0 s in 4 calls; the
+  same merge with `llvm-profdata` alone 4.0 to 4.8 s.

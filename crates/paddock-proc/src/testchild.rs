@@ -352,8 +352,11 @@ fn a_child_does_not_write_into_the_coverage_of_the_tests() {
     let ready = with_ready_file(Mode::PrintEnv, &dir.path().join("ready"));
     assert_eq!(told(ready).as_ref(), Some(&without));
     let mut control = child(Mode::PrintEnv);
-    control.env("LLVM_PROFILE_FILE", "elsewhere");
-    assert_eq!(told(control).unwrap(), "LLVM_PROFILE_FILE=elsewhere");
+    // In the test's own folder: under a coverage run this child does write it.
+    let elsewhere = dir.path().join("elsewhere.profraw");
+    control.env("LLVM_PROFILE_FILE", &elsewhere);
+    let with = format!("LLVM_PROFILE_FILE={}", elsewhere.display());
+    assert_eq!(told(control).unwrap(), with);
 }
 
 #[test]

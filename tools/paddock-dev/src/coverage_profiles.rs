@@ -12,7 +12,7 @@
 //!   profile and an answer of `llvm-profdata` that this file does not know.
 //!
 //! Whether a profile is whole is `llvm-profdata`'s to say, the one of the toolchain that wrote it, in one call for all files
-//! (0.3 s for 7500 small ones). It says nothing about empty files, so those are read from their size.
+//! (4 to 5 s for 7100 files of 2.2 GB on the Linux runner; docs/benchmarks.md). It says nothing about empty files, so those are read from their size.
 //!
 //! A program that was ended before it began to write leaves no file. Nobody can count those here, and the line says so.
 use clap::Args;
