@@ -6,6 +6,11 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { makeTempDir } from './helpers.mjs';
 
+test('git starts no background maintenance in a test file that imports the helpers', () => {
+  const get = (key) => spawnSync('git', ['config', '--get', key], { encoding: 'utf8' }).stdout.trim();
+  assert.deepEqual([get('maintenance.auto'), get('gc.auto')], ['false', '0']);
+});
+
 // makeApp's folders went into the system temp folder and were never removed: 730,000 `x9-fixture-*` folders piled up there,
 // and Chrome, which reads through that folder when it quits, then took over 5 s to close (Spotter's close test, CI 8334,
 // 8341, 8346). A process that uses makeApp leaves nothing behind in its temp folder.
