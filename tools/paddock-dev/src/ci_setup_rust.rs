@@ -38,6 +38,7 @@ use paddock_ci_config::settings::{
     PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
+use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -75,23 +76,37 @@ pub fn legacy_mount_entries() -> Vec<String> {
 /// job still running on this host keeps using them and touches them.
 const LEGACY_IDLE: Duration = Duration::from_secs(24 * 3600);
 
-/// The newest modification time of `dir` and of the folders below it, to `depth` levels and at most `budget` folders.
-fn newest_folder_mtime(dir: &Path, depth: u32, budget: &mut u32) -> std::time::SystemTime {
-    let mut newest = std::fs::symlink_metadata(dir)
-        .and_then(|m| m.modified())
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+/// The newest modification time of `dir` and of the folders below it, to `depth` levels and at most `budget` folders. `Err` when one of
+/// them cannot be read: a job may be using it. One that went away meanwhile counts for nothing.
+fn newest_folder_mtime(dir: &Path, depth: u32, budget: &mut u32) -> Result<std::time::SystemTime, String> {
+    let told = |e: std::io::Error| format!("{} cannot be read: {e}", dir.display());
+    let gone = std::time::SystemTime::UNIX_EPOCH;
+    let mut newest = match there(std::fs::symlink_metadata(dir).and_then(|m| m.modified())) {
+        There::Yes(at) => at,
+        There::No => return Ok(gone),
+        There::NotKnown(e) => return Err(told(e)),
+    };
     if depth == 0 || *budget == 0 {
-        return newest;
+        return Ok(newest);
     }
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                *budget = budget.saturating_sub(1);
-                newest = newest.max(newest_folder_mtime(&e.path(), depth - 1, budget));
-            }
+    let entries = match there(std::fs::read_dir(dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>)) {
+        There::Yes(entries) => entries,
+        There::No => return Ok(gone),
+        There::NotKnown(e) => return Err(told(e)),
+    };
+    for e in entries {
+        if e.file_type().map_err(told)?.is_dir() {
+            *budget = budget.saturating_sub(1);
+            newest = newest.max(newest_folder_mtime(&e.path(), depth - 1, budget)?);
         }
     }
-    newest
+    Ok(newest)
+}
+
+/// Whether nothing touched the legacy folder `dir` for [`LEGACY_IDLE`]. A time in the future is no such proof.
+fn legacy_is_idle(dir: &Path) -> Result<bool, String> {
+    let newest = newest_folder_mtime(dir, 4, &mut 20_000)?;
+    Ok(newest.elapsed().is_ok_and(|age| age >= LEGACY_IDLE))
 }
 
 /// How long the sccache client waits for a server to start, in milliseconds (`server_startup_timeout_ms` of the config file named by
@@ -1261,10 +1276,16 @@ impl Step<'_> {
             if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 continue;
             }
-            let mut budget = 20_000;
-            let newest = newest_folder_mtime(&path, 4, &mut budget);
-            if newest.elapsed().is_ok_and(|age| age < LEGACY_IDLE) {
-                continue;
+            match legacy_is_idle(&path) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    self.say(format!(
+                        "::warning::sccache: the old {} stays, because it is not known whether a job uses it: {why}. Next: make it readable, or delete it when no job runs.",
+                        path.display()
+                    ));
+                    continue;
+                }
             }
             match crate::safe_remove::remove_in_mount(root, &path, home_dir.as_deref()) {
                 Ok(true) => removed.push(name),
@@ -1900,5 +1921,36 @@ mod tests {
         assert!(dockerfile.contains(&format!("SCCACHE_VERSION={SCCACHE_VERSION}")));
         assert!(dockerfile.contains(pin_for("Linux", "x86_64").unwrap().sha256));
         assert!(dockerfile.contains(pin_for("Linux", "aarch64").unwrap().sha256));
+    }
+
+    /// An old folder goes only when it is known that no job touched it for a day.
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_folder_that_cannot_be_read_is_not_idle() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("npm");
+        let below = old.join("a");
+        std::fs::create_dir_all(&below).unwrap();
+        let set = |dir: &Path, at: std::time::SystemTime| std::fs::File::open(dir).unwrap().set_modified(at).unwrap();
+        let now = std::time::SystemTime::now();
+        let long_ago = now - LEGACY_IDLE * 2;
+        set(&below, long_ago);
+        set(&old, long_ago);
+        assert_eq!(legacy_is_idle(&old), Ok(true));
+        assert_eq!(
+            legacy_is_idle(&d.path().join("gone")),
+            Ok(true),
+            "nothing is there that a job could use"
+        );
+        set(&below, now);
+        assert_eq!(legacy_is_idle(&old), Ok(false));
+        set(&below, now + LEGACY_IDLE);
+        assert_eq!(legacy_is_idle(&old), Ok(false), "a time in the future");
+        set(&below, long_ago);
+        let _shut = paddock_testkit::shut_folder(&below, 0o000);
+        if std::fs::read_dir(&below).is_ok() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file or folder", "run it as another user");
+        }
+        assert!(legacy_is_idle(&old).unwrap_err().contains("cannot be read"));
     }
 }
