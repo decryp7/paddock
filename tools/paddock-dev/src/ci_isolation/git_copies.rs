@@ -12,7 +12,8 @@
 //! everything in it is that old. (2) The entries of this job's copy's `tmp` whose newest time (the later of made and changed, for the
 //! entry and all inside it) is older than `TMP_DAYS` are removed, the folder itself stays.
 //!
-//! The last use of a copy is the TEXT of its `used` file (else `made_utc` of its owner file), never a file time. The file system's times
+//! The last use of a copy is the TEXT of its `used` file (else `made_utc` of its owner file), never a file time. A copy whose text is no time
+//! goes by the rule for leftovers. The file system's times
 //! are read once into [`Stamp`] values and judged by pure functions, so no test ages a file by hand (a Mac moves the creation time with
 //! the changed one, Linux and Windows do not: runs 7904 and 8976, nightly 9727).
 
@@ -108,36 +109,39 @@ fn is_link(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink()
 }
 
-/// The times of `p` and everything inside it; a link counts as itself and is not entered. `None` (keep) when something cannot be read or
-/// there are more than `budget` entries.
-fn stamps_below(p: &Path, budget: usize) -> Option<Vec<Stamp>> {
+/// The times of `p` and everything inside it; a link counts as itself and is not entered, and what goes away meanwhile counts for nothing.
+/// `Err` (keep) when something cannot be read or there are more than `budget` entries.
+fn stamps_below(p: &Path, budget: usize) -> Result<Vec<Stamp>, String> {
     let mut out = Vec::new();
     let mut todo = vec![p.to_path_buf()];
     while let Some(at) = todo.pop() {
         if out.len() >= budget {
-            return None;
+            return Err(format!("it holds more than {budget} entries"));
         }
-        let m = std::fs::symlink_metadata(&at).ok()?;
+        let told = |e: std::io::Error| format!("{} cannot be read: {e}", at.display());
+        let m = match there(std::fs::symlink_metadata(&at)) {
+            There::Yes(m) => m,
+            There::No => continue,
+            There::NotKnown(e) => return Err(told(e)),
+        };
         out.push(Stamp::of(&m));
         if m.is_dir() && !is_link(&m) {
-            for e in std::fs::read_dir(&at).ok()? {
-                todo.push(e.ok()?.path());
+            let listed = std::fs::read_dir(&at).and_then(|rd| rd.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+            match there(listed) {
+                There::Yes(below) => todo.extend(below),
+                There::No => {}
+                There::NotKnown(e) => return Err(told(e)),
             }
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The time of the last job that took a copy: the text of its `used` file, else the `made_utc` line of its owner file.
-/// `None` when neither is there; `Err` when the one that counts holds no time.
-fn last_use(used: Option<&str>, owner: Option<&str>) -> Result<Option<SystemTime>, String> {
+/// `None` when neither is there, or the one that counts holds no time.
+fn last_use(used: Option<&str>, owner: Option<&str>) -> Option<SystemTime> {
     let made = || owner?.lines().find_map(|l| l.trim().strip_prefix("made_utc="));
-    let Some(text) = used.or_else(made).map(str::trim) else {
-        return Ok(None);
-    };
-    text.parse::<jiff::Timestamp>()
-        .map(|t| Some(SystemTime::from(t)))
-        .map_err(|_| format!("its last use, {text:?}, is no time"))
+    used.or_else(made)?.trim().parse::<jiff::Timestamp>().ok().map(SystemTime::from)
 }
 
 /// The `git-<16 hex>` a folder of the action's naming starts with, and what follows it.
@@ -201,15 +205,13 @@ fn claim<L>(mut unused: impl FnMut() -> Result<bool, String>, lock: impl FnOnce(
 /// Whether nothing used the folder `d` for `UNUSED_DAYS`.
 fn unused(d: &Path, leftover: bool, now: SystemTime) -> Result<bool, String> {
     let used = text_of(d, "used")?;
-    if leftover {
-        // Everything in it, and its last use if it was ever taken.
-        let taken = last_use(used.as_deref(), None)?;
-        return Ok(
-            stamps_below(d, BUDGET).is_some_and(|s| expired(&s, now, UNUSED_DAYS)) && taken.is_none_or(|t| older_than(t, now, UNUSED_DAYS))
-        );
+    let owner = if leftover { None } else { text_of(d, OWNER_FILE)? };
+    match last_use(used.as_deref(), owner.as_deref()) {
+        Some(at) if !older_than(at, now, UNUSED_DAYS) => Ok(false),
+        Some(_) if !leftover => Ok(true),
+        // A leftover, or no time to go by: everything in it counts.
+        _ => Ok(expired(&stamps_below(d, BUDGET)?, now, UNUSED_DAYS)),
     }
-    let owner = text_of(d, OWNER_FILE)?;
-    Ok(last_use(used.as_deref(), owner.as_deref())?.is_some_and(|t| older_than(t, now, UNUSED_DAYS)))
 }
 
 /// Cleans the copies and this job's `tmp`; every outcome of a look is one line.
@@ -303,10 +305,10 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     }
 }
 
-/// The line for a copy that stays, because it cannot be told whether it may go.
+/// The line for a copy or an entry that stays, because it cannot be told whether it may go.
 fn not_known(copy: &Path, why: &str) -> String {
     format!(
-        "::warning::git-private: kept {0}: {why}. Next: when no job runs on this machine, make that file readable or delete {0}",
+        "::warning::git-private: kept {0}: {why}. Next: when no job runs on this machine, make it readable or delete {0}",
         copy.display()
     )
 }
@@ -327,8 +329,13 @@ fn sweep_tmp(copy: &Path, home: Option<&Path>, io: &mut Sinks<'_>, now: SystemTi
     };
     entries.sort();
     for e in entries {
-        if !stamps_below(&e, BUDGET).is_some_and(|s| expired(&s, now, TMP_DAYS)) {
-            continue;
+        match stamps_below(&e, BUDGET) {
+            Ok(stamps) if expired(&stamps, now, TMP_DAYS) => {}
+            Ok(_) => continue,
+            Err(why) => {
+                io.say(not_known(&e, &why));
+                continue;
+            }
         }
         // A link is removed as a link, never followed.
         match crate::safe_remove::remove_under(&tmp, &e, home) {
@@ -516,9 +523,10 @@ mod tests {
         let m = std::fs::metadata(d.path().join("f")).unwrap();
         let read = Stamp::of(&m);
         assert_eq!((read.modified, read.created), (m.modified().ok(), m.created().ok()));
-        assert_eq!(stamps_below(d.path(), 10).map(|s| s.len()), Some(2));
-        assert_eq!(stamps_below(d.path(), 1), None, "too many entries keep");
-        assert_eq!(stamps_below(&d.path().join("gone"), 10), None, "what cannot be read keeps");
+        assert_eq!(stamps_below(d.path(), 10).map(|s| s.len()), Ok(2));
+        assert_eq!(stamps_below(d.path(), 1), Err("it holds more than 1 entries".into()));
+        assert_eq!(stamps_below(&d.path().join("gone"), 10), Ok(vec![]));
+        assert!(!expired(&[], SystemTime::now(), 0), "what is gone needs no removal");
     }
 
     #[test]
@@ -536,14 +544,11 @@ mod tests {
     fn the_last_use_comes_from_text() {
         let (used, owner) = ("2026-01-02T00:00:00.1234567Z\r\n", "x\nmade_utc=2025-01-02T00:00:00.0000000Z\n");
         let time = |t: &str| SystemTime::from(t.parse::<jiff::Timestamp>().unwrap());
-        assert_eq!(last_use(Some(used), Some(owner)), Ok(Some(time("2026-01-02T00:00:00.1234567Z"))));
-        assert_eq!(last_use(None, Some(owner)), Ok(Some(time("2025-01-02T00:00:00Z"))));
-        assert_eq!(last_use(None, Some("x")), Ok(None));
-        let why = last_use(Some("t"), Some(owner)).unwrap_err();
-        assert!(
-            why.contains("is no time"),
-            "the older day in the owner file does not stand in for it: {why}"
-        );
+        assert_eq!(last_use(Some(used), Some(owner)), Some(time("2026-01-02T00:00:00.1234567Z")));
+        assert_eq!(last_use(None, Some(owner)), Some(time("2025-01-02T00:00:00Z")));
+        assert_eq!(last_use(None, Some("x")), None);
+        let damaged = last_use(Some("t"), Some(owner));
+        assert_eq!(damaged, None, "the older day in the owner file does not stand in for it");
     }
 
     #[test]
@@ -604,6 +609,41 @@ mod tests {
         }
         let said = run(&temp, None);
         assert!(!c.try_exists().unwrap(), "control: {said}");
+    }
+
+    /// A copy whose `used` holds no time goes by itself, once everything in it is old enough.
+    #[test]
+    fn a_copy_with_damaged_text_goes_like_a_leftover() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let c = copy(&r, "git-aaaa", true);
+        std::fs::write(c.join("used"), "2020-01-\0").unwrap();
+        let said = run(&temp, None);
+        assert!(c.try_exists().unwrap(), "a job may have cut the text just now: {said}");
+        let said = run_at(&temp, None, SystemTime::now() + DAY * 3);
+        assert!(!c.try_exists().unwrap(), "{said}");
+    }
+
+    /// A leftover and an entry of `tmp` that can't be looked into stay, and a person hears why.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_looked_into_stays_with_its_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let left = copy(&r, "git-0123456789abcdef.part-42", false);
+        let mine = copy(&r, "git-3333", true);
+        let entry = mine.join("tmp/entry");
+        std::fs::create_dir(&entry).unwrap();
+        let _shut = [left.join("tmp"), entry.clone()].map(|p| paddock_testkit::shut_folder(&p, 0o000));
+        if std::fs::read_dir(&entry).is_ok() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file or folder", "run it as another user");
+        }
+        let said = run_at(&temp, Some(&mine), SystemTime::now() + DAY * 30);
+        assert!(left.try_exists().unwrap() && entry.try_exists().unwrap(), "{said}");
+        for kept in [&left, &entry] {
+            assert!(said.contains(&format!("kept {}: ", kept.display())), "{said}");
+        }
+        assert_eq!(said.matches("cannot be read").count(), 2, "{said}");
     }
 
     #[cfg(windows)]
@@ -886,9 +926,7 @@ mod tests {
             "made from the small Git: {owner}"
         );
         assert!(
-            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None)
-                .unwrap()
-                .is_some()
+            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some()
                 && paddock_testkit::path::is_dir(copy.join("tmp"))
         );
         let (said, _, _) = job("runner", &small, &ps1, 2);
