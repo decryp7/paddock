@@ -45,7 +45,7 @@ pub trait Machine {
     fn has_program(&self, program: &str) -> bool;
     /// Runs a program (its `run:` and `ran:` lines go to `log`).
     fn run(&self, call: &ToolCall, log: &mut dyn Write) -> Result<Ran, String>;
-    /// Gives a folder to a user and group id.
+    /// Gives a file or folder to a user and group id; a link itself, never what it points to.
     fn chown(&self, path: &Path, uid: u32) -> Result<(), String>;
 }
 
@@ -81,7 +81,7 @@ impl Machine for Real<'_> {
     fn chown(&self, path: &Path, uid: u32) -> Result<(), String> {
         #[cfg(unix)]
         {
-            std::os::unix::fs::chown(path, Some(uid), Some(uid)).map_err(|e| e.to_string())
+            std::os::unix::fs::lchown(path, Some(uid), Some(uid)).map_err(|e| e.to_string())
         }
         #[cfg(not(unix))]
         {
@@ -173,8 +173,28 @@ impl Private {
 
 impl Drop for Private {
     fn drop(&mut self) {
-        let _ = crate::safe_remove::delete_folder(&self.0);
+        if let Err(e) = crate::safe_remove::delete_folder(&self.0) {
+            eprintln!("::warning::{NAME}: the folder {} stays: {e}. Remove it by hand.", self.0.display());
+        }
     }
+}
+
+/// Gives `root` and every folder in it back to root, from the outside in: the tests ran as somebody else, and root reads and deletes
+/// what is theirs only with a right that a job can lack. A folder that is ours already cannot be exchanged under the walk.
+fn take_back(machine: &dyn Machine, root: &Path) -> Result<(), String> {
+    let mut open = vec![root.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        let said = |e: String| format!("{}: {e}", dir.display());
+        machine.chown(&dir, 0).map_err(said)?;
+        for entry in std::fs::read_dir(&dir).map_err(|e| said(e.to_string()))? {
+            let entry = entry.map_err(|e| said(e.to_string()))?;
+            // The kind of the entry itself: a link to a folder is no folder here.
+            if entry.file_type().map_err(|e| said(e.to_string()))?.is_dir() {
+                open.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The command over the real machine.
@@ -398,6 +418,11 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
     let ran = machine.run(&call, &mut log);
     flush(&mut step, &mut log);
     let took = started.elapsed().as_secs();
+    if euid == 0
+        && let Err(e) = take_back(machine, &private.0)
+    {
+        step.say(format!("::warning::{NAME}: cannot take the tests' folder back from uid {uid}: {e}"));
+    }
     let failure = match ran {
         Ok(r) if r.success => None,
         Ok(r) => Some(r.how),
@@ -409,7 +434,10 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
                 step.say("The guardian's log:");
                 step.say(t.trim_end());
             }
-            Err(_) => step.say(format!("The guardian wrote no log ({})", guardian_log.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                step.say(format!("The guardian wrote no log ({})", guardian_log.display()));
+            }
+            Err(e) => step.say(format!("The guardian's log {} cannot be read: {e}", guardian_log.display())),
         }
         text.push_str(&format!("| `{TESTS}` | uid {uid} | failed ({how}) | {took} s |\n"));
         write_summary(&summary, &text);
@@ -614,9 +642,12 @@ mod tests {
         );
         assert_eq!(started.len(), 3, "{started:?}");
         let chowned = f.chowned.lock().unwrap().clone();
-        // The private folder and the folder nextest extracts the archive into.
-        assert_eq!(chowned.len(), 2);
-        assert!(chowned.iter().all(|c| c.1 == 4242));
+        // The folder nextest extracts the archive into and the private one around it; after the tests both come back, the outer one first.
+        let uids: Vec<u32> = chowned.iter().map(|c| c.1).collect();
+        assert_eq!(uids, [4242, 4242, 0, 0]);
+        let (inner, outer) = (&chowned[0].0, &chowned[1].0);
+        assert!(inner.starts_with(outer) && inner != outer, "{chowned:?}");
+        assert_eq!((&chowned[2].0, &chowned[3].0), (outer, inner));
         assert!(out.contains("Running as uid 4242: setpriv "), "{out}");
         assert!(out.ends_with("The guardian's acting tests passed as uid 4242\n"), "{out}");
         assert!(summary.contains("| `guardian::` | uid 4242 | passed |"), "{summary}");
