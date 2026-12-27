@@ -6,7 +6,6 @@
 use crate::procutil::*;
 use paddock_testkit::TestCommand;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -33,8 +32,7 @@ const HOLD_MAX: &str = "500";
 
 fn exe(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    paddock_testkit::exe::write_program(path, text).unwrap();
 }
 
 fn rig() -> Rig {

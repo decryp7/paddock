@@ -999,11 +999,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_real_compiler_gets_the_pin_and_installs_nothing() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let rustc = d.path().join("rustc");
-        std::fs::write(&rustc, "#!/bin/sh\necho \"$1 $RUSTUP_TOOLCHAIN $RUSTUP_AUTO_INSTALL\"\n").unwrap();
-        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&rustc, "#!/bin/sh\necho \"$1 $RUSTUP_TOOLCHAIN $RUSTUP_AUTO_INSTALL\"\n").unwrap();
         let said = Real.compiler(rustc.to_str().unwrap(), Some("1.2.3"), d.path()).unwrap();
         assert_eq!(said, "-vV 1.2.3 0\n");
     }

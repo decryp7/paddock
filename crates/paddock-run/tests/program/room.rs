@@ -25,9 +25,7 @@ fn world() -> (World, String) {
         "#!/bin/sh\nname=$1; [ $# -gt 3 ] && name=$2\necho \"$DEVKIT_RUN_ROOM $*\" > \"${{0%/*}}/at.$name\"\n{}\n",
         crate::wait_flag_loop!("${0%/*}/flag", "${0%/*}")
     );
-    std::fs::write(&tool, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&tool, mode).unwrap();
+    paddock_testkit::exe::write_program(&tool, script).unwrap();
     let tool = tool.to_str().unwrap().into();
     (w, tool)
 }

@@ -180,14 +180,13 @@ fn the_fake_sccache_as_written_holds_no_unreplaced_placeholder_and_waits_as_long
 }
 
 fn world(mode: Mode) -> World {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let cache = home.path().join("cache").display().to_string();
     let tools = home.path().join("fakebin");
     std::fs::create_dir_all(&tools).unwrap();
     // A compiler that answers `-vV` at once.
     let rustc = tools.join("rustc");
-    std::fs::write(&rustc, "#!/bin/sh\necho 'rustc 1.0.0'\n").unwrap();
+    paddock_testkit::exe::write_program(&rustc, "#!/bin/sh\necho 'rustc 1.0.0'\n").unwrap();
     let server = FakeServer::start(mode, &cache);
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("PADDOCK_DEV_HOME".into(), home.path().display().to_string());
@@ -196,10 +195,7 @@ fn world(mode: Mode) -> World {
     env.insert("SCCACHE_SERVER_PORT".into(), server.port.to_string());
     let bin = install_path(&env).unwrap();
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    std::fs::write(&bin, script()).unwrap();
-    for p in [&bin, &rustc] {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    paddock_testkit::exe::write_program(&bin, script()).unwrap();
     // What `./dev sccache env` did once on this machine.
     crate::local_sccache::write_shim(&bin).unwrap();
     let program = bin.display().to_string();
@@ -811,7 +807,6 @@ fn row(s: State) -> Row {
 
 #[test]
 fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
-    use std::os::unix::fs::PermissionsExt;
     let mut state = Some(State::Idle);
     let mut seen = 0;
     while let Some(s) = state {
@@ -832,12 +827,11 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
             Prep::OlderRelease => {
                 let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
                 std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-                std::fs::write(
+                paddock_testkit::exe::write_program(
                     &old,
                     script().replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \""),
                 )
                 .unwrap();
-                std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
                 program = Some(old.display().to_string());
             }
         }
@@ -890,17 +884,13 @@ fn shim_says(setup: impl FnOnce(&Path, u16), off: bool) -> (String, String) {
 }
 
 fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (String, String) {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("tools").join("sccache").join("0.20.1");
     std::fs::create_dir_all(&dir).unwrap();
     let real = dir.join("sccache");
-    std::fs::write(&real, "#!/bin/sh\necho VIA-SCCACHE\n").unwrap();
+    paddock_testkit::exe::write_program(&real, "#!/bin/sh\necho VIA-SCCACHE\n").unwrap();
     let rustc = home.path().join("rustc");
-    std::fs::write(&rustc, "#!/bin/sh\necho PLAIN-RUSTC\n").unwrap();
-    for p in [&real, &rustc] {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    paddock_testkit::exe::write_program(&rustc, "#!/bin/sh\necho PLAIN-RUSTC\n").unwrap();
     crate::local_sccache::write_shim(&real).unwrap();
     let shim = crate::local_sccache::rustc_wrapper_for(&real);
     std::fs::create_dir_all(home.path().join("sccache-run")).unwrap();
@@ -1029,21 +1019,17 @@ fn the_shim_says_so_once_per_bypass_window() {
 
 #[test]
 fn the_shim_gives_a_c_compile_the_client_variables_too() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("tools").join("sccache").join("0.22.0");
     std::fs::create_dir_all(&dir).unwrap();
     let real = dir.join("sccache");
     // The stand-in sccache prints its environment.
-    std::fs::write(&real, "#!/bin/sh\nenv\n").unwrap();
+    paddock_testkit::exe::write_program(&real, "#!/bin/sh\nenv\n").unwrap();
     let cc = home.path().join("cc");
-    std::fs::write(&cc, "#!/bin/sh\n").unwrap();
+    paddock_testkit::exe::write_program(&cc, "#!/bin/sh\n").unwrap();
     crate::local_sccache::write_shim(&real).unwrap();
     let shim = crate::local_sccache::rustc_wrapper_for(&real);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    for p in [&real, &cc] {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     std::fs::create_dir_all(home.path().join("sccache-run")).unwrap();
     let mut cmd = paddock_proc::command(&shim);
     cmd.arg(&cc)

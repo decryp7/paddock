@@ -642,11 +642,9 @@ fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish(
 /// Runs the script of the step `step` with only `env` set, in a folder whose `./dev` names `tool`; whether it passed, and what it printed.
 #[cfg(unix)]
 fn run_step(step: &str, tool: &str, env: &[(&str, &str)]) -> (bool, String) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let dev = dir.path().join("dev");
-    std::fs::write(&dev, format!("#!/bin/sh\necho '{tool}'\n")).unwrap();
-    std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
+    paddock_testkit::exe::write_program(&dev, format!("#!/bin/sh\necho '{tool}'\n")).unwrap();
     let mut c = paddock_testkit::TestCommand::new("bash");
     c.args(["-e", "-c", &step_script(&workflow(), Some("run-test"), step).unwrap()])
         .env_clear()

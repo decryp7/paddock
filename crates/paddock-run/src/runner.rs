@@ -1274,9 +1274,7 @@ mod tests {
         // The program's own path is always shown, so the value would be seen there.
         let program = dir.path().join(&value).join("say");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-        std::fs::write(&program, "#!/bin/sh\n").unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&program, mode).unwrap();
+        paddock_testkit::exe::write_program(&program, "#!/bin/sh\n").unwrap();
         let args = Argv::new([program.display().to_string(), "x".into()]);
         let over = run_into(
             &h,

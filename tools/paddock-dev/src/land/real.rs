@@ -1577,8 +1577,7 @@ mod tests {
         let x = git_in(dir, &["rev-parse", "fix/x"]);
         // A tool that only succeeds: `clean` also asks main's tool to drop the member worktrees of an earlier landing.
         let stub = root.path().join("stub-tool");
-        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&stub, "#!/bin/sh\nexit 0\n").unwrap();
         let mut p = Real::new(
             dir.to_path_buf(),
             Duration::from_secs(120),
@@ -1615,8 +1614,7 @@ mod tests {
             let mut p = ports_at(d.path(), &d.path().join("logs"));
             p.tool = d.path().join("tool");
             let text = format!("#!/bin/sh\n[ \"$1\" = wait ] || exit 3\necho \"run 7 finished: success\"\n{then}\n");
-            std::fs::write(&p.tool, text).unwrap();
-            std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(&p.tool, text).unwrap();
             assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
             assert_eq!(
                 p.tool.try_exists().unwrap(),
@@ -2340,10 +2338,9 @@ a7\trefs/heads/main
     /// Returns the calls file and the commit.
     #[cfg(unix)]
     fn prerequisites_fixture(dir: &Path, generators: &str, committed: &[(&str, &str)]) -> (PathBuf, String) {
-        use std::os::unix::fs::PermissionsExt;
         let calls = dir.join("calls.log");
         let tool = dir.join("stand-in-tool");
-        std::fs::write(
+        paddock_testkit::exe::write_program(
             &tool,
             format!(
                 "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
@@ -2351,9 +2348,7 @@ a7\trefs/heads/main
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
-        std::fs::set_permissions(dir.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
         git_in(dir, &["checkout", "-q", "-b", "side", "main"]);
         std::fs::create_dir_all(dir.join("docs/g")).unwrap();
         std::fs::write(dir.join("docs/generators.toml"), generators).unwrap();
@@ -2465,10 +2460,8 @@ a7\trefs/heads/main
     #[cfg(unix)]
     #[test]
     fn the_trees_tool_is_asked_for_once_and_worktree_ready_runs_through_it_and_a_missing_tool_is_an_error_before_any_check() {
-        use std::os::unix::fs::PermissionsExt;
         let write_exec = |path: &Path, text: &str| {
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(path, text).unwrap();
         };
         let d = repo();
         let logs = tempfile::tempdir().unwrap();
@@ -2527,15 +2520,13 @@ a7\trefs/heads/main
     #[cfg(unix)]
     #[test]
     fn what_is_installed_of_run_is_renewed_by_the_tool_that_landed() {
-        use std::os::unix::fs::PermissionsExt;
         let d = repo();
         let logs = tempfile::tempdir().unwrap();
         let (dir, front) = (d.path(), logs.path().join("front"));
         let calls = logs.path().join("calls.log");
         let tool = logs.path().join("stand-in-tool");
         let write_exec = |path: &Path, text: String| {
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(path, text).unwrap();
         };
         let answers = |code: i32| {
             write_exec(

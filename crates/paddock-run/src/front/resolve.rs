@@ -181,12 +181,11 @@ pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Result<PathBuf, Vec<Str
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     fn exe_in(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
-        std::fs::write(&p, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&p, "#!/bin/sh\n").unwrap();
         p
     }
 

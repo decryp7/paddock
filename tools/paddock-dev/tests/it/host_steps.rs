@@ -39,6 +39,12 @@ impl Fx {
         std::fs::write(p, text).unwrap();
     }
 
+    fn write_program(&self, rel: &str, text: &str) {
+        let p = self.p(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        paddock_testkit::exe::write_program(p, text).unwrap();
+    }
+
     /// A stand-in program at `rel` (its folder is made); install it when its answers are set.
     fn stand_in(&self, rel: &str) -> StandIn {
         let p = self.p(rel);
@@ -723,22 +729,18 @@ fn the_tag_script_fails_closed_when_the_file_system_cannot_say_and_removes_a_rea
 /// Runs the tag script from `fx`'s workspace with stand-in `cygpath`, a `cmd` that records its calls (`rmdir` succeeds) and a `powershell`
 /// that records its call and answers with `answer` (a shell snippet).
 fn tag_script(fx: &Fx, answer: &str) -> std::process::Output {
-    use std::os::unix::fs::PermissionsExt;
-    fx.write("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
-    fx.write(
+    fx.write_program("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
+    fx.write_program(
         "bin/cmd",
         &format!(
             "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *fsutil*) echo 'The system cannot find the file specified.'; exit 1;; esac\nexit 0\n",
             fx.p("calls").display()
         ),
     );
-    fx.write(
+    fx.write_program(
         "bin/powershell",
         &format!("#!/bin/sh\necho \"$*\" >> {}\n{answer}", fx.p("calls").display()),
     );
-    for n in ["bin/cygpath", "bin/cmd", "bin/powershell"] {
-        std::fs::set_permissions(fx.p(n), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let mut cmd = TestCommand::new("sh");
     cmd.args(["-c", "exec 2>&1; exec bash -e -o pipefail \"$0\" ui"])
         .arg(repo().join("conformance/ci/tag-node-caches.sh"))

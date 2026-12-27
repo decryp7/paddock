@@ -367,8 +367,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     #[cfg(unix)]
     {
         let tool = job.dir.path().join("vitest");
-        std::fs::write(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
-        std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
         // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
         let below = |id: &str| {
             let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);

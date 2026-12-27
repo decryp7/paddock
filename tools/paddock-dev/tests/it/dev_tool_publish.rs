@@ -466,10 +466,8 @@ fn the_upload_never_starts_what_it_uploads_and_the_build_refuses_the_write_token
     let mark = tempfile::tempdir().unwrap();
     let path = mark.path().join("started");
     let r = publish_with(&store, |d, line| {
-        use std::os::unix::fs::PermissionsExt;
         let f = d.join("paddock-dev-x86_64-unknown-linux-gnu");
-        std::fs::write(&f, format!("#!/bin/sh\ntouch '{}'\n", path.display())).unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&f, format!("#!/bin/sh\ntouch '{}'\n", path.display())).unwrap();
         let sum = TestCommand::new("shasum").args(["-a", "256"]).arg(&f).output().unwrap();
         let sum = String::from_utf8(sum.stdout).unwrap()[..64].to_string();
         let keep = line.len() - 64;
@@ -571,19 +569,11 @@ fn ci_publish(ci: &Store, case: &CiCase) -> CiRun {
     }
     // The tool the prebuild job holds: a stand-in that reports the hash it was built for.
     let tool = scratch.path().join("paddock-dev");
-    std::fs::write(
-        &tool,
-        format!(
+    paddock_testkit::exe::write_program(&tool, format!(
             "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\n  'ci role') [ \"$PADDOCK_TEST_ROLE\" = landing ] ;;\nesac\n# binary body {}\n",
             case.embedded.unwrap_or(&hash),
             hash
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+        )).unwrap();
     let mut cmd = TestCommand::new("bash");
     cmd.arg("-x")
         .arg(&script)

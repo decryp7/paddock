@@ -246,13 +246,7 @@ mod tests {
             std::fs::create_dir_all(at(folder)).unwrap();
             for tool in tools {
                 let file = at(folder).join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
-                std::fs::write(&file, "").unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-                        .unwrap();
-                }
+                paddock_testkit::exe::write_program(file, "").unwrap();
             }
         };
         has("before", &["npm"]);

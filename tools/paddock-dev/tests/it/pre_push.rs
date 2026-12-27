@@ -398,7 +398,6 @@ fn worktree_list_reads_its_own_repository_when_git_dir_names_another_one() {
 #[cfg(unix)]
 #[test]
 fn an_agents_push_leaves_what_the_server_has() {
-    use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let (mine, one, two) = base_and_pushed(d.path());
     let server = d.path().join("server.git");
@@ -414,8 +413,7 @@ fn an_agents_push_leaves_what_the_server_has() {
         dev.get_program().display(),
         mine.display()
     );
-    std::fs::write(&hook, text).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    paddock_testkit::exe::write_program(&hook, text).unwrap();
     let push = |agent: &str, args: &[&str]| {
         let mut c = paddock_testkit::TestCommand::new("git");
         for (name, value) in dev.get_envs() {

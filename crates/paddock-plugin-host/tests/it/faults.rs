@@ -364,12 +364,7 @@ fn a_plugin_that_cannot_be_started_at_all_is_a_counted_crash() {
     let rig = Rig::new();
     let dir = tempfile::tempdir().unwrap();
     let broken = dir.path().join("broken");
-    std::fs::write(&broken, "not a program").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    paddock_testkit::exe::write_program(&broken, "not a program").unwrap();
     let installed = rig.install_manifest(
         fixture::manifest("2.0", "paddock-plugin-fixture", ""),
         &broken,

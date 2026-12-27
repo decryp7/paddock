@@ -106,14 +106,12 @@ mod tests {
 
     /// A program that starts well and answers the hook's question with the shell lines `hook`, which find the call in `$call`.
     fn ask(hook: &str) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let copy = t.path().join("front-x");
         let text = format!(
             "#!/bin/sh\n[ \"$1\" = '{CHECK_ARG}' ] && {{ echo '{CHECK_SAID}'; exit 0; }}\ncall=$(cat)\n{hook}\n"
         );
-        std::fs::write(&copy, text).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&copy, text).unwrap();
         let said = works(&copy, Some(RULES));
         assert_eq!(
             std::fs::read_dir(t.path()).unwrap().count(),

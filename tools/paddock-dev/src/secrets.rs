@@ -600,8 +600,7 @@ mod tests {
             paddock_testkit::not_measured!(&why);
         }
         let ours = s.root().join("ours.sh");
-        std::fs::write(&ours, "#!/bin/sh\ncat \"$5\" >> \"$4\"\n").unwrap();
-        std::fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&ours, "#!/bin/sh\ncat \"$5\" >> \"$4\"\n").unwrap();
         s.commit(".gitattributes", "notes.md merge=lessons\n");
         let dev = "echo 'dev: building' >&2; cat %B >> %A; true";
         s.git(&["config", "merge.lessons.driver", dev]);
@@ -878,8 +877,7 @@ mod tests {
     fn another_version_of_the_program_has_not_looked() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("gitleaks");
-        std::fs::write(&fake, "#!/bin/sh\necho 8.0.0\n").unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&fake, "#!/bin/sh\necho 8.0.0\n").unwrap();
         let env = HashMap::from([
             ("PATH".to_string(), format!("{}:/bin:/usr/bin", d.path().display())),
             (

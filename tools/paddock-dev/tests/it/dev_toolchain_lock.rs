@@ -345,8 +345,7 @@ fn a_ps_that_lists_nothing_keeps_the_lock_of_an_owner_that_cannot_be_signalled()
     rig.write_record(&[&rig.live_pid().to_string(), "Mon 30 Nov 12:00:00 2026"]);
     let path = rig.tools(&["perl"]);
     let ps = Path::new(&path).join("ps");
-    std::fs::write(&ps, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    paddock_testkit::exe::write_program(&ps, "#!/bin/sh\nexit 0\n").unwrap();
     let o = rig.run(
         &find_tool("sh").unwrap(),
         &[("PATH", path)],
