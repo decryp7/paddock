@@ -550,6 +550,15 @@ impl Real {
 /// What reg.exe said: its exit code as yes or no, and its text. `Err`: it did not start, or we ended it before it answered.
 type Reg = Result<(bool, Result<String, String>), String>;
 
+/// The names of the Run values. Every Windows has the key, so an exit code that is not 0 says that it could not be read.
+fn run_values_of(reg: &dyn Fn(&[&str]) -> Reg) -> Result<Vec<String>, String> {
+    let (read, said) = reg(&["query", RUN_KEY])?;
+    if !read {
+        return Err(format!("reg query {RUN_KEY} ended with an error"));
+    }
+    said.map(|text| run_value_names(&text))
+}
+
 /// Deletes a registry key; whether it is gone. Only an exit code of `reg query` says that it was absent, which is nothing to delete. Without
 /// an answer the deletion is tried, and its answer counts.
 fn delete_key(reg: &dyn Fn(&[&str]) -> Reg, key: &str) -> bool {
@@ -625,8 +634,7 @@ impl Machine for Real {
     }
 
     fn run_values(&self) -> Result<Vec<String>, String> {
-        let (_, said) = self.reg(&["query", RUN_KEY])?;
-        said.map(|text| run_value_names(&text))
+        run_values_of(&|args| self.reg(args))
     }
 
     fn delete_run_value(&self, name: &str) -> bool {
@@ -1002,6 +1010,12 @@ mod tests {
     fn the_run_values_are_read_from_reg_query_output() {
         let text = "\nHKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\n    SecurityHealth    REG_EXPAND_SZ    C:\\x.exe\n    PaddockSetupTestMine99    REG_SZ    \"C:\\Program Files\\PaddockSetupTest-9-run\\app.exe\" --hidden\n\n";
         assert_eq!(run_value_names(text), ["SecurityHealth", "PaddockSetupTestMine99"]);
+        let values = |answer: Reg| run_values_of(&|_| answer.clone());
+        assert_eq!(values(Ok((true, Ok(text.into())))).unwrap().len(), 2);
+        assert_eq!(values(Ok((true, Ok(String::new())))), Ok(vec![]));
+        assert!(values(Ok((false, Ok(String::new())))).unwrap_err().contains("ended with an error"));
+        assert_eq!(values(Ok((true, Err("cut".into())))), Err("cut".into()));
+        assert_eq!(values(Err("it did not start".into())), Err("it did not start".into()));
     }
 
     #[test]
