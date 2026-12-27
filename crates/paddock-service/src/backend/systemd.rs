@@ -190,6 +190,8 @@ impl Systemd {
         let text = self.definition();
         let old_may_run = match there(self.sys.read(&self.unit_path)) {
             // Removed before, and perhaps its job never ended: only systemd can say it, and only before the new file is there.
+            // That `is-active` still says "active" then follows from the manual (systemd(1): a unit stays loaded in every state but inactive;
+            // systemctl(1), is-active), which doesn't name a removed file, and was not seen on a real machine.
             There::No => {
                 let runs = self.activity();
                 // One that isn't known counts as running: `register` starts the service anyway, so a restart is the safe answer.
