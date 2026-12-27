@@ -10,10 +10,11 @@
 use super::Ran;
 use jiff::{SignedDuration, Timestamp};
 use paddock_ci_config::settings::{PADDOCK_ADVISORY_DB_URL, Settings};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The address cargo-deny asks when a deny.toml names none (`db-urls`; ours name none, `tests/it/deny_flags.rs`).
+/// The address cargo-deny asks when a deny.toml names none (`db-urls`; ours may name none: a test in `tests/it/deny_flags.rs` refuses it).
 pub const SOURCE: &str = "https://github.com/RustSec/advisory-db";
 
 /// The branch cargo-deny reads.
@@ -93,6 +94,10 @@ pub fn address(settings: &Settings<'_>) -> Result<String, String> {
     let Some((scheme, rest)) = address.split_once("://").filter(|(s, _)| ["https", "http", "file"].contains(s)) else {
         return Err(format!("{name} is no address that starts with https://, http:// or file://"));
     };
+    // A second line in the value would stand in the log as a line of its own, which the runner may read as a command.
+    if address.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("{name} holds a space or a control character; name one address"));
+    }
     // The address is printed in every run. Its value is not repeated here: what stands before the `@` may be a password.
     if scheme != "file" && rest.split('/').next().is_some_and(|host| host.contains('@')) {
         return Err(format!(
@@ -103,13 +108,12 @@ pub fn address(settings: &Settings<'_>) -> Result<String, String> {
 }
 
 /// How many settings the environment gives git already (`GIT_CONFIG_COUNT`), so that ours come after them.
-pub fn settings_taken(count: Option<&str>) -> Result<usize, String> {
-    match count {
-        None | Some("") => Ok(0),
-        Some(n) => n
-            .parse()
-            .map_err(|_| format!("GIT_CONFIG_COUNT is {n:?}, which is no number, so git's settings can't be extended")),
-    }
+pub fn settings_taken(count: Option<OsString>) -> Result<usize, String> {
+    let Some(count) = count.filter(|c| !c.is_empty()) else {
+        return Ok(0);
+    };
+    let number = count.to_str().and_then(|n| n.parse().ok());
+    number.ok_or_else(|| format!("GIT_CONFIG_COUNT is {count:?}, which is no number, so git's settings can't be extended"))
 }
 
 /// Copies the list from `address` into a folder of its own below `under`. A list that is too old at `now` is refused.

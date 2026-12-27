@@ -109,7 +109,7 @@ fn files_the_tests_read() -> Vec<String> {
         // Written another way, a suite would not be seen below, and a change to it would plan no test.
         if path.ends_with("conformance_js_cases.rs") {
             let (all, seen) = (
-                text.matches("run_suite(&").count(),
+                text.matches("run_suite(").count() - text.matches("fn run_suite(").count(),
                 text.matches("run_suite(&repo().join(\"").count(),
             );
             assert!(

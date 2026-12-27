@@ -31,11 +31,12 @@ use clap::{Args, Subcommand};
 pub use judge::{Mode, Verdict, lines};
 use paddock_ci_config::settings::Settings;
 use paddock_cli::{CliError, Exit, Report};
-use paddock_env::ProcessVars;
+use paddock_env::{ProcessVars, Vars};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 pub use parse::{Finding, Fix, Measure, NPM_LEVELS, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Where the merge base's manifests are extracted, under the tool's own ignored build folder.
 const BASE_DIR: &str = "tools/paddock-dev/target/audit-base";
@@ -237,19 +238,25 @@ fn git(args: &[&str]) -> Ran {
     said(run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)))
 }
 
+/// The pause between two tries, so that the server gets time to come back.
+fn wait(pause: Duration) {
+    // clock: matter — the time itself is what a server that is busy needs.
+    std::thread::sleep(pause);
+}
+
 fn now() -> Result<jiff::Timestamp, String> {
     jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
         .map_err(|e| format!("the clock of this machine can't be read: {e}"))
 }
 
-/// The advisory list for this run, from the address in the environment.
-fn fetch_list(root: &Path) -> Result<Advisories, String> {
-    let address = list::address(&Settings::new(&ProcessVars))?;
-    let taken = list::settings_taken(std::env::var("GIT_CONFIG_COUNT").ok().as_deref())?;
-    let under = root.join(BASE_DIR);
-    let under = under.parent().unwrap_or(root);
-    // clock: matter — a pause between two tries, so that the server gets time to come back.
-    let list = list::fetch(&git, under, &address, now()?, &|d| std::thread::sleep(d))?;
+/// The advisory list for this run, from the address in `vars` (this process's environment).
+fn fetch_list(root: &Path, vars: &dyn Vars, pause: &dyn Fn(Duration)) -> Result<Advisories, String> {
+    let address = list::address(&Settings::new(vars))?;
+    let taken = list::settings_taken(vars.get("GIT_CONFIG_COUNT"))?;
+    // Each cargo-deny starts git in another folder, so the copy's path is an absolute one, also after `--root .`.
+    let root = std::path::absolute(root).map_err(|e| format!("the path of {} can't be read: {e}", root.display()))?;
+    let base = root.join(BASE_DIR);
+    let list = list::fetch(&git, base.parent().unwrap_or(&root), &address, now()?, pause)?;
     Ok(Advisories {
         env: list.child_env(taken)?,
         list,
@@ -515,7 +522,7 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
         AuditCommand::Nightly(a) => {
             let npm = a.npm();
             let root = root_of(a.root)?;
-            run(&Real, &root, &npm, a.enforce, &|| fetch_list(&root), None)
+            run(&Real, &root, &npm, a.enforce, &|| fetch_list(&root, &ProcessVars, &wait), None)
         }
         AuditCommand::Compare(a) => {
             let npm = a.common.npm();
@@ -524,7 +531,14 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
                 root: root.clone(),
                 base: a.base,
             };
-            run(&Real, &root, &npm, a.common.enforce, &|| fetch_list(&root), Some(&base))
+            run(
+                &Real,
+                &root,
+                &npm,
+                a.common.enforce,
+                &|| fetch_list(&root, &ProcessVars, &wait),
+                Some(&base),
+            )
         }
     }
 }

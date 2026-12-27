@@ -4,11 +4,11 @@
 use super::list::{List, PAUSES, address, fetch, settings_taken};
 use super::*;
 use paddock_ci_config::settings::EnvMap;
+use paddock_env::MapVars;
 use paddock_testkit::TestCommand;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
 
 const HOLE: &str = "RUSTSEC-2026-9999";
 const CRATE: &str = "paddock-invented";
@@ -56,11 +56,12 @@ fn copy_of(list: &Path, under: &Path) -> Result<List, String> {
     fetch(&super::git, under, &url(list), super::now()?, &no_pause)
 }
 
-fn advisories_of(list: List) -> Advisories {
-    Advisories {
-        env: list.child_env(0).unwrap(),
-        list,
-    }
+/// The function that the program calls, with `list` as the address and `git_has` settings of git in the environment already.
+fn fetched_as_in_a_run(root: &Path, list: &Path, git_has: &str) -> Result<Advisories, String> {
+    let vars = MapVars::new()
+        .with("PADDOCK_ADVISORY_DB_URL", url(list))
+        .with("GIT_CONFIG_COUNT", git_has);
+    super::fetch_list(root, &vars, &no_pause)
 }
 
 /// A `cargo deny` that finds nothing and writes down the environment it was given, and an `npm audit` that finds nothing.
@@ -110,12 +111,11 @@ fn workspaces(n: usize) -> tempfile::TempDir {
 fn nine_lockfiles_are_one_fetch_and_each_cargo_deny_reads_that_copy() {
     let list = list_with_a_hole_in(CRATE);
     let repo = workspaces(9);
-    let under = tempfile::tempdir().unwrap();
     let fetches = Cell::new(0);
     let copy = RefCell::new(String::new());
     let fetch = || {
         fetches.set(fetches.get() + 1);
-        let a = advisories_of(copy_of(list.path(), under.path())?);
+        let a = fetched_as_in_a_run(repo.path(), list.path(), "2")?;
         *copy.borrow_mut() = paddock_testkit::path::text(&a.list.copy);
         Ok(a)
     };
@@ -125,12 +125,17 @@ fn nine_lockfiles_are_one_fetch_and_each_cargo_deny_reads_that_copy() {
     assert_eq!(fetches.get(), 1, "one fetch for all lockfiles");
     let seen = deny.0.lock().unwrap();
     assert_eq!(seen.len(), 9);
-    let key = ("GIT_CONFIG_KEY_0".to_string(), format!("url.{}.insteadOf", copy.borrow()));
+    let key = ("GIT_CONFIG_KEY_2".to_string(), format!("url.{}.insteadOf", copy.borrow()));
     let value = (
-        "GIT_CONFIG_VALUE_0".to_string(),
+        "GIT_CONFIG_VALUE_2".to_string(),
         "https://github.com/RustSec/advisory-db".to_string(),
     );
-    assert!(seen.iter().all(|env| env.contains(&key) && env.contains(&value)), "{seen:?}");
+    let count = ("GIT_CONFIG_COUNT".to_string(), "3".to_string());
+    assert!(
+        seen.iter()
+            .all(|env| env.contains(&key) && env.contains(&value) && env.contains(&count)),
+        "{seen:?}"
+    );
     let first = r.text.lines().next().unwrap();
     let said = format!("audit: advisory list with 1 entries from {} (newest of 2", url(list.path()));
     assert!(first.starts_with(&said) && first.ends_with("Z, try 1)"), "{first}");
@@ -233,6 +238,8 @@ fn the_address_is_the_variable_or_github_and_never_holds_a_password() {
         "git.example/x",
         "--upload-pack=x://y",
         "ext::sh",
+        "https://git.example/x\n::error::hunter2",
+        "https://git.example/a hunter2",
     ] {
         let why = of(Some(refused)).expect_err(refused);
         assert!(why.contains("PADDOCK_ADVISORY_DB_URL"), "{why}");
@@ -244,16 +251,11 @@ fn the_address_is_the_variable_or_github_and_never_holds_a_password() {
 }
 
 #[test]
-fn the_settings_that_git_has_already_stay() {
+fn a_count_of_gits_settings_that_is_no_number_is_named() {
     assert_eq!(settings_taken(None), Ok(0));
-    assert_eq!(settings_taken(Some("")), Ok(0));
-    assert_eq!(settings_taken(Some("2")), Ok(2));
-    assert!(settings_taken(Some("two")).unwrap_err().contains("GIT_CONFIG_COUNT"));
-    let list = list_with_a_hole_in(CRATE);
-    let under = tempfile::tempdir().unwrap();
-    let env = copy_of(list.path(), under.path()).unwrap().child_env(2).unwrap();
-    assert!(env.iter().any(|(k, _)| k == "GIT_CONFIG_KEY_2"), "{env:?}");
-    assert!(env.contains(&("GIT_CONFIG_COUNT".to_string(), "3".to_string())), "{env:?}");
+    assert_eq!(settings_taken(Some("".into())), Ok(0));
+    assert_eq!(settings_taken(Some("2".into())), Ok(2));
+    assert!(settings_taken(Some("two".into())).unwrap_err().contains("GIT_CONFIG_COUNT"));
 }
 
 #[test]
@@ -283,6 +285,8 @@ fn a_list_older_than_eight_days_is_no_list() {
 
 /// The real cargo-deny reads our copy: it finds a hole that only this list knows, and nothing when the entry is for another crate. This
 /// is what tells us when a new cargo-deny no longer fetches the way we count on.
+/// Not on Windows: the audits run on Linux alone, and no step of ours puts cargo-deny on the Windows runner.
+#[cfg(not(windows))]
 #[test]
 fn the_real_cargo_deny_finds_what_only_our_copy_names() {
     let home = tempfile::tempdir().unwrap();
@@ -324,11 +328,10 @@ fn the_real_cargo_deny_finds_what_only_our_copy_names() {
         dir: "app".into(),
         file: "app/Cargo.lock".into(),
     };
-    let under = tempfile::tempdir().unwrap();
     // per-item: two lists, one cargo-deny each
     for (named, found) in [(CRATE, vec![HOLE.to_string()]), ("another-crate", vec![])] {
         let list = list_with_a_hole_in(named);
-        let mut a = advisories_of(copy_of(list.path(), under.path()).unwrap());
+        let mut a = fetched_as_in_a_run(tree.path(), list.path(), "").unwrap();
         a.env.push(own_home.clone());
         match audit_target(&Real, tree.path(), &target, &npm(), &Ok(a)) {
             Measure::Found(f) => assert_eq!(f.iter().map(|f| f.id.clone()).collect::<Vec<_>>(), found, "{named}"),
