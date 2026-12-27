@@ -432,6 +432,13 @@ pub struct FailedJob {
     pub results: results::Fetched,
 }
 
+/// Whether `log` goes on from the last FLAKY test in a summary to the end of that step. Later steps may have passed: they end without a line.
+fn step_ended(log: &str) -> bool {
+    let after = &log[log.rfind("FLKY-FL").or_else(|| log.rfind(" tests run:")).unwrap_or(0)..];
+    after.contains("##[error]Process completed with exit code")
+        || matches!(job_record::log_shows(Some(after)), job_record::LogShows::Failure(_))
+}
+
 /// Grades the failed jobs of a finished complete run of `workflow`. A job is test-only when every failed step is a test step
 /// ([`crate::plan_since::failure_is_tests`]) and its log shows only FLAKY tests; any other failed step is red. A job in which a test that must
 /// look could not is not measured (`step::looks::said_in`). `touched` is
@@ -493,6 +500,13 @@ pub fn grade_failures(
                 continue;
             }
             (Ok(()), None) => {}
+        }
+        // Only after the tests' summary does the step say which of them could not look.
+        if !step_ended(log) {
+            unread.push(format!(
+                "the log of job {name:?} stops before the end of the test step, so whether every test could look is not known"
+            ));
+            continue;
         }
         let t = touch.get_or_insert_with(|| {
             touched().map(|t| Touched {

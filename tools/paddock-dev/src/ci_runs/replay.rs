@@ -2109,6 +2109,15 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
     // Reached code: red, naming the test. Unread: not measured, never a pass.
     assert!(matches!(grade(Touch::Everything), GradedResult::Red(why) if why.contains("a FLAKY test")));
     assert!(matches!(grade(Touch::Unread), GradedResult::NotMeasured(why) if why.contains("cannot be read")));
+    // A log cut after the tests' summary may have lost the line of a test that could not look.
+    let mut cut = failed;
+    let log = cut.log.as_mut().unwrap();
+    log.truncate(log.find("##[error]Process completed").unwrap());
+    let r = grade_failures("ci.yml", &[cut], &expected, &mut || Touch::Nothing.read_with(&expected));
+    assert!(
+        matches!(&r, GradedResult::NotMeasured(why) if why.contains("stops before the end")),
+        "{r:?}"
+    );
 }
 
 #[test]
