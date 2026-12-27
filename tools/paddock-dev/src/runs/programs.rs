@@ -99,8 +99,12 @@ pub struct StepView {
     pub facts: Vec<Fact>,
     /// What of its record is not there.
     gaps: Vec<Gap>,
-    /// The machine while it ran; `None` when the step was over before the first reading.
-    pub machine: Option<Tight>,
+    /// The machine while it ran, reading by reading; none when the step was over before the first one.
+    pub readings: Vec<(Micros, Sample)>,
+    /// The processors of the machine, and its memory in bytes; `None` when the record does not say.
+    pub cores: Option<u64>,
+    /// See `cores`.
+    pub memory: Option<u64>,
 }
 
 #[cfg(test)]
@@ -115,8 +119,15 @@ impl StepView {
             groups: Vec::new(),
             facts,
             gaps: Vec::new(),
-            machine: None,
+            readings: Vec::new(),
+            cores: None,
+            memory: None,
         }
+    }
+
+    /// The writer left a line out.
+    pub(super) fn lose_a_line(&mut self) {
+        self.gaps.push(Gap::Dropped(1));
     }
 }
 
@@ -266,8 +277,8 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         .iter()
         .filter_map(|s| {
             let place = s.place()?;
-            let (at, work) = s.lines.iter().find_map(|l| match &l.event {
-                Event::StepStart(_, work, _) => Some((l.at, work.word())),
+            let (at, work, host) = s.lines.iter().find_map(|l| match &l.event {
+                Event::StepStart(_, work, about) => Some((l.at, work.word(), about.host.as_ref())),
                 _ => None,
             })?;
             let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
@@ -287,7 +298,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
             Some(StepView {
                 title: place.step.as_str().into(),
                 work: work.into(),
-                at: Micros::try_from(at).unwrap_or(Micros::MAX),
+                at: micros(at),
                 end,
                 groups,
                 facts: s
@@ -299,10 +310,18 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                     })
                     .collect(),
                 gaps,
-                machine: Tight::of(s.lines.iter().filter_map(|l| match &l.event {
-                    Event::Sample(sample) => Some(sample),
-                    _ => None,
-                })),
+                readings: s
+                    .lines
+                    .iter()
+                    .filter_map(|l| match &l.event {
+                        Event::Sample(sample) => Some((micros(l.at), *sample)),
+                        _ => None,
+                    })
+                    .collect(),
+                // conformance: dropped-error — `None` says that the machine did not tell
+                cores: host.and_then(|h| h.cores.ok()),
+                // conformance: dropped-error — as above
+                memory: host.and_then(|h| h.memory_bytes.ok()),
             })
         })
         .collect();
@@ -324,6 +343,10 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         out_of_memory: None,
         memory_unread: None,
     }
+}
+
+fn micros(at: u64) -> Micros {
+    Micros::try_from(at).unwrap_or(Micros::MAX)
 }
 
 pub(super) fn time(ms: u64) -> String {
@@ -364,6 +387,16 @@ pub fn ending(end: &End) -> String {
 }
 
 impl StepView {
+    /// Whether every line of its record is here.
+    pub(super) fn whole(&self) -> bool {
+        self.gaps.is_empty()
+    }
+
+    /// The tightest its machine was; `None` when the step was over before the first reading.
+    fn tight(&self) -> Option<Tight> {
+        Tight::of(self.readings.iter().map(|(_, s)| s))
+    }
+
     /// How long it took.
     pub fn took(&self) -> Measured<u64> {
         match &self.end {
@@ -479,7 +512,7 @@ impl JobPrograms {
                 out.push(format!("  its programs are not measured, {}", gap.why()));
             }
             out.extend(reused::lines(&s.facts).into_iter().map(|l| format!("  {l}")));
-            out.extend(s.machine.iter().map(|m| format!("  {}", m.text())));
+            out.extend(s.tight().iter().map(|m| format!("  {}", m.text())));
             out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
             // What else is missing, each in its line.
             for gap in &s.gaps {
@@ -517,7 +550,7 @@ impl JobPrograms {
             "steps": self.steps.iter().map(|s| json!({
                 "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": cut(&s.gaps).map(Gap::why),
                 "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
-                "machine": s.machine.map(|m| json!({
+                "machine": s.tight().map(|m| json!({
                     "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
                     "mostThreadsOfTheMachine": m.all_threads, "longestDiskAnswerMicros": m.disk_answer.map(disk_micros),
                     "diskAnswered": m.disk_answer.map(|a| matches!(a, DiskAnswer::After(_))),

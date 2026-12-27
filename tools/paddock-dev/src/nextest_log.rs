@@ -174,6 +174,13 @@ fn ended(line: &str) -> Option<Ended> {
     })
 }
 
+/// The try of a test that `line` (ANSI codes removed) says has failed: the test as `binary test`, and the seconds it took when they are there.
+pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
+    let e = ended(line).filter(|e| e.last == Last::Failed)?;
+    let ((binary, test), _) = e.test;
+    Some((format!("{binary} {test}"), e.secs))
+}
+
 /// The last status line of each test of a log, by iteration.
 fn last_lines(log: &str) -> BTreeMap<(TestId, u32), Last> {
     let ends = log.lines().filter_map(|l| ended(&plain(l)));

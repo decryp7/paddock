@@ -13,6 +13,9 @@ Conventional Commits; one semver tag for the whole repo.
 - The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
   a record of version 3 and names both versions.
 - `./dev runs log <run> --program` shows the longest answer of the disk of each step.
+- `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
+  without a reading. One sentence says whether this machine was full, or was not and another one was. It names no cause: that two machines
+  share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`).
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 

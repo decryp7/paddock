@@ -332,10 +332,17 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20 flaky test: shop::it network::a_refused_connection\n\
         \x20   tests/it/network.rs:506:5:\n\
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
+        \x20 the machines from 10:00:54 to 10:01:00 UTC, while the test ran and failed:\n\
+        \x20   a-runner (this job): no reading of it; a step of it without a reading for 1m11s\n\
+        \x20   not known of 1 jobs that ran then: docs: it sent no record, and its record step did not run\n\
         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";
     assert!(text.contains(want), "{text}");
     assert_eq!(value["failed"][0]["flakyTests"], json!(["shop::it network::a_refused_connection"]));
+    assert_eq!(
+        value["failed"][0]["machines"][0]["tests"],
+        json!(["shop::it network::a_refused_connection"])
+    );
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
 }
 

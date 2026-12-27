@@ -1,0 +1,552 @@
+//! How the machines of a run were while a test of it failed: every machine of the run side by side, from the readings the launcher wrote into
+//! the jobs' records. Pure. It names no cause: two machines of a run can share one computer, and nothing in the records says which do.
+//!
+//! A reading is about the time since the one before it, so the readings that count are those whose time touches the test's. The clocks of two
+//! machines can be some seconds apart.
+
+use super::log::clock;
+use super::model::{Micros, human};
+use super::programs::{JobPrograms, StepView, disk_micros, disk_text, size};
+use paddock_run::programs::{DiskAnswer, Hundredths, Sample};
+use paddock_run::room::{Limits, Seen};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// From here on a time without a reading is said. The launcher itself lets up to 10 s pass between two.
+const GAP: Micros = 20_000_000;
+/// How many times are shown of one job; tests that failed at the same time share one.
+const MOMENTS: usize = 3;
+/// How many machines, and how many jobs of one, are named.
+const NAMED: usize = 12;
+const JOBS: usize = 3;
+
+/// A test that failed, by the first of its tries that did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedTest {
+    /// Its name.
+    pub test: String,
+    /// When that try began and ended.
+    pub ran: (Micros, Micros),
+}
+
+/// A job of the run, and what is known of its machine.
+pub struct JobOn<'a> {
+    /// Its name.
+    pub job: &'a str,
+    /// The machine, by the name the server gives it.
+    pub machine: Option<&'a str>,
+    /// When it ran.
+    pub ran: (Option<Micros>, Option<Micros>),
+    /// Its record, or why there is none.
+    pub record: Result<&'a JobPrograms, &'a str>,
+}
+
+/// The least and the most that readings say.
+type Range<T> = Option<(T, T)>;
+
+fn widen<T: Copy + Ord>(range: &mut Range<T>, v: Option<T>) {
+    if let Some(v) = v {
+        *range = Some(range.map_or((v, v), |(a, b)| (a.min(v), b.max(v))));
+    }
+}
+
+/// One machine during one time.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Machine<'a> {
+    jobs: Vec<&'a str>,
+    readings: usize,
+    /// Its processors, and how many of them were busy.
+    cores: Option<u64>,
+    busy: Range<Hundredths>,
+    pressure: Range<Hundredths>,
+    memory: Option<u64>,
+    free: Range<u64>,
+    disk: Option<DiskAnswer>,
+    /// The longest time in which one of its steps had no reading.
+    gap: Option<Micros>,
+    /// The time its readings are about, piece by piece.
+    seen: Vec<(Micros, Micros)>,
+    /// The readings that say that it was full, and those that say that it was not.
+    full: usize,
+    not_full: usize,
+}
+
+/// How a machine was, as far as it is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Was {
+    Full,
+    NotFull,
+    NotKnown,
+}
+
+impl<'a> Machine<'a> {
+    fn add(&mut self, step: &StepView, (from, to): (Micros, Micros)) {
+        let mut before = step.at;
+        let mut gap = 0;
+        for (at, s) in &step.readings {
+            if *at >= from && before <= to {
+                gap = gap.max(at - before);
+                // With lines missing, the reading before this one may be one of them, and it may have said something else.
+                if step.whole() {
+                    self.seen.push((before, *at));
+                }
+                self.reading(step, s);
+            }
+            before = *at;
+        }
+        // After the last one: up to the step's end, when the record has it.
+        // says-none: a step without an end in its record may have gone on, and then nothing is known from its last reading on
+        let end = step.end.as_ref().map_or(to, |e| {
+            step.at
+                .saturating_add(Micros::try_from(e.duration_ms.saturating_mul(1000)).unwrap_or(Micros::MAX))
+        });
+        if end >= from && before <= to {
+            gap = gap.max(end - before);
+        }
+        self.gap = self.gap.max((gap >= GAP).then_some(gap));
+    }
+
+    fn reading(&mut self, step: &StepView, s: &Sample) {
+        self.readings += 1;
+        self.cores = self.cores.or(step.cores);
+        self.memory = self.memory.or(step.memory);
+        // conformance: dropped-error — a number that no reading has is not in the line, and the machine is then not called "not full"
+        let (busy, free) = (s.cores_busy.ok(), s.free_bytes.ok());
+        widen(&mut self.busy, busy);
+        widen(&mut self.free, free);
+        // conformance: dropped-error — only Linux has it
+        widen(&mut self.pressure, s.pressure.ok());
+        // conformance: dropped-error — an older record has none, and the line then says that the disk is not measured
+        self.disk = self.disk.into_iter().chain(s.disk_answer.ok()).max_by_key(|a| disk_micros(*a));
+        // The one rule for a full machine is that of the wait before a heavy step.
+        let seen = Seen {
+            idle: busy.zip(step.cores).map(|(b, all)| 100.0 - f64::from(b.0) / all.max(1) as f64),
+            memory_mb: free.map(|b| b >> 20),
+        };
+        if seen.full(&Limits::default()).is_some() {
+            self.full += 1;
+        } else if seen.idle.is_some() && seen.memory_mb.is_some() {
+            self.not_full += 1;
+        }
+    }
+
+    /// Whether the readings of all its steps together are about all of `from` to `to`.
+    fn saw(&self, (from, to): (Micros, Micros)) -> bool {
+        let mut seen = self.seen.clone();
+        seen.sort_unstable();
+        let known = seen
+            .iter()
+            .fold(from, |known, (a, b)| if *a <= known { known.max(*b) } else { known });
+        known >= to
+    }
+
+    /// "Not full" needs readings about the whole time, "full" one reading. After a long gap a reading is only the middle of that time: the
+    /// sentence speaks of readings, and the gap stands in the machine's line.
+    fn was(&self, ran: (Micros, Micros)) -> Was {
+        if self.full > 0 {
+            Was::Full
+        } else if self.readings > 0 && self.not_full == self.readings && self.saw(ran) {
+            Was::NotFull
+        } else {
+            Was::NotKnown
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = Vec::new();
+        if self.readings == 0 {
+            out.push("no reading of it".to_string());
+        } else {
+            let all = self.cores.map_or_else(String::new, |n| format!(" of {n}"));
+            out.push(match self.busy {
+                Some(b) => format!("processors busy {}{all}", range(b, number)),
+                None => "processors not measured".into(),
+            });
+            out.extend(
+                self.pressure
+                    .map(|p| format!("work waited for one {} % of the time", range(p, number))),
+            );
+            let all = self.memory.map_or_else(String::new, |b| format!(" of {}", size(b)));
+            out.push(match self.free {
+                Some(f) => format!("memory free {}{all}", range(f, size)),
+                None => "memory not measured".into(),
+            });
+            out.push(match self.disk {
+                Some(d @ DiskAnswer::After(_)) => format!("the disk answered within {}", disk_text(d)),
+                Some(DiskAnswer::NotYet(m)) => format!("no answer of the disk for {}", human(Micros::try_from(m).unwrap_or(Micros::MAX))),
+                None => "the disk not measured".into(),
+            });
+            if self.full > 0 {
+                out.push(format!("full at {} of {} readings", self.full, self.readings));
+            }
+        }
+        out.extend(self.gap.map(|g| format!("a step of it without a reading for {}", human(g))));
+        out.join("; ")
+    }
+
+    fn json(&self, name: &str) -> Value {
+        let both = |r: Range<Hundredths>| r.map(|(a, b)| json!([f64::from(a.0) / 100.0, f64::from(b.0) / 100.0]));
+        json!({
+            "machine": name, "jobs": self.jobs, "readings": self.readings, "processors": self.cores, "busy": both(self.busy),
+            "waitedPercent": both(self.pressure), "memoryBytes": self.memory, "freeBytes": self.free.map(|(a, b)| json!([a, b])),
+            "longestDiskAnswerMicros": self.disk.map(disk_micros),
+            "diskAnswered": self.disk.map(|d| matches!(d, DiskAnswer::After(_))),
+            "noReadingForMicros": self.gap, "fullReadings": self.full,
+        })
+    }
+}
+
+/// `3.5 to 10`, or the one number when both are the same.
+fn range<T: Copy>((least, most): (T, T), text: impl Fn(T) -> String) -> String {
+    let (a, b) = (text(least), text(most));
+    if a == b { a } else { format!("{a} to {b}") }
+}
+
+/// With one place behind the point, and none when there is nothing in it.
+fn number(h: Hundredths) -> String {
+    let text = format!("{:.1}", f64::from(h.0) / 100.0);
+    text.strip_suffix(".0").map_or(text.clone(), String::from)
+}
+
+/// The tests of a job by the time they ran in: tests whose times touch are one group.
+fn moments(red: &[RedTest]) -> Vec<((Micros, Micros), Vec<&RedTest>)> {
+    let mut red: Vec<&RedTest> = red.iter().collect();
+    red.sort_by_key(|t| t.ran);
+    let mut out: Vec<((Micros, Micros), Vec<&RedTest>)> = Vec::new();
+    for t in red {
+        match out.last_mut() {
+            Some((ran, tests)) if t.ran.0 <= ran.1 => {
+                ran.1 = ran.1.max(t.ran.1);
+                tests.push(t);
+            }
+            _ => out.push((t.ran, vec![t])),
+        }
+    }
+    out
+}
+
+/// How every machine of the run was while the tests `red` of the job `own` failed: as lines, and for a program.
+pub fn at_red(all: &[JobOn<'_>], own: &str, red: &[RedTest]) -> (Vec<String>, Value) {
+    let (mut text, mut rows) = (Vec::new(), Vec::new());
+    let moments = moments(red);
+    for (ran, tests) in moments.iter().take(MOMENTS) {
+        let what = match tests.as_slice() {
+            _ if red.len() == 1 => "while the test ran and failed".into(),
+            [one] => format!("while {} ran and failed", one.test),
+            many => format!("while {} of these tests ran and failed", many.len()),
+        };
+        text.push(format!("the machines from {} to {} UTC, {what}:", clock(ran.0), clock(ran.1)));
+        let (machines, unread) = side_by_side(all, *ran);
+        let of = |m: &Machine<'_>| m.jobs.contains(&own);
+        let mut order: Vec<(&String, &Machine<'_>)> = machines.iter().collect();
+        order.sort_by_key(|(_, m)| !of(m));
+        for (name, m) in order.iter().take(NAMED) {
+            let jobs = m.jobs.iter().filter(|j| **j != own).copied().collect::<Vec<_>>();
+            let more = jobs.len().saturating_sub(JOBS);
+            let this = if of(m) { vec!["this job"] } else { Vec::new() };
+            let named: Vec<&str> = this.into_iter().chain(jobs.iter().take(JOBS).copied()).collect();
+            let more = if more > 0 { format!(", {more} more") } else { String::new() };
+            text.push(format!("  {name} ({}{more}): {}", named.join(", "), m.text()));
+        }
+        if order.len() > NAMED {
+            text.push(format!("  and {} more machines", order.len() - NAMED));
+        }
+        if !unread.is_empty() {
+            let more = unread.len().saturating_sub(JOBS);
+            let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+            text.push(format!(
+                "  not known of {} jobs that ran then: {}{more}",
+                unread.len(),
+                unread[..unread.len().min(JOBS)].join("; ")
+            ));
+        }
+        let mine = order.iter().find(|(_, m)| of(m)).map_or(Was::NotKnown, |(_, m)| m.was(*ran));
+        let others: Vec<&str> = order
+            .iter()
+            .filter(|(_, m)| !of(m) && m.was(*ran) == Was::Full)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let said = sentence(mine, &others);
+        text.extend(said.iter().map(|s| format!("  {s}")));
+        rows.push(json!({
+            "fromMicros": ran.0, "toMicros": ran.1, "tests": tests.iter().map(|t| &t.test).collect::<Vec<_>>(),
+            "machines": order.iter().map(|(name, m)| m.json(name)).collect::<Vec<_>>(), "notKnown": unread, "sentence": said,
+        }));
+    }
+    if moments.len() > MOMENTS {
+        text.push(format!(
+            "tests failed at {} more times; the machines are not shown for them",
+            moments.len() - MOMENTS
+        ));
+    }
+    (text, json!(rows))
+}
+
+/// What the numbers say in one sentence; `None` when they do not say it.
+fn sentence(mine: Was, full_others: &[&str]) -> Option<String> {
+    match mine {
+        Was::Full => Some("This machine was full at some of its readings.".into()),
+        Was::NotFull if !full_others.is_empty() => {
+            let named = full_others[..full_others.len().min(JOBS)].join(", ");
+            Some(format!(
+                "This machine was not full at any of its readings, but another one of this run was: {named}."
+            ))
+        }
+        Was::NotFull | Was::NotKnown => None,
+    }
+}
+
+/// Every machine with a job that ran during `ran`, and the jobs that ran then and have no record.
+fn side_by_side<'a>(all: &[JobOn<'a>], ran: (Micros, Micros)) -> (BTreeMap<String, Machine<'a>>, Vec<String>) {
+    let mut machines: BTreeMap<String, Machine<'a>> = BTreeMap::new();
+    let mut unread = Vec::new();
+    for j in all {
+        // A job without a start or an end may have run then.
+        if j.ran.0.is_some_and(|at| at > ran.1) || j.ran.1.is_some_and(|at| at < ran.0) {
+            continue;
+        }
+        let record = match j.record {
+            Ok(record) => record,
+            Err(why) => {
+                unread.push(format!("{}: {why}", j.job));
+                continue;
+            }
+        };
+        let name = j.machine.map_or_else(|| format!("the machine of {}", j.job), String::from);
+        let m = machines.entry(name).or_default();
+        m.jobs.push(j.job);
+        for step in &record.steps {
+            m.add(step, ran);
+        }
+    }
+    (machines, unread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_run::programs::Unread;
+
+    const S: Micros = 1_000_000;
+
+    /// A reading: its second, the busy processors in hundredths, the free GiB.
+    type R = (Micros, Option<u32>, Option<u64>);
+
+    fn sample(busy: Option<u32>, free: Option<u64>) -> Sample {
+        let not = Err(Unread::NotOffered);
+        Sample {
+            cores_busy: busy.map(Hundredths).ok_or(Unread::Failed),
+            free_bytes: free.map(|g| g << 30).ok_or(Unread::Failed),
+            pressure: Err(Unread::NotOffered),
+            other_cores: Err(Unread::NotOffered),
+            disk_free_bytes: not,
+            step_programs: not,
+            step_threads: not,
+            all_programs: not,
+            all_threads: not,
+            disk_answer: Err(Unread::NotOffered),
+        }
+    }
+
+    /// A step that begins at second 0 and has no end in its record, with its readings.
+    fn step(cores: Option<u64>, readings: &[R]) -> StepView {
+        let mut step = StepView::empty("Tests", "test", Vec::new());
+        step.cores = cores;
+        step.readings = readings.iter().map(|(at, b, f)| (at * S, sample(*b, *f))).collect();
+        step
+    }
+
+    fn record(steps: Vec<StepView>) -> JobPrograms {
+        let mut job = JobPrograms::default();
+        job.steps = steps;
+        job
+    }
+
+    fn on<'a>(job: &'a str, machine: &'a str, record: Result<&'a JobPrograms, &'a str>) -> JobOn<'a> {
+        JobOn {
+            job,
+            machine: Some(machine),
+            ran: (None, None),
+            record,
+        }
+    }
+
+    fn red(test: &str, from: Micros, to: Micros) -> RedTest {
+        RedTest {
+            test: test.into(),
+            ran: (from * S, to * S),
+        }
+    }
+
+    /// Run 12655 from 04:53:29 on, at second 100: the times and the processors as they stand in its records.
+    #[test]
+    fn run_12655_says_that_not_this_machine_but_another_one_was_full() {
+        let red = [red("parts a", 135, 155)];
+        let windows = [
+            (118, Some(393), Some(22)),
+            (129, Some(807), Some(22)),
+            (150, Some(995), Some(22)),
+            (160, Some(345), Some(22)),
+        ];
+        let linux = [
+            (128, Some(2913), Some(30)),
+            (138, Some(3066), Some(30)),
+            (143, Some(3108), Some(30)),
+            (153, Some(3092), Some(30)),
+            (159, Some(3058), Some(30)),
+        ];
+        let (own, other) = (record(vec![step(Some(16), &windows)]), record(vec![step(Some(32), &linux)]));
+        let all = [on("tests", "small", Ok(&own)), on("apps", "large", Ok(&other))];
+        let (text, json) = at_red(&all, "tests", &red);
+        assert_eq!(
+            text,
+            [
+                "the machines from 00:02:15 to 00:02:35 UTC, while the test ran and failed:",
+                "  small (this job): processors busy 3.5 to 9.9 of 16; memory free 22.0 GiB; the disk not measured; a step of it without a reading for 21.0s",
+                "  large (apps): processors busy 30.6 to 31.1 of 32; memory free 30.0 GiB; the disk not measured; full at 4 of 4 readings",
+                "  This machine was not full at any of its readings, but another one of this run was: large.",
+            ]
+        );
+        assert_eq!(json[0]["machines"][0]["noReadingForMicros"], json!(21 * S));
+        // The same record seen from the other job.
+        let (text, _) = at_red(&all, "apps", &red);
+        assert_eq!(text.last().unwrap(), "  This machine was full at some of its readings.");
+    }
+
+    /// What is said of this machine beside one that was full. A time that no reading is about, and a number that is missing, is never "not full".
+    #[test]
+    fn a_machine_is_called_not_full_only_by_readings_about_the_whole_time() {
+        let calm = (10, Some(300), Some(20));
+        type Case<'a> = (&'a str, Option<u64>, Vec<R>, Option<&'a str>);
+        let cases: Vec<Case<'_>> = vec![
+            (
+                "calm all the time",
+                Some(16),
+                vec![calm, (20, Some(300), Some(20))],
+                Some("not full"),
+            ),
+            (
+                "one reading was full",
+                Some(16),
+                vec![calm, (20, Some(1590), Some(20))],
+                Some("was full"),
+            ),
+            ("no memory left", Some(16), vec![calm, (20, Some(300), Some(1))], Some("was full")),
+            ("no reading at all", Some(16), vec![], None),
+            ("the readings stop before the end", Some(16), vec![calm], None),
+            ("a reading without its processors", Some(16), vec![calm, (20, None, Some(20))], None),
+            ("a reading without its memory", Some(16), vec![calm, (20, Some(300), None)], None),
+            ("nobody knows how many there are", None, vec![calm, (20, Some(300), Some(20))], None),
+        ];
+        let full = record(vec![step(Some(4), &[(10, Some(400), Some(20)), (20, Some(400), Some(20))])]);
+        for (name, cores, readings, want) in cases {
+            let own = record(vec![step(cores, &readings)]);
+            let all = [on("tests", "small", Ok(&own)), on("apps", "large", Ok(&full))];
+            let (text, json) = at_red(&all, "tests", &[red("parts a", 5, 15)]);
+            let said = json[0]["sentence"].as_str();
+            match want {
+                Some(words) => assert!(said.is_some_and(|s| s.contains(words)), "{name}: {text:?}"),
+                None => assert_eq!(said, None, "{name}: {text:?}"),
+            }
+        }
+        // Two calm machines: only the numbers.
+        let own = record(vec![step(Some(16), &[calm, (20, Some(300), Some(20))])]);
+        let all = [on("tests", "small", Ok(&own)), on("apps", "large", Ok(&own))];
+        assert_eq!(at_red(&all, "tests", &[red("parts a", 5, 15)]).1[0]["sentence"], Value::Null);
+    }
+
+    /// A record with lines missing may miss the reading that said "full".
+    #[test]
+    fn a_machine_is_not_called_not_full_by_a_record_with_lines_missing() {
+        let calm = [(10, Some(300), Some(20)), (20, Some(300), Some(20))];
+        let full = record(vec![step(Some(4), &[(10, Some(400), Some(20)), (20, Some(400), Some(20))])]);
+        for (missing, want) in [(false, true), (true, false)] {
+            let mut of = step(Some(16), &calm);
+            if missing {
+                of.lose_a_line();
+            }
+            let own = record(vec![of]);
+            let all = [on("tests", "small", Ok(&own)), on("apps", "large", Ok(&full))];
+            let (_, json) = at_red(&all, "tests", &[red("parts a", 5, 15)]);
+            assert_eq!(json[0]["sentence"].is_string(), want, "{missing}");
+        }
+    }
+
+    /// The readings of two jobs on one machine are read as one machine's.
+    #[test]
+    fn a_job_beside_this_one_fills_what_its_own_readings_leave_open() {
+        let calm = |at| (at, Some(300), Some(20));
+        let own = record(vec![step(Some(16), &[calm(8)])]);
+        let beside = record(vec![step(Some(16), &[calm(8), calm(16)])]);
+        let full = record(vec![step(Some(4), &[(8, Some(400), Some(20)), (16, Some(400), Some(20))])]);
+        let mut all = vec![
+            on("tests", "small", Ok(&own)),
+            on("lint", "small", Ok(&beside)),
+            on("apps", "large", Ok(&full)),
+        ];
+        let said = |all: &[JobOn<'_>]| at_red(all, "tests", &[red("parts a", 5, 15)]).1[0]["sentence"].clone();
+        assert!(said(&all).as_str().is_some_and(|s| s.contains("not full at any")));
+        all.remove(1);
+        assert_eq!(said(&all), Value::Null);
+    }
+
+    /// The disk: the longest answer, and one that never came.
+    #[test]
+    fn a_disk_that_does_not_answer_is_said_as_that() {
+        for (answers, says) in [
+            (
+                [Ok(DiskAnswer::After(4_000)), Ok(DiskAnswer::After(900))],
+                "the disk answered within 4 ms",
+            ),
+            (
+                [Ok(DiskAnswer::After(4_000)), Ok(DiskAnswer::NotYet(12_000_000))],
+                "no answer of the disk for 12.0s",
+            ),
+            ([Err(Unread::NotOffered); 2], "the disk not measured"),
+        ] {
+            let mut of = step(Some(16), &[(8, Some(300), Some(20)), (16, Some(300), Some(20))]);
+            for ((_, s), answer) in of.readings.iter_mut().zip(answers) {
+                s.disk_answer = answer;
+            }
+            let own = record(vec![of]);
+            let (text, _) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);
+            assert!(text[1].contains(says), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_without_a_record_is_named_and_one_that_did_not_run_then_is_not() {
+        let own = record(vec![step(Some(16), &[(20, Some(300), Some(20))])]);
+        let mut early = on("early", "large", Err("it sent no record"));
+        early.ran = (Some(0), Some(4 * S));
+        let mut late = on("late", "large", Err("it sent no record"));
+        late.ran = (Some(16 * S), None);
+        let all = [
+            on("tests", "small", Ok(&own)),
+            on("apps", "large", Err("it sent no record")),
+            early,
+            late,
+        ];
+        let (text, _) = at_red(&all, "tests", &[red("parts a", 5, 15)]);
+        assert_eq!(text[2], "  not known of 1 jobs that ran then: apps: it sent no record");
+    }
+
+    /// Tests that failed together share their time, and only a few times are shown.
+    #[test]
+    fn tests_of_one_time_share_it_and_the_rest_is_counted() {
+        let own = record(vec![step(Some(16), &[(200, Some(300), Some(20))])]);
+        let all = [on("tests", "small", Ok(&own))];
+        let mut of = vec![red("a", 5, 15), red("b", 10, 20)];
+        of.extend((3..7).map(|n| red("c", n * 10, n * 10 + 5)));
+        let (text, json) = at_red(&all, "tests", &of);
+        assert!(
+            text[0].ends_with("from 00:00:05 to 00:00:20 UTC, while 2 of these tests ran and failed:"),
+            "{text:?}"
+        );
+        assert_eq!(json.as_array().unwrap().len(), MOMENTS);
+        assert_eq!(
+            text.last().unwrap(),
+            "tests failed at 2 more times; the machines are not shown for them"
+        );
+    }
+}
