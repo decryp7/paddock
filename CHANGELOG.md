@@ -13,6 +13,7 @@ Conventional Commits; one semver tag for the whole repo.
 - New: `Supervised::kill_saying`, where the caller hears whom it waits for, and `Terminated::ToldToEnd`: told to end, not known whether it has.
 - Asking `kill` a second time no longer says that nobody is left when a helper was left the first time.
 - The folder of a `Scope` stays when one of its programs may still run. Before, it was deleted under that program. The log names the folder.
+- The orphan guardian, too, leaves the folder of a group that has not emptied after 10 s.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 

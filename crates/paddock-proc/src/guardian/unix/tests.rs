@@ -525,6 +525,32 @@ fn a_group_its_keeper_no_longer_holds_is_left_alone_and_logged() {
 }
 
 #[test]
+fn the_folder_of_a_group_that_does_not_empty_stays() {
+    let lines = format!(
+        "{}{}",
+        add(10, Some("/a/b/ten")),
+        add(12, Some("/a/b/twelve"))
+    );
+    let mut s = Script {
+        empties_after: 8,
+        ..Script::default()
+    };
+    guard(lines.as_bytes(), &mut s, 7);
+    assert_eq!(s.ended, [10, 12]);
+    assert!(s.removed.is_empty(), "{:?}", s.removed);
+    for folder in ["left /a/b/ten: ", "left /a/b/twelve: "] {
+        assert!(s.lines.iter().any(|l| l.contains(folder)), "{:?}", s.lines);
+    }
+    // One look more, and the last one finds it empty.
+    let mut s = Script {
+        empties_after: 8,
+        ..Script::default()
+    };
+    guard(lines.as_bytes(), &mut s, 8);
+    assert_eq!(s.removed.len(), 2);
+}
+
+#[test]
 fn a_group_that_does_not_empty_is_waited_for_a_bounded_number_of_looks() {
     let mut s = Script {
         empties_after: u32::MAX,
