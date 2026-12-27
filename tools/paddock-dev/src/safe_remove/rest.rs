@@ -219,8 +219,8 @@ mod tests {
     /// A folder that nobody may read keeps a leftover at the first question already; this is one that gets so afterwards.
     #[test]
     fn an_empty_folder_goes_unread_and_a_full_one_stays_until_the_printed_command() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may read every folder", "run it as another user");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let d = tempfile::tempdir().unwrap();
         let away = away(d.path());

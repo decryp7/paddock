@@ -45,8 +45,8 @@ fn what_cannot_be_looked_at_is_a_finding() {
         "{}",
         lines(&v)
     );
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may read every folder", "run it as another user");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     let (_d, f) = job();
     for (folder, said) in [

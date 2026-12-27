@@ -349,7 +349,8 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         Err(e) => return step.fail(format!("cannot read the working folder: {e}."), "run this step from crates/."),
     };
     if euid == 0 {
-        for dir in [&private.0, &run_dir] {
+        // The inner one first: once the outer one is somebody else's, root reaches into it only with a right that a job can lack.
+        for dir in [&run_dir, &private.0] {
             if let Err(e) = machine.chown(dir, uid) {
                 return step.fail(
                     format!("cannot give {} to uid {uid}: {e}.", dir.display()),

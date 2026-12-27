@@ -735,8 +735,8 @@ mod real {
 
     #[test]
     fn a_whole_folder_that_cannot_be_moved_is_as_it_was() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may write into every folder");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
@@ -775,8 +775,8 @@ mod real {
 
     #[test]
     fn a_removal_that_fails_half_way_reports_what_it_removed() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may write into every folder");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");

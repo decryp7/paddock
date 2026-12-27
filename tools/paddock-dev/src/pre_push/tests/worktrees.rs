@@ -238,8 +238,8 @@ fn the_sweep_keeps_gits_entry_of_a_folder_that_cannot_be_looked_at() {
 #[test]
 fn the_sweep_asks_git_nothing_about_a_folder_it_may_not_look_into() {
     use crate::git::git_text;
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may look into it", "run it as another user");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     let d = tempfile::tempdir().unwrap();
     let main = d.path().join("main");

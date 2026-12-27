@@ -12,7 +12,7 @@ pub struct ShutFolder {
 }
 
 /// Gives `path` the rights `mode` (0o000: nobody may look; 0o555: nobody may write) until the returned value is dropped. Make it after the
-/// `TempDir` around it, so that it is dropped first. Root ignores the rights: ask whether the folder is really shut.
+/// `TempDir` around it, so that it is dropped first. Root may pass over the rights: ask [`file_rights_hold`] first.
 ///
 /// # Panics
 ///
@@ -30,6 +30,21 @@ pub fn shut_folder(path: &Path, mode: u32) -> ShutFolder {
         path: path.to_path_buf(),
         before,
     }
+}
+
+/// Whether the system refuses this process what the rights of a folder forbid. It tries: root may pass over them, but not where that right was
+/// taken from it (`setpriv` in CI's Linux jobs), so the user's number says nothing.
+///
+/// # Panics
+///
+/// When the folder to try it on cannot be made.
+pub fn file_rights_hold() -> bool {
+    let d = crate::tempdir();
+    let folder = d.path().join("shut");
+    std::fs::create_dir(&folder)
+        .unwrap_or_else(|e| panic!("cannot make {}: {e}", folder.display()));
+    let _shut = shut_folder(&folder, 0o000);
+    std::fs::read_dir(&folder).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 impl Drop for ShutFolder {
@@ -65,7 +80,13 @@ mod tests {
             assert_eq!(at.is_err(), panics);
             assert_eq!(mode(), before, "panics: {panics}");
         }
+        // What this process may do to a folder that lost its rights is what `file_rights_hold` says.
         let shut = shut_folder(&folder, 0o555);
+        let refused = std::fs::write(folder.join("file"), "x").is_err();
+        assert_eq!(refused, file_rights_hold());
+        if !refused {
+            std::fs::remove_file(folder.join("file")).unwrap();
+        }
         std::fs::remove_dir(&folder).unwrap();
         drop(shut);
         d.close().unwrap();

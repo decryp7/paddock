@@ -634,8 +634,8 @@ fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
 #[cfg(unix)]
 #[test]
 fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may read every folder");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     for (kind, shut) in [
         (TARGET, "wt/w/web"),
@@ -902,8 +902,8 @@ fn another_volume_mounted_in_a_folder_keeps_it() {
 #[cfg(unix)]
 #[test]
 fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_deletes_it() {
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may delete it all", "run it as another user");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     let run = |program: &str, args: &[&str]| {
         let out = paddock_proc::command(program).args(args).output().unwrap();
