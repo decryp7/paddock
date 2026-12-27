@@ -62,6 +62,8 @@ pub fn build_folders(lane: &Path) -> Folders {
         match there(w.join("Cargo.toml").metadata()) {
             There::Yes(m) if m.is_file() => {}
             There::Yes(_) | There::No => continue,
+            // A file beside the workspaces.
+            There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => continue,
             // Its build folder is looked at all the same, and says so when it cannot be.
             There::NotKnown(_) => {}
         }

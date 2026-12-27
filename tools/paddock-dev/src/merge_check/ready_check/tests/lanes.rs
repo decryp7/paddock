@@ -305,3 +305,15 @@ fn build_folders_that_cannot_be_looked_for_are_named() {
         "{said:?}"
     );
 }
+
+/// A file beside the workspaces has no build folder, and nobody is told to give rights for it.
+#[test]
+fn a_file_beside_the_workspaces_is_no_folder_that_could_not_be_read() {
+    let lane = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(lane.path().join("tools/dev/target")).unwrap();
+    std::fs::write(lane.path().join("tools/dev/Cargo.toml"), "").unwrap();
+    std::fs::write(lane.path().join("tools/mac-runner-move.sh"), "").unwrap();
+    let found = crate::kept_folders::lanes::build_folders(lane.path());
+    assert_eq!(found.folders, [lane.path().join("tools/dev/target")]);
+    assert!(found.unread.is_empty(), "{:?}", found.unread);
+}
