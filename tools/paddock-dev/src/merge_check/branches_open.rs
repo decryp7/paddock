@@ -1,4 +1,5 @@
-//! `./dev branches open`: every pushed branch that is neither in `origin/main` nor in an open train (user decision 423).
+//! `./dev branches open`: every pushed branch that is neither in `origin/main` nor in an open train (user decision 423),
+//! except `measure/*`, which never land: of those it says how many there are and how old the oldest is.
 //!
 //! Finished work sat on pushed branches that no train named, and a train's cut-off did not know about it. This lists them: the head, the
 //! date of the last commit, the owner (from the worktree's lock note, when a worktree holds the branch) and whether the head has a green
@@ -88,7 +89,11 @@ pub fn owners(porcelain: &str) -> BTreeMap<String, String> {
 
 /// The answer: the branches not in `base`, minus the tools' refs and the ones an open train holds, with owner, record and standing.
 pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) -> Result<Vec<Open>, String> {
-    let all = src.not_in_base(base)?;
+    open_among(src, &src.not_in_base(base)?, base, now, with_trials)
+}
+
+/// [`open_branches`] among `all`, the listing the caller has read already.
+fn open_among(src: &dyn Source, all: &[Listed], base: &str, now: u64, with_trials: bool) -> Result<Vec<Open>, String> {
     // Open trains: the trains that are not in main (the listing is only branches not in the base).
     let trains: Vec<&Listed> = all.iter().filter(|b| b.name.starts_with("train/")).collect();
     let mut in_train: BTreeSet<String> = BTreeSet::new();
@@ -102,7 +107,7 @@ pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) 
     }
     let owners = owners(&src.worktrees().unwrap_or_default());
     let mut out = Vec::new();
-    for b in all.iter().filter(|b| !b.of_a_tool() && !in_train.contains(&b.name)) {
+    for b in all.iter().filter(|b| !b.never_lands() && !in_train.contains(&b.name)) {
         // per-item: the record is one small file of this head (and a trial lookup is one request, only with --trials)
         let record = match src.pass_record(&b.head, base) {
             Some(id) => Record::PrePush(id),
@@ -127,6 +132,17 @@ pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) 
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// One line about the measurement branches of `all`, which stand in no list because they never land; nothing when there is none.
+fn measurements(all: &[Listed], base: &str, now: u64) -> Option<String> {
+    let dates = all.iter().filter(|b| crate::trailers::is_measurement(&b.name)).map(|b| b.date);
+    let (count, oldest) = (dates.clone().count(), dates.min()?);
+    Some(format!(
+        "{count} measure/* {} commits that {base} lacks, the oldest {} d old; they never land, so whoever has read a result can delete its branch",
+        if count == 1 { "branch holds" } else { "branches hold" },
+        now.saturating_sub(oldest) / 86_400
+    ))
 }
 
 fn record_text(r: &Record) -> String {
@@ -222,21 +238,21 @@ impl Source for Real<'_> {
 pub fn command(root: Option<&Path>, base: &str, trials: bool, records: PassRecord) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root)?;
     let now = crate::worktree::note::now_secs();
-    let open = open_branches(
-        &Real {
-            root: &root,
-            trials,
-            records,
-        },
-        base,
-        now,
+    let src = Real {
+        root: &root,
         trials,
-    )
-    .map_err(|e| CliError::failure(e).with_hint("Run `git fetch origin` first; this command never fetches."))?;
+        records,
+    };
+    let (all, open) = src
+        .not_in_base(base)
+        .and_then(|all| open_among(&src, &all, base, now, trials).map(|open| (all, open)))
+        .map_err(|e| CliError::failure(e).with_hint("Run `git fetch origin` first; this command never fetches."))?;
     let mut text: Vec<String> = open.iter().map(line).collect();
     if text.is_empty() {
         text.push(format!("no pushed branch is outside {base} and the open trains"));
     }
+    let measured = measurements(&all, base, now);
+    text.extend(measured.clone());
     let data = json!(
         open.iter()
             .map(|o| json!({
@@ -245,7 +261,10 @@ pub fn command(root: Option<&Path>, base: &str, trials: bool, records: PassRecor
             }))
             .collect::<Vec<_>>()
     );
-    Ok(Report::new(json!({"base": base, "branches": data}), text.join("\n")))
+    Ok(Report::new(
+        json!({"base": base, "branches": data, "measurements": measured}),
+        text.join("\n"),
+    ))
 }
 
 #[cfg(test)]

@@ -576,6 +576,7 @@ Options:
       --name <NAME>  The step's name in the record; without one the record says that it has none. The command never stands in its place
       --kind <KIND>  What the step is for: setup, compile, test, check, installer or other [default: other]
       --made <MADE>  A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
+      --must-look    Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
   -h, --help         Print help
 
 === ci stable-workspace
@@ -2340,7 +2341,7 @@ Options:
           The pid of the long-lived agent process that owns the worktree; its identity (pid and start time) goes into the lock note, and once that process is gone `clean` may release the lock of pushed, clean work. Default: PADDOCK_SESSION_PID (`none` records no session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days)
 
       --entry <NUMBER>
-          The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken
+          The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken. A branch `measure/<name>` never lands: it takes no place and has no entry
 
       --urgent <REASON>
           Pass the roadmap's limit, with the reason. There is one urgent entry in all

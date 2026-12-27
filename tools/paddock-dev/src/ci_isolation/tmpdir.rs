@@ -609,8 +609,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_job_folder_that_stays_fails_the_release_and_is_named() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may delete it", "run it as another user");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let d = tempfile::tempdir().unwrap();
         let (temp, _, sockets) = job(d.path());

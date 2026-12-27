@@ -14,7 +14,7 @@ calls:
 == call 2
 code: 0
 env:
-PADDOCK_SCCACHE_STATE=off:no-answer-after-start
+PADDOCK_SCCACHE_STATE=off:answer-not-known
 path:
 calls:
 --version port= uds= io= dir= size= redis= db= chain= bucket= idle= meta= key= secret= errlog= endpoint= ssl= conf=

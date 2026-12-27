@@ -239,8 +239,8 @@ fn an_entry_that_cannot_be_looked_at_stays_and_the_tree_is_built() {
 #[cfg(unix)]
 #[test]
 fn an_entry_whose_files_cannot_be_counted_stays() {
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may read it", "run it as another user");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     let (d, a, b) = trees();
     let c = cache(d.path());
@@ -318,8 +318,8 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
 #[cfg(unix)]
 #[test]
 fn eviction_passes_by_an_entry_that_cannot_be_removed() {
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!("root may remove it", "run it as another user");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
     let d = tempfile::tempdir().unwrap();
     let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024);

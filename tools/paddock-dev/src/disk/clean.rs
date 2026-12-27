@@ -486,8 +486,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_that_may_be_a_repository_is_not_entered() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may look into it", "run it as another user");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let d = tempfile::tempdir().unwrap();
         for shut in ["open", "shut"] {

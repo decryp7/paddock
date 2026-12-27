@@ -38,7 +38,11 @@ impl Job {
     }
 
     fn ci(&self, recorded: bool) -> TestCommand {
-        let mut c = crate::dev_bin::command();
+        self.ci_of(crate::dev_bin::command(), recorded)
+    }
+
+    /// [`Job::ci`] with the command `c` that starts the tool.
+    fn ci_of(&self, mut c: TestCommand, recorded: bool) -> TestCommand {
         c.arg("ci").current_dir(self.repo());
         c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
         c.env("GITHUB_REF", "refs/heads/trial/x")
@@ -120,6 +124,63 @@ fn a_windows_crash_code_is_kept_whole() {
         let out = job.step(recorded, &["--", "cmd", "/c", &script]).output().unwrap();
         assert_eq!(out.status.code(), Some(access_violation), "recorded {recorded}");
     }
+}
+
+#[test]
+fn a_step_names_the_tests_that_could_not_look_and_is_not_measured_when_all_must() {
+    let job = Job::new();
+    std::fs::create_dir(job.dir.path().join("temp")).unwrap();
+    let blind = r#"printf '{"test":"t::a","package":"parts","reason":"no gauge","next":"install one"}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#;
+    let gone = r#"rm "$PADDOCK_NOT_MEASURED_FILE""#;
+    let failed = format!("{blind}; exit 100");
+    for (script, must, want, said) in [
+        ("exit 0", true, 0, ""),
+        (blind, true, 6, "::error::not measured: 1 tests (parts t::a)"),
+        (gone, true, 6, "it is gone"),
+        (
+            failed.as_str(),
+            true,
+            100,
+            "could not look: parts t::a: no gauge. Next: install one",
+        ),
+        (blind, false, 0, "::warning::not measured: 1 tests (parts t::a)"),
+    ] {
+        for recorded in [true, false] {
+            // Without a record and without the need for an answer the command stands in the step's place, and nobody reads the file.
+            if !recorded && !must {
+                continue;
+            }
+            let mut args = vec!["--kind", "test"];
+            args.extend(must.then_some("--must-look"));
+            args.extend(["--", "bash", "-c", script]);
+            let mut step = job.step(recorded, &args);
+            let out = step.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(want), "{script} recorded {recorded}: {err}");
+            assert!(
+                err.contains(said) && (!said.is_empty() || !err.contains("not measured")),
+                "{script} recorded {recorded}: {err}"
+            );
+        }
+    }
+}
+
+/// `run-test` names the file itself, and a later step of its job reads it.
+#[test]
+fn a_file_that_the_job_names_is_left_to_the_job() {
+    let job = Job::new();
+    let file = job.dir.path().join("named");
+    let script = r#"printf '{"test":"a","reason":"no gauge"}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#;
+    for (must, want) in [(false, 0), (true, 6)] {
+        let mut args = vec!["--kind", "test"];
+        args.extend(must.then_some("--must-look"));
+        args.extend(["--", "bash", "-c", script]);
+        let mut step = job.step(true, &args);
+        let out = step.env("PADDOCK_NOT_MEASURED_FILE", &file).output().unwrap();
+        assert_eq!(out.status.code(), Some(want), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr).contains("not measured"), must, "{}", text(&out.stderr));
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
 }
 
 #[test]
@@ -632,22 +693,42 @@ mod processes {
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(0), Outcome::Cancelled));
     }
 
+    /// The tool as somebody who is not root: the guard of a step's programs does not serve root (ADR 0076), and the Linux jobs are root's.
+    /// `job` is opened to that user, who gets a copy of the tool and folders of its own, because the checkout and the test's folders are root's.
+    fn as_a_user(job: &Job) -> TestCommand {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        if paddock_proc::effective_uid() != 0 {
+            return crate::dev_bin::command();
+        }
+        const NOBODY: u32 = 65534;
+        let dir = job.dir.path();
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o777)).unwrap();
+        let tool = dir.join("paddock-dev");
+        paddock_testkit::exe::write_program(&tool, std::fs::read(crate::dev_bin::PATH).unwrap()).unwrap();
+        let mut c = TestCommand::new("setpriv");
+        crate::dev_bin::harden(&mut c);
+        c.args([&format!("--reuid={NOBODY}"), &format!("--regid={NOBODY}")]);
+        c.args(["--clear-groups", "--no-new-privs", "--"]).arg(&tool);
+        for (var, name) in [("HOME", "home"), ("TMPDIR", "tmp"), ("XDG_STATE_HOME", "state")] {
+            let own = dir.join(name);
+            std::fs::create_dir(&own).unwrap();
+            chown(&own, Some(NOBODY), Some(NOBODY)).unwrap();
+            c.env(var, own);
+        }
+        c
+    }
+
     #[test]
     fn a_launcher_that_is_killed_leaves_nothing_running() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!(
-                "the guard of a step's programs does not run as root",
-                "run this test as another user"
-            );
-        }
         let job = Job::new();
         let file = job.dir.path().join("pid");
         let script = format!(
             "echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
             file.display()
         );
-        let mut child = job
-            .step(true, &["--", "bash", "-c", &script])
+        let mut step = job.ci_of(as_a_user(&job), true);
+        let mut child = step
+            .args(["step", "--", "bash", "-c", &script])
             .stdout(Stdio::null())
             .spawn()
             .unwrap();

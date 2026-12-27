@@ -48,7 +48,7 @@ test('the action pins a version with a checksum for every platform it supports',
   const action = read('.gitea/actions/gitleaks/action.yml');
   assert.match(action, /VERSION=\d+\.\d+\.\d+/);
   const sums = [...action.matchAll(/SUM=([0-9a-f]+)/g)].map((m) => m[1]);
-  assert.ok(sums.length >= 2);
+  assert.equal(sums.length, 3, 'Linux, macOS, Windows');
   for (const s of sums) assert.equal(s.length, 64, 'a SHA-256 is 64 hex digits');
   // The search and its --redact=100 are `./dev check secrets` (tools/paddock-dev/src/secrets.rs, which tests it).
   assert.match(action, /\.\/dev check secrets/);
@@ -62,5 +62,8 @@ test('the scan is a job of its own that no plan output can switch off, and it re
   const cond = /^    if:.*$/m.exec(job)?.[0] ?? '';
   assert.doesNotMatch(cond, /needs\.plan\.outputs\.(?!rerun_jobs)/, 'the scan must not depend on what the plan reaches');
   assert.match(read('.gitea/actions/gitleaks/action.yml'), /origin\/main\.\.HEAD/);
-  assert.doesNotMatch(ci.replace(/^\s*#.*$/gm, '').replace(/^  gitleaks:[\s\S]*?(?=^  \S)/m, ''), /actions\/gitleaks/, 'only the gitleaks job uses it');
+  // The other jobs only fetch the program, for tests that need it: the one search is the gitleaks job's.
+  const others = ci.replace(/^\s*#.*$/gm, '').replace(/^  gitleaks:[\s\S]*?(?=^  \S)/m, '');
+  for (const [use] of others.matchAll(/^ *- uses: \.\/\.gitea\/actions\/gitleaks\n(?: +.*\n)*/gm)) assert.match(use, /only-fetch: true/, use);
+  assert.equal(others.split('actions/gitleaks').length, 2, 'the job of the dev tool, whose tests start gitleaks');
 });

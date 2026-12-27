@@ -431,7 +431,8 @@ pub struct FailedJob {
 }
 
 /// Grades the failed jobs of a finished complete run of `workflow`. A job is test-only when every failed step is a test step
-/// ([`crate::plan_since::failure_is_tests`]) and its log shows only FLAKY tests; any other failed step is red. `touched` is
+/// ([`crate::plan_since::failure_is_tests`]) and its log shows only FLAKY tests; any other failed step is red. A job in which a test that must
+/// look could not is not measured (`step::looks::said_in`). `touched` is
 /// asked at most once, and only when a FLAKY test needs it.
 pub fn grade_failures(
     workflow: &str,
@@ -470,24 +471,26 @@ pub fn grade_failures(
             red.push(format!("job {name:?}: a test failed both tries ({t})"));
             continue;
         }
-        if f.flaky.is_empty() {
+        let blind = super::step::looks::said_in(log);
+        if f.flaky.is_empty() && blind.is_none() {
             red.push(format!("job {name:?} failed in a step that is not a test"));
             continue;
         }
-        // The log shows only FLAKY tests: the job is test-only only when no other step failed (ER-33).
-        match job_key(log)
+        // The log shows only FLAKY tests, or tests that could not look: the job is test-only only when no other step failed (ER-33).
+        let only_tests = job_key(log)
             .ok_or_else(|| StepProblem::Unknown(format!("the log of job {name:?} names no workflow job")))
-            .and_then(|key| failure_is_tests(workflow, &key, failed_steps, log))
-        {
-            Ok(()) => {}
-            Err(StepProblem::Other(step)) => {
+            .and_then(|key| failure_is_tests(workflow, &key, failed_steps, log));
+        match (only_tests, blind) {
+            (Err(StepProblem::Other(step)), _) => {
                 red.push(format!("job {name:?}: {step:?} failed and is not a test step or test command"));
                 continue;
             }
-            Err(StepProblem::Unknown(why)) => {
+            // Before any FLAKY test is graded: a fix item would let the job land with a test that looked at nothing.
+            (_, Some(why)) | (Err(StepProblem::Unknown(why)), None) => {
                 unread.push(format!("job {name:?}: {why}"));
                 continue;
             }
+            (Ok(()), None) => {}
         }
         let t = touch.get_or_insert_with(|| {
             touched().map(|t| Touched {

@@ -986,8 +986,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_worktree_without_the_right_to_look_into_it_is_not_a_missing_one() {
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may look into it", "run it as another user");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let (_d, repo, wt) = repo_with_worktree("other");
         for (shut, mode) in [(wt.as_path(), 0o000), (wt.parent().unwrap(), 0o600)] {

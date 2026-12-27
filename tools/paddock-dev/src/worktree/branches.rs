@@ -3,8 +3,9 @@
 
 use crate::git::{Git, GitError};
 
-/// Refs the tools make, never a branch of somebody's work: trains and their sync, trial and throwaway refs.
-pub const TOOL_PREFIXES: [&str; 4] = ["train/", "sync/", "trial/", "throwaway/"];
+/// Branches that never land under their own name, so no list of unfinished work holds them: the ones that tools make (trains and their sync,
+/// trial and throwaway refs) and the ones of a measurement ([`crate::trailers::MEASURE_PREFIX`]).
+pub const NEVER_LAND: [&str; 5] = ["train/", "sync/", "trial/", "throwaway/", "measure/"];
 /// The branches of the server, as this clone last saw them.
 pub const SERVER: &str = "refs/remotes/origin";
 /// The branches of this clone.
@@ -24,9 +25,9 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// Whether a tool made it.
-    pub fn of_a_tool(&self) -> bool {
-        TOOL_PREFIXES.iter().any(|p| self.name.starts_with(p))
+    /// Whether it is one of [`NEVER_LAND`].
+    pub fn never_lands(&self) -> bool {
+        NEVER_LAND.iter().any(|p| self.name.starts_with(p))
     }
 }
 
@@ -68,7 +69,9 @@ mod tests {
         );
         assert_eq!(l.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["a", "origin/b"]);
         assert_eq!((l[1].full.as_str(), l[1].date), ("refs/heads/origin/b", 200));
-        assert!(!l[0].of_a_tool());
-        assert!(parse_listing("refs/heads/sync/a/1\tabc\t100\n")[0].of_a_tool());
+        assert!(!l[0].never_lands());
+        for name in ["refs/heads/sync/a/1".to_string(), format!("{}x", crate::trailers::MEASURE_PREFIX)] {
+            assert!(parse_listing(&format!("{name}\tabc\t100\n"))[0].never_lands(), "{name}");
+        }
     }
 }

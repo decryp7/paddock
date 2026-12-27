@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn a_link_with_a_known_name_is_a_file_and_an_unread_folder_is_no_answer() {
         use std::os::unix::fs::PermissionsExt;
-        if paddock_proc::effective_uid() == 0 {
-            paddock_testkit::not_measured!("root may read every folder");
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("CACHEDIR.TAG"), "x").unwrap();

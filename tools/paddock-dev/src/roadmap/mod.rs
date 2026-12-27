@@ -4,6 +4,7 @@
 //! - **Place:** `git config devkit.roadmap <folder>` (each machine's own), else the folder `roadmap/` of the main checkout. Without
 //!   either there is no roadmap, and every command works as if this module did not exist.
 //! - **`worktree add`** starts the entry of the branch, and is refused before anything is made when the place in building is taken;
+//!   a measurement branch (`measure/*`) never lands, so it takes no place and has no entry;
 //!   **`worktree drop`** of a pushed branch hands it back; **`land`** takes the cleared commit from the entry and closes it.
 //! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
 
@@ -164,12 +165,22 @@ pub struct Named<'a> {
 }
 
 /// Starts the entry of `branch` before its worktree is made: the entry given, the one that names the branch, or a new one. `None` when
-/// there is no roadmap or it cannot be written (that is said, and the worktree is made all the same).
+/// there is no roadmap or it cannot be written (that is said, and the worktree is made all the same), and for a measurement branch: it never
+/// lands, so it takes no place and has no entry (roadmap 1827).
 ///
 /// # Errors
 ///
 /// The start is refused: nothing was made and nothing was written.
 pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now: &Now) -> Result<Option<Started>, CliError> {
+    if crate::trailers::is_measurement(branch) {
+        if named.entry.is_some() || named.urgent.is_some() {
+            return Err(CliError::usage(format!(
+                "{branch} is a measurement branch: it takes no place in building and has no entry."
+            ))
+            .with_hint("Leave out `--entry` and `--urgent`. Work that is to land gets a branch of another name."));
+        }
+        return Ok(None);
+    }
     let store = match find(repo) {
         Ok(Some(store)) => store,
         Ok(None) if named.entry.is_some() || named.urgent.is_some() => {

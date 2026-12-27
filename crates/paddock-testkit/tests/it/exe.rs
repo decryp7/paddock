@@ -25,6 +25,15 @@ fn program(path: &Path, said: Option<&str>, code: i32) {
     .unwrap();
 }
 
+/// Tells the thread that looks that it is over, also when the test ends early: `scope` waits for that thread.
+pub(crate) struct Over<'a>(pub(crate) &'a std::sync::atomic::AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whoever looks at the path while the program is replaced sees the old one or the new one, whole and with the right to run.
 #[test]
 fn a_program_that_is_being_replaced_is_never_seen_half_made() {
@@ -48,12 +57,13 @@ fn a_program_that_is_being_replaced_is_never_seen_half_made() {
             }
             Ok(())
         });
+        let ended = Over(&over);
         for more in 1..=20 {
             exe::write_program(&path, vec![0; LEAST + more]).unwrap();
             let now = std::fs::metadata(&path).unwrap().len();
             assert_eq!(now, (LEAST + more) as u64);
         }
-        over.store(true, Ordering::Relaxed);
+        drop(ended);
         assert_eq!(looks.join().unwrap(), Ok(()));
     });
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

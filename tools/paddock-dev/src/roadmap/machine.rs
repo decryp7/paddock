@@ -60,7 +60,7 @@ impl Machine {
                 let all = branches::not_in(&self.git, &[branches::LOCAL, branches::SERVER], self.main()?).map_err(|e| e.to_string())?;
                 let main = REMOTE_MAIN.rsplit('/').next();
                 let mut by_name: BTreeMap<String, (Listed, bool)> = BTreeMap::new();
-                for b in all.into_iter().filter(|b| !b.of_a_tool() && Some(b.name.as_str()) != main) {
+                for b in all.into_iter().filter(|b| !b.never_lands() && Some(b.name.as_str()) != main) {
                     // The listing names the local branches first, so the server's copy meets the local one here.
                     let pushed = b.full.starts_with(branches::SERVER);
                     match by_name.get_mut(&b.name) {
@@ -192,7 +192,7 @@ impl Sight for Machine {
             .map(String::from)
             .to_vec();
         for refs in [branches::SERVER, branches::LOCAL] {
-            args.extend(branches::TOOL_PREFIXES.iter().map(|p| format!("--exclude={refs}/{p}*")));
+            args.extend(branches::NEVER_LAND.iter().map(|p| format!("--exclude={refs}/{p}*")));
             args.push(format!("--glob={refs}"));
         }
         args.extend(["--not".into(), main.into(), "--".into()]);

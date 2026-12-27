@@ -50,6 +50,7 @@
 //!   on Windows).
 //! - `shut_folder` (Unix): a folder nobody may read or write for a part of a test, open again at its end and after a panic; a folder that
 //!   stays shut keeps the test's temp folder on the machine.
+//!   `file_rights_hold` says whether that stops this process at all.
 //! - [`cargo_layout`]: `profile_dir()`, `sibling_bin` and `example_bin`, the programs cargo built for this test, found in both
 //!   build-folder layouts (before cargo 1.100 and after) and refusing any other shape.
 //!
@@ -98,7 +99,7 @@ pub use scratch::{
     CanonicalTempDir, Leftovers, Scratch, ScratchError, canonical_tempdir, try_canonical_tempdir,
 };
 #[cfg(unix)]
-pub use shut_folder::{ShutFolder, shut_folder};
+pub use shut_folder::{ShutFolder, file_rights_hold, shut_folder};
 pub use stand_in::{
     Actions, Case, Exec, Files, Installed, Invocation, MAX_SLEEP, Spawn, StandIn, template_literal,
 };

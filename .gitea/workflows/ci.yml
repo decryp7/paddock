@@ -377,13 +377,19 @@ jobs:
 
       - uses: ./.gitea/actions/setup-rust
         with:
-          components: clippy,rustfmt
+          # llvm-tools: as in run-test.yml.
+          components: ${{ runner.os == 'Windows' && 'clippy,rustfmt,llvm-tools' || 'clippy,rustfmt' }}
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
+
+      # The pinned gitleaks for the tests of `./dev check secrets`: without it they look at nothing (roadmap 1826).
+      - uses: ./.gitea/actions/gitleaks
+        with:
+          only-fetch: true
 
       # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
       # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
@@ -441,7 +447,12 @@ jobs:
           part=()
           if [ -n "$PART_LABEL" ] && [ -z "$FILTER" ]; then part=(--partition "hash:${PART_LABEL#, }"); echo "::notice::nextest partition ${PART_LABEL#, } (hash of the test)"; fi
           set -o pipefail
-          ../../dev ci step --name "Tests" --kind test -- cargo nextest run ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${part[@]+"${part[@]}"} ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-paddock-dev.log"
+          # The Linux container runs as root, which may read and write every file, so a test of a lost right would look at nothing there (roadmap
+          # 1826). Without these two rights the system refuses root too; the files stay root's, so git and cargo write as before.
+          wrap=(); if [ "$RUNNER_OS" = Linux ]; then wrap=(setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search --); fi
+          # A test that could not look is no pass. On macOS one can't: its toolchain is the user's own and has no llvm-tools.
+          must=(--must-look); if [ "$RUNNER_OS" = macOS ]; then must=(); fi
+          ../../dev ci step --name "Tests" --kind test ${must[@]+"${must[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${part[@]+"${part[@]}"} ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-paddock-dev.log"
 
       # ADR 0116, report-only (ER-41): the test-result record of paddock-dev's package (see the crates leg's step). Unlike the crates
       # job, paddock-dev's Linux leg runs its tests plainly (no coverage run), so it is cacheable on every runner. A leg that runs only a

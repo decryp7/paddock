@@ -2433,6 +2433,10 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
     let red = guardian_rust(&|fx| guardian_machine(fx, 3));
     assert_eq!(red.code, 1, "{red:?}");
     assert!(red.stdout.contains("The guardian's log:\nguardian said no"), "{red:?}");
+    // Neither run leaves its private folder behind.
+    for run in [&seen, &red] {
+        assert!(!run.tree.iter().any(|l| l.contains("guardian-as-user.")), "{run:?}");
+    }
     assert_eq!(red.stdout.lines().filter(|l| l.starts_with("::error::")).count(), 1, "{red:?}");
     assert!(
         red.stdout.contains("::error::guardian-as-user: `guardian::` failed as uid "),

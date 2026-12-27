@@ -9,6 +9,11 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let get = |k: &str| std::env::var(k).ok();
     let kept = paddock_dev::places::dev_targets(&real, &get);
+    let on_path = get("PATH").and_then(|path| {
+        let extensions = paddock_dev::pathfind::extensions(get("PATHEXT").as_deref());
+        let found = paddock_dev::pathfind::find_program(&path, "gitleaks", cfg!(windows), &extensions)?;
+        found.parent().map(Path::to_path_buf)
+    });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let git = |args: &[&str]| {
@@ -43,6 +48,9 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
         c.args(["check", "secrets", "--root"]).arg(root).args(args);
         if let Ok(kept) = &kept {
             c.env(paddock_dev::places::DEV_TARGETS_ENV, kept);
+        } else if let Some(folder) = &on_path {
+            // A CI job has it in a folder of its own, which is not among the programs a test's command sees.
+            c.path_first(folder);
         }
         let out = c.output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

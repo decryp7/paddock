@@ -100,6 +100,38 @@ fn a_worktree_starts_its_entry_and_a_second_one_is_refused_before_anything_is_ma
     assert_eq!(plan.add("w2", &[]).code, 0);
 }
 
+/// Roadmap 1827: a branch that never lands takes no place. The same start under another name is refused, before and after it.
+#[test]
+fn a_measurement_takes_no_place_and_no_entry_while_an_item_is_building() {
+    let plan = Plan::new();
+    assert_eq!(plan.add("w1", &[]).code, 0);
+    for (name, branch) in [("m1", "measure/m1"), ("m2", "measure/deep/m2")] {
+        let r = plan.add(name, &["-b", branch]);
+        assert_eq!(r.code, 0, "{branch}: {} {}", r.json, r.err);
+        assert_eq!(plan.fx.git(&plan.fx.path(name), &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    }
+    for branch in ["measured/x", "feat/measure/x", "measure"] {
+        let r = plan.add("w2", &["-b", branch]);
+        assert_eq!(r.code, 4, "{branch}: {} {}", r.json, r.err);
+    }
+    // An entry or a reason that would not be written is refused, not dropped.
+    for more in [["--entry", "1"], ["--urgent", "main is red"]] {
+        let r = plan.add("m3", &["-b", "measure/m3", more[0], more[1]]);
+        assert_eq!(r.code, 2, "{more:?}: {} {}", r.json, r.err);
+        assert!(!plan.fx.path("m3").try_exists().unwrap());
+    }
+    assert_eq!(plan.dev(&["roadmap", "show", "2"]).code, 2, "no entry was made");
+    assert_eq!(plan.state_of("1"), "building");
+    // Its drop hands nothing back.
+    plan.fx.commit_in(&plan.fx.path("m1"), "work.txt");
+    plan.fx.git(&plan.fx.path("m1"), &["push", "-q", "origin", "measure/m1"]);
+    plan.fx.git(&plan.fx.primary, &["fetch", "-q", "origin"]);
+    let path = plan.fx.path("m1");
+    plan.ok(&["worktree", "release", path.to_str().unwrap()]);
+    plan.ok(&["worktree", "drop", path.to_str().unwrap()]);
+    assert_eq!(plan.state_of("1"), "building");
+}
+
 #[test]
 fn a_hand_back_waits_while_review_is_taken_and_a_return_is_never_refused() {
     let plan = Plan::new();

@@ -472,7 +472,7 @@ pub fn job_key(log: &str) -> Option<String> {
 }
 
 /// The `::error::` annotations of a log (the text after the prefix); an echoed script line is not one.
-fn errors(log: &str) -> Vec<String> {
+pub(crate) fn errors(log: &str) -> Vec<String> {
     log.lines()
         .filter_map(|l| plain(l).strip_prefix("::error::").map(str::to_string))
         .collect()

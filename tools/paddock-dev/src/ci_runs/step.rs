@@ -3,10 +3,13 @@
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
+pub(crate) mod looks;
+
 use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
+use looks::Looks;
 use paddock_env::{There, there};
 use paddock_run::boot;
 use paddock_run::clock::SystemClock;
@@ -38,6 +41,10 @@ pub struct StepArgs {
     /// into the record once the command has ended well. May be given more than once.
     #[arg(long)]
     pub made: Vec<String>,
+    /// Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not
+    /// measured). Without it a step of the kind test only names them.
+    #[arg(long)]
+    pub must_look: bool,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -378,8 +385,32 @@ pub fn run(args: &StepArgs) -> i32 {
     let dir = std::env::current_dir().unwrap_or_default();
     let program = args.command.first().cloned().unwrap_or_default();
     let title = Title::given(args.name.as_deref());
+    let looks = match Looks::of(args, &get) {
+        Ok(looks) => looks,
+        Err(why) => match looks::cannot_ask(&why, args.must_look) {
+            Some(code) => return code,
+            None => None,
+        },
+    };
+    let command = |argv: &[String]| {
+        let mut command = command_of(argv);
+        if let Some(looks) = &looks {
+            looks.tell(&mut command);
+        }
+        command
+    };
+    let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
+    // Without a record this process becomes the command, and nobody is left to read which tests could not look: only a step that needs the
+    // answer waits for it.
+    let unrecorded = |command| {
+        if args.must_look {
+            after(waited(command, &program))
+        } else {
+            bare(command, &program)
+        }
+    };
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
-        return bare(command_of(&args.command), &program);
+        return unrecorded(command(&args.command));
     };
     let told = Told::listen();
     let stopped = Cell::new(None);
@@ -392,7 +423,7 @@ pub fn run(args: &StepArgs) -> i32 {
         return paddock_run::exit::SIGNAL + signal;
     }
     let argv = room.words().unwrap_or(&args.command);
-    let step = Step::new(command_of(argv), program.clone(), title, args.kind);
+    let step = Step::new(command(argv), program.clone(), title, args.kind);
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
     if !args.made.is_empty() {
         let (root, patterns) = (recorder.root.clone(), args.made.clone());
@@ -403,11 +434,11 @@ pub fn run(args: &StepArgs) -> i32 {
             if let By::Stop(signal) = ended.by {
                 Told::end_by(signal);
             }
-            code_of(&ended)
+            after(code_of(&ended))
         }
         Err(NotRun::Unrecorded(step, why)) => {
             launch::say(&format!("this step is not recorded: {why}"));
-            bare(step.command, &program)
+            unrecorded(step.command)
         }
         Err(NotRun::NoStart(code, why)) => {
             launch::say(&why);
@@ -451,12 +482,18 @@ fn bare(mut command: Command, program: &str) -> i32 {
     code
 }
 
-/// See the Unix version. Windows cannot replace a process: this one waits, and leaves a Ctrl+C, which reaches both, to the command.
+/// See the Unix version. Windows cannot replace a process.
 #[cfg(windows)]
-fn bare(mut command: Command, program: &str) -> i32 {
+fn bare(command: Command, program: &str) -> i32 {
+    waited(command, program)
+}
+
+/// Runs the command with nothing around it, and waits for its end. On Windows a Ctrl+C, which reaches both, is left to the command.
+fn waited(mut command: Command, program: &str) -> i32 {
+    #[cfg(windows)]
     let _told = Told::listen();
     match command.status() {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => paddock_run::exit::describe_status(Some(status)).0,
         Err(e) => {
             let (code, why) = launch::no_start(program, &e);
             launch::say(&why);

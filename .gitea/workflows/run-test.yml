@@ -94,6 +94,9 @@ jobs:
         if: runner.os == 'Linux'
         with:
           persist-credentials: false
+          # The tests of paddock-dev compare lists with the merge base, so they get what ci.yml's job has: every commit and listing here, and
+          # below the few old files they read. The others need this commit alone.
+          fetch-depth: ${{ inputs.workspace == 'tools/paddock-dev' && '0' || '1' }}
           filter: blob:none
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -146,6 +149,11 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
 
+      - uses: ./.gitea/actions/old-versions
+        if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' }}
+        with:
+          base: origin/main
+
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
         with:
@@ -162,12 +170,20 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
         with:
+          # llvm-profdata, for a test of paddock-dev (roadmap 1826). The Linux image has it; the Mac's toolchain is its user's own.
+          components: ${{ runner.os == 'Windows' && inputs.workspace == 'tools/paddock-dev' && 'llvm-tools' || '' }}
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
+
+      # The pinned gitleaks for the tests of `./dev check secrets`: without it they look at nothing (roadmap 1826).
+      - uses: ./.gitea/actions/gitleaks
+        if: ${{ inputs.workspace == 'tools/paddock-dev' }}
+        with:
+          only-fetch: true
 
       # An installer job runs it between setup-rust and its build.
       - uses: ./.gitea/actions/build-env
@@ -222,7 +238,12 @@ jobs:
           : > "$PADDOCK_NOT_MEASURED_FILE"
           set -o pipefail
           # Debrief's tests run on a virtual display, as in debrief.yml.
-          wrap=(); case "$WORKSPACE:$RUNNER_OS" in apps/debrief:Linux) wrap=(xvfb-run -a);; esac
+          # paddock-dev's run as root without the right to pass over file rights, as in ci.yml.
+          wrap=()
+          case "$WORKSPACE:$RUNNER_OS" in
+            apps/debrief:Linux) wrap=(xvfb-run -a);;
+            tools/paddock-dev:Linux) wrap=(setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search --);;
+          esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"

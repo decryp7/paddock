@@ -622,6 +622,36 @@ fn a_whole_tree_run_is_complete_whatever_its_base_and_ends_the_chain() {
     );
 }
 
+/// Nextest's code for a FLAKY test hides the 6 of a test that could not look; the line in the log doesn't.
+#[test]
+fn a_job_with_a_test_that_could_not_look_is_not_measured_with_and_without_a_flaky_test() {
+    let blind = "2026-12-27T12:00:00.0000000Z ::error::not measured: 1 tests (parts a). Next step: install one\n";
+    let result = |log: &str, clippy: &str| {
+        let r = Run::train(8610, &sha(2), "failure").failing(CRATE, log).edit(CRATE, |j| {
+            j["steps"] = json!([
+                {"name": "Clippy", "number": 1, "status": "completed", "conclusion": clippy},
+                {"name": "Tests (workspace, every feature)", "number": 2, "status": "completed", "conclusion": "failure"},
+            ]);
+        });
+        let mut f = server(std::slice::from_ref(&r));
+        grade(&mut f, &r, touched(&["debrief"])).result
+    };
+    assert!(
+        matches!(result(CRATE_FLAKY, "success"), GradedResult::GreenWithFixItems(_)),
+        "the control"
+    );
+    let only = format!("Job: crate\n{blind}Failure - Main tests\n");
+    for log in [format!("{CRATE_FLAKY}{blind}"), only] {
+        let got = result(&log, "success");
+        assert!(
+            matches!(&got, GradedResult::NotMeasured(why) if why.contains("1 tests (parts a)")),
+            "{got:?}"
+        );
+        let got = result(&log, "failure");
+        assert!(matches!(&got, GradedResult::Red(why) if why.contains("Clippy")), "{got:?}");
+    }
+}
+
 #[test]
 fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     // P1-3: Gitea keeps the run id on a rerun, so the last attempt's FLAKY-only failure could hide a failed job of attempt 1.

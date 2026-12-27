@@ -63,7 +63,7 @@ impl Limits {
     }
 }
 
-/// The process that listens on `port`, by identity (`lsof`, then pid and start time); `None` when it cannot be told (Windows too).
+/// The process that listens on `port`, by identity (pid and start time); `None` when it cannot be told (Windows too).
 pub(super) fn listener_id(port: u16) -> Option<ProcessId> {
     super::listener_pid(port)?.parse::<u32>().ok().and_then(ProcessId::of)
 }

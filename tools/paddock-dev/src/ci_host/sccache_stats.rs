@@ -466,9 +466,9 @@ mod tests {
     use paddock_testkit::{Actions, StandIn};
     use std::path::Path;
 
-    /// What every fake `sccache` appends to `calls` for a call: the arguments and the two variables that must (not) arrive.
     /// The line that only a server's answer has.
     const MODE: &str = "Effective cache mode            ReadWrite";
+    /// What every fake `sccache` appends to `calls` for a call: the arguments and the two variables that must (not) arrive.
     const CALL_LINE: &str = "sccache {args} port={env:SCCACHE_SERVER_PORT|} token={env:GITHUB_TOKEN|}\n";
 
     fn go(dir: &Path, vars: &[(&str, &str)]) -> (i32, String, String) {

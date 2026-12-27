@@ -18,6 +18,7 @@
 //! The build folder reaches cargo as `--config build.target-dir` ([`crate::cargo_target`]): the wrapper only pays when no
 //! `CARGO_*` variable names the folder.
 
+mod listener;
 #[cfg(test)]
 mod private_run;
 mod probe;
@@ -26,6 +27,7 @@ use crate::ci_setup_rust::{SCCACHE_VERSION, pin_for, sha256_file};
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall, tail};
 use crate::sccache_answer::{self, Answer, cache_mode};
 use crate::tool_cache;
+use listener::{listener_command, listener_has_children, listener_pid};
 use paddock_ci_config::settings::declared::{
     PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_PREFIX, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SSL,
 };
@@ -797,65 +799,6 @@ fn is_our_program(command: &str, tools_sccache: &Path) -> bool {
         && binary
             .strip_prefix("sccache")
             .is_some_and(|after| after.is_empty() || after.starts_with(' '))
-}
-
-/// The process that listens on 127.0.0.1:`port` (`lsof`, read-only), on Unix; `None` when it cannot be told (nothing is then ours, ER-33).
-fn listener_pid(port: u16) -> Option<String> {
-    let out = tool_output("lsof", &["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-t".into()])?;
-    out.lines().next().map(|l| l.trim().to_string()).filter(|p| !p.is_empty())
-}
-
-/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or came only in part (Windows too).
-fn tool_output(program: &str, args: &[String]) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
-    let mut cmd = paddock_proc::command(program);
-    cmd.args(args);
-    paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
-        .ok()
-        .and_then(|o| answer_of(&o))
-}
-
-/// What a look printed when it ended well; a part of it is no answer, and the log says so.
-fn answer_of(out: &paddock_proc::Output) -> Option<String> {
-    if !out.success() {
-        return None;
-    }
-    match out.stdout().text() {
-        Ok(text) => Some(text),
-        Err(cut) => {
-            eprintln!("sccache: which program listens is not known: {cut}");
-            None
-        }
-    }
-}
-
-/// The command line of the process that listens on the port (`ps`).
-fn listener_command(port: u16) -> Option<String> {
-    let pid = listener_pid(port)?;
-    tool_output("ps", &["-o".into(), "command=".into(), "-p".into(), pid]).map(|c| c.trim().to_string())
-}
-
-/// What `pgrep -P <pid>` says about the children of the listener: busy unless it ended by itself with exit code 1 and printed nothing (pgrep's
-/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, a text that isn't whole, a word on the error output
-/// or anything else is busy: a server is never stopped on a guess.
-fn children_busy(out: &paddock_proc::Output) -> bool {
-    let none_matched = matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1));
-    let nothing = |printed: paddock_proc::Printed| printed.text().is_ok_and(|text| text.trim().is_empty());
-    !(none_matched && nothing(out.stdout()) && nothing(out.stderr()))
-}
-
-/// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
-/// taken as busy.
-fn listener_has_children(port: u16) -> bool {
-    let Some(pid) = listener_pid(port) else { return true };
-    let mut cmd = paddock_proc::command("pgrep");
-    cmd.args(["-P", &pid]);
-    match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
-        Ok(o) => children_busy(&o),
-        Err(_) => true,
-    }
 }
 
 /// What [`prepare_look`] asks of the machine beyond the sccache binary: tests give fakes, [`prepare_in`] the real ones.
@@ -5132,12 +5075,8 @@ mod tests {
     #[test]
     fn the_command_line_of_the_process_listening_on_a_private_port_is_read_and_whether_it_has_children() {
         // Each listener is a program of this test that has the socket as its standard input: no sccache, no real server, no cache. The test
-        // process itself can't be the one without children: under `cargo test` it holds all tests and what they start. It needs `lsof` and
-        // `ps`, which the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
-        // conformance: real-scan — the test asks `lsof` about a private port of its own; no worktree scan, nothing of the machine's
-        if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
-            paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
-        }
+        // process itself can't be the one without children: under `cargo test` it holds all tests and what they start.
+        // conformance: real-scan — the test asks about a private port of its own; no worktree scan, nothing of the machine's
         for (script, compiles) in [("exec sleep 30", false), ("sleep 30 & wait", true)] {
             let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = held.local_addr().unwrap().port();
@@ -5155,48 +5094,6 @@ mod tests {
         // Nothing listens on a port nobody holds: not measured, so never ours and (for children) taken as busy.
         let free = free_port();
         assert!(listener_command(free).is_none() && listener_has_children(free));
-    }
-
-    #[test]
-    fn no_child_means_pgrep_ended_by_itself_with_exit_1_and_everything_else_is_busy() {
-        use paddock_proc::{Outcome, Output};
-        let exit = Outcome::fake_exit;
-        assert!(!children_busy(&Output::fake(exit(1), "", "")), "pgrep's no match");
-        assert!(!children_busy(&Output::fake(exit(1), "\n", "")));
-        for (end, out, err) in [
-            (exit(0), "123\n", ""),
-            (exit(0), "", ""),
-            (exit(1), "123\n", ""),
-            (exit(1), "", "pgrep: Cannot get process list"),
-            (exit(2), "", ""),
-            (exit(3), "", ""),
-            (Outcome::TimedOut, "", ""),
-            (Outcome::OutputCap, "", ""),
-        ] {
-            assert!(children_busy(&Output::fake(end, out, err)), "{end:?} {out:?} {err:?}");
-        }
-        // Whatever the end: a text that isn't whole may lack the child, or the reason why none was found.
-        for how in [Output::cut_stdout, Output::cut_stderr, Output::held] {
-            for end in [exit(0), exit(1), exit(2), Outcome::TimedOut] {
-                let out = how(Output::fake(end, "", ""));
-                assert!(children_busy(&out), "{out:?}");
-            }
-        }
-    }
-
-    /// Who listens, and with which program: a server is ended when that is ours, so a part is no answer.
-    #[test]
-    fn a_look_that_came_only_in_part_names_nobody() {
-        use paddock_proc::{Outcome, Output};
-        let look = |code, how: fn(Output) -> Output| answer_of(&how(Output::fake(Outcome::fake_exit(code), "123", "")));
-        assert_eq!(look(0, |o| o).as_deref(), Some("123"));
-        assert_eq!(look(0, Output::cut_stderr).as_deref(), Some("123"));
-        for how in [Output::cut_stdout, Output::held] {
-            assert_eq!(look(0, how), None);
-        }
-        for how in [|o| o, Output::cut_stdout, Output::cut_stderr, Output::held] {
-            assert_eq!(look(1, how), None);
-        }
     }
 
     #[test]
