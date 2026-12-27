@@ -182,8 +182,8 @@ fn record(cut: Option<usize>) -> String {
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
     }
     for (free, disk, threads, answer) in [
-        (9, 40, Ok(7), DiskAnswer::NotYet(12_000_000)),
-        (3, 50, Err(Unread::Failed), DiskAnswer::After(4_000)),
+        (9, 40, Ok(7), Ok(DiskAnswer::NotYet(12_000_000))),
+        (3, 50, Err(Unread::Failed), Err(Unread::NoLook)),
     ] {
         let sample = Sample {
             cores_busy: Ok(Hundredths(100)),
@@ -195,7 +195,7 @@ fn record(cut: Option<usize>) -> String {
             step_threads: threads,
             all_programs: Err(Unread::NotOffered),
             all_threads: Ok(900),
-            disk_answer: Ok(answer),
+            disk_answer: answer,
         };
         events.push((place.clone(), Event::Sample(sample)));
     }
@@ -442,6 +442,17 @@ fn recorded_runs_say_not_measured_and_not_known() {
     );
 }
 
+/// A line without a time of day would place the test in 1970, where no machine has a reading.
+#[test]
+fn a_failed_try_without_a_time_of_day_is_looked_up_at_no_machine() {
+    let test = "shop cart::adds";
+    let line = format!("        FAIL [   2.000s] (1/1) {test}");
+    let failed = std::collections::BTreeSet::from([test.to_string()]);
+    let red = |log: &str| super::log::red_tests(log, &failed, &Default::default()).len();
+    assert_eq!(red(&format!("2026-12-26T09:16:44.0000000Z {line}\n")), 1);
+    assert_eq!(red(&format!("{line}\n")), 0);
+}
+
 /// The lines of run 11815, the paths shortened.
 #[test]
 fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
@@ -590,7 +601,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; longest answer of the disk none after 12.0s; at most: programs 3, their threads 7, threads of the machine 900\n\
+        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; longest answer of the record's disk none after 12.0s (not measured in 1 of 2 readings); at most: programs 3, their threads 7, threads of the machine 900\n\
         \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";

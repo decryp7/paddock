@@ -152,6 +152,15 @@ fn what_cannot_be_read_of_a_running_command_is_said_beside_it() {
         "1 lines of programs-1.clef cannot be read: the programs below it may be others"
     );
     assert!(super::watch::again(folder.path()).unwrap().contains("not measured, the folder"));
+    // A line of a newer tool is not damaged.
+    let newer = "{\"@t\":\"2026-12-28T00:00:00.000000Z\",\"V\":99}\n";
+    std::fs::write(record.join("programs-1.clef"), newer).unwrap();
+    let again = Watcher::default().look(dir.path()).unwrap();
+    let said = &again.commands.iter().find(|l| l.agent == "line").unwrap().missing[0];
+    assert!(
+        said.starts_with("1 lines of programs-1.clef cannot be read (the line has format version 99, this reader knows "),
+        "{said}"
+    );
     // A command whose own log cannot be read has not "said nothing yet", and with a folder unread there may be one more.
     let mut here = here;
     here.commands[0].log_unread = Some("permission denied".into());

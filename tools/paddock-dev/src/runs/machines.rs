@@ -6,7 +6,7 @@
 
 use super::log::clock;
 use super::model::{Micros, human};
-use super::programs::{JobPrograms, StepView, disk_micros, disk_text, size};
+use super::programs::{DiskAnswers, JobPrograms, StepView, disk_text, size};
 use paddock_run::programs::{DiskAnswer, Hundredths, Sample};
 use paddock_run::room::{Limits, Seen};
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ struct Machine<'a> {
     pressure: Range<Hundredths>,
     memory: Option<u64>,
     free: Range<u64>,
-    disk: Option<DiskAnswer>,
+    disk: DiskAnswers,
     /// The longest time in which one of its steps had no reading.
     gap: Option<Micros>,
     /// The time its readings are about, piece by piece.
@@ -116,8 +116,7 @@ impl<'a> Machine<'a> {
         widen(&mut self.free, free);
         // conformance: dropped-error — only Linux has it
         widen(&mut self.pressure, s.pressure.ok());
-        // conformance: dropped-error — an older record has none, and the line then says that the disk is not measured
-        self.disk = self.disk.into_iter().chain(s.disk_answer.ok()).max_by_key(|a| disk_micros(*a));
+        self.disk.add(s.disk_answer);
         // The one rule for a full machine is that of the wait before a heavy step.
         let seen = Seen {
             idle: busy.zip(step.cores).map(|(b, all)| 100.0 - f64::from(b.0) / all.max(1) as f64),
@@ -171,11 +170,12 @@ impl<'a> Machine<'a> {
                 Some(f) => format!("memory free {}{all}", range(f, size)),
                 None => "memory not measured".into(),
             });
-            out.push(match self.disk {
+            let disk = match self.disk.longest {
                 Some(d @ DiskAnswer::After(_)) => format!("the disk answered within {}", disk_text(d)),
                 Some(DiskAnswer::NotYet(m)) => format!("no answer of the disk for {}", human(Micros::try_from(m).unwrap_or(Micros::MAX))),
                 None => "the disk not measured".into(),
-            });
+            };
+            out.push(disk + &self.disk.gaps());
             if self.full > 0 {
                 out.push(format!("full at {} of {} readings", self.full, self.readings));
             }
@@ -189,8 +189,7 @@ impl<'a> Machine<'a> {
         json!({
             "machine": name, "jobs": self.jobs, "readings": self.readings, "processors": self.cores, "busy": both(self.busy),
             "waitedPercent": both(self.pressure), "memoryBytes": self.memory, "freeBytes": self.free.map(|(a, b)| json!([a, b])),
-            "longestDiskAnswerMicros": self.disk.map(disk_micros),
-            "diskAnswered": self.disk.map(|d| matches!(d, DiskAnswer::After(_))),
+            "disk": self.disk.json(),
             "noReadingForMicros": self.gap, "fullReadings": self.full,
         })
     }
@@ -502,6 +501,10 @@ mod tests {
                 [Ok(DiskAnswer::After(4_000)), Ok(DiskAnswer::NotYet(12_000_000))],
                 "no answer of the disk for 12.0s",
             ),
+            (
+                [Err(Unread::NoLook), Ok(DiskAnswer::After(4_000))],
+                "the disk answered within 4 ms (not measured in 1 of 2 readings)",
+            ),
             ([Err(Unread::NotOffered); 2], "the disk not measured"),
         ] {
             let mut of = step(Some(16), &[(8, Some(300), Some(20)), (16, Some(300), Some(20))]);
@@ -509,8 +512,10 @@ mod tests {
                 s.disk_answer = answer;
             }
             let own = record(vec![of]);
-            let (text, _) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);
-            assert!(text[1].contains(says), "{text:?}");
+            let (text, value) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);
+            assert!(text[1].split("; ").any(|part| part.trim() == says), "{text:?}");
+            let without = answers.iter().filter(|a| a.is_err()).count();
+            assert_eq!(value[0]["machines"][0]["disk"]["readingsWithoutDiskAnswer"], without, "{value}");
         }
     }
 

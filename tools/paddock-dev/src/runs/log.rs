@@ -558,7 +558,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 }
 
 /// When the first failed try of each of the tests `failed` and `flaky` ran. nextest names a failed test again after its sum; that is no try.
-fn red_tests(log: &str, failed: &BTreeSet<String>, flaky: &BTreeSet<String>) -> Vec<RedTest> {
+pub(super) fn red_tests(log: &str, failed: &BTreeSet<String>, flaky: &BTreeSet<String>) -> Vec<RedTest> {
     let mut had = BTreeSet::new();
     let ended = stamped(log)
         .into_iter()
