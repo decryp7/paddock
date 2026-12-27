@@ -99,7 +99,7 @@ mod tests {
     /// The names that builders type for `build-dir` are the push check's too; two workspaces never share one.
     #[test]
     fn each_workspace_has_the_folder_that_build_dir_gives_a_builder() {
-        let (targets, wt) = (Path::new("/t"), Path::new("/w/one"));
+        let (targets, wt) = (Path::new("targets"), Path::new("worktrees/one"));
         let builds = own(targets, wt);
         for (ws, typed) in [
             ("crates", "crates"),
@@ -111,7 +111,10 @@ mod tests {
             assert_eq!(builds.folder(ws), Some(folder_for(targets, wt, typed)), "{ws}");
         }
         assert_eq!(BuildsIn::Checkout.folder("crates"), None);
-        assert_eq!(BuildsIn::Shared("/p".into()).folder("apps/debrief"), Some("/p/apps-debrief".into()));
+        assert_eq!(
+            BuildsIn::Shared("shared".into()).folder("apps/debrief"),
+            Some(Path::new("shared").join("apps-debrief"))
+        );
     }
 
     /// The main checkout keeps cargo's own folders, a worktree has its own, and a place git cannot judge is an error, never the main checkout.
