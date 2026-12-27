@@ -43,8 +43,6 @@ pub struct EndedAll {
     pub took: Duration,
     /// Not seen to have ended when the wait for them was given up ([`STALL`]), and what the last look at each said.
     pub left: Vec<(ProcessId, Presence)>,
-    /// Why it is not known whether these were all the programs, for each tree or group that could not be read.
-    pub unread: Vec<String>,
     /// Programs it could not identify and so did not end.
     pub unidentified: usize,
 }
@@ -149,19 +147,15 @@ impl Held {
         // Only a program still running is looked at: reading the process table to end a tree costs about a second on a loaded machine
         // (measured, lessons.md), and most programs of a phase have ended by the time it is abandoned. `kill_tree` reads the tree and
         // answers every process it ended, so the table is read once per running program.
-        let (mut told, mut unread) = (Vec::new(), Vec::new());
+        let mut told = Vec::new();
         // per-item: the programs of one abandoned phase that still run
         for id in running.into_iter().filter(|id| on.look(*id) != Presence::Gone) {
             let (ids, left) = on.end(id);
             told.extend(ids);
-            match left {
-                Leftover::Nobody => {}
-                // Those of its group too: they were told to end with it.
-                Leftover::Programs(ids, why) => {
-                    told.extend(ids);
-                    unread.extend(why);
-                }
-                Leftover::NotKnown(why) => unread.push(why),
+            // Those of its group too: they were told to end with it. Why others are not known is left out: `kill_tree` has logged it, and
+            // it is the state of a moment after the end, not of the end of this wait (roadmap 1807).
+            if let Leftover::Programs(ids, _) = left {
+                told.extend(ids);
             }
         }
         told.sort_unstable();
@@ -172,7 +166,6 @@ impl Held {
             ended: all - left.len(),
             took: on.now().saturating_sub(began),
             left,
-            unread,
             unidentified,
         }
     }
@@ -211,12 +204,6 @@ fn warnings(done: &EndedAll) -> Vec<String> {
                  still runs; {HOLDS}"
             ),
         });
-    }
-    for why in &done.unread {
-        out.push(format!(
-            "it is not known whether other programs of the abandoned phase still run ({why}). Next: look on the runner for programs \
-             that the phase started; they can hold files of the job's folder"
-        ));
     }
     if done.unidentified > 0 {
         out.push(format!(
@@ -530,7 +517,7 @@ mod tests {
     #[test]
     fn ending_a_phase_returns_when_its_program_has_ended_however_late() {
         let done = Script::new(vec![Some(LATE)]).end_the_first();
-        assert_eq!((done.ended, &done.left, &done.unread), (1, &vec![], &vec![]), "{done:?}");
+        assert_eq!((done.ended, done.left.len()), (1, 0), "{done:?}");
         assert!(done.took >= LATE && done.took < LATE + Duration::from_secs(1), "{done:?}");
     }
 
@@ -548,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_phase_waits_for_the_rest_of_the_group_and_says_when_a_tree_could_not_be_read() {
+    fn ending_a_phase_waits_for_the_rest_of_the_group() {
         let on = Script {
             left: Leftover::Programs(vec![script_id(2)], None),
             ..Script::new(vec![Some(Duration::from_secs(1)), Some(LATE)])
@@ -556,34 +543,24 @@ mod tests {
         let done = on.end_the_first();
         assert_eq!((done.ended, done.left.len()), (2, 0), "{done:?}");
         assert!(done.took >= LATE, "{done:?}");
-
-        let on = Script {
-            left: Leftover::NotKnown("no list".into()),
-            ..Script::new(vec![Some(Duration::from_secs(1))])
-        };
-        let done = on.end_the_first();
-        assert_eq!((done.ended, &done.unread), (1, &vec!["no list".to_string()]), "{done:?}");
     }
 
     #[test]
     fn a_warning_says_still_runs_only_when_a_look_saw_it() {
-        let done = |left, unread| EndedAll {
-            left,
-            unread,
+        let done = |seen| EndedAll {
+            left: vec![(script_id(1), seen)],
             ..EndedAll::default()
         };
-        let runs = warnings(&done(vec![(script_id(1), Presence::Running)], vec![]));
+        let runs = warnings(&done(Presence::Running));
         assert!(
             runs.len() == 1 && runs[0].contains("still runs, 0 s after it was told to end"),
             "{runs:?}"
         );
-        let unknown = warnings(&done(vec![(script_id(1), Presence::Unknown)], vec![]));
+        let unknown = warnings(&done(Presence::Unknown));
         assert!(
             unknown.len() == 1 && unknown[0].contains("could not be looked at, so it may not have been ended"),
             "{unknown:?}"
         );
-        let unread = warnings(&done(vec![], vec!["no list".into()]));
-        assert!(unread.len() == 1 && unread[0].contains("still run (no list)"), "{unread:?}");
         assert!(warnings(&EndedAll::default()).is_empty());
     }
 

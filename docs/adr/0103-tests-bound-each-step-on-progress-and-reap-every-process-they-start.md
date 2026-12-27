@@ -365,8 +365,7 @@ needed 13.7 s to end, and a test was red. The general limit of the hung-phase te
 
 - The wait ends when the programs are known to have ended, by identity. It gives up only when no more of them have ended for
   `paddock_proc::STALL` (5 minutes), counted look by look with `HangWatch`. It then warns, as before, and never turns
-  a job red. The warning says "still runs" only when the last look saw the program, and else that it could not be looked at. It also says
-  when a list of programs could not be read, so that others may still run.
+  a job red. The warning says "still runs" only when the last look saw the program, and else that it could not be looked at.
 - `HUNG_TEST_GENERAL_LIMIT` is `STALL` too, so 5 minutes where this record says 20 s. The stand-ins that hang sleep 60 s
   (`HUNG_TEST_HANG`; `paddock_testkit` allows at most 120 s). One can end by itself when the phase does not get its turn for a minute after
   the mark: the step's log then says "done", and a test that asks whether a program was ended finds the trace it left.
