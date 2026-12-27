@@ -141,8 +141,9 @@ jobs:
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
           if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
           # A measurement branch may lack the guards that it measures: `dev` refuses its own tool in every step (what stays open: there).
-          case "$GITHUB_REF:${PADDOCK_DEV_EXACT_HASH:-}" in
-            refs/heads/measure/*: | refs/heads/trial/measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
+          branch=${GITHUB_REF#refs/heads/}
+          case "${branch#trial/}:${PADDOCK_DEV_EXACT_HASH:-}" in
+            measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
           esac
           case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
             true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
