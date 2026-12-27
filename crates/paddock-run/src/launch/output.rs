@@ -312,6 +312,13 @@ impl Output {
             .or_else(|| self.target.cut())
     }
 
+    /// Whether somebody can still write into a pipe, or a piece of it is still on its way: after [`Output::drain`] the end of the output
+    /// may be missing.
+    pub fn is_held_open(&self) -> bool {
+        let of = |s: &Arc<Stream>| !s.over.load(Ordering::SeqCst);
+        self.streams.iter().any(of)
+    }
+
     /// The bytes passed on so far.
     pub fn bytes(&self) -> u64 {
         let of = |s: &Arc<Stream>| s.bytes.load(Ordering::SeqCst);

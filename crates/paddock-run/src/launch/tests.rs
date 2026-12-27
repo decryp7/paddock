@@ -897,8 +897,10 @@ fn child() {
     };
     let sleeper = || {
         let mut c = me("sleep");
-        c.stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+        if !what.ends_with("with its output") {
+            c.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
         c.spawn().unwrap().id()
     };
     let code = match what.as_str() {
@@ -1032,7 +1034,7 @@ fn child() {
             0
         }
         // Until the helper and a sample are in the record.
-        "leaves" | "leaves and fails" => {
+        "leaves" | "leaves and fails" | "leaves one with its output" => {
             let record = std::env::var(FACTS_FILE_VAR)
                 .unwrap()
                 .replace("facts-", "programs-");
@@ -1047,7 +1049,7 @@ fn child() {
                 has(&|e| matches!(e, Event::Sample(_)))
                     && has(&|e| matches!(e, Event::ProgramStart(p) if p.process.pid() == helper))
             });
-            if what == "leaves" { 0 } else { 3 }
+            if what == "leaves and fails" { 3 } else { 0 }
         }
         // Many lines of its own in both streams, and then the end of one that is ended or of one that is well.
         talk if talk.starts_with("talk ") => {
@@ -1350,6 +1352,56 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     paddock_testkit::wait::wait_until("the helper of a failed step has ended", || {
         helper.has_ended()
     });
+}
+
+/// A helper that still has the step's output can hold back the command's last lines, so the log says it, beside the helper's name.
+#[test]
+fn an_output_that_is_still_held_open_at_the_end_is_said() {
+    for (what, held) in [("leaves one with its output", true), ("leaves", false)] {
+        let target = Arc::new(Errors::default());
+        let (ended, r) = launched_to(target.clone(), what, None, false);
+        for (helper, _) in programs_of(&r) {
+            kill_tree(helper);
+        }
+        assert!(ended.status.unwrap().success());
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let line = said.lines().find(|l| l.contains("the step left 1 that"));
+        let line = line.unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(
+            line.contains("its last lines may be missing"),
+            held,
+            "{said}"
+        );
+    }
+}
+
+/// A command that the system does not end holds no step for ever: the step has the result it would have had, and says who may still run.
+#[test]
+fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
+    // The second time after a fault of the launcher's own.
+    for fault in [false, true] {
+        let target = Arc::new(Errors::default());
+        STAYS.set(true);
+        LEFTOVER.set(Some(Leftover::NotKnown("told to end".into())));
+        let mut step = Step {
+            target: target.clone(),
+            limit: Some(Duration::ZERO),
+            ..Step::new(me("sleep"), "cc", title("build"), Work::Test)
+        };
+        step.command.env(A_MINUTE, "");
+        let mut stop = || {
+            assert!(!fault, "the test's own fault");
+            None
+        };
+        let ended = run(step, None, &mut stop);
+        STAYS.set(false);
+        let Ok(ended) = ended else {
+            panic!("it did not run")
+        };
+        assert_eq!((ended.by, ended.status), (By::Limit, None));
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("is not known: told to end"), "{said}");
+    }
 }
 
 #[test]
