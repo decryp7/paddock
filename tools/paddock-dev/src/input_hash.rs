@@ -408,6 +408,9 @@ fn toolchain_at(
     rev: &str,
 ) -> Result<(String, String), CliError> {
     const PINS: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
+    // What stands above the checkout is found by its folders: `.` has none, and `..` would name one that isn't above.
+    let root = &paddock_env::winpath::real(root)
+        .map_err(|e| CliError::failure(format!("the folder {} could not be resolved: {e}", root.display())))?;
     // The folders of the commit, closest first, each as the start of a path.
     let dirs: Vec<String> = std::iter::successors(Some(tool_dir), |d| d.rsplit_once('/').map(|(up, _)| up))
         .map(|d| format!("{d}/"))
@@ -457,7 +460,7 @@ fn toolchain_at(
                 .ok_or_else(|| CliError::failure(format!("{path} of {rev} names no channel, so its compiler is not known")))?,
         ),
     };
-    let outside = root.ancestors().last().unwrap_or(root);
+    let outside = root.ancestors().last().unwrap_or(root.as_path());
     toolchain_of(exec, env, vars, root, &configs, pin.as_deref(), outside)
 }
 
@@ -943,6 +946,53 @@ mod tests {
         git(&["branch", "path"]);
         let why = hash("path").unwrap_err();
         assert!(why.contains("rust-toolchain.toml of path names no channel"), "{why}");
+    }
+
+    /// However the checkout is spelled (`--root .`, a path with `..`), the configs above it and the folder that the compiler is asked in
+    /// are the same.
+    #[test]
+    fn the_hash_at_another_commit_does_not_depend_on_how_the_root_is_spelled() {
+        /// A commit without configs or pin. Keeps what is hashed and where the compiler is asked.
+        #[derive(Default)]
+        struct Seen(RefCell<Vec<String>>);
+        impl Exec for Seen {
+            fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
+                match (program, args[0]) {
+                    ("git", "show") => Ok("tools/paddock-dev\n".into()),
+                    ("git", "ls-tree" | "status") => Ok(String::new()),
+                    ("git", "hash-object") => {
+                        let text = String::from_utf8_lossy(stdin.unwrap_or_default()).into_owned();
+                        self.0.borrow_mut().push(text.clone());
+                        Ok(format!("hash-of-{}\n", text.len()))
+                    }
+                    ("rustc", "-vV") => {
+                        self.0.borrow_mut().push(format!("asked in {}", cwd.display()));
+                        Ok("release: 1.0\n".into())
+                    }
+                    _ => Err(CliError::failure("unexpected program")),
+                }
+            }
+        }
+        let seen = |root: &Path| {
+            let seen = Seen::default();
+            compute_at(&seen, &|_: &str| None, &[], root, "tools/paddock-dev", "rev").unwrap();
+            seen.0.into_inner()
+        };
+        // The working folder of a test is the crate's, which has a config of its own: it is the checkout's here, not one above it.
+        let here = std::env::current_dir().unwrap();
+        assert!(here.join(".cargo/config.toml").try_exists().unwrap());
+        assert_eq!(seen(Path::new(".")), seen(&here));
+
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        for (folder, text) in [(d.path(), "[net]\nretry = 1\n"), (&root, "[net]\nretry = 2\n")] {
+            std::fs::create_dir_all(folder.join(".cargo")).unwrap();
+            std::fs::write(folder.join(".cargo/config.toml"), text).unwrap();
+        }
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let plain = seen(&root);
+        assert!(plain.iter().any(|s| s.contains("retry = 1")), "{plain:?}");
+        assert_eq!(seen(&root.join("sub").join("..")), plain);
     }
 
     /// The pin goes to rustup, which installs nothing for a question.

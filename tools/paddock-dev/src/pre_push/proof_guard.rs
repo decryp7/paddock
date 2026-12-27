@@ -64,7 +64,7 @@ pub fn check(root: &Path, stdin: &str, mains_tool: &dyn Fn() -> Result<(), Strin
     Some((
         Exit::NotMeasured,
         format!(
-            "::error::pre-push: refused: main's tool checks a red proof (measure/*), because its own may have guards taken out, and {why}. Next step: in a checkout of origin/main, run ./dev hooks install. Then push again; or push from there, which always works: git push origin <sha>:refs/heads/measure/<name>"
+            "::error::pre-push: refused: main's tool checks a red proof (measure/*), because its own may have guards taken out, and {why}. Next step: in a checkout of origin/main, run ./dev hooks install. Then push again; or push from there: git push origin <sha>:refs/heads/measure/<name>"
         ),
     ))
 }

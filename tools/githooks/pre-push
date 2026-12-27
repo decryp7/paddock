@@ -49,7 +49,7 @@ case "$branch $sent" in
         common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "git cannot say where its shared folder is." "run git status in $top, then push again."
         installed=$common/paddock/hooks/paddock-dev
         [ -x "$installed" ] || installed=$installed.exe
-        again="in a checkout of origin/main, run ./dev hooks install. Then push again; or push from there, which always works: git push origin <sha>:refs/heads/measure/<name>"
+        again="in a checkout of origin/main, run ./dev hooks install, then push again."
         [ -x "$installed" ] || refuse "a red proof (measure/*) is checked by main's tool, and no tool is installed in $common/paddock/hooks." "$again"
         # With --local or --base it can be any branch's build.
         case $(cat "$common/paddock/hooks/paddock-dev.stamp.json") in

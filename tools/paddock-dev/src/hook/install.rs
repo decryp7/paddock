@@ -76,7 +76,7 @@ case "$branch $sent" in
         common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "git cannot say where its shared folder is." "run git status in $top, then push again."
         installed=$common/paddock/hooks/paddock-dev
         [ -x "$installed" ] || installed=$installed.exe
-        again="in a checkout of origin/main, run ./dev hooks install. Then push again; or push from there, which always works: git push origin <sha>:refs/heads/measure/<name>"
+        again="in a checkout of origin/main, run ./dev hooks install, then push again."
         [ -x "$installed" ] || refuse "a red proof (measure/*) is checked by main's tool, and no tool is installed in $common/paddock/hooks." "$again"
         # With --local or --base it can be any branch's build.
         case $(cat "$common/paddock/hooks/paddock-dev.stamp.json") in
@@ -207,7 +207,9 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
 
 /// Refuses a binary that does not say it was built from `base`'s sources, or says it was built from others.
 pub fn verify(embedded: Option<&str>, expected: &str, base: &str) -> Result<(), CliError> {
-    let hint = format!("Build from {base} (switch to it, run ./dev hooks install) or pass --local to install this binary anyway.");
+    let hint = format!(
+        "Build from {base} (switch to it, run ./dev hooks install) or pass --local to install this binary anyway. A --local install does not help for a push of a red proof (measure/*): that needs one built from origin/main."
+    );
     match embedded {
         None => {
             Err(CliError::refused("this binary does not say which sources it was built from (no embedded input hash).").with_hint(hint))
@@ -561,7 +563,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(other.exit, Exit::Refused);
-        assert!(other.hint.contains("--local"));
+        assert!(other.hint.contains("--local install does not help for a push of a red proof"));
     }
 
     #[test]
@@ -1290,8 +1292,7 @@ mod tests {
             let said = push(&p, &["HEAD:refs/heads/measure/x"]).unwrap_err();
             assert!(
                 said.contains("::error::pre-push: refused:")
-                    && said.contains("in a checkout of origin/main, run ./dev hooks install")
-                    && said.contains("git push origin <sha>:refs/heads/measure/<name>"),
+                    && said.contains("in a checkout of origin/main, run ./dev hooks install, then push again."),
                 "{what}: {said}"
             );
             assert!(
