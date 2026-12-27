@@ -520,7 +520,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
 
-/// A program that is not the command held the pipe of the step's output when the launcher stopped reading it.
+/// Somebody held the pipe of the step's output when the launcher stopped reading it. On Windows that can also be a helper whose own output is
+/// closed: it inherits the command's output with the other handles.
 const HELD_OPEN: &str = "The step's output was still held open when the step was over, so its last lines may be missing here";
 
 /// Ends the step's tree and what it left outside of it (`left`), and says who still runs.

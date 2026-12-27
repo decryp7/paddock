@@ -29,8 +29,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-ipc`: new `launch_or_left`, which says with its error who is left of a child that did not start. `Child::end` says it of a running one.
 - `paddock-run`: a step whose command was told to end and doesn't is over after 5 minutes in which nothing moved; before, it waited for good. After
   10 s a line names the command. The step keeps its result (limit, stop, silence), and the log and the record say who may still run.
-- `paddock-run`: when a program still holds the step's output after the command has ended, a line in the log says that the last lines may be missing,
-  beside that program's name where it is known.
+- `paddock-run`: when a program still holds the step's output when the step is over, a line in the log says that the last lines may be missing,
+  beside that program's name where it is known. On Windows a program that prints nothing can cause it, too.
 - New: `Supervised::wait_told` waits by the same rule for a child that the caller has told to end, and leaves its status to be read.
 
 ### Services: each answer says what is true (roadmap 1822)

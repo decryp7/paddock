@@ -889,6 +889,24 @@ const DEAF: &str = "LAUNCH_TEST_DEAF";
 /// Set: a program that stays and the helper it hides end by themselves after a minute, not after [`SLEEPER`].
 const A_MINUTE: &str = "LAUNCH_TEST_A_MINUTE";
 
+/// A program that this one starts from now on does not get its output.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_the_output() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for h in [
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: a plain call on this process's own standard handle, which stays open.
+        assert_ne!(
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) },
+            0
+        );
+    }
+}
+
 /// Not a test: the program the tests below run, this binary once more.
 #[test]
 fn child() {
@@ -1034,7 +1052,14 @@ fn child() {
             0
         }
         // Until the helper and a sample are in the record.
-        "leaves" | "leaves and fails" | "leaves one with its output" => {
+        "leaves"
+        | "leaves and fails"
+        | "leaves one with its output"
+        | "leaves one that inherits nothing" => {
+            #[cfg(windows)]
+            if what.ends_with("inherits nothing") {
+                keep_the_output();
+            }
             let record = std::env::var(FACTS_FILE_VAR)
                 .unwrap()
                 .replace("facts-", "programs-");
@@ -1357,7 +1382,12 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
 /// A helper that still has the step's output can hold back the command's last lines, so the log says it, beside the helper's name.
 #[test]
 fn an_output_that_is_still_held_open_at_the_end_is_said() {
-    for (what, held) in [("leaves one with its output", true), ("leaves", false)] {
+    // On Windows a helper inherits the command's own output, too, although its output is closed. The third row is the control for that.
+    for (what, held) in [
+        ("leaves one with its output", true),
+        ("leaves", cfg!(windows)),
+        ("leaves one that inherits nothing", false),
+    ] {
         let target = Arc::new(Errors::default());
         let (ended, r) = launched_to(target.clone(), what, None, false);
         for (helper, _) in programs_of(&r) {
