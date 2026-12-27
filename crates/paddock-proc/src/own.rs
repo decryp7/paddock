@@ -192,9 +192,13 @@ pub fn reap_zombie(id: ProcessId) {
 
 /// Whether `id` has ended: gone, or a zombie that only waits to be collected.
 pub fn has_ended(id: ProcessId) -> bool {
-    id.has_ended()
-        || (crate::sys::start_time(id.pid()) == Some(id.started())
-            && crate::sys::is_ended(id.pid()) == Some(true))
+    id.has_ended() || waits_to_be_collected(id)
+}
+
+/// Whether `id` has ended and only waits to be collected (a zombie). It reads no process table.
+pub(crate) fn waits_to_be_collected(id: ProcessId) -> bool {
+    crate::sys::start_time(id.pid()) == Some(id.started())
+        && crate::sys::is_ended(id.pid()) == Some(true)
 }
 
 /// Windows: a kill-on-close job. A child assigned to it, and every process it starts afterwards, ends when the job is

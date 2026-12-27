@@ -414,7 +414,7 @@ impl Registration {
     /// it either way: an earlier end took the keeper with the rest.
     pub(crate) fn end_group(&self) -> crate::Leftover {
         use crate::tree::{Os, RealOs};
-        RealOs.end_pinned(self.group, self.keeper_id)
+        RealOs.end_pinned(self.group, self.keeper_id).left
     }
 
     /// Takes the child out of the map again (tests: a child that was never bound, the control of the map path).

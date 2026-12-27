@@ -41,7 +41,7 @@ pub(crate) trait Os {
     /// Ends the process group `root` led (Unix). Called while the root is still its own process, or gone with no new holder
     /// of its pid: POSIX does not hand a pid on while a process group with that id exists, so a group by that id is still
     /// the root's (helpers that outlived it included). Nothing on Windows, where every member is ended by identity.
-    fn end_group(&self, root: ProcessId) -> Leftover;
+    fn end_group(&self, root: ProcessId) -> GroupEnd;
     /// Ends `pid` at once, whoever holds it. Only [`Os::end`] calls it, right after the identity check.
     fn kill_pid(&self, pid: u32) -> bool;
     /// Ends `id` if its pid still belongs to it. Windows overrides this with a check and a kill on one process handle,
@@ -59,8 +59,8 @@ pub(crate) trait Os {
         None
     }
     /// Ends `group` while `keeper` still leads it ([`end_pinned_group`]), and says who is left of it either way.
-    fn end_pinned(&self, _group: u32, _keeper: ProcessId) -> Leftover {
-        Leftover::Nobody
+    fn end_pinned(&self, _group: u32, _keeper: ProcessId) -> GroupEnd {
+        Leftover::Nobody.into()
     }
     /// Whether `root` was a guarded child that has been released: its group was never its own pid's (Unix).
     fn was_guarded(&self, _root: ProcessId) -> bool {
@@ -176,13 +176,13 @@ impl Os for RealOs {
     }
 
     #[cfg(unix)]
-    fn end_group(&self, root: ProcessId) -> Leftover {
+    fn end_group(&self, root: ProcessId) -> GroupEnd {
         end_whole_group(root.pid(), Some(root))
     }
 
     #[cfg(not(unix))]
-    fn end_group(&self, _root: ProcessId) -> Leftover {
-        Leftover::Nobody
+    fn end_group(&self, _root: ProcessId) -> GroupEnd {
+        Leftover::Nobody.into()
     }
 
     fn kill_pid(&self, pid: u32) -> bool {
@@ -203,7 +203,7 @@ impl Os for RealOs {
     }
 
     #[cfg(unix)]
-    fn end_pinned(&self, group: u32, keeper: ProcessId) -> Leftover {
+    fn end_pinned(&self, group: u32, keeper: ProcessId) -> GroupEnd {
         end_pinned_group(group, keeper)
             .unwrap_or_else(|| left_in(group, Some(keeper), ProcessId::of))
     }
@@ -256,7 +256,7 @@ impl Os for OnceRead {
         RealOs.exists(pid)
     }
 
-    fn end_group(&self, root: ProcessId) -> Leftover {
+    fn end_group(&self, root: ProcessId) -> GroupEnd {
         RealOs.end_group(root)
     }
 
@@ -276,7 +276,7 @@ impl Os for OnceRead {
         RealOs.pinned_group(root)
     }
 
-    fn end_pinned(&self, group: u32, keeper: ProcessId) -> Leftover {
+    fn end_pinned(&self, group: u32, keeper: ProcessId) -> GroupEnd {
         RealOs.end_pinned(group, keeper)
     }
 
@@ -289,9 +289,14 @@ impl Os for OnceRead {
 pub(crate) fn kill_tree_with(os: &dyn Os, root: ProcessId) -> TreeEnding {
     let signalled = kill_tree_on(os, root, false, None);
     let programs = signalled.programs.clone();
+    let unread = signalled.unlisted();
     let left = signalled.left_after(None);
     left.clone().logged(&format!("the tree of {root}"));
-    TreeEnding { programs, left }
+    TreeEnding {
+        programs,
+        left,
+        unread,
+    }
 }
 
 /// What ending a tree found.
@@ -301,6 +306,8 @@ pub struct TreeEnding {
     pub programs: Vec<(ProcessId, Ending)>,
     /// See [`TreeEnding::left`].
     left: Leftover,
+    /// See [`TreeEnding::unread`].
+    unread: Option<String>,
 }
 
 impl TreeEnding {
@@ -309,6 +316,29 @@ impl TreeEnding {
     pub fn left(self) -> Leftover {
         self.left
     }
+
+    /// Why nobody knows whether the tree or the root's group had more programs: a list could not be read, or whose it is. A program that was
+    /// not in a list may never have been told to end, however long one waits. [`TreeEnding::left`] mixes this with what was only true a
+    /// moment after the end.
+    pub fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
+    }
+}
+
+/// What the end of a group found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupEnd {
+    /// Who was left of it.
+    pub(crate) left: Leftover,
+    /// Why it is not known who was in it.
+    pub(crate) unread: Option<String>,
+}
+
+/// The end of a group whose programs could be listed.
+impl From<Leftover> for GroupEnd {
+    fn from(left: Leftover) -> GroupEnd {
+        GroupEnd { left, unread: None }
+    }
 }
 
 /// A tree whose programs were just sent their end.
@@ -316,13 +346,24 @@ impl TreeEnding {
 pub(crate) struct Signalled {
     /// Each process of the tree, root first.
     pub(crate) programs: Vec<(ProcessId, Ending)>,
-    /// Who was left of the root's process group.
-    group: Leftover,
+    /// What the end of the root's process group found.
+    group: GroupEnd,
     /// Not known when nobody could say who was below the root: no end of a group answers for one that had left it.
     unread: Leftover,
 }
 
 impl Signalled {
+    /// See [`TreeEnding::unread`].
+    fn unlisted(&self) -> Option<String> {
+        let tree = match &self.unread {
+            Leftover::NotKnown(why) => Some(why.clone()),
+            Leftover::Nobody | Leftover::Programs(..) => None,
+        };
+        let both = [tree, self.group.unread.clone()];
+        let why: Vec<String> = both.into_iter().flatten().collect();
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+
     /// Who still runs of it. It looks now, and waits for a moment while somebody does. `held` is what the end of the group or job that held
     /// the tree said, if there was one after this: it is newer.
     ///
@@ -332,7 +373,7 @@ impl Signalled {
         let ours = |e: &Ending| !matches!(e, Ending::NotOurs(_));
         let ids = self.programs.iter().filter(|(_, e)| ours(e));
         let left = Leftover::of(&ids.map(|(id, _)| *id).collect::<Vec<_>>());
-        left.and(held.unwrap_or(self.group)).and(self.unread)
+        left.and(held.unwrap_or(self.group.left)).and(self.unread)
     }
 }
 
@@ -384,7 +425,7 @@ pub(crate) fn kill_tree_on(
     // A guarded child does not lead its group: its group is ended through the keeper that leads it, never signalled by the
     // child's pid, which after the child is reaped can belong to a stranger's group (rule 53; review round 3).
     let pinned = os.pinned_group(root);
-    let mut group = pinned.map_or(Leftover::Nobody, |(group, keeper)| {
+    let mut group = pinned.map_or(Leftover::Nobody.into(), |(group, keeper)| {
         os.end_pinned(group, keeper)
     });
     // A released guarded child (a caller held its identity past the release) never had its own group either.
@@ -594,7 +635,7 @@ pub(crate) fn number_by(
 
 /// Ends the process group `group`, which `leader` leads or led ([`whose`]), until nobody is left, and says who is.
 #[cfg(unix)]
-pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover {
+pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> GroupEnd {
     end_group_read(group, leader, ProcessId::of)
 }
 
@@ -604,7 +645,7 @@ fn end_group_read(
     group: u32,
     leader: Option<ProcessId>,
     read: impl Fn(u32) -> Option<ProcessId>,
-) -> Leftover {
+) -> GroupEnd {
     let number = || whose(leader, read(group), || crate::sys::pid_exists(group));
     let mut seen = Seen::default();
     let look = || {
@@ -630,13 +671,14 @@ fn end_group_read(
         std::thread::sleep,
     );
     if done {
-        return Leftover::Nobody;
+        return Leftover::Nobody.into();
     }
     match left_in(group, leader, read) {
-        Leftover::Nobody => Leftover::NotKnown(format!(
+        end if end.left == Leftover::Nobody => Leftover::NotKnown(format!(
             "process group {group} was never seen empty twice, and nobody was in it at the last look"
-        )),
-        left => left,
+        ))
+        .into(),
+        end => end,
     }
 }
 
@@ -647,8 +689,29 @@ pub(crate) fn left_in(
     group: u32,
     leader: Option<ProcessId>,
     read: impl Fn(u32) -> Option<ProcessId>,
-) -> Leftover {
-    left_if_its(group, leader, read, || left_of(group, members_of(group)))
+) -> GroupEnd {
+    left_among(group, leader, read, || members_of(group))
+}
+
+/// [`left_in`] over who is in the group.
+#[cfg(unix)]
+fn left_among(
+    group: u32,
+    leader: Option<ProcessId>,
+    read: impl Fn(u32) -> Option<ProcessId>,
+    members: impl FnOnce() -> Option<Members>,
+) -> GroupEnd {
+    let mut listed = false;
+    let left = left_if_its(group, leader, read, || {
+        let members = members();
+        listed = members.is_some();
+        left_of(group, members)
+    });
+    let unread = match &left {
+        Leftover::NotKnown(why) if !listed => Some(why.clone()),
+        _ => None,
+    };
+    GroupEnd { left, unread }
 }
 
 /// `left` says who is left of the group, and it is asked only while the group has its number ([`whose`]).
@@ -722,7 +785,7 @@ fn members_read(group: u32, read: impl Fn(u32) -> Option<ProcessId>) -> Option<M
 /// [`crate::guardian`]) is still the process it was and still in it: the id cannot then have been handed to another group
 /// (rule 53). `None` when it is not: then nobody was signalled.
 #[cfg(unix)]
-pub(crate) fn end_pinned_group(group: u32, keeper: ProcessId) -> Option<Leftover> {
+pub(crate) fn end_pinned_group(group: u32, keeper: ProcessId) -> Option<GroupEnd> {
     let held = keeper.confirmed_running() && crate::sys::group_of(keeper.pid()) == Some(group);
     held.then(|| end_whole_group(group, Some(keeper)))
 }
@@ -838,7 +901,7 @@ pub fn kill_tree(root: ProcessId) -> TreeEnding {
 /// its handle or job, so this does nothing and says so.
 pub fn end_unreaped_group(pid: u32) -> Leftover {
     #[cfg(unix)]
-    return end_whole_group(pid, None);
+    return end_whole_group(pid, None).left;
     #[cfg(not(unix))]
     Leftover::NotKnown(format!(
         "child {pid} has no readable start time, and Windows no process groups"
@@ -1458,9 +1521,9 @@ mod port_tests {
     fn a_program_named_by_the_end_of_a_group_stays_named_after_it_ended() {
         let gone = ProcessId::new(std::process::id(), StartTime::from_micros(1));
         assert_eq!(Leftover::of(&[gone]), Leftover::Nobody);
-        let ending = |group| Signalled {
+        let ending = |group: Leftover| Signalled {
             programs: Vec::new(),
-            group,
+            group: group.into(),
             unread: Leftover::Nobody,
         };
         let named = || Leftover::Programs(vec![gone], None);
@@ -1488,13 +1551,63 @@ mod port_tests {
         assert_eq!(ending.left_after(None), Leftover::Nobody);
     }
 
+    /// Which lists could not be read stands apart from who had not ended a moment later.
+    #[test]
+    fn a_list_that_could_not_be_read_is_told_apart_from_a_slow_end() {
+        let root = ProcessId::new(10, at(100));
+        // The tree of a table that nobody could read, and one that was read.
+        let blind = kill_tree_with(&FakeOs::new(&[], unchanged), root);
+        assert!(
+            blind
+                .unread()
+                .is_some_and(|why| why.contains("list of processes")),
+            "{blind:?}"
+        );
+        let read = kill_tree_with(&FakeOs::new(&[(10, None, 100)], unchanged), root);
+        assert_eq!(read.unread(), None);
+        // A group: who is on its way out was in the list, whoever could not be read was not.
+        let ending = |group: GroupEnd| {
+            Signalled {
+                programs: Vec::new(),
+                group,
+                unread: Leftover::Nobody,
+            }
+            .unlisted()
+        };
+        let slow = Leftover::NotKnown("pid 7 is on its way out".into());
+        assert_eq!(ending(slow.clone().into()), None);
+        let group = GroupEnd {
+            left: slow,
+            unread: Some("nobody could list it".into()),
+        };
+        assert_eq!(ending(group).as_deref(), Some("nobody could list it"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_that_nobody_could_list_says_so_and_one_with_a_slow_member_does_not() {
+        let slow = || Members {
+            leaving: vec![21],
+            ..Members::default()
+        };
+        // This process's number is held by nobody else, so the group is judged by its members.
+        let me = ProcessId::of(std::process::id()).unwrap();
+        let end = |members| left_among(me.pid(), Some(me), ProcessId::of, || members);
+        assert!(end(None).unread.is_some());
+        let slow = end(Some(slow()));
+        assert!(
+            matches!(slow.left, Leftover::NotKnown(_)) && slow.unread.is_none(),
+            "{slow:?}"
+        );
+    }
+
     /// A start time that could not be read says "gone" of a program that runs, so it is asked about once more.
     #[test]
     fn a_program_that_was_taken_for_gone_and_still_runs_is_named() {
         let me = ProcessId::of(std::process::id()).unwrap();
         let ending = |how| Signalled {
             programs: vec![(me, how)],
-            group: Leftover::Nobody,
+            group: Leftover::Nobody.into(),
             unread: Leftover::Nobody,
         };
         assert_eq!(
@@ -1519,10 +1632,10 @@ mod port_tests {
                 false => Exists::No,
             }
         }
-        fn end_group(&self, root: ProcessId) -> Leftover {
+        fn end_group(&self, root: ProcessId) -> GroupEnd {
             self.groups.lock().unwrap().push(root.pid());
             (self.on_group_end)(&mut self.now.lock().unwrap());
-            Leftover::Nobody
+            Leftover::Nobody.into()
         }
         fn kill_pid(&self, pid: u32) -> bool {
             self.killed.lock().unwrap().push(pid);
@@ -1595,7 +1708,7 @@ mod port_tests {
         fn exists(&self, pid: u32) -> Exists {
             self.0.exists(pid)
         }
-        fn end_group(&self, root: ProcessId) -> Leftover {
+        fn end_group(&self, root: ProcessId) -> GroupEnd {
             self.0.end_group(root)
         }
         fn kill_pid(&self, pid: u32) -> bool {
@@ -1604,9 +1717,9 @@ mod port_tests {
         fn pinned_group(&self, root: ProcessId) -> Option<(u32, ProcessId)> {
             (root.pid() == 10).then_some((77, ProcessId::new(77, at(50))))
         }
-        fn end_pinned(&self, group: u32, keeper: ProcessId) -> Leftover {
+        fn end_pinned(&self, group: u32, keeper: ProcessId) -> GroupEnd {
             self.1.lock().unwrap().push((group, keeper));
-            Leftover::Nobody
+            Leftover::Nobody.into()
         }
     }
 
@@ -1780,7 +1893,7 @@ mod port_tests {
             fn exists(&self, pid: u32) -> Exists {
                 self.0.exists(pid)
             }
-            fn end_group(&self, root: ProcessId) -> Leftover {
+            fn end_group(&self, root: ProcessId) -> GroupEnd {
                 self.0.end_group(root)
             }
             fn kill_pid(&self, pid: u32) -> bool {
@@ -1847,8 +1960,8 @@ mod port_tests {
             fn exists(&self, _: u32) -> Exists {
                 Exists::No
             }
-            fn end_group(&self, _: ProcessId) -> Leftover {
-                self.0.clone()
+            fn end_group(&self, _: ProcessId) -> GroupEnd {
+                self.0.clone().into()
             }
             fn kill_pid(&self, _: u32) -> bool {
                 unreachable!("the root is gone")
@@ -1894,8 +2007,8 @@ mod port_tests {
             fn exists(&self, _: u32) -> Exists {
                 Exists::Yes
             }
-            fn end_group(&self, _: ProcessId) -> Leftover {
-                Leftover::Nobody
+            fn end_group(&self, _: ProcessId) -> GroupEnd {
+                Leftover::Nobody.into()
             }
             fn kill_pid(&self, _: u32) -> bool {
                 false
@@ -2221,7 +2334,9 @@ mod tests {
     #[test]
     fn a_group_whose_number_somebody_unknown_holds_gets_no_signal() {
         let (mut shell, leader, helper) = leader_and_helper("wait");
-        let left = end_group_read(leader.pid(), Some(leader), |_| None);
+        let end = end_group_read(leader.pid(), Some(leader), |_| None);
+        assert!(end.unread.is_some(), "nobody there got a signal: {end:?}");
+        let left = end.left;
         let live = !leader.has_ended() && !helper.has_ended();
         assert_eq!(kill_tree(leader).left(), Leftover::Nobody);
         shell.wait().unwrap();

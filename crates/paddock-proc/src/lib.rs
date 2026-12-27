@@ -59,6 +59,7 @@ pub mod cleanup;
 mod command;
 pub mod console;
 mod detach;
+pub mod gone;
 pub mod guardian;
 pub mod hang;
 pub mod hint;
@@ -127,6 +128,7 @@ pub use detach::{
     DetachError, DetachedEnv, close_inherited, keep_handles_from_children, note_inherited,
     spawn_detached, spawn_detached_clearing_handles,
 };
+pub use gone::wait_gone;
 pub use identity::{Ending, Holder, ProcessId, StartTime, ended_among, holder};
 pub use instance::{
     Claim, HeldState, InstanceError, InstanceLock, ThreadPace, held_state, is_held_now,

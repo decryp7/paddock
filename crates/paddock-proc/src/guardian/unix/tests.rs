@@ -878,11 +878,11 @@ fn a_group_whose_number_another_process_has_is_not_signalled() {
     let mut s = Supervised::spawn(cmd).unwrap();
     let now = s.group_leader().unwrap();
     let before = ProcessId::new(now.pid(), crate::StartTime::from_micros(1));
-    let over = crate::tree::end_whole_group(now.pid(), Some(before));
+    let over = crate::tree::end_whole_group(now.pid(), Some(before)).left;
     assert_eq!(over, Leftover::Nobody);
     assert!(now.confirmed_running(), "a stranger's program was ended");
     // Positive control: the one it belongs to is ended.
-    let over = crate::tree::end_whole_group(now.pid(), Some(now));
+    let over = crate::tree::end_whole_group(now.pid(), Some(now)).left;
     assert_eq!(over, Leftover::Nobody);
     assert!(crate::own::has_ended(now));
     drop(s.kill());
@@ -930,8 +930,8 @@ fn the_last_end_of_a_guarded_group_says_who_is_left() {
         fn exists(&self, pid: u32) -> crate::sys::Exists {
             RealOs.exists(pid)
         }
-        fn end_group(&self, _: ProcessId) -> crate::Leftover {
-            crate::Leftover::Nobody
+        fn end_group(&self, _: ProcessId) -> crate::tree::GroupEnd {
+            crate::Leftover::Nobody.into()
         }
         fn kill_pid(&self, _: u32) -> bool {
             true
@@ -939,8 +939,8 @@ fn the_last_end_of_a_guarded_group_says_who_is_left() {
         fn pinned_group(&self, root: ProcessId) -> Option<(u32, ProcessId)> {
             RealOs.pinned_group(root)
         }
-        fn end_pinned(&self, _: u32, keeper: ProcessId) -> crate::Leftover {
-            crate::Leftover::Programs(vec![keeper], None)
+        fn end_pinned(&self, _: u32, keeper: ProcessId) -> crate::tree::GroupEnd {
+            crate::Leftover::Programs(vec![keeper], None).into()
         }
     }
     enable_in_test_binary(ENTRY);
@@ -1570,9 +1570,9 @@ impl crate::tree::Os for Recorder {
     fn exists(&self, pid: u32) -> crate::sys::Exists {
         crate::tree::RealOs.exists(pid)
     }
-    fn end_group(&self, root: ProcessId) -> Leftover {
+    fn end_group(&self, root: ProcessId) -> crate::tree::GroupEnd {
         self.0.lock().unwrap().push(root.pid());
-        Leftover::Nobody
+        Leftover::Nobody.into()
     }
     fn kill_pid(&self, _pid: u32) -> bool {
         false

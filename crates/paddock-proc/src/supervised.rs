@@ -1374,8 +1374,8 @@ mod tests {
             fn exists(&self, _: u32) -> crate::sys::Exists {
                 crate::sys::Exists::No
             }
-            fn end_group(&self, _: ProcessId) -> Leftover {
-                Leftover::Programs(vec![self.0], None)
+            fn end_group(&self, _: ProcessId) -> tree::GroupEnd {
+                Leftover::Programs(vec![self.0], None).into()
             }
             fn kill_pid(&self, _: u32) -> bool {
                 true
@@ -1419,8 +1419,8 @@ mod tests {
             fn exists(&self, pid: u32) -> crate::sys::Exists {
                 tree::RealOs.exists(pid)
             }
-            fn end_group(&self, _: ProcessId) -> Leftover {
-                Leftover::Nobody
+            fn end_group(&self, _: ProcessId) -> tree::GroupEnd {
+                Leftover::Nobody.into()
             }
             fn kill_pid(&self, _: u32) -> bool {
                 true
