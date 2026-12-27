@@ -119,6 +119,9 @@ impl Target for LogFile {
     fn one_place(&self) -> bool {
         true
     }
+    fn cut(&self) -> Option<String> {
+        self.fault()
+    }
 }
 
 /// The pipes between the step and its target: one when both streams go to the same place, so that their order stays.

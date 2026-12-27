@@ -114,7 +114,7 @@ uses it, results in
   | `sync_data` | 3.5 to 3.6 ms | 4.1 to 31.9 ms | 1.1 to 1.45 ms | 0.022 to 0.029 % |
   | `fsync` | 1.3 to 1.4 ms | not kept | 1.0 to 1.3 ms | 0.021 to 0.026 % |
 
-- **Notes:** Linux and Windows are not measured.
+- **Notes:** Linux and Windows are not measured. Open: the first CI trial of roadmap 1830 measures them on the runners.
 
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 

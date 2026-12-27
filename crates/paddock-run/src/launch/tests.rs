@@ -2229,6 +2229,9 @@ fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
     );
     assert!(target.fault().is_some());
     assert_eq!(std::fs::read(&path).unwrap(), b"");
+    // Nobody can read it in the log itself.
+    let all = steps(&dir.path().join("records"), "push-1");
+    assert_eq!(cuts(&all[0]), [Cut::Lost]);
 }
 
 /// A record of the run `trace` that asks for nothing but itself.
@@ -2589,40 +2592,39 @@ fn a_good_step_says_who_goes_on_and_that_it_is_not_known_of_others() {
     assert!(said.contains("is not known: no answer"), "{said}");
 }
 
-/// The step's own file of what else was busy is not worth a step, but a line that is missing there is said.
+/// The step's own file of what else was busy is not worth a step, but a line that is missing there is said. That nothing is said of a file with
+/// every line is tested at `Local::end`, which has the time for it: a step waits only a moment.
 #[test]
 fn a_line_that_is_not_in_the_steps_own_file_is_said() {
-    for (folder, said_so) in [("log", 0), (local::faults::FULL, 1)] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = Arc::new(Errors::default());
-        let step = Step {
-            target: target.clone(),
-            ..Step::new(me("three"), "cc", title("build"), Work::Test)
-        };
-        let record = Record {
-            folder: dir.path().join(folder),
-            trace: Id::new("one").unwrap(),
-            parent: None,
-            job: None,
-            sample: HANG_GUARD,
-            judge: None,
-            listed: Arc::new(|_| true),
-            key: None,
-            local: Some(LocalCommand {
-                shown: "cc".into(),
-                repeat: crate::safe::Repeat::Masked,
-            }),
-            about: About::default(),
-            made: None,
-        };
-        let Ok(ended) = run(step, Some(record), &mut || None) else {
-            panic!("{folder}: it did not run")
-        };
-        assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
-        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
-        let what = "lines are missing from this step's own file of what else was busy: ";
-        assert_eq!(said.matches(what).count(), said_so, "{folder}: {said}");
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("three"), "cc", title("build"), Work::Test)
+    };
+    let record = Record {
+        folder: dir.path().join(local::faults::FULL),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: Some(LocalCommand {
+            shown: "cc".into(),
+            repeat: crate::safe::Repeat::Masked,
+        }),
+        about: About::default(),
+        made: None,
+    };
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let what = "lines are missing from this step's own file of what else was busy: ";
+    assert_eq!(said.matches(what).count(), 1, "{said}");
 }
 
 /// A person can close the reader of our lines (`run … 2>&1 | head`). Nobody is left to tell, and the step must still be seen to.
@@ -2958,6 +2960,52 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
     (dir, ends, watcher)
 }
 
+/// Everything the watcher waits for at a step's end comes one after the other, and the last wait is over before the launcher stops waiting.
+#[test]
+fn the_waits_at_the_end_are_over_before_the_launchers() {
+    for most in [AGAIN, LAST_LINES * 2] {
+        let now = Instant::now();
+        let times = EndTimes::from(now, most);
+        let ends = [times.key, times.facts, times.local, times.record].map(|t| t.at);
+        assert!(now < ends[0] && ends.is_sorted_by(|a, b| a < b));
+        assert!(ends[3] < now + most, "{most:?}");
+    }
+}
+
+/// The time of the launcher is the one that counts, also for a key that never comes and a file whose disk hangs.
+#[test]
+fn the_watcher_waits_as_long_as_the_launcher_says() {
+    let target = Arc::new(Errors::default());
+    let to: Arc<dyn Target> = target.clone();
+    let (_dir, _ends, mut watcher) = watcher(&to, None);
+    let (hold, held) = channel::<()>();
+    watcher.key = Some(Box::new(move || {
+        let _ = held.recv();
+        None
+    }));
+    let (ask, asked) = channel();
+    let (say, answer) = channel();
+    let end = Finish {
+        end: good(),
+        left: Vec::new(),
+        left_as: Outcome::Released,
+        still: Vec::new(),
+        totals: None,
+        facts: Vec::new(),
+    };
+    // clock: expires — the key that never comes
+    let times = EndTimes::of(Duration::from_millis(400));
+    ask.send(Ask::Finish(Box::new(end), times, say)).unwrap();
+    let watches = std::thread::spawn(move || watcher.watch(&asked));
+    paddock_testkit::wait::recv("the end", &answer)
+        .unwrap()
+        .ok();
+    drop(hold);
+    watches.join().unwrap();
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    assert!(said.contains("was not worked out within 0.1 s"), "{said}");
+}
+
 /// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
 /// is gone and nobody will ask for the end, it stops.
 #[test]
@@ -2996,7 +3044,8 @@ fn the_watcher_waits_for_the_end_without_a_look() {
                 facts: Vec::new(),
             };
             let (say, answer) = channel();
-            ask.send(Ask::Finish(Box::new(end), say)).unwrap();
+            ask.send(Ask::Finish(Box::new(end), EndTimes::of(HANG_GUARD), say))
+                .unwrap();
             assert_eq!(answer.recv().unwrap(), Some(Ok(())));
             let all = steps(dir.path(), "miss");
             let [step] = &all[..] else { panic!("one step") };

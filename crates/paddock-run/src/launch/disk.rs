@@ -84,7 +84,7 @@ impl Disk {
         let beside = path.clone();
         Disk::asking(
             every,
-            move || answers(&path),
+            move || answers(&path, File::sync_data),
             move || room(&folder, &beside),
         )
     }
@@ -167,14 +167,14 @@ fn room(folder: &Path, beside: &Path) -> Reading<u64> {
 }
 
 /// Writes a small file at `path` and waits until the disk has it.
-fn answers(path: &Path) -> std::io::Result<()> {
+fn answers(path: &Path, flush: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
     #[cfg(test)]
     if let Some(answer) = tests::instead(tests::Asked::File, path) {
         return answer;
     }
     let mut file = nameless(path)?;
     file.write_all(&PIECE)?;
-    file.sync_data()
+    flush(&file)
 }
 
 /// A new file that has no name any more.
@@ -336,6 +336,24 @@ pub(super) mod tests {
         });
     }
 
+    /// Without the flush the time would be that of the memory. It comes when the whole file is written, and what it says is the answer.
+    #[test]
+    fn the_file_is_flushed_when_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for full in [false, true] {
+            let mut flushed = None;
+            let said = answers(&dir.path().join("disk.tmp"), |file| {
+                flushed = Some(file.metadata()?.len());
+                if full {
+                    return Err(ErrorKind::StorageFull.into());
+                }
+                Ok(())
+            });
+            assert_eq!(flushed, Some(PIECE.len() as u64));
+            assert_eq!(said.is_err(), full);
+        }
+    }
+
     /// While it is written the file is one that nobody finds (Unix) or that goes when it is closed (Windows).
     #[test]
     fn the_file_is_gone_with_its_handle() {
@@ -356,7 +374,7 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("disk.tmp");
         std::fs::write(&path, "mine").unwrap();
-        assert!(answers(&path).is_err());
+        assert!(answers(&path, File::sync_data).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
         // clock: data — how often it asks; the test waits for the answer
         let disk = Disk::start(path, dir.path().into(), MS(2));

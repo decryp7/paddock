@@ -48,6 +48,32 @@ impl StepRecord {
     }
 }
 
+/// The lines of a record that a reader could not take, for a view that reads on without them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Untaken {
+    lines: u64,
+    /// The first one of a version that this reader does not know.
+    version: Option<u64>,
+}
+
+impl Untaken {
+    /// Counts a line that was refused because of `why`.
+    pub fn add(&mut self, why: &Refusal) {
+        self.lines += 1;
+        if let Refusal::Version(v) = why {
+            self.version.get_or_insert(*v);
+        }
+    }
+
+    /// `3 lines of <what> cannot be read`, with the version when that is the reason; `None` when all were taken.
+    pub fn text(&self, what: &str) -> Option<String> {
+        let version = self
+            .version
+            .map_or_else(String::new, |v| format!(" ({})", Refusal::Version(v)));
+        (self.lines > 0).then(|| format!("{} lines of {what} cannot be read{version}", self.lines))
+    }
+}
+
 /// What of a record is not there. Every kind is one variant here, and what builds them takes the record apart field by field without
 /// `..`: a new field or a new kind of gap does not compile until it is handled, here and in every total that reads them (ER-33).
 #[derive(Debug, Clone, PartialEq, Eq)]

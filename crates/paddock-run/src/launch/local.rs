@@ -310,6 +310,7 @@ pub(crate) mod faults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
 
     #[test]
     fn the_busiest_are_summed_by_name_without_the_steps_own() {
@@ -391,7 +392,7 @@ mod tests {
             assert_eq!(local.before.is_some(), read);
         }
         let all = whole(4);
-        assert_eq!(local.end(EVERY), None);
+        assert_eq!(local.end(HANG_GUARD), None);
         assert_eq!(all.matches("busiest not measured").count(), 2, "{all}");
         assert_eq!(all.matches("\"busiest\"").count(), 1, "{all}");
         assert_eq!(read_local(&all).bytes, read_local(&text).bytes);

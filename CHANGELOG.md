@@ -9,12 +9,16 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until
   the disk has it. Each reading of the machine holds the longest answer since the one before (`DiskAnswerMicros`), or how long there has been none
   (`DiskAnswered` is false). Nobody waits for that thread: a disk that hangs holds up neither the readings nor a stop nor the step's end.
+  The launcher's process itself may stay in the system until the disk answers; that is not tried.
 - `paddock-run`: the same thread asks for the free room of the disk, and a thread of its own writes the step's file of what else was busy. Before,
   the thread that takes the readings did both, so a disk that hung could hold it up.
-- New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so.
+- New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so. The step now
+  also hears of it when its own log or the run log could not be written; a run log that fails after the step's end is said by `run` alone.
+- What the watcher waits for at a step's end shares one time, which is over before the launcher stops waiting (it was 13.5 s against 10 s).
 - The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
-  a record of version 3 and names both versions.
-- `./dev runs log <run> --program` shows the longest answer of the disk of each step.
+  a record of version 3: `./dev runs log --program` names both versions. In an older `./dev runs watch`, and where a record comes through the job's
+  log, it only says that lines cannot be read. From now on these two name the version as well.
+- `./dev runs log <run> --program` shows the longest answer of the record's disk in each step, and in how many readings it is not measured.
 - `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
   without a reading. One sentence says whether this machine was full, or was not and another one was. It names no cause: that two machines
   share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`).
