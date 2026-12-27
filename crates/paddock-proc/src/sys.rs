@@ -544,6 +544,18 @@ fn taskkill_exe() -> std::path::PathBuf {
 /// reaches `id` or nobody. Returns who held the pid and whether the request was, or may have been, delivered.
 #[cfg(windows)]
 pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
+    let mut taskkill = crate::command(taskkill_exe());
+    taskkill.args(["/PID", &id.pid().to_string()]);
+    close_request_by(id, taskkill, crate::Limits::hang_guarded())
+}
+
+/// [`close_request`] through the program `taskkill` with `limits` (tests give one that hangs).
+#[cfg(windows)]
+fn close_request_by(
+    id: crate::ProcessId,
+    taskkill: std::process::Command,
+    limits: crate::Limits,
+) -> (crate::Holder, bool) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -560,16 +572,35 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
         }
         let found = crate::holder(id, creation_time(h));
         let sent = found == crate::Holder::Same && {
-            let mut cmd = crate::command(taskkill_exe());
-            cmd.args(["/PID", &id.pid().to_string()]);
             // One that hangs is ended and must not hold the caller (and the handle) for ever. A non-zero exit is the refusal: a
             // console process without a window "can only be terminated forcefully".
             let what = "A program could not be asked to close, because taskkill did not run";
-            paddock_env::known(what, crate::run_bounded(cmd, crate::Limits::hang_guarded()))
+            paddock_env::known(what, crate::run_bounded(taskkill, limits))
                 .is_some_and(|o| may_have_been_asked(&o.outcome))
         };
         CloseHandle(h);
         (found, sent)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod close_request_tests {
+    use super::close_request_by;
+    use crate::testchild::{Mode, child};
+    use crate::{Holder, Limits, ProcessId};
+
+    /// The programs in place of taskkill ask nobody, so this process can be the one that is meant.
+    #[test]
+    fn a_taskkill_that_hung_may_have_asked_and_one_that_refused_did_not() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        // clock: expires — the program in place of taskkill sleeps longer than this
+        let quiet = Limits::hang_guarded().stall(std::time::Duration::from_secs(1));
+        assert_eq!(
+            close_request_by(me, child(Mode::Sleep), quiet),
+            (Holder::Same, true)
+        );
+        let refused = close_request_by(me, child(Mode::Exit3), Limits::hang_guarded());
+        assert_eq!(refused, (Holder::Same, false));
     }
 }
 
