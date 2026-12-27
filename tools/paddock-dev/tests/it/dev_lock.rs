@@ -241,7 +241,11 @@ fn the_message_after_the_wait_names_the_holder() {
     let lock = Lock::new();
     let after = |lock: &Lock| end(lock.run(&sides[1], "0", "echo in")).2;
     assert_eq!(end(lock.run(&sides[0], MOST, "true")).0, Some(0), "an earlier holder");
-    let mut holder = lock.run(&sides[0], MOST, "cat /proc/$PPID/winpid 2>/dev/null || echo $PPID; read -r go; true");
+    let mut holder = lock.run(
+        &sides[0],
+        MOST,
+        "cat /proc/$PPID/winpid 2>/dev/null || echo $PPID; read -r go; true",
+    );
     let mut id = String::new();
     BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut id).unwrap();
     let err = after(&lock);
