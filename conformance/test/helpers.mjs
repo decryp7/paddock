@@ -5,6 +5,15 @@ import { dirname, join } from 'node:path';
 import { error } from '../src/finding.mjs';
 import { runChecks } from '../src/runner.mjs';
 
+/**
+ * No test's git starts background maintenance: `git commit` and others start `git maintenance run --auto --detach`, which outlives them and holds
+ * `objects/maintenance.lock`, so a copy of the repository made meanwhile fails or takes the lock with it (docs/lessons.md, 2026-12-20). The two
+ * settings of the Rust testkit (`paddock_testkit::process::GITCONFIG`), given to every git of a test file that imports this one. A test that
+ * starts git with an environment or a HOME of its own writes `QUIET_GITCONFIG` into that home's `.gitconfig`.
+ */
+Object.assign(process.env, { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0' });
+export const QUIET_GITCONFIG = '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n';
+
 let fixtures;
 
 /** One folder per test process for every makeApp folder, removed when the process exits: the folders used to stay in the
