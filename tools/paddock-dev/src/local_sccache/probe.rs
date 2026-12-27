@@ -189,7 +189,6 @@ fn probe_once(server: &Server<'_>, env: &HashMap<String, String>, cwd: Option<&P
         .args(["-vV"])
         .env("RUSTUP_AUTO_INSTALL", "0")
         .cwd(here.clone())
-        .timeout(Duration::from_secs(10))
         .run(env, sink);
     let seen = match compiler {
         Ok(r) if r.success => Ok(()),
@@ -215,12 +214,13 @@ fn probe_once(server: &Server<'_>, env: &HashMap<String, String>, cwd: Option<&P
         .cwd(here)
         // Without the fallback: a client that cannot reach the server would run the compiler itself and report a dead server as healthy.
         .without_own(CLIENT_FALLBACK)
+        // clock: matter — only the cache is left out
         .timeout(limit)
         .run(env, sink);
     let _ = std::fs::remove_file(&source);
     let _ = std::fs::remove_file(dir.join("libpaddock_sccache_probe.rmeta"));
     match ran {
-        Ok(r) if r.how.starts_with("timed out") => Ok(false),
+        Ok(r) if r.gave_up => Ok(false),
         Ok(r) if r.success => Ok(true),
         // A compile that ended with an error is no answer about the server: not measured (ER-33), never healthy.
         Ok(r) => Err(format!(

@@ -1257,10 +1257,7 @@ fn usage(msg: impl Into<String>) -> CliError {
     CliError::usage(msg).with_hint("Run `./dev ci rule54 --help`.")
 }
 
-/// How long the fetch of the train's one ref may take: a hang detector, far above the seconds it takes.
-const TIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// The commit `train` names: for `origin/<branch>` the branch is fetched from origin first (that one ref, bounded, prompts off), so a
+/// The commit `train` names: for `origin/<branch>` the branch is fetched from origin first (that one ref, prompts off), so a
 /// stale remote-tracking ref never names an old tip (2026-12-18: `--dry-run` printed c33636d35 for a branch already at b1ff00c316);
 /// any other ref is read as the checkout at `root` has it.
 pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> {
@@ -1272,7 +1269,7 @@ pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> 
             .args(["fetch", "--quiet", "--no-tags", "origin", &spec])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(TIP_FETCH_MAX))
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded())
             .map_err(|e| format!("git fetch of {branch} could not run: {e}"))?;
         if !out.success() {
             return Err(format!("git fetch origin {branch} failed: {}", out.stderr().shown().trim()));

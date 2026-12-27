@@ -48,8 +48,7 @@ pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
 fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, String> {
     let mut cmd = g.command(None, Child::Local);
     cmd.args(args);
-    let out = paddock_proc::run_bounded_with_input(cmd, input, paddock_proc::Limits::new(g.timeout))
-        .map_err(|e| format!("cannot run git: {e}"))?;
+    let out = paddock_proc::run_bounded_with_input(cmd, input, g.limits).map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
         return Err(format!(
             "git {} failed: {}",
@@ -127,20 +126,18 @@ pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps:
     // tool-merge: one parent, not a merge.
     cmd.args(["commit-tree", &root, "-p", tip, "-m", &message]);
     cmd.env("GIT_AUTHOR_DATE", &when).env("GIT_COMMITTER_DATE", &when);
-    let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), paddock_proc::Limits::new(g.timeout))
-        .map_err(|e| format!("cannot run git: {e}"))?;
+    let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), g.limits).map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
         return Err(format!("git commit-tree failed: {}", out.stderr().shown().trim()));
     }
     let head = out.stdout().text()?.trim().to_string();
     let target = format!("refs/heads/{git_ref}");
-    let (ok, said) = g.run_git(Child::Authed, &["push", "--quiet", "origin", &format!("{head}:{target}")])?;
-    if !ok {
-        return Err(format!(
+    g.push(&[], &head, &target).map_err(|said| {
+        format!(
             "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the new train tip",
             said.trim()
-        ));
-    }
+        )
+    })?;
     Ok(head)
 }
 
@@ -328,8 +325,7 @@ pub fn run(
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
-    let mut g = GitTrain::open_waiting(&url, &scratch, Some(token.clone()), true, false, Some(max)).map_err(fail)?;
-    g.push_hold = Some(max);
+    let mut g = GitTrain::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
     let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(
         &g,

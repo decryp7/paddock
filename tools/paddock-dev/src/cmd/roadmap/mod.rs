@@ -261,7 +261,7 @@ impl Sight for Eyes {
         let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
         land::real::Real::new(
             self.machine.repo.primary.clone(),
-            std::time::Duration::from_secs(crate::git::TIMEOUT_SECS),
+            std::time::Duration::MAX,
             logs.path().to_path_buf(),
             (String::new(), String::new()),
             tool,

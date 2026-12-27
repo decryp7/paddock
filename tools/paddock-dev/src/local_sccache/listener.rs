@@ -4,7 +4,6 @@
 //! Linux reads `/proc`, because an image need not have `lsof` or `ps`; macOS has no `/proc` and has both. Windows is not asked.
 
 use std::path::Path;
-use std::time::Duration;
 
 /// The process that listens on `port`; `None` when nobody does or it cannot be told.
 pub(super) fn listener_pid(port: u16) -> Option<String> {
@@ -124,7 +123,7 @@ fn tool_output(program: &str, args: &[String]) -> Option<String> {
     }
     let mut cmd = paddock_proc::command(program);
     cmd.args(args);
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024));
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded().max_output(64 * 1024));
     known(out.map_err(|e| format!("{program}: {e}"))).and_then(|o| answer_of(&o))
 }
 

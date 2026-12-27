@@ -6,9 +6,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The longest one git call may run, in seconds.
-pub const GIT_TIMEOUT_SECS: u64 = crate::git::TIMEOUT_SECS;
-
 /// The reader of a worktree command: the shared [`Git`] with optional locks off (a reader must not collide with the work it reads).
 pub fn git_at(dir: &Path) -> Git<'static> {
     Git::owned(dir).without_optional_locks()

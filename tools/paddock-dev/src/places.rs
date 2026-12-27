@@ -111,7 +111,7 @@ fn pinned_worktree_root(from: &Path) -> Result<Option<PathBuf>, CliError> {
     paddock_env::clear_env(&mut cmd, &[]);
     cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
     cmd.arg("-C").arg(from).args(["config", "--local", "--get", "paddock.worktreeRoot"]);
-    let limits = paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 16);
+    let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 16);
     let out = match paddock_proc::run_bounded(cmd, limits) {
         Ok(out) if out.success() => out,
         Ok(_) | Err(_) => return Ok(None),

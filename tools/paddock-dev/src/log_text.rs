@@ -68,8 +68,7 @@ pub fn describe_status(s: ExitStatus) -> String {
 pub fn describe_output(out: &Output) -> String {
     let how = match out.outcome {
         Outcome::Exited(s) => describe_status(s),
-        Outcome::TimedOut => "ended by our own limit or hang detector".to_string(),
-        Outcome::OutputCap => "ended by us at the output cap".to_string(),
+        Outcome::TimedOut | Outcome::OutputCap => out.unfinished().unwrap_or_default().to_string(),
     };
     format!(
         "{how}; stdout: {:?}; stderr: {:?}",
@@ -132,7 +131,7 @@ mod tests {
         assert_eq!(out.stderr().last_words(), "", "nothing of the program's own explains the failure");
         assert_eq!(
             describe_output(&out),
-            "ended by our own limit or hang detector; stdout: \"\"; stderr: \"\""
+            "was ended, because it did not get on within its limits; stdout: \"\"; stderr: \"\""
         );
         let ends = paddock_testkit::StandIn::new(dir.path(), "ends")
             .stdout("nothing to commit")

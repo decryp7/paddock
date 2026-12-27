@@ -280,7 +280,7 @@ pub fn command(a: &CheckArgs) -> Result<Report, CliError> {
     let graph_due = if a.all || !a.only.is_empty() || reg.generators.iter().all(|g| g.reads.is_empty()) {
         BTreeSet::new()
     } else {
-        let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(60));
+        let history = paddock_repo_graph::GitHistory::new(&root);
         graph::due_ids(&root, &history, &reg, &changed).unwrap_or_else(|why| {
             eprintln!("::warning::gen check: the repository model could not be built ({why}), so every generator is due. Next step: fix the cause above; run `./dev plan --compare` to see the model.");
             reg.generators.iter().map(|g| g.id.clone()).collect()

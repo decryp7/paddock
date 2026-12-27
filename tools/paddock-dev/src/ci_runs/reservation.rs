@@ -123,7 +123,7 @@ impl Held for LockSlots {
         let me = crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?;
         let mut cmd = paddock_proc::command(me);
         cmd.args(["ci", "slot", "status", "--max", "1", "--json", "--root"]).arg(&self.root);
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)))
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded())
             .map_err(|e| format!("`ci slot status` could not run: {e}"))?;
         if !out.success() {
             return Err(format!("`ci slot status` failed: {}", out.stderr().shown().trim()));

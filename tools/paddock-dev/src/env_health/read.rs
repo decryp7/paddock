@@ -189,6 +189,7 @@ fn df_text(path: &Path, df: &str) -> Result<String, String> {
 pub fn run_text(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     let mut cmd = command(program);
     cmd.args(args);
+    // clock: matter — a number for a reader; one that is late is not known, and nothing is deleted then
     let out = run_bounded(cmd, Limits::new(limit).max_output(1 << 16)).map_err(|e| format!("{program} did not run: {e}"))?;
     if out.outcome == paddock_proc::Outcome::TimedOut {
         return Err(format!("{program} timed out after {} s and was ended", limit.as_secs()));

@@ -589,6 +589,7 @@ fn versions(tools: &[String]) -> Option<Value> {
                 let mut c = paddock_proc::command(&tool);
                 // rustup would fetch a compiler that this job never needed.
                 c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
+                // clock: matter — a number for a reader; one that is late is shown as not measured
                 let out = match paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)) {
                     Err(paddock_proc::RunError::NotFound(_)) => return None,
                     out => out.ok(),

@@ -4,7 +4,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::plan::{Members, Request, planned_each, planned_on_graph, reached_workspaces, read_graph};
 use paddock_repo_graph::GitHistory;
-use std::time::Duration;
 
 /// The fixture with one more declared input: `/dev` reaches `reaches` (no crate of its own), and `dev` is dirty (files mode).
 fn plan_of_a_dev_change(reaches: &str) -> (serde_json::Value, Vec<String>) {
@@ -19,7 +18,7 @@ fn plan_of_a_dev_change(reaches: &str) -> (serde_json::Value, Vec<String>) {
     crate::golden::git(&root, &["add", "-A"]);
     crate::golden::git(&root, &["commit", "-q", "-m", "declare dev"]);
     std::fs::write(root.join("dev"), "#!/bin/sh\n# changed\n").unwrap();
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
     let req = Request {
         files: vec!["dev".into()],
@@ -107,7 +106,7 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
         "positive control: the derivation sees the script `dev_tool_publish.rs` reads through its `repo_root()` helper: {files:?}"
     );
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
     let mut missed = Vec::new();
     let mut refused: Vec<String> = Vec::new();
@@ -173,7 +172,7 @@ fn graph_a_gitea_only_change_reaches_the_paddock_dev_project() {
 #[test]
 fn graph_every_file_a_text_audit_reads_plans_that_audit() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
     let audits = paddock_dev::text_audits::of_contracts(graph.configs.iter()).unwrap();
     assert!(

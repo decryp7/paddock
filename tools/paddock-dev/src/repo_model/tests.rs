@@ -350,7 +350,7 @@ fn reach_for_starts_one_reader_and_one_grep_whatever_the_number_of_changed_files
     // of every changed file, every adapter text) and the code adapter's one `git grep`; it does not grow with the change.
     for n in [3, 40] {
         let (d, base, head) = two_commits(n);
-        let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+        let history = paddock_repo_graph::GitHistory::new(d.path());
         let bulk = GitBulk::through_git(d.path(), Some(&head));
         let (changed, _, spawns) = reach_with(d.path(), &history, &request(&base, &head), &RepoGraph::default(), &bulk).unwrap();
         assert_eq!(changed.len(), n);
@@ -363,7 +363,7 @@ fn reach_for_reads_the_requested_revision_not_the_checkout() {
     // Failing first (P2 mixed revisions): the tracked files, git grep and the inputs file came from the working tree. A replay of
     // old commits must answer the same whatever the checkout holds: the working tree here lost the inputs file and gained files.
     let (d, base, head) = two_commits(3);
-    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let history = paddock_repo_graph::GitHistory::new(d.path());
     let run = || {
         let bulk = GitBulk::new(d.path(), Some(&head));
         let (_, r, _) = reach_with(d.path(), &history, &request(&base, &head), &RepoGraph::default(), &bulk).unwrap();
@@ -522,7 +522,7 @@ fn every_extractor_reports_an_unresolvable_reference_and_the_plan_widens_to_its_
 #[test]
 fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(120));
+    let history = paddock_repo_graph::GitHistory::new(&root);
     let graph = crate::plan::read_graph(&root, &history).unwrap();
     let decls = decl::load(
         &crate::repo_model::decl::working_tree(&root),
@@ -585,7 +585,7 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
 fn a_plan_of_ref_names_asks_git_once_per_revision_whatever_the_number_of_files() {
     for n in [3, 40] {
         let (d, _, _) = two_commits(n);
-        let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+        let history = paddock_repo_graph::GitHistory::new(d.path());
         let trips = |bulk: GitBulk| {
             let (changed, reached, _) = reach_with(d.path(), &history, &request("HEAD~1", "HEAD"), &RepoGraph::default(), &bulk).unwrap();
             assert_eq!(changed.len(), n);
@@ -640,7 +640,7 @@ fn the_contracts_are_read_at_the_requested_revision_not_the_working_tree() {
     let rev = git_in(&["rev-parse", "HEAD"]);
     let _ = (base, head);
     std::fs::write(d.path().join("crates/paddock.ci.json"), "{}").unwrap();
-    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let history = paddock_repo_graph::GitHistory::new(d.path());
     let at_rev = build_world(d.path(), &history, &RepoGraph::default(), Some(&rev)).unwrap();
     assert!(
         at_rev.smoke.contains("crates"),
@@ -663,7 +663,7 @@ fn the_contracts_are_read_at_the_requested_revision_not_the_working_tree() {
 fn graph_every_tracked_file_of_the_tree_has_an_owner_and_the_control_names_an_unclaimed_one() {
     let counter = paddock_env::starts::count_starts();
     let root = repo_root();
-    let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(120));
+    let history = paddock_repo_graph::GitHistory::new(&root);
     let graph = crate::plan::read_graph(&root, &history).unwrap();
     let world = build_world(&root, &history, &graph, None).unwrap();
     let req = Request {
@@ -758,7 +758,7 @@ fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     git_in(&["commit", "-q", "-m", "one"]);
     write("crates/a/src/lib.rs", "pub fn two() {}\n");
     commit_all(d.path(), "two");
-    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let history = paddock_repo_graph::GitHistory::new(d.path());
     let graph = crate::plan::read_graph(d.path(), &history).unwrap();
     assert_eq!(
         graph.host.declared().collect::<Vec<_>>(),
@@ -786,7 +786,7 @@ fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
 fn the_world_and_the_reach_of_every_file_start_a_fixed_number_of_git_processes() {
     for n in [3, 40] {
         let (d, _base, head) = two_commits(n);
-        let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+        let history = paddock_repo_graph::GitHistory::new(d.path());
         let world_bulk = GitBulk::through_git(d.path(), Some(&head));
         let (world, adapters) = build_world_with(d.path(), &history, &RepoGraph::default(), Some(&head), &world_bulk).unwrap();
         let files = world.files.clone();
@@ -830,7 +830,7 @@ fn a_head_that_moves_during_a_plan_does_not_change_its_answer() {
         }
     }
     let (d, base, head) = two_commits(3);
-    let history = || paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let history = || paddock_repo_graph::GitHistory::new(d.path());
     let graph = RepoGraph::default();
     let still = crate::plan::planned_on_graph(d.path(), &history(), &request(&base, &head), &graph).unwrap();
     let moves = Moves(history(), d.path().to_path_buf());
@@ -885,7 +885,7 @@ fn a_second_plan_on_a_graph_parses_only_the_files_that_changed() {
             deps: Vec::new(),
         },
     );
-    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let history = paddock_repo_graph::GitHistory::new(d.path());
     let plan = |graph: &RepoGraph| crate::plan::planned_on_graph(d.path(), &history, &request("HEAD~1", "HEAD"), graph).unwrap();
 
     plan(&graph);

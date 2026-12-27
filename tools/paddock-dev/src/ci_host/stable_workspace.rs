@@ -15,7 +15,7 @@
 //!    moves back.
 //! 6. `PADDOCK_WORKSPACE` goes to `$GITHUB_ENV`: later steps use it as their working folder.
 //!
-//! Every phase that touches the disk or git is bounded (`PADDOCK_STABLE_WORKSPACE_TIMEOUT` seconds, default 300): a hang (a file
+//! A phase that touches the disk or git ends when nothing of it moves for `PADDOCK_STABLE_WORKSPACE_TIMEOUT` seconds (default 300): a hang (a file
 //! held open by a process left from an earlier job, antivirus, git waiting on a lock) ends in one `::error::` line that names the
 //! phase, and each phase logs its duration (ER-27). Any other problem only costs cache hits and never fails the job.
 
@@ -128,7 +128,7 @@ impl Ops for RealOps {
         let call = ToolCall::new("git")
             .args(args.iter().cloned())
             .held_by(held.clone())
-            .timeout(self.git_limit);
+            .stall(self.git_limit);
         let ran = call.run(&self.env, &mut io::sink())?;
         if ran.success {
             Ok(ran.stdout?.trim().to_string())
@@ -146,11 +146,11 @@ impl Ops for RealOps {
     }
 }
 
-/// The `::error::` of a phase that did not finish.
+/// The `::error::` of a phase that did not get on.
 fn timeout_error(step: &mut Step<'_>, label: &str, limit: Duration, ws: &str, last: &str) -> i32 {
     step.fail(
         format!(
-            "'{label}' did not finish within {} s (the step moves the checkout of {ws} to a kept folder); a process left from an earlier job on this runner probably holds a file or lock there. Last output: {}.",
+            "'{label}' did not get on for {} s (the step moves the checkout of {ws} to a kept folder); a process left from an earlier job on this runner probably holds a file or lock there. Last output: {}.",
             limit.as_secs(),
             tail_flat(last, 300)
         ),
@@ -226,7 +226,7 @@ pub fn run_with(
     let resolved = {
         let (env2, win) = (env.clone(), windows);
         let folder = folder.clone();
-        bounded_marked(&mut step, "resolve the job slot's kept folder", limit, None, mark, move |_| {
+        bounded_marked(&mut step, "resolve the job slot's kept folder", limit, mark, move |_| {
             let (code, o, e) = isolation_full(&env2, win, &["path", "src", &folder]);
             // The isolation's messages (a migration notice, an error) go to the log either way.
             if code == 0 { Ok((o, e)) } else { Err(e) }
@@ -275,7 +275,6 @@ pub fn run_with(
             &mut step,
             &format!("compare the volumes of {ws_text} and {root_text}"),
             limit,
-            None,
             mark,
             move |_| {
                 ops.create_dir_all(&root)
@@ -308,18 +307,11 @@ pub fn run_with(
     // step with the error above).
     let moved = {
         let (ops, ws, stable, root) = (ops.clone(), ws.clone(), stable.clone(), root.clone());
-        bounded_marked(
-            &mut step,
-            &format!("move the checkout to {stable_text}"),
-            limit,
-            None,
-            mark,
-            move |_| {
-                ops.create_dir_all(&root).map_err(|e| e.to_string())?;
-                ops.remove(&root, &stable)?;
-                ops.rename(&ws, &stable).map_err(|e| e.to_string())
-            },
-        )
+        bounded_marked(&mut step, &format!("move the checkout to {stable_text}"), limit, mark, move |_| {
+            ops.create_dir_all(&root).map_err(|e| e.to_string())?;
+            ops.remove(&root, &stable)?;
+            ops.rename(&ws, &stable).map_err(|e| e.to_string())
+        })
     };
     let (moved, before_mark) = moved;
     match moved {
@@ -334,7 +326,7 @@ pub fn run_with(
             let label = format!("keep a clone of the checkout at {stable_text}");
             let cloned = {
                 let (ops, ws, stable, root) = (ops.clone(), ws.clone(), stable.clone(), root.clone());
-                bounded_marked(&mut step, &label, limit, None, mark, move |held| {
+                bounded_marked(&mut step, &label, limit, mark, move |held| {
                     clone_checkout(ops.as_ref(), &ws, &stable, &root, &held)
                 })
             };
@@ -370,14 +362,9 @@ pub fn run_with(
     // A link (a junction on Windows: Git bash's `ln -s` copies there) resolves the old path to the stable folder.
     let linked = {
         let (ops, ws, stable) = (ops.clone(), ws.clone(), stable.clone());
-        bounded_marked(
-            &mut step,
-            &format!("link {ws_text} to {stable_text}"),
-            limit,
-            None,
-            mark,
-            move |_| ops.link_dir(&stable, &ws),
-        )
+        bounded_marked(&mut step, &format!("link {ws_text} to {stable_text}"), limit, mark, move |_| {
+            ops.link_dir(&stable, &ws)
+        })
     };
     let (linked, before_mark) = linked;
     match linked {
@@ -850,7 +837,7 @@ mod tests {
         );
         let out = String::from_utf8(out).unwrap();
         assert_ne!(code, 0, "the hung clone phase ends the step: {out}");
-        assert!(out.contains("did not finish within 1 s"), "{out}");
+        assert!(out.contains("did not get on for 1 s"), "{out}");
         let below = paddock_testkit_start::recorded::read_pid_file(&pid_file, "the program below the hung git fetch");
         assert!(
             below.has_ended(),
@@ -963,7 +950,7 @@ mod tests {
             "{}",
             errors[0]
         );
-        assert!(errors[0].contains("did not finish within 1 s"), "{}", errors[0]);
+        assert!(errors[0].contains("did not get on for 1 s"), "{}", errors[0]);
         assert!(
             errors[0].contains("Next step: list and end processes using the CI home's src folder"),
             "{}",

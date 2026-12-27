@@ -17,16 +17,14 @@ use super::slot;
 use super::{CiState, Due, Faults, Front, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
+use crate::ci_tool::build_limits;
 use crate::input_hash;
 use crate::wait::CurlHttp;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
-use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
+use paddock_proc::{Limits, Outcome as ProcOutcome, Sink, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// The longest one plain git call takes (a fetch, an ls-remote, a merge without hooks): a hang detector, far above the seconds they take.
-pub const GIT_MAX: Duration = Duration::from_secs(600);
 
 /// The lock file, in the repository's common git dir, that the fetch and the remote read of the numbers take turns on.
 pub const REMOTE_LOCK: &str = "paddock-land-remote.lock";
@@ -69,9 +67,10 @@ pub struct Real {
     quiet: bool,
 }
 
-/// A child's end: its exit code (`None` when it timed out) and its log.
+/// A child's end: its exit code (`None` when we ended it, with the reason in `ended`) and its log.
 struct Ran {
     code: Option<i32>,
+    ended: String,
     log: PathBuf,
 }
 
@@ -107,10 +106,10 @@ impl Ran {
             errors.join(" | ")
         };
         let ended = match self.code {
-            Some(c) => format!("exit {c}"),
-            None => "timed out".into(),
+            Some(c) => format!("ended exit {c}"),
+            None => self.ended.clone(),
         };
-        format!("{what} ended {ended}: {} (log {})", line.trim(), self.log.display())
+        format!("{what} {ended}: {} (log {})", line.trim(), self.log.display())
     }
 }
 
@@ -364,10 +363,16 @@ impl Real {
             .ok_or_else(|| "no landing worktree yet (prepare did not run)".to_string())
     }
 
-    /// Runs `program args` in `cwd`, its whole output into the next step log, at most `timeout`. Prompts are off (a fetch or push never
+    /// The bound that whoever started this landing gave it.
+    fn at_most(&self) -> Limits {
+        // clock: matter — the caller's own `--max`
+        Limits::new(self.max)
+    }
+
+    /// Runs `program args` in `cwd`, its whole output into the next step log, within `limits`. Prompts are off (a fetch or push never
     /// waits on a password prompt); the environment is the caller's, so `GITEA_TOKEN` reaches the tool's own commands and never a
     /// command line.
-    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, timeout: Duration) -> Result<Ran, String> {
+    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, limits: Limits) -> Result<Ran, String> {
         self.seq += 1;
         std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
         let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
@@ -388,31 +393,38 @@ impl Real {
             cmd.env(paddock_run::programs::RUN_ID_VAR, id);
         }
         if !self.quiet {
+            let end = match limits.timeout {
+                Duration::MAX => "as long as it gets on".to_string(),
+                most => format!("at most {}", crate::wait::fmt_duration(most)),
+            };
             eprintln!(
-                "land: {} {} (in {}, at most {}; log {})",
+                "land: {} {} (in {}, {}; log {})",
                 program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 args.join(" "),
                 cwd.display(),
-                crate::wait::fmt_duration(timeout),
+                end,
                 log.display()
             );
         }
-        let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
+        let waited = run_waited(cmd, limits, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
         self.last_log = Some(log.clone());
-        let code = match outcome {
+        let code = match waited.outcome {
             ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
             ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
         };
-        Ok(Ran { code, log })
+        let ended = waited
+            .not_known
+            .unwrap_or_else(|| "was ended, because it did not get on within its limits".to_string());
+        Ok(Ran { code, ended, log })
     }
 
-    fn git(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
-        self.child(name, Path::new("git"), args, cwd, timeout)
+    fn git(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
+        self.child(name, Path::new("git"), args, cwd, limits)
     }
 
     /// A git call that must succeed: its standard output and error, trimmed.
     fn git_ok(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
-        let ran = self.git(name, cwd, args, GIT_MAX)?;
+        let ran = self.git(name, cwd, args, build_limits())?;
         if ran.code == Some(0) {
             Ok(ran.whole()?.trim().to_string())
         } else {
@@ -420,14 +432,25 @@ impl Real {
         }
     }
 
-    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+    /// Pushes the commit `head` to `reference`; `(name, what)` are the step's log and its name in a message. When the push fails, the server
+    /// says whether it has the commit all the same.
+    fn push(&mut self, (name, what): (&str, &str), wt: &Path, head: &str, reference: &str) -> Result<(), String> {
+        let ran = self.git(name, wt, &["push", "origin", &format!("{head}:{reference}")], self.at_most())?;
+        if ran.code == Some(0) {
+            return Ok(());
+        }
+        let has = self.git_ok(&format!("{name}-asked"), wt, &["ls-remote", "origin", reference]);
+        crate::git::push_settled(&ran.why(what), reference, head, has)
+    }
+
+    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
         let tool = self.tool.clone();
         self.used(format!(
             "this run's own tool (main's) {} ({})",
             input_hash::EMBEDDED.unwrap_or("of unknown hash"),
             tool.display()
         ));
-        self.child(name, &tool, args, cwd, timeout)
+        self.child(name, &tool, args, cwd, limits)
     }
 
     fn used(&mut self, what: String) {
@@ -448,7 +471,7 @@ impl Real {
             self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
             return Ok(bin);
         }
-        let ran = self.child("tree-tool", &wt.join("dev"), &["--print-binary"], &wt, self.max)?;
+        let ran = self.child("tree-tool", &wt.join("dev"), &["--print-binary"], &wt, self.at_most())?;
         if ran.code != Some(0) {
             return Err(ran.why("./dev --print-binary in the landing worktree (the merged tree's tool)"));
         }
@@ -461,7 +484,7 @@ impl Real {
             .find(|l| !l.is_empty() && matches!(there(Path::new(l).metadata()), There::Yes(m) if m.is_file()))
             .map(PathBuf::from)
             .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
-        let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
+        let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, build_limits())?;
         let hash = said
             .whole()?
             .lines()
@@ -473,9 +496,9 @@ impl Real {
     }
 
     /// Runs the merged tree's own tool (decision 766 a).
-    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
         let bin = self.tree_tool()?;
-        self.child(name, &bin, args, cwd, timeout)
+        self.child(name, &bin, args, cwd, limits)
     }
 
     fn rev(&mut self, rev: &str) -> Result<String, String> {
@@ -538,7 +561,7 @@ impl Ports for Real {
 
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
         let root = self.root.clone();
-        let ran = self.git("is-ancestor", &root, &["merge-base", "--is-ancestor", main, head], GIT_MAX)?;
+        let ran = self.git("is-ancestor", &root, &["merge-base", "--is-ancestor", main, head], build_limits())?;
         match ran.code {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -568,7 +591,7 @@ impl Ports for Real {
         let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
         let mut maker = crate::merge_check::tool_merge::TreeMaker {
             git: |args: &[&str]| {
-                let ran = self.git("answer-probe", &root, args, GIT_MAX)?;
+                let ran = self.git("answer-probe", &root, args, build_limits())?;
                 Ok(crate::merge_check::tool_merge::Ran {
                     ok: ran.code == Some(0),
                     out: ran.whole(),
@@ -587,7 +610,12 @@ impl Ports for Real {
         if !is_lands_merge_message(&message, branch, other, &answers) {
             return Ok(false);
         }
-        let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
+        let ran = self.git(
+            "merge-tree",
+            &root,
+            &["merge-tree", "--write-tree", cleared_parent, other],
+            build_limits(),
+        )?;
         if ran.code != Some(0) {
             // A conflict (exit 1): the two do not merge cleanly, so `head` is not their merge.
             return if ran.code == Some(1) {
@@ -686,13 +714,13 @@ impl Ports for Real {
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
         let spec = lands_merge_spec(branch, main);
         let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
-        let max = self.max;
+        let limits = self.at_most();
         let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
         self.seq += 1;
         let run = |args: &[&str]| -> Result<GitRan, String> {
             let mut cmd = crate::git_env::git();
             cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
-            let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(max)).map_err(|e| format!("git could not run: {e}"))?;
+            let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("git could not run: {e}"))?;
             let note = format!("$ git {}\n{}{}\n", args.join(" "), out.stdout().shown(), out.stderr().shown());
             // silent: the step log is a record; the answer goes back to the caller either way
             let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
@@ -769,13 +797,18 @@ impl Ports for Real {
         }
         // The eager prerequisites go through main's tool, as `worktree add` makes them: the merged tree's own tool must not rewrite the
         // shared wt/.cargo/config.toml of every worktree for a branch that has not landed. Only the `--needs` of this tree go through its tool.
-        let ran = self.own("prerequisites", &wt, &["worktree", "ready"], self.max)?;
+        let ran = self.own("prerequisites", &wt, &["worktree", "ready"], self.at_most())?;
         if ran.code != Some(0) {
             return Err(ran.why("./dev worktree ready"));
         }
         if !needs.is_empty() {
             let joined = needs.join(",");
-            let ran = self.tree_run("prerequisites-needs", &wt, &["worktree", "ready", "--needs", &joined], self.max)?;
+            let ran = self.tree_run(
+                "prerequisites-needs",
+                &wt,
+                &["worktree", "ready", "--needs", &joined],
+                self.at_most(),
+            )?;
             if ran.code != Some(0) {
                 return Err(ran.why(&format!("./dev worktree ready --needs {joined}")));
             }
@@ -816,7 +849,7 @@ impl Ports for Real {
         let mut args = vec!["merge", "check"];
         args.extend(merges.iter().map(String::as_str));
         args.push("--no-generators");
-        let ran = self.own("merge-check", &wt, &args, self.max)?;
+        let ran = self.own("merge-check", &wt, &args, self.at_most())?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
@@ -850,7 +883,7 @@ impl Ports for Real {
         let assigned: Vec<(String, u32)> = plan.numbered.iter().map(|n| (n.slug.clone(), n.number)).collect();
         let finish = |me: &mut Real| -> Result<String, String> {
             // A check whose rule field changed makes the generated lists stale: the merged tree's own tool writes them.
-            let ran = me.tree_run("number-lists", &wt, &["check", "lists"], me.max)?;
+            let ran = me.tree_run("number-lists", &wt, &["check", "lists"], me.at_most())?;
             if ran.code != Some(0) {
                 return Err(ran.why("check lists after numbering"));
             }
@@ -948,7 +981,7 @@ impl Ports for Real {
             &tool,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             &wt,
-            self.max,
+            self.at_most(),
         )?;
         // What the push check made in the slot (generator output) is the landing's own: recorded now, so a file that appears later, while CI
         // runs, is foreign.
@@ -962,15 +995,9 @@ impl Ports for Real {
         }
     }
 
-    fn push_branch(&mut self, branch: &str, _head: &str) -> Result<(), String> {
+    fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let refspec = format!("HEAD:refs/heads/{branch}");
-        let ran = self.git("push-branch", &wt, &["push", "origin", &refspec], self.max)?;
-        if ran.code == Some(0) {
-            Ok(())
-        } else {
-            Err(ran.why("git push (branch)"))
-        }
+        self.push(("push-branch", "git push (branch)"), &wt, head, &format!("refs/heads/{branch}"))
     }
 
     fn ci_state(&mut self, head: &str) -> CiState {
@@ -1012,7 +1039,12 @@ impl Ports for Real {
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
-        let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        let ran = self.own(
+            "dispatch",
+            &wt,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            self.at_most(),
+        )?;
         // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
         for line in super::stale_base_lines(&ran.shown()) {
             eprintln!("land: {line}");
@@ -1037,12 +1069,14 @@ impl Ports for Real {
             &format!("wait-{run}"),
             &wt,
             &["wait", "--ci-run", &run.to_string(), "--max", &max],
-            budget + Duration::from_secs(120),
+            // clock: matter — the wait's own `--max`, and time for it to say so
+            Limits::new(budget + Duration::from_secs(120)),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.whole().is_ok_and(|text| text.contains(&format!("run {run} finished:"))) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
-            let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
+            // clock: matter — the landing goes on without the warnings; they are only shown
+            let said = self.own(&format!("warnings-{run}"), &wt, &args, Limits::new(WARNINGS_MOST));
             let said = said.and_then(|s| {
                 if s.code == Some(0) {
                     s.whole()
@@ -1088,7 +1122,7 @@ impl Ports for Real {
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, Some(since));
-        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
     }
 
@@ -1167,7 +1201,7 @@ impl Ports for Real {
             "rule54-plan",
             &wt,
             &["ci", "rule54", "--train", &train, "--dry-run", "--json"],
-            self.max,
+            self.at_most(),
         )?;
         if ran.code != Some(0) {
             return Err(ran.why("ci rule54 --dry-run"));
@@ -1208,7 +1242,8 @@ impl Ports for Real {
             "rule54",
             &wt,
             &["ci", "rule54", "--train", &train, "--max", &max, flag],
-            self.max + Duration::from_secs(600),
+            // clock: matter — the command's own `--max`, and time for it to say so
+            Limits::new(self.max + Duration::from_secs(600)),
         ) {
             Ok(r) => r,
             Err(e) => return Rule54::NotMeasured(e),
@@ -1241,7 +1276,7 @@ impl Ports for Real {
             Ok(w) => w.to_path_buf(),
             Err(e) => return Held::NotHeld(e),
         };
-        let ran = match self.tree_run("landing-held", &wt, &["ci", "landing-held", "--sha", head], GIT_MAX) {
+        let ran = match self.tree_run("landing-held", &wt, &["ci", "landing-held", "--sha", head], build_limits()) {
             Ok(r) => r,
             Err(e) => return Held::NotHeld(e),
         };
@@ -1263,13 +1298,7 @@ impl Ports for Real {
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.
-        let refspec = format!("{head}:refs/heads/main");
-        let ran = self.git("push-main", &wt, &["push", "origin", &refspec], self.max)?;
-        if ran.code == Some(0) {
-            Ok(())
-        } else {
-            Err(ran.why("git push (main)"))
-        }
+        self.push(("push-main", "git push (main)"), &wt, head, "refs/heads/main")
     }
 
     fn remote_main(&mut self) -> Result<String, String> {
@@ -1283,7 +1312,12 @@ impl Ports for Real {
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
         let root = self.root.clone();
         let args = fix_items_args(head, run, Some(&root.display().to_string()));
-        let ran = self.own("fix-items", &root, &args.iter().map(String::as_str).collect::<Vec<_>>(), GIT_MAX)?;
+        let ran = self.own(
+            "fix-items",
+            &root,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            build_limits(),
+        )?;
         if ran.code == Some(0) {
             // Where the note is and what to do with it are in the command's own lines: the step's end event carries them all.
             let said: Vec<String> = ran
@@ -1322,7 +1356,7 @@ impl Ports for Real {
         let args = ["run", "front", "install", &dir, "--rules", &checkout, "--landed", new];
         let ran = self
             .tree_tool()
-            .and_then(|tool| self.child("front-install", &tool, &args, &root, GIT_MAX));
+            .and_then(|tool| self.child("front-install", &tool, &args, &root, build_limits()));
         let failed = match ran {
             Ok(ran) if ran.code == Some(0) => {
                 let text = ran.shown();
@@ -1352,9 +1386,9 @@ impl Ports for Real {
         }
         if let Some(wt) = self.worktree.take() {
             let wt_text = wt.display().to_string();
-            let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], GIT_MAX)?;
+            let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], build_limits())?;
             let ran = if released.code == Some(0) {
-                self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], GIT_MAX)?
+                self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], build_limits())?
             } else {
                 released
             };
@@ -1368,7 +1402,7 @@ impl Ports for Real {
             "worktree-clean",
             &root,
             &["worktree", "clean", "--landed", branch, "--member", branch],
-            GIT_MAX,
+            build_limits(),
         )?;
         let last = ran.shown().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
         if ran.code != Some(0) {
@@ -1423,7 +1457,7 @@ impl Ports for Real {
 
 /// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
 fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
-    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], GIT_MAX)?;
+    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], build_limits())?;
     if ran.code == Some(0) {
         return Err("a merge is still in progress (MERGE_HEAD is there)".into());
     }
@@ -1483,7 +1517,11 @@ mod tests {
         let log = d.path().join("x.log");
         let long = format!("first\n{}", "x\n".repeat(TAIL));
         std::fs::write(&log, &long).unwrap();
-        let ran = |code, log: &Path| Ran { code, log: log.into() };
+        let ran = |code, log: &Path| Ran {
+            code,
+            ended: "was ended".into(),
+            log: log.into(),
+        };
         assert_eq!(ran(Some(0), &log).whole().unwrap(), long);
         assert!(!ran(Some(0), &log).shown().contains("first"));
         assert!(ran(None, &log).whole().is_err(), "ended before its end");
@@ -1589,6 +1627,26 @@ mod tests {
         assert!(p.slot.is_none(), "the lock is let go");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_landing_whose_push_was_cut_after_the_server_took_it_goes_on() {
+        let d = repo();
+        let (dir, logs) = (d.path(), tempfile::tempdir().unwrap());
+        let origin = tempfile::tempdir().unwrap();
+        git_in(origin.path(), &["init", "--quiet", "--bare"]);
+        let head = git_in(dir, &["rev-parse", "fix/x"]);
+        git_in(dir, &["config", "remote.origin.url", origin.path().to_str().unwrap()]);
+        let receives = |program: &str| git_in(dir, &["config", "remote.origin.receivepack", program]);
+        let mut p = ports_at(dir, logs.path());
+        receives("f() { exit 1; }; f");
+        let why = p.push_main(&head, "").unwrap_err();
+        assert!(why.contains("the server has nothing at refs/heads/main"), "{why}");
+        receives("f() { git receive-pack \"$@\"; exit 1; }; f");
+        assert_eq!(p.push_main(&head, ""), Ok(()));
+        assert_eq!(p.push_branch("fix/x", &head), Ok(()));
+        assert_eq!(git_in(origin.path(), &["rev-parse", "refs/heads/fix/x"]), head);
+    }
+
     /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.
     #[cfg(unix)]
     #[test]
@@ -1615,7 +1673,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
         let args = ["-c", "echo $DEVKIT_RUN_ID $DEVKIT_RUN_FIRST"];
-        let ran = p.child("id", Path::new("sh"), &args, d.path(), Duration::from_secs(60)).unwrap();
+        let ran = p.child("id", Path::new("sh"), &args, d.path(), Limits::hang_guarded()).unwrap();
         assert_eq!(ran.whole().unwrap().trim(), "land-20261223102424-1 1");
     }
 

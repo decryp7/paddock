@@ -17,9 +17,7 @@ use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
 
-const STATS_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many lines of the server's error log the job log shows.
 const ERROR_LOG_LINES: usize = 20;
 
@@ -205,7 +203,6 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
             .args([sccache_answer::QUESTION])
             .args(more)
             .pass(["SCCACHE_*"])
-            .timeout(STATS_TIMEOUT)
             .run(env, &mut log)
     });
     step.out.write_all(&log).ok();
@@ -447,10 +444,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     crate::ci_s3_guard::stop_job_cache(env, step.out);
     // Only CI's own server (setup-rust sets its port); a server on the default port is never stopped.
     if stop_server && has_own_server(step) {
-        let stop = ToolCall::new("sccache")
-            .args(["--stop-server"])
-            .pass(["SCCACHE_*"])
-            .timeout(STATS_TIMEOUT);
+        let stop = ToolCall::new("sccache").args(["--stop-server"]).pass(["SCCACHE_*"]);
         let mut log = Vec::new();
         let _ = stop.run(env, &mut log);
         step.out.write_all(&log).ok();

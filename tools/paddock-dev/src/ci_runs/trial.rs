@@ -298,11 +298,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
     };
     let trial_ref = format!("trial/{branch}");
     // A scratch ref of this command alone: the next trial of the branch replaces it, so the push is forced.
-    git(
-        g,
-        Child::Authed,
-        &["push", "--quiet", "--force", "origin", &format!("{head}:refs/heads/{trial_ref}")],
-    )?;
+    g.push(&["--force"], &head, &format!("refs/heads/{trial_ref}"))?;
     Ok(Outcome::Ready {
         trial_ref,
         target,
@@ -1215,11 +1211,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_git_command_that_never_answers_ends_at_the_bound_and_says_so() {
+    fn a_git_command_that_never_answers_is_ended_and_says_so() {
         let w = world();
         let mut g = open(&w);
-        g.timeout = std::time::Duration::from_secs(1);
+        g.limits = g.limits.stall(std::time::Duration::from_secs(1));
         let e = g.run_git(Child::Local, &["-c", "alias.slow=!sleep 30", "slow"]).unwrap_err();
-        assert!(e.contains("ended before it answered"), "{e}");
+        assert!(e.contains("did not get on within its limits, before it answered"), "{e}");
     }
 }

@@ -1,6 +1,6 @@
 //! A long-lived child spoken to over its standard input and output: the bounded form of a request-and-answer program such as
 //! `git cat-file --batch`, which answers one request per line for as long as its input stays open. [`crate::run_bounded`] closes
-//! stdin and waits for the end; a [`Session`] keeps stdin open, bounds every read by its own deadline and every answer by a size
+//! stdin and waits for the end; a [`Session`] keeps stdin open, ends every read when nothing of the child moves any more and every answer by a size
 //! cap, keeps the last of the child's error output for messages (ER-27), and ends the child's whole tree when it is finished or
 //! dropped (rule 53: by the identity taken at the start, never a pid read later).
 //!
@@ -9,7 +9,7 @@
 //! # fn demo() -> Result<(), paddock_proc::SessionError> {
 //! let mut cmd = paddock_proc::command("git");
 //! cmd.args(["cat-file", "--batch"]);
-//! let mut s = paddock_proc::Session::start(cmd, paddock_proc::SessionLimits::new(Duration::from_secs(30)))?;
+//! let mut s = paddock_proc::Session::start(cmd, paddock_proc::SessionLimits::new(paddock_proc::STALL))?;
 //! s.send(b"HEAD\n")?;
 //! let header = s.read_line()?;
 //! # let _ = header;
@@ -18,7 +18,8 @@
 //! ```
 
 use crate::identity::ProcessId;
-use crate::run::{RunError, program_name};
+use crate::run::{RunError, SILENT, SPIN, log_end, program_name};
+use crate::run_watch::RunWatch;
 use crate::tree::kill_tree;
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -78,17 +79,18 @@ pub const FINISH_GRACE: Duration = Duration::from_secs(2);
 /// How far a session may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLimits {
-    /// The longest one read may wait for the child (a line, or the bytes of one answer).
-    pub read_timeout: Duration,
+    /// A read (a line, or the bytes of one answer) is ended when nothing of the child moves for this long, as in [`crate::Limits::stall`]. A
+    /// slow machine never ends it.
+    pub stall: Duration,
     /// The most bytes one read may ask for or one line may hold.
     pub max_answer: usize,
 }
 
 impl SessionLimits {
-    /// A read timeout with a 256 MiB answer cap.
-    pub fn new(read_timeout: Duration) -> SessionLimits {
+    /// A hang limit with a 256 MiB answer cap.
+    pub fn new(stall: Duration) -> SessionLimits {
         SessionLimits {
-            read_timeout,
+            stall,
             max_answer: 256 * 1024 * 1024,
         }
     }
@@ -105,7 +107,7 @@ impl SessionLimits {
 pub enum SessionError {
     /// The program could not be started.
     Start(RunError),
-    /// A read did not complete within [`SessionLimits::read_timeout`]; the session is ended.
+    /// Nothing of the child moved for [`SessionLimits::stall`] while a read waited, or nobody could see it; the session is ended.
     TimedOut {
         /// The program's file name.
         program: String,
@@ -113,6 +115,8 @@ pub enum SessionError {
         what: &'static str,
         /// The last of its error output.
         stderr: String,
+        /// See [`crate::Output::not_known`].
+        not_known: Option<String>,
     },
     /// The child ended (it closed its output, or its input before a request was written) before the answer was complete.
     Closed {
@@ -147,10 +151,13 @@ impl std::fmt::Display for SessionError {
                 program,
                 what,
                 stderr,
+                not_known,
             } => {
+                let end = not_known.as_deref();
+                let end = end.unwrap_or("was ended, because it did not get on");
                 write!(
                     f,
-                    "{program} did not answer ({what}) in time and was ended{}",
+                    "{program} did not answer ({what}) and {end}{}",
                     tail(stderr)
                 )
             }
@@ -337,24 +344,26 @@ impl Session {
     }
 
     /// Ends the child (it has closed its input or output) and returns all of its error output: the thread that reads it is given
-    /// up to the read timeout to reach the end, so a message the child wrote just before it ended is not lost to the race.
+    /// up to the hang limit to reach the end, so a message the child wrote just before it ended is not lost to the race.
     fn last_words(&mut self) -> String {
         self.end();
         #[expect(
             clippy::let_underscore_must_use,
             reason = "Disconnected is the thread's end; Timeout means a process outside the tree still holds the pipe, and the words read so far are what there is"
         )]
-        let _ = self.stderr_read.recv_timeout(self.limits.read_timeout);
+        let _ = self.stderr_read.recv_timeout(self.limits.stall);
         self.stderr_tail()
     }
 
-    /// Waits until `ready(buf)` says how many buffered bytes make the answer, or the deadline passes.
+    /// Waits until `ready(buf)` says how many buffered bytes make the answer, or nothing of the child moves any more.
     fn fill(
         &mut self,
         what: &'static str,
         ready: impl Fn(&[u8]) -> Option<usize>,
     ) -> Result<Vec<u8>, SessionError> {
-        let deadline = Instant::now() + self.limits.read_timeout;
+        let began = Instant::now();
+        let mut watch = RunWatch::new(self.limits.stall, Some(SPIN), SILENT);
+        let mut come: u64 = 0;
         loop {
             if let Some(n) = ready(&self.buf) {
                 return Ok(self.buf.drain(..n).collect());
@@ -373,22 +382,27 @@ impl Session {
                     stderr: self.last_words(),
                 });
             }
-            match self
-                .chunks
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
+            match self.chunks.recv_timeout(watch.sample_interval()) {
                 Ok(c) => {
                     #[cfg(test)]
                     self.probe.taken();
+                    come += c.len() as u64;
                     self.buf.extend_from_slice(&c);
                 }
                 Err(RecvTimeoutError::Disconnected) => self.eof = true,
                 Err(RecvTimeoutError::Timeout) => {
+                    let root = self.root;
+                    let look = || root.and_then(crate::tree_progress);
+                    let Some(why) = watch.look(began.elapsed(), false, come, look) else {
+                        continue;
+                    };
+                    let not_known = log_end(&self.name, why);
                     self.end();
                     return Err(SessionError::TimedOut {
                         program: self.name.clone(),
                         what,
                         stderr: self.stderr_tail(),
+                        not_known,
                     });
                 }
             }
@@ -399,7 +413,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// When it does not come within the read timeout, the child ended first, or the line is over the cap.
+    /// When nothing of the child moves any more before it comes, the child ended first, or the line is over the cap.
     pub fn read_line(&mut self) -> Result<Vec<u8>, SessionError> {
         let mut line = self.fill("a line", |b| {
             b.iter().position(|c| *c == b'\n').map(|i| i + 1)
@@ -412,7 +426,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// When `n` is over the cap, they do not come within the read timeout, or the child ended first.
+    /// When `n` is over the cap, nothing of the child moves any more before they come, or the child ended first.
     pub fn read_exact(&mut self, n: usize) -> Result<Vec<u8>, SessionError> {
         if n > self.limits.max_answer {
             self.end();
@@ -593,7 +607,7 @@ mod tests {
         );
     }
 
-    /// A child that does not answer is ended at the read timeout, with its tree, and says what was read.
+    /// A child that does not answer is ended when nothing of it moves, with its tree, and says what was read.
     #[test]
     fn a_child_that_does_not_answer_is_ended_at_the_deadline() {
         // The child starts under the hang-detector limit: it is a whole test binary, and a loaded machine can take longer than the
@@ -601,7 +615,7 @@ mod tests {
         // runs under the short deadline, so what the test waits for is the child having answered once, not a time.
         let mut s = Session::start(child(Mode::Answer), limits()).unwrap();
         ask(&mut s, "warm").unwrap();
-        s.limits.read_timeout = Duration::from_millis(300);
+        s.limits.stall = Duration::from_millis(300);
         let pid = s.child.id();
         s.send(b"quiet\n").unwrap();
         let e = s.read_line().unwrap_err();

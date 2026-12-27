@@ -76,9 +76,6 @@ pub const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Records kept at most (one is under 1 KB, so the store stays under about a megabyte).
 pub const KEEP: usize = 1000;
 
-/// A version probe is bounded; a probe that does not answer turns reuse off for its row.
-const PROBE_LIMIT: Duration = Duration::from_secs(30);
-
 /// What every Cargo row reads besides its workspaces: the cargo configuration, the toolchain pin, the format and lint settings
 /// (AGENTS.md: `.cargo/` and `lint/` mark the Rust builds).
 const CARGO_GLOBAL: &[&str] = &[
@@ -410,8 +407,7 @@ impl Reuse {
             .args(&cmdline[1..])
             .pass(crate::child_env::PASS.iter().copied())
             .env("RUSTUP_AUTO_INSTALL", "0")
-            .cwd(&self.root)
-            .timeout(PROBE_LIMIT);
+            .cwd(&self.root);
         let r = match call.run(&self.env, &mut std::io::sink()) {
             Ok(o) if o.success => o.stdout.map(|text| text.trim().to_string()),
             Ok(o) => Err(format!("`{name}` exited with an error: {}", o.stderr.trim())),

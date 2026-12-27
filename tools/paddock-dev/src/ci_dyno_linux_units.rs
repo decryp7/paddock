@@ -29,11 +29,6 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-/// The hang detector of the cargo run: one hour. Not a speed limit and not measured (the job has no green run on the runner yet,
-/// ER-12): the tests of `bench_units.rs` each wait for a few seconds, so a run that takes an hour is a hang.
-const CARGO_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Arguments of `dev ci dyno-linux-units`.
 #[derive(Args, Debug)]
@@ -178,11 +173,7 @@ impl Real {
 
 impl Machine for Real {
     fn uid(&self) -> Result<String, String> {
-        let ran = self
-            .tool("id")
-            .args(["-u"])
-            .timeout(Duration::from_secs(30))
-            .run(&self.env, &mut std::io::sink())?;
+        let ran = self.tool("id").args(["-u"]).run(&self.env, &mut std::io::sink())?;
         if ran.success {
             Ok(ran.stdout?.trim().to_string())
         } else {
@@ -196,7 +187,7 @@ impl Machine for Real {
             .args(["--user", "is-system-running"])
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .command(&self.env);
-        state_of(paddock_proc::run_bounded(asked, paddock_proc::Limits::new(Duration::from_secs(60))))
+        state_of(paddock_proc::run_bounded(asked, paddock_proc::Limits::hang_guarded()))
     }
 
     fn bench_tests(&self, dir: &Path, runtime_dir: &str) -> Result<bool, String> {
@@ -216,7 +207,7 @@ impl Machine for Real {
             .pass(["RUST_*", "LD_LIBRARY_PATH"])
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .cwd(dir)
-            .timeout(CARGO_TIMEOUT)
+            .builds()
             .output(Output::Stream);
         call.run(&self.env, &mut std::io::stdout()).map(|r| r.success)
     }

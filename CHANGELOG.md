@@ -15,8 +15,17 @@ Conventional Commits; one semver tag for the whole repo.
 - New `paddock_proc::waiting_lock`: the one wait for a lock that another program holds. It names the holder at once and every minute, and ends when the
   same one has held the lock for 60 minutes. The roadmap (15 s before), the owners of the worktrees (15 s), the notes of a landing (60 s), the installed
   `run` (120 s), the kept tools of CI (120 s), the remote's refs (10 minutes), the trial clone (20 minutes), the set-up of the Windows files (30
-  minutes), the npm cache (50 minutes) and a worktree's preparation use it. `./dev ci tool-store publish --lock-wait-secs` has no default any more.
+  minutes), the npm cache (50 minutes) and a worktree's preparation use it. `./dev ci dev-tool-store publish --lock-wait-secs` has no default any more.
+  `./dev worktree add` and `worktree ready` show what a preparation says while it runs, so also whom it waits for.
 - `paddock_proc::queue_stall` is gone; nothing used it but the wait for a build folder.
+- `paddock-proc`: `run_waited` and `run_waited_noting` take `Limits` and answer `Waited` (the outcome, whether it was cancelled, `not_known`);
+  `run_waited_cancellable` is gone. `SessionLimits::stall` replaces `read_timeout`: a read ends when nothing of the program moves. New
+  `Output::unfinished`: why a run did not end by itself, in words.
+- `paddock-git` and `paddock-repo-graph` have no time limits any more: `Batch::with_read_timeout` is gone, `GitHistory::new` and `CargoCli::new` take
+  only the folder.
+- `./dev`: the programs it asks are ended when they don't get on, not after a fixed time. A push that was cut asks the server whether it arrived. A
+  phase of `kept-clone` and `stable-workspace` may take as long as something of it moves. `PADDOCK_GUARDIAN_BUILD_TIMEOUT` and
+  `PADDOCK_GUARDIAN_TEST_TIMEOUT` are gone.
 - New `TreeEnding::unread`: why it is not known whether a tree had more programs. An abandoned phase warns about it.
 
 ### Tests: a look at something half made is no fault (roadmap 1821)

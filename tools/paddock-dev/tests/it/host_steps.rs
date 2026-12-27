@@ -105,12 +105,12 @@ fn norm(text: &str, fx: &Fx) -> String {
     let secs_paren = regex::Regex::new(r", \d+ s\)").unwrap();
     let sizes = regex::Regex::new(r"(is|still) \d+( \(cap|;)").unwrap();
     let bash_killed = regex::Regex::new(r": line \d+: +\d+ Killed ").unwrap();
-    // A hung git ends at its limit (the Rust git's own, outside a clock mark) or, with a clock mark, when the abandoned phase ends it
+    // A hung git is ended by its own guard or, with a clock mark, when the abandoned phase ends it
     // (`signal 9`: the git's limit is then the general one, so a slow start cannot meet the phase's limit).
     let timed_out_last =
-        regex::Regex::new(r"Last output: kept-clone: git [a-z-]+ failed \((?:timed out after \d+ s|signal 9)\)\.").unwrap();
-    let timed_out_why = regex::Regex::new(r"\(kept-clone: git [a-z-]+ failed \((?:timed out after \d+ s|signal 9)\)\)").unwrap();
-    let timed_out_line = regex::Regex::new(r"^kept-clone: git [a-z-]+ failed \((?:timed out after \d+ s|signal 9)\)$").unwrap();
+        regex::Regex::new(r"Last output: kept-clone: git [a-z-]+ failed \((?:ended, because it did not get on|signal 9)\)\.").unwrap();
+    let timed_out_why = regex::Regex::new(r"\(kept-clone: git [a-z-]+ failed \((?:ended, because it did not get on|signal 9)\)\)").unwrap();
+    let timed_out_line = regex::Regex::new(r"^kept-clone: git [a-z-]+ failed \((?:ended, because it did not get on|signal 9)\)$").unwrap();
     // The Rust phase says how many programs of an abandoned phase it ended and how long that took (ER-27); the shell's `bounded` ends
     // the function's tree and says nothing.
     let ended_line = regex::Regex::new(r": ended \d+ program\(s\) of the abandoned phase in \d+ ms$").unwrap();
@@ -1996,7 +1996,7 @@ fn kept_phase_is_bounded_by_its_own_limit(id: &str) {
     assert!(
         seen.stdout
             .lines()
-            .any(|l| l.starts_with(&warned) && l.contains("' did not finish within 1 s")),
+            .any(|l| l.starts_with(&warned) && l.contains("' did not get on for 1 s")),
         "{id}: the phase '{label}' ends at its own limit: {}",
         seen.stdout
     );
@@ -2068,7 +2068,7 @@ fn kept_clone_a_phase_that_hangs_ends_in_one_warning_and_never_fails_the_job() {
         &kept_step("macOS", "lean", kept_hang_env("PADDOCK_KEPT_CLONE_TIMEOUT_FETCH")),
     );
     assert_eq!(seen.code, 0, "{seen:?}");
-    assert!(seen.stdout.contains("did not finish within 1 s"), "{}", seen.stdout);
+    assert!(seen.stdout.contains("did not get on for 1 s"), "{}", seen.stdout);
     assert!(seen.stdout.contains("building from the work folder"), "{}", seen.stdout);
     assert!(!seen.stdout.contains("::error::"), "{}", seen.stdout);
 }

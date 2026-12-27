@@ -408,6 +408,7 @@ mod tests {
         Ok(Ran {
             success,
             how: how.into(),
+            gave_up: false,
             stdout: Ok(String::new()),
             stderr: String::new(),
         })

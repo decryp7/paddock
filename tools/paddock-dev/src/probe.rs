@@ -20,7 +20,6 @@ use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// What a probe needs from the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,9 +336,6 @@ pub const PROBES: &[Probe] = &[
     },
 ];
 
-/// The hang detector of a probe's cargo run: one hour (a cold build and the test). Not a speed limit and not measured (ER-12).
-const TIMEOUT: Duration = Duration::from_secs(60 * 60);
-
 /// Arguments of `dev probe`.
 #[derive(Args, Debug)]
 pub struct ProbeArgs {
@@ -539,7 +535,7 @@ pub fn command(a: &ProbeArgs) -> Result<Report, CliError> {
                 .pass(probe.caller_env.iter().map(|v| v.name))
                 .args(cargo_args(probe, r.target_dir.as_deref()))
                 .cwd(root.join(probe.workspace))
-                .timeout(TIMEOUT)
+                .builds()
                 .output(Output::Stream);
             for (k, v) in probe.env {
                 call = call.env(*k, *v);

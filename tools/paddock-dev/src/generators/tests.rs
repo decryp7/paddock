@@ -66,7 +66,7 @@ struct Fake {
 }
 
 impl Runner for Fake {
-    fn run(&self, dir: &Path, argv: &[String], _limit: std::time::Duration, _spec: &super::run::Spec) -> Ran {
+    fn run(&self, dir: &Path, argv: &[String], _spec: &super::run::Spec) -> Ran {
         self.started
             .lock()
             .unwrap()
@@ -95,7 +95,7 @@ fn every_fast_check_runs_at_once() {
     use crate::fan_out::rendezvous::Rendezvous;
     struct AllAtOnce(Rendezvous);
     impl Runner for AllAtOnce {
-        fn run(&self, _dir: &Path, _argv: &[String], _limit: std::time::Duration, _spec: &super::run::Spec) -> Ran {
+        fn run(&self, _dir: &Path, _argv: &[String], _spec: &super::run::Spec) -> Ran {
             self.0.arrive();
             Ran::exit(0, "")
         }
@@ -233,14 +233,14 @@ fn a_missing_tool_a_timeout_and_a_file_not_on_this_tree_are_not_measured_never_a
     let mut fake = Fake::default();
     fake.answers
         .insert("hakari".into(), Ran::Unavailable("cargo-hakari is not installed".into()));
-    fake.answers.insert("i18n.mjs".into(), Ran::TimedOut);
+    fake.answers.insert("i18n.mjs".into(), Ran::Hung);
     let r = run(&fake, &["crates/p/Cargo.toml", "ui/a.ts", "docs/a.drawio"], false, &[]);
     assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
     let results = r.data["results"].as_array().unwrap();
     let by = |id: &str| results.iter().find(|x| x["id"] == id).unwrap().clone();
     assert_eq!(by("hakari")["verdict"], "not measured");
     assert!(by("hakari")["detail"].as_str().unwrap().contains("cargo-hakari is not installed"));
-    assert!(by("i18n")["detail"].as_str().unwrap().contains("did not finish"));
+    assert!(by("i18n")["detail"].as_str().unwrap().contains("nothing of it moved"));
     assert!(
         by("svg")["detail"]
             .as_str()
@@ -372,12 +372,6 @@ fn a_crash_is_never_stale() {
     assert!(text.contains("more output than the cap"), "{text}");
 }
 
-#[test]
-fn the_limit_follows_the_cost_class() {
-    use super::registry::Cost;
-    assert!(run::limit(Cost::Fast) < run::limit(Cost::Heavy));
-}
-
 /// `Real` with a fake `run` (the machine-wide slot) and a fake `cargo` (records what it was started with).
 #[cfg(unix)]
 mod real {
@@ -446,7 +440,6 @@ mod real {
         let ran = real.run(
             &f.repo,
             &argv(),
-            Duration::from_secs(20),
             &Spec {
                 id: "x",
                 workspace: "apps/dyno/app/src-tauri",
@@ -531,7 +524,7 @@ mod real {
         let f = fixture(Actions::new());
         let real = runner(&f, &f.repo, env(&f), Vec::new());
         let talks = ["/bin/sh", "-c", "exec yes"].map(String::from);
-        assert_eq!(real.run(&f.repo, &talks, Duration::from_secs(100), &spec()), Ran::OutputCap);
+        assert_eq!(real.run(&f.repo, &talks, &spec()), Ran::OutputCap);
     }
 
     #[test]
@@ -540,19 +533,20 @@ mod real {
         let mut e = env(&f);
         e.insert("CARGO_BUILD_JOBS".into(), "3".into());
         let real = runner(&f, &f.repo, e, Vec::new());
-        let ran = real.run(&f.repo, &argv(), Duration::from_secs(20), &Spec { id: "x", workspace: "." });
+        let ran = real.run(&f.repo, &argv(), &Spec { id: "x", workspace: "." });
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         let c = calls(&f);
         assert!(c.contains("jobs=3") && c.contains("gen-check/") && c.contains("/root"), "{c}");
         assert_eq!(Cost::Fast.name(), "fast");
     }
 
-    /// A check that runs longer than its guard is ended with everything it started, and is a timeout: never drift and never a pass.
+    /// It is ended with everything it started, and is never drift and never a pass.
     #[test]
-    fn a_check_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
+    fn a_check_of_which_nothing_moves_is_ended_as_hung() {
         let f = fixture(Actions::new().sleeps(Duration::from_secs(100)));
-        let real = runner(&f, &f.repo, env(&f), Vec::new());
-        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+        let mut real = runner(&f, &f.repo, env(&f), Vec::new());
+        real.stall = Duration::from_secs(1);
+        assert_eq!(real.run(&f.repo, &argv(), &spec()), Ran::Hung);
         assert!(!calls(&f).contains("metadata"), "it was ended in the middle");
     }
 
@@ -562,7 +556,7 @@ mod real {
     fn a_checks_own_end_is_its_verdict_and_a_missing_program_or_a_part_of_its_output_is_none() {
         for own in [0, 3, 78, 80] {
             let f = fixture(Actions::new().stdout("says").stderr("run limit: ").exit(own));
-            let ran = runner(&f, &f.repo, env(&f), Vec::new()).run(&f.repo, &argv(), Duration::from_secs(60), &spec());
+            let ran = runner(&f, &f.repo, env(&f), Vec::new()).run(&f.repo, &argv(), &spec());
             let Ran::Exited { code, text, .. } = &ran else { panic!("{ran:?}") };
             assert_eq!(*code, Some(own));
             assert!(text.contains("says") && text.contains("run limit: "), "{text}");
@@ -570,7 +564,7 @@ mod real {
         let f = fixture(Actions::new());
         let real = Real::with(&f.repo, env(&f), Vec::new(), Some(crate::run_step::around_in(f.dir.path())));
         let gone = [f.dir.path().join("gone").display().to_string()];
-        let ran = real.run(&f.repo, &gone, Duration::from_secs(60), &spec());
+        let ran = real.run(&f.repo, &gone, &spec());
         assert!(matches!(&ran, Ran::Unavailable(why) if why.contains("gone")), "{ran:?}");
         let over = paddock_run::runner::Over {
             end: paddock_run::capture::RunEnd {
@@ -600,7 +594,7 @@ mod real {
             id: "x",
             workspace: "crates",
         };
-        match real.run(&f.repo, &argv(), Duration::from_secs(5), &spec) {
+        match real.run(&f.repo, &argv(), &spec) {
             Ran::Unavailable(why) => assert!(
                 why.contains("no build-folder root") && why.contains("PADDOCK_DEV_TARGET_DIR"),
                 "{why}"
@@ -725,21 +719,21 @@ cost = "heavy"
 drift_marker = ["test result: FAILED"]
 "#;
 
-/// Records each start with the limit it got and how long it "took": the build is slow (longer than the run's whole guard).
+/// Records each start.
 #[derive(Default)]
 struct Timed {
     /// `argv[2]` (`--no-run` for the build) -> what it does; a missing one exits 0.
     answers: BTreeMap<String, Ran>,
-    started: Mutex<Vec<(String, std::time::Duration)>>,
+    started: Mutex<Vec<String>>,
 }
 
 impl Runner for Timed {
-    fn run(&self, _dir: &Path, argv: &[String], limit: std::time::Duration, spec: &super::run::Spec) -> Ran {
+    fn run(&self, _dir: &Path, argv: &[String], spec: &super::run::Spec) -> Ran {
         assert!(
             spec.id == "wire" && spec.workspace == "crates",
             "both phases are steps of this entry in the workspace's folder"
         );
-        self.started.lock().unwrap().push((argv.join(" "), limit));
+        self.started.lock().unwrap().push(argv.join(" "));
         self.answers.get(&argv[2]).cloned().unwrap_or(Ran::exit(0, ""))
     }
     fn exists(&self, _path: &Path) -> std::io::Result<bool> {
@@ -764,21 +758,14 @@ fn run_built(fake: &Timed) -> (Report, Vec<String>) {
 }
 
 #[test]
-fn the_build_runs_first_as_its_own_phase_and_only_the_run_is_under_the_run_guard() {
-    use super::registry::Cost;
+fn the_build_runs_first_as_its_own_phase() {
     let fake = Timed::default();
     let (r, lines) = run_built(&fake);
     assert_eq!(r.exit, Exit::Ok, "{}", r.text);
     let started = fake.started.lock().unwrap().clone();
     assert_eq!(started.len(), 2, "{started:?}");
-    assert_eq!(started[0].0, "cargo test --no-run -p app --lib", "the build comes first");
-    assert_eq!(started[0].1, run::build_limit(), "the build has its own bound");
-    assert_eq!(started[1].0, "cargo test -p app --lib generated_types");
-    assert_eq!(
-        started[1].1,
-        run::limit(Cost::Heavy),
-        "the run gets its whole guard, whatever the build took"
-    );
+    assert_eq!(started[0], "cargo test --no-run -p app --lib", "the build comes first");
+    assert_eq!(started[1], "cargo test -p app --lib generated_types");
     // Both phases are logged with their own duration (ER-27), and the result carries the build's.
     assert!(
         lines
@@ -795,13 +782,13 @@ fn the_build_runs_first_as_its_own_phase_and_only_the_run_is_under_the_run_guard
 #[test]
 fn a_build_that_fails_or_overruns_is_not_measured_and_the_check_never_starts() {
     let mut fake = Timed::default();
-    fake.answers.insert("--no-run".into(), Ran::TimedOut);
+    fake.answers.insert("--no-run".into(), Ran::Hung);
     let (r, lines) = run_built(&fake);
     assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
     assert_eq!(fake.started.lock().unwrap().len(), 1, "the run is not started after a failed build");
     let detail = r.data["results"][0]["detail"].as_str().unwrap().to_string();
     assert!(
-        detail.contains("the build phase") && detail.contains(&format!("{} s", run::build_limit().as_secs())),
+        detail.contains("the build phase") && detail.contains("nothing of it moved"),
         "{detail}"
     );
     assert!(lines.iter().any(|l| l.contains("gen wire: build NOT MEASURED")), "{lines:?}");

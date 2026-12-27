@@ -11,7 +11,6 @@ use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Arguments of `dev ci rust-pin`.
 #[derive(Args, Debug)]
@@ -77,7 +76,6 @@ pub fn command(a: &RustPinArgs) -> Result<Report, CliError> {
         .args(["--version"])
         .pass(NETWORK_ENV.iter().copied())
         .pass(["RUSTUP_*", "CARGO_HOME", "RUSTC*"])
-        .timeout(Duration::from_secs(60))
         .run(&env, &mut std::io::sink())
         .map_err(|e| CliError::failure(format!("rust-pin: cannot run rustc: {e}")))?;
     let said = ran.stdout.map_err(|cut| CliError::failure(format!("rust-pin: {cut}")))?;

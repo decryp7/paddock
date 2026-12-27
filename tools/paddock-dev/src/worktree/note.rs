@@ -49,9 +49,7 @@ pub fn check_owner(owner: &str) -> Result<(String, String), String> {
 impl Note {
     /// The text stored as the lock reason.
     pub fn render(&self) -> String {
-        let session = self
-            .session
-            .map_or(String::new(), |s| format!("; session={}@{}", s.pid(), s.started().as_micros()));
+        let session = self.session.map_or(String::new(), |s| format!("; session={}", identity_text(s)));
         format!(
             "owner={}:{}; branch={}; base={}; created={}; by={}{session}",
             self.role,
@@ -102,8 +100,13 @@ impl Note {
     }
 }
 
-/// `<pid>@<micros>` as [`Note::render`] writes it; `None` for any other text (the note then has no session: an unknown owner).
-fn parse_session(text: &str) -> Option<ProcessId> {
+/// A process as our files keep it: `<pid>@<start in microseconds>`.
+pub(super) fn identity_text(id: ProcessId) -> String {
+    format!("{}@{}", id.pid(), id.started().as_micros())
+}
+
+/// [`identity_text`] read back; `None` for any other text (the note then has no session: an unknown owner).
+pub(super) fn parse_session(text: &str) -> Option<ProcessId> {
     let (pid, started) = text.split_once('@')?;
     Some(ProcessId::new(pid.parse().ok()?, StartTime::from_micros(started.parse().ok()?)))
 }

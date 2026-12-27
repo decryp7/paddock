@@ -16,15 +16,11 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![deny(missing_docs)]
 
-use paddock_proc::{Session, SessionError, SessionLimits};
+use paddock_proc::{STALL, Session, SessionError, SessionLimits};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
-use std::time::Duration;
 
-/// The longest one answer may take before the process is ended (a hang guard: a blob of the largest tracked file reads in well
-/// under a second; ER-12).
-pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// The largest object one read returns (a tracked file over it is an error, never a cut answer).
 pub const MAX_OBJECT: usize = 256 * 1024 * 1024;
 
@@ -240,7 +236,7 @@ impl Reader {
             session: None,
             starts: 0,
             round_trips: 0,
-            limits: SessionLimits::new(READ_TIMEOUT).max_answer(MAX_OBJECT + 1),
+            limits: SessionLimits::new(STALL).max_answer(MAX_OBJECT + 1),
             max_object: MAX_OBJECT,
         }
     }
@@ -259,12 +255,6 @@ impl Reader {
     /// Whether reads are answered in process (gix opened the repository).
     pub fn in_process(&self) -> bool {
         self.gix.is_some()
-    }
-
-    /// The same reader with another limit per answer (tests).
-    pub fn with_read_timeout(mut self, timeout: Duration) -> Reader {
-        self.limits.read_timeout = timeout;
-        self
     }
 
     /// The same reader with another size cap per object (tests; [`MAX_OBJECT`] by default).

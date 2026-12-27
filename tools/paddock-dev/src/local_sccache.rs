@@ -620,8 +620,7 @@ impl Server<'_> {
             .env("TMP", run.as_ref())
             .env("TEMP", run.as_ref())
             .env("SCCACHE_ERROR_LOG", error_log(self.run).to_string_lossy())
-            .env("SCCACHE_LOG", self.log_level.as_str())
-            .timeout(Duration::from_secs(60));
+            .env("SCCACHE_LOG", self.log_level.as_str());
         let creds = self.creds.map(Creds::pairs).unwrap_or_default();
         server_env(
             c,
@@ -635,6 +634,7 @@ impl Server<'_> {
     fn ask(&self, env: &HashMap<String, String>, limit: Option<Duration>) -> Answer {
         sccache_answer::ask(|more| {
             let call = self.call(sccache_answer::QUESTION).args(more);
+            // clock: matter — only the cache is left out
             limit.map_or(call.clone(), |l| call.timeout(l)).run(env, &mut std::io::sink())
         })
     }
@@ -1202,7 +1202,6 @@ pub fn already_running(ran: &crate::ci_tool::Ran) -> bool {
 fn version_of(bin: &Path, env: &HashMap<String, String>) -> Option<String> {
     let ran = ToolCall::new(bin.to_string_lossy())
         .args(["--version"])
-        .timeout(Duration::from_secs(30))
         .run(env, &mut std::io::sink())
         .ok()?;
     ran.stdout.ok()?.split_whitespace().nth(1).map(str::to_string)
@@ -1237,10 +1236,7 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
         let name = format!("sccache-v{SCCACHE_VERSION}-{target}");
         let archive = work.join(format!("{name}.{ext}"));
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{ext}");
-        let curl = ToolCall::new("curl")
-            .args(["-fsSL"])
-            .pass(NETWORK_ENV.iter().copied())
-            .timeout(Duration::from_secs(300));
+        let curl = ToolCall::new("curl").args(["-fsSL"]).pass(NETWORK_ENV.iter().copied());
         crate::download::fetch(
             env,
             &curl,
@@ -1267,7 +1263,6 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
         }
         let tar = ToolCall::new("tar")
             .args(["-xzf", &archive.to_string_lossy(), "-C", &work.to_string_lossy()])
-            .timeout(Duration::from_secs(120))
             .run(env, &mut std::io::sink())?;
         if !tar.success {
             return Err(format!("cannot unpack the download ({}): {}", tar.how, tail(&tar.stderr, 3).trim()));
@@ -1474,6 +1469,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             Ok(crate::ci_tool::Ran {
                 success: true,
                 how: "already listening".into(),
+                gave_up: false,
                 stdout: Ok(String::new()),
                 stderr: String::new(),
             })
@@ -1511,9 +1507,10 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // A healthy server answers statistics at once; one that answers nothing gets the bypass (decision 815 of 2026-12-20).
         let stats = asker
             .call("--show-adv-stats")
+            // clock: matter — only the cache is left out
             .timeout(look.limits.stats)
             .run(env, &mut std::io::sink());
-        if !started_here && matches!(&stats, Ok(t) if t.how.starts_with("timed out")) {
+        if !started_here && matches!(&stats, Ok(t) if t.gave_up) {
             // A listener with a child process is compiling: slow statistics are a busy server, not a stuck one (no file for others).
             if let Ok(p) = port_text.parse::<u16>()
                 && (look.has_children)(p)
@@ -1541,6 +1538,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         let stats = match (start, stats) {
             (Ok(s), Ok(t)) if s.success && t.success => {
                 let again = |more| {
+                    // clock: matter — only the cache is left out
                     let call = asker.call(sccache_answer::QUESTION).args(more).timeout(look.limits.stats);
                     call.run(env, &mut std::io::sink())
                 };
@@ -2844,6 +2842,7 @@ mod tests {
         let ran = |success: bool, stderr: &str| crate::ci_tool::Ran {
             success,
             how: String::new(),
+            gave_up: false,
             stdout: Ok(String::new()),
             stderr: stderr.into(),
         };

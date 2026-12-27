@@ -11,7 +11,7 @@ use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_BUILD_COMMIT, PADDOCK_BUILD_DATE};
 use std::collections::HashMap;
 use std::io::Write;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `dev ci build-env`.
 #[derive(Args, Debug)]
@@ -48,17 +48,9 @@ pub fn utc_date(t: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// How long `git rev-parse HEAD` may run before it counts as hung. A hang detector, not a speed limit (ER-12): the old 5 s made a
-/// loaded Windows runner stamp `unknown` as a build's commit (runs 10212 and 10373, where the whole `build_env` test took 9 s). Measured: docs/benchmarks.md, "build-env git limit".
-pub const GIT_HANG_LIMIT: Duration = Duration::from_secs(120);
-
 fn git_head(env: &HashMap<String, String>) -> Option<String> {
     let mut sink = std::io::sink();
-    let ran = ToolCall::new("git")
-        .args(["rev-parse", "HEAD"])
-        .timeout(GIT_HANG_LIMIT)
-        .run(env, &mut sink)
-        .ok()?;
+    let ran = ToolCall::new("git").args(["rev-parse", "HEAD"]).run(env, &mut sink).ok()?;
     ran.stdout.ok().filter(|_| ran.success).map(|t| t.trim().to_string())
 }
 
@@ -87,6 +79,7 @@ pub fn run(_args: &BuildEnvArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn at(date_secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(date_secs)

@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-/// The longest one draw.io call may run before it is ended (seconds).
-const EXPORT_LIMIT_SECS: u64 = 30 * 60;
+/// How long nothing of a draw.io call may move before it is ended. The drawing itself happens in a container, where nobody sees it work.
+const EXPORT_STALL: Duration = Duration::from_secs(30 * 60);
 
 /// The most the root width/height/viewBox, and the sideways translation of a whole drawing, may differ between two exports of one
 /// diagram that differ only in the host's fonts. Measured 2026-11-12 over 143 committed SVGs against draw.io 32.6.10 on Linux amd64:
@@ -379,7 +379,7 @@ impl Runtime for Real {
     fn tracked_files(&self, root: &Path) -> Result<String, String> {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(root).args(["ls-files", "-z"]);
-        let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 28)).map_err(|e| format!("git cannot run: {e}"))?;
+        let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 28)).map_err(|e| format!("git cannot run: {e}"))?;
         if !matches!(out.outcome, Outcome::Exited(s) if s.success()) {
             return Err(format!("git ls-files failed: {}", out.stderr().shown().trim()));
         }
@@ -389,15 +389,14 @@ impl Runtime for Real {
     fn has_xvfb(&self) -> bool {
         let mut cmd = proc_command("sh");
         cmd.args(["-c", "command -v xvfb-run"]);
-        run_bounded(cmd, Limits::new(Duration::from_secs(30))).is_ok_and(|o| o.success())
+        run_bounded(cmd, Limits::hang_guarded()).is_ok_and(|o| o.success())
     }
 
     fn run(&self, program: &str, args: &[String]) -> Ran {
         let started = Instant::now();
         let mut cmd = proc_command(program);
         cmd.args(args);
-        // A hang detector with a wide margin (ER-12), not a speed limit: one folder's export takes seconds to a minute.
-        let limits = Limits::new(Duration::from_secs(EXPORT_LIMIT_SECS)).max_output(1 << 28);
+        let limits = Limits::hang_guarded().stall(EXPORT_STALL).max_output(1 << 28);
         let ms = |s: Instant| s.elapsed().as_millis();
         match run_bounded(cmd, limits) {
             Ok(o) => Ran {

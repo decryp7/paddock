@@ -194,6 +194,7 @@ impl Cache {
             out.map_err(|e| e.to_string()).map(|out| Ran {
                 success: out.status.success(),
                 how: out.status.to_string(),
+                gave_up: false,
                 stdout: String::from_utf8(out.stdout).map_err(|e| e.to_string()),
                 stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             })

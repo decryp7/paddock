@@ -17,10 +17,6 @@ use paddock_repo_graph::model::extract::ExtractError;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-/// The longest one git call of the model may take (the planner's own limit, `plan_cmd`).
-const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What to do about a computed `import()`: the one kind this advice is right for.
 const NEXT_COMPUTED: &str = "write a literal import, or declare what it loads (`graph.reads` in the project's paddock.ci.json)";
@@ -250,7 +246,7 @@ pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
             PathBuf::from(Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None)?.trim())
         }
     };
-    let history = GitHistory::new(&root, TIMEOUT);
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).map_err(|e| e.to_string());
     let tip = ends(range)?.1;
     // per-item: one question for each hole, and a range removes a workspace once in months

@@ -25,17 +25,12 @@ use crate::queue::real::{Child, GitTrain};
 use crate::trailers::split_sync_ref;
 use paddock_ci_config::settings::{PADDOCK_SYNC_TRIAL_DISPATCH, PADDOCK_TRIAL_DIR};
 use paddock_cli::Exit;
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::{command, run_bounded};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The default of `--trial-max`: the longest the dispatch waits for a busy runner.
 pub const DEFAULT_MAX: &str = "30m";
-
-/// The dispatch waits for the runner at most `--trial-max` and then ends itself; this is the outer hang detector, wide beyond any
-/// sensible `--trial-max`, not a speed limit.
-const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// What a trial carries besides its member and train.
 pub struct Extra<'a> {
@@ -120,11 +115,11 @@ fn push_with(root: &Path, url: &str, trial_dir: &Path, reference: &str, hold: &s
     std::fs::create_dir_all(trial_dir).map_err(|e| format!("cannot create {}: {e}", trial_dir.display()))?;
     let mut g = GitTrain::for_checkout(root, url, trial_dir, token);
     g.push_hold = crate::wait::parse_duration(hold).ok();
-    let (ok, out) = g.run_git(
-        Child::Authed,
-        &["push", "--quiet", "origin", &format!("HEAD:refs/heads/{reference}")],
-    )?;
-    if ok { Ok(()) } else { Err(out.trim().to_string()) }
+    let (ok, head) = g.run_git(Child::Local, &["rev-parse", "HEAD"])?;
+    if !ok {
+        return Err(head.trim().to_string());
+    }
+    g.push(&[], head.trim(), &format!("refs/heads/{reference}"))
 }
 
 /// The trial's scratch folder, through the one resolver `ci dispatch --trial` uses ([`crate::places::trial_dir`]): resolved here first
@@ -163,7 +158,7 @@ impl Dispatcher for Real {
             cmd.args(["--activate", &extra.activate.join(",")]);
         }
         cmd.env(PADDOCK_TRIAL_DIR.name, trial_dir).current_dir(root);
-        let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci dispatch` could not run: {e}"))?;
+        let out = run_bounded(cmd, crate::ci_tool::build_limits()).map_err(|e| format!("`ci dispatch` could not run: {e}"))?;
         GateRun::of(&out)
     }
 }

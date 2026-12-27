@@ -25,7 +25,6 @@ use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The check's id.
 pub const ID: &str = "C170";
@@ -42,9 +41,6 @@ pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[(
     "paddock-setup.exe, embedded by the per-machine installers (scripts/stage-paddock-setup.mjs, ADR 0053)",
 )];
 
-/// A hang detector for one cargo call (ER-12: not a performance limit, set with a wide margin). Measured 2026-11-25 on the Mac
-/// mini with a warm index: the whole run, 18 binaries in 8 workspaces, took about 6 s; a cold sparse index adds the download.
-const CARGO_LIMIT: Duration = Duration::from_secs(900);
 /// The most one cargo call's output is read into.
 const MAX_OUTPUT: usize = 64 << 20;
 
@@ -85,8 +81,9 @@ impl Cargo for RealCargo {
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
         let mut cmd = proc_command("cargo");
         cmd.args(args).current_dir(dir);
-        let out =
-            run_bounded(cmd, Limits::new(CARGO_LIMIT).max_output(MAX_OUTPUT)).map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
+        // cargo can wait without a word for another one's lock.
+        let limits = Limits::hang_guarded().stall(std::time::Duration::from_secs(30 * 60));
+        let out = run_bounded(cmd, limits.max_output(MAX_OUTPUT)).map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
         if !out.success() {
             let err = out.stderr().shown();
             let tail: Vec<&str> = err.trim().lines().rev().take(5).collect();

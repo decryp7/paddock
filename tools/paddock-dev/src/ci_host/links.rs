@@ -6,7 +6,6 @@ use crate::ci_isolation::home;
 use crate::ci_tool::ToolCall;
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
 
 /// Makes `link` a link to the folder `target`.
 pub trait Links {
@@ -16,9 +15,7 @@ pub trait Links {
 
 /// The call that makes a junction: `cmd /c mklink /J <link> <target>`, both as Windows paths.
 pub fn junction_call(target: &str, link: &str) -> ToolCall {
-    ToolCall::new("cmd")
-        .args(["/c", "mklink", "/J", &home::native(link), &home::native(target)])
-        .timeout(Duration::from_secs(60))
+    ToolCall::new("cmd").args(["/c", "mklink", "/J", &home::native(link), &home::native(target)])
 }
 
 /// The real thing: a junction through `cmd` on Windows, a symlink elsewhere.

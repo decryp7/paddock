@@ -17,7 +17,8 @@
 //! 4. verifies: HEAD is the commit, the tree has no change or stray file, no excluded path exists;
 //! 5. exports `PADDOCK_WORKSPACE` and, off Windows, leaves a link at the work folder.
 //!
-//! Every phase is bounded (`PADDOCK_KEPT_CLONE_TIMEOUT` seconds, default 900; one phase's own limit `PADDOCK_KEPT_CLONE_TIMEOUT_<ID>`) and logs its duration (ER-27). A clone that cannot be made
+//! A phase ends when nothing of it moves for `PADDOCK_KEPT_CLONE_TIMEOUT` seconds (default 900; one phase's own limit
+//! `PADDOCK_KEPT_CLONE_TIMEOUT_<ID>`), and logs its duration (ER-27). A clone that cannot be made
 //! never fails the job, and neither does a phase that hangs: a phase that fails is retried once on a new clone (stale `.git` locks removed
 //! first), and then the work folder is expanded to the profile instead (one `::warning::`; only the compile cache of the workspace crates
 //! is lost). The clone's `.git` survives between jobs and is shared by every job of the slot, so nothing in it is trusted: every git
@@ -74,13 +75,9 @@ const ALLOWED_KEYS: &str = r"^(core\.(repositoryformatversion|filemode|bare|loga
 /// Tests only: a file the test's hanging git writes; each phase's limit counts from it (ADR 0103, "Hang-point signal").
 const CLOCK_MARK: &str = PADDOCK_KEPT_CLONE_CLOCK_MARK.name;
 
-/// The bound of a git command outside a phase (reading the work folder, the health probe, the fallback's expansion): the default phase
-/// limit. `PADDOCK_KEPT_CLONE_TIMEOUT` is seconds per phase; the shell runs these reads unbounded, so a short phase limit must not end
-/// them (it failed the job under load with the hung-phase test's 1 s limit, where the shell went on).
-const OUTSIDE_PHASE_LIMIT: Duration = Duration::from_secs(900);
-
 thread_local! {
-    /// Set on a phase's own thread: its git commands get that phase's limit.
+    /// Set on a phase's own thread: how long nothing may move of its git commands. One outside a phase (reading the work folder, the health
+    /// probe, the fallback's expansion) has the guard of every program: a short limit of the phases must not end it.
     static IN_PHASE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
@@ -121,8 +118,7 @@ fn phase_limit(env: &HashMap<String, String>, id: PhaseId, general: Duration) ->
         .map_or(general, Duration::from_secs)
 }
 
-/// What one phase writes (what the shell's `$scratch/err` and the `run:` lines were), and whether one of its git commands ended at its
-/// limit. Each phase writes to its own, set on the phase's own thread ([`PHASE_OUT`]): a phase abandoned at its bound can still finish
+/// What one phase writes (what the shell's `$scratch/err` and the `run:` lines were). Each phase writes to its own, set on the phase's own thread ([`PHASE_OUT`]): a phase abandoned at its bound can still finish
 /// a git command later, and that command then writes only here, where nobody reads any more. With one shared state it set the next
 /// phase's flag, and that phase (`create the clone`) reported a hang it never had (1 of 80 parity runs under load, 2026-11-15).
 #[derive(Default)]
@@ -131,8 +127,6 @@ struct PhaseOut {
     err: Mutex<String>,
     /// `run:` and `ran:` lines of the noisy git commands, flushed to the job log after the phase.
     log: Mutex<Vec<u8>>,
-    /// A git command ended at its limit (the phase is then reported as one that did not finish, as the shell's `bounded` did).
-    timed_out: AtomicBool,
     /// The phase was abandoned at its bound: its thread may still run, but it starts no git command, removes nothing and writes no
     /// file any more ([`Kc::live`]), because the next phase may already be removing or making the same folder. The shell's `bounded`
     /// ends the whole function's process tree instead.
@@ -228,8 +222,10 @@ impl Kc {
             .pass(["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .held_by(held.clone())
-            .timeout(IN_PHASE.with(std::cell::Cell::get).unwrap_or(OUTSIDE_PHASE_LIMIT));
+            .held_by(held.clone());
+        if let Some(limit) = IN_PHASE.with(std::cell::Cell::get) {
+            call = call.stall(limit);
+        }
         if let Some(h) = &self.header {
             call = call
                 .env("GIT_CONFIG_COUNT", "1")
@@ -258,9 +254,6 @@ impl Kc {
                 }
                 if noisy {
                     self.note(format!("{NAME}: git {sub} failed ({})", r.how));
-                }
-                if r.how.starts_with("timed out") {
-                    self.out().timed_out.store(true, Ordering::SeqCst);
                 }
                 Err(r.how)
             }
@@ -832,20 +825,14 @@ impl Flow {
         }
         let out = Arc::new(PhaseOut::default());
         let (kc, mine) = (self.kc.clone(), out.clone());
-        // A git command ends itself at the limit (and its whole process tree with it); the phase waits one second longer so that it is
-        // the git command's end that is seen first, and a phase that hangs elsewhere (a file call) is abandoned after that. The phase's
-        // thread writes only to `out`: what it wrote by now becomes the step's, anything it writes after that goes nowhere.
-        // With a clock mark (tests only, `PADDOCK_KEPT_CLONE_CLOCK_MARK`, the shell's `clock_mark`) that bound counts from the mark the
-        // test's hanging git writes, and until then the general limit bounds the phase. A git command's own limit counts from its start,
-        // which a stand-in that is slow to start would meet before its mark: under a mark it is the general limit (below).
+        // The phase's thread writes only to `out`: what it wrote by now becomes the step's, anything it writes after that goes nowhere.
+        // With a clock mark (tests only, `PADDOCK_KEPT_CLONE_CLOCK_MARK`) the phase ends its limit after the mark that the test's hanging
+        // git writes, and until then the general limit bounds it. The git's own guard has the general limit then: a stand-in that is slow
+        // to start would otherwise meet the phase's limit before its mark.
         let mark_file = self.kc.env.get(CLOCK_MARK).filter(|v| !v.is_empty()).map(PathBuf::from);
         let mark = mark_file.as_deref().map(|file| ClockMark { file, wait: self.limit });
-        let bound = limit + Duration::from_secs(1);
-        // With a mark, a git command's own limit is the general one too (as the shell's commands have): a stand-in that is slow to
-        // start would otherwise meet the phase's limit before it reaches its hang, and the phase's bound, counted from the mark, ends
-        // the hanging git through the phase's `Held`.
         let git_limit = if mark_file.is_some() { self.limit } else { limit };
-        let (r, before_mark) = bounded_marked(step, label, bound, Some(&out.timed_out), mark, move |held| {
+        let (r, before_mark) = bounded_marked(step, label, limit, mark, move |held| {
             IN_PHASE.with(|p| p.set(Some(git_limit)));
             PHASE_HELD.with(|h| *h.borrow_mut() = Some(held));
             PHASE_OUT.with(|p| *p.borrow_mut() = Some(mine));
@@ -864,7 +851,7 @@ impl Flow {
             Err(Phase::Failed(e)) => Err(Failed(e)),
             Err(Phase::Timeout) => {
                 step.warn(format!(
-                    "'{label}' did not finish within {} s. Last output: {}. Next step: {}",
+                    "'{label}' did not get on for {} s. Last output: {}. Next step: {}",
                     shown.as_secs(),
                     self.kc.last_lines(),
                     self.hint
@@ -1268,7 +1255,7 @@ mod tests {
         let text = String::from_utf8_lossy(&out).into_owned();
         assert!(matches!(r, Err(Hung)), "the hang is reported as a hung phase: {text}");
         assert!(
-            text.contains("'fetch' did not finish within 1 s"),
+            text.contains("'fetch' did not get on for 1 s"),
             "the limit counted from the mark is the phase's own, 1 s, not the setup's: {text}"
         );
         assert!(
@@ -1327,7 +1314,7 @@ mod tests {
             "the next phase's error output carries the abandoned phase's line: {:?}",
             flow.kc.last_lines()
         );
-        assert!(!text.contains("'check out' did not finish"), "{text}");
+        assert!(!text.contains("'check out' did not get on"), "{text}");
         let ran: Vec<String> = git.calls().unwrap().iter().map(|c| c.join(" ")).collect();
         assert_eq!(
             ran.into_iter().filter(|l| l.contains("fetch")).collect::<Vec<_>>(),

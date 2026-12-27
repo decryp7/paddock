@@ -1524,7 +1524,7 @@ pub fn diff_covers(root: &std::path::Path, from: &str, base: &str, head: &str) -
 /// clone), which makes a FLAKY test not measured, never untouched.
 pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Option<Touched> {
     use crate::plan::{Request, planned_with_graph};
-    let history = paddock_repo_graph::GitHistory::new(root, std::time::Duration::from_secs(120));
+    let history = paddock_repo_graph::GitHistory::new(root);
     let req = Request {
         files: Vec::new(),
         all: false,

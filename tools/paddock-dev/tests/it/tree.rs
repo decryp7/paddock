@@ -9,7 +9,6 @@ use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -18,7 +17,7 @@ fn root() -> PathBuf {
 // cached: the graph is read once per process (a OnceLock), whatever the number of calls
 fn graph() -> &'static RepoGraph {
     static GRAPH: OnceLock<RepoGraph> = OnceLock::new();
-    GRAPH.get_or_init(|| read_graph(&root(), &GitHistory::new(root(), Duration::from_secs(120))).unwrap())
+    GRAPH.get_or_init(|| read_graph(&root(), &GitHistory::new(root())).unwrap())
 }
 
 /// The repository model of the working tree, built once per test (the model does not depend on what changed).
@@ -29,7 +28,7 @@ fn world() -> &'static World {
     }
     WORLD.with(|w| {
         *w.get_or_init(|| {
-            let history = GitHistory::new(root(), Duration::from_secs(120));
+            let history = GitHistory::new(root());
             Box::leak(Box::new(build_world(&root(), &history, graph(), None).unwrap()))
         })
     })

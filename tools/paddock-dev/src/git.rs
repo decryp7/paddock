@@ -8,14 +8,22 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-/// The longest one git call may run, in seconds.
-pub const TIMEOUT_SECS: u64 = 120;
-const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECS);
 /// The most any read may print (256 MiB): the larger of the two caps the readers had (the merge check's 256 MiB and the worktree
 /// reader's 64 MiB), so a read that fitted one of them still fits. A longer read is an error, never a cut answer.
 const MAX_OUTPUT: usize = 1 << 28;
+
+/// What a push that did not end well did after all. A push can be cut after the server took it, so the server is asked first (`has`: what
+/// `git ls-remote origin <reference>` prints) and nobody just pushes again. `failed` says how the push ended, `want` is the commit.
+pub fn push_settled(failed: &str, reference: &str, want: &str, has: Result<String, String>) -> Result<(), String> {
+    match has.as_deref().map(|text| text.split_whitespace().next()) {
+        Ok(Some(there)) if there == want => Ok(()),
+        Ok(there) => Err(format!("{failed} (the server has {} at {reference})", there.unwrap_or("nothing"))),
+        Err(why) => Err(format!(
+            "{failed}; whether the server took it is not known ({why}). Look with `git ls-remote origin {reference}` before you push again"
+        )),
+    }
+}
 
 /// A git command that failed, with the words that explain it.
 #[derive(Debug)]
@@ -407,9 +415,9 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let out = run_bounded(cmd, Limits::new(TIMEOUT).max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
-        if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) {
-            return Err(fail(format!("did not finish ({:?})", out.outcome)));
+        let out = run_bounded(cmd, Limits::hang_guarded().max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
+        if let Some(why) = out.unfinished() {
+            return Err(fail(why.to_string()));
         }
         Ok(out)
     }
@@ -525,17 +533,12 @@ impl<'a> Git<'a> {
         let args = ["merge-base", "--is-ancestor", ancestor, of];
         self.starts.set(self.starts.get() + 1);
         let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-        let out = run_bounded(self.command_for(&args, &parent), Limits::new(TIMEOUT).max_output(1 << 16))
+        let out = run_bounded(self.command_for(&args, &parent), Limits::hang_guarded().max_output(1 << 16))
             .map_err(|e| format!("git {} could not run: {e}", args.join(" ")))?;
         match out.outcome {
             paddock_proc::Outcome::Exited(st) if st.code() == Some(0) => Ok(true),
             paddock_proc::Outcome::Exited(st) if st.code() == Some(1) => Ok(whole_no(&out).map(|()| false)?),
-            _ => Err(format!(
-                "git {} failed ({:?}): {}",
-                args.join(" "),
-                out.outcome,
-                out.stderr().last_words().trim()
-            )),
+            _ => Err(format!("git {}: {}", args.join(" "), crate::log_text::describe_output(&out))),
         }
     }
 
@@ -666,6 +669,26 @@ mod tests {
     use super::*;
 
     /// Every end of git with every text: a "no" of which a part is missing is not known, and neither is a list.
+    #[test]
+    fn a_push_that_was_cut_is_judged_by_what_the_server_has() {
+        let settled = |has| push_settled("git push timed out", "refs/heads/x", "abc", has);
+        assert_eq!(settled(Ok("abc\trefs/heads/x\n".into())), Ok(()));
+        for (has, says) in [
+            (
+                Ok("def\trefs/heads/x\n".to_string()),
+                "git push timed out (the server has def at refs/heads/x)",
+            ),
+            (Ok(String::new()), "the server has nothing at refs/heads/x"),
+            (
+                Err("no network".to_string()),
+                "whether the server took it is not known (no network)",
+            ),
+        ] {
+            let why = settled(has).unwrap_err();
+            assert!(why.contains(says), "{why}");
+        }
+    }
+
     #[test]
     fn an_answer_of_git_that_may_lack_a_line_is_not_known() {
         use paddock_proc::{Outcome, Output};

@@ -19,7 +19,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// One release archive of the pinned version.
 #[derive(Debug, Clone)]
@@ -60,9 +59,6 @@ pub const PIN: Pin = Pin {
     },
     base_url: "https://github.com/nextest-rs/nextest/releases/download",
 };
-
-/// How long the download, the extraction and the version probe may each run.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The command over the real machine.
 pub fn run(env: &HashMap<String, String>, windows: bool, out: &mut dyn Write) -> i32 {
@@ -145,7 +141,6 @@ fn fail_plain(step: &mut Step<'_>, cause: &str, next: &str) -> i32 {
 fn nextest_version(env: &HashMap<String, String>) -> (String, Option<String>) {
     let ran = ToolCall::new("cargo-nextest")
         .args(["nextest", "--version"])
-        .timeout(TOOL_TIMEOUT)
         .run(env, &mut std::io::sink());
     if let Some(why) = crate::ci_tool::probe_failure("cargo-nextest nextest --version", &ran) {
         return (String::new(), Some(why));
@@ -185,10 +180,7 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     }
     let file = work.join(archive);
     let mut log = Vec::new();
-    let curl = ToolCall::new("curl")
-        .args(["-fsSL"])
-        .pass(NETWORK_ENV.iter().copied())
-        .timeout(TOOL_TIMEOUT);
+    let curl = ToolCall::new("curl").args(["-fsSL"]).pass(NETWORK_ENV.iter().copied());
     let ran = crate::download::fetch(step.env, &curl, url, &file, &mut crate::wait::SystemClock::new(), &mut log);
     step.out.write_all(&log).ok();
     match ran {
@@ -267,17 +259,13 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
 }
 
 fn tar_call(file: &Path, into: &Path) -> ToolCall {
-    ToolCall::new("tar")
-        .args(["-xzf", &file.display().to_string(), "-C", &into.display().to_string()])
-        .timeout(TOOL_TIMEOUT)
+    ToolCall::new("tar").args(["-xzf", &file.display().to_string(), "-C", &into.display().to_string()])
 }
 
 /// `unzip` where it exists, else PowerShell's `Expand-Archive`; the paths go as environment variables, never into the script.
 fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCall {
     if on_path(env, "unzip") {
-        return ToolCall::new("unzip")
-            .args(["-q", &file.display().to_string(), "-d", &into.display().to_string()])
-            .timeout(TOOL_TIMEOUT);
+        return ToolCall::new("unzip").args(["-q", &file.display().to_string(), "-d", &into.display().to_string()]);
     }
     ToolCall::new("powershell")
         .args([
@@ -287,7 +275,6 @@ fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCa
         ])
         .env(PADDOCK_ZIP.name, home::native(&file.display().to_string()))
         .env(PADDOCK_OUT.name, home::native(&into.display().to_string()))
-        .timeout(TOOL_TIMEOUT)
 }
 
 fn make_executable(p: &Path) -> std::io::Result<()> {

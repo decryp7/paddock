@@ -18,24 +18,13 @@ use super::{Merge, short};
 use crate::git::Git;
 use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::{Exit, Outcome, Severity, Subject};
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::{command, run_bounded};
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
 
 /// Whether a failing member gate changes the exit code: true since the user's decision of 2026-11-24 (ADR 0098's status). No first
 /// green run on a real train was recorded (ER-41's record, D3 (a)): the user flipped it on the check-value audit's evidence instead.
 pub const ENFORCED: bool = true;
-
-/// An outer bound on the gate run (ER-32). `check --pre-push` has no total of its own: each row has its own cap on its own run time
-/// ([`ROW_CAP`](crate::run_step::ROW_CAP) and the grace beyond it for the stack capture). So this one only
-/// ends a hang of the gate itself and must never end a healthy run: at least one worst row (the row cap and its grace) and one heavy build; the figure is the measured one below.
-///
-/// Measured cause (ER-12, docs/benchmarks.md, "Pre-push heavy queue progress gaps"): the longest push gate run seen is 95 minutes (5,705 s,
-/// the push of fix/push-gate-queue-stall on 2026-11-21: 27 rows passed, each waiting its turn behind other agents' steps; the refused
-/// pushes of the same day ran 33 to 76 minutes); 24 hours is 15 times that. A backstop for a hung gate, not a judgement: the row cap and
-/// the hang detector end every normal run first.
-const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What the gates said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +97,7 @@ pub fn run_pre_push_with(program: &Path, root: &Path, base: &str, extra: &[&str]
         .args(["--base", base, "--root"])
         .arg(root)
         .current_dir(root);
-    let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`check --pre-push` could not run: {e}"))?;
+    let out = run_bounded(cmd, crate::ci_tool::build_limits()).map_err(|e| format!("`check --pre-push` could not run: {e}"))?;
     GateRun::of(&out)
 }
 
@@ -484,21 +473,6 @@ mod tests {
             assert_eq!(s.exit, Exit::NotMeasured, "{:?}", g.0);
             assert_ne!(s.data["outcome"], "passed", "{:?}", g.0);
         }
-    }
-
-    /// The member gate's outer bound is never shorter than one worst row (the whole row cap with its
-    /// grace): a shorter one would end a healthy long run as "could not run" before the gate's own guards could say
-    /// anything.
-    #[test]
-    fn the_outer_bound_outlasts_everything_the_gate_allows_itself() {
-        use crate::run_step::{CAP_GRACE, ROW_CAP};
-        let worst_row = ROW_CAP + CAP_GRACE;
-        assert!(TIMEOUT > worst_row + Duration::from_secs(5 * 60), "{TIMEOUT:?}");
-        assert_eq!(
-            TIMEOUT,
-            Duration::from_secs(24 * 60 * 60),
-            "the figure written next to the constant"
-        );
     }
 
     /// The mapping without the checkout precondition.

@@ -81,25 +81,18 @@ impl Reacher for CurlReach {
             url,
         ]);
         paddock_env::command::no_prompts(&mut cmd);
-        match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(LOOK_LIMIT)) {
+        match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
             Err(e) => Reach::Down(format!("cannot run curl: {e}")),
             Ok(out) => read_look(&out),
         }
     }
 }
 
-/// The longest one curl look runs before its tree is ended: a hang detector above curl's own `--max-time`, never a speed limit.
-const LOOK_LIMIT: Duration = Duration::from_secs(15);
-
 /// What a curl look that ran means.
 pub(crate) fn read_look(out: &paddock_proc::Output) -> Reach {
-    if out.outcome == paddock_proc::Outcome::TimedOut {
-        // Its tree was ended: curl's own `--max-time` never ended it, so it most likely never got going (a stalled start on a busy
-        // host). Down, so a wait holds and looks again; the text names the limit instead of an anonymous "no answer" (ER-27).
-        return Reach::Down(format!(
-            "curl did not finish within {}s and was ended (a stalled start on a busy host, or a server that holds the connection)",
-            LOOK_LIMIT.as_secs()
-        ));
+    if let Some(why) = out.unfinished() {
+        // Curl's own `--max-time` never ended it. Down, so a wait holds and looks again.
+        return Reach::Down(format!("curl {why}"));
     }
     let http = match out.stdout().text() {
         Ok(text) => text.trim().parse::<u16>().unwrap_or(0),

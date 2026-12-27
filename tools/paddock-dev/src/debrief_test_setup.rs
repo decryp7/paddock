@@ -37,7 +37,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 /// The workspace name of Debrief's build folder (`./dev worktree build-dir debrief`).
 pub const WORKSPACE: &str = "debrief";
@@ -53,8 +52,6 @@ const PACKAGES: [&str; 2] = ["debrief-store-worker", "debrief-plugins"];
 const STAMP: &str = "debrief-test-setup.stamp";
 /// The paths below the repository root whose files the build reads.
 const INPUTS: [&str; 4] = ["apps/debrief", "crates", "Cargo.lock", "rust-toolchain.toml"];
-/// Longest the fetch may take (a download of about 30 MB).
-const FETCH_LIMIT: Duration = Duration::from_secs(600);
 /// Most output of the fetch script kept.
 const FETCH_OUTPUT: usize = 64 * 1024;
 
@@ -403,13 +400,12 @@ impl Steps for Real {
     fn fetch(&self, script: &Path, cache: &Path) -> Result<String, String> {
         let mut cmd = paddock_proc::command("sh");
         cmd.arg(script).arg(cache);
-        let limits = paddock_proc::Limits::new(FETCH_LIMIT).max_output(FETCH_OUTPUT);
+        let limits = crate::ci_tool::build_limits().max_output(FETCH_OUTPUT);
         let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("cannot run sh: {e}"))?;
         match out.outcome {
             paddock_proc::Outcome::Exited(s) if s.success() => Ok(out.stdout().text()?),
             paddock_proc::Outcome::Exited(s) => Err(format!("the fetch script ended with {s}: {}", out.stderr().last_words().trim())),
-            paddock_proc::Outcome::TimedOut => Err(format!("the fetch took longer than {} s", FETCH_LIMIT.as_secs())),
-            paddock_proc::Outcome::OutputCap => Err("the fetch script wrote too much".to_owned()),
+            _ => Err(format!("the fetch script {}", out.unfinished().unwrap_or_default())),
         }
     }
 

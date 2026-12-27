@@ -13,10 +13,8 @@ use crate::git::Git;
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const CONFIG: &str = "crates/.config/hakari.toml";
-const TIMEOUT: Duration = Duration::from_secs(600);
 /// Lines of the diff shown in a finding.
 const EXCERPT_LINES: usize = 24;
 
@@ -97,7 +95,7 @@ pub fn check(git: &Git, tree: &str, files: &HashMap<String, String>, cargo: &str
     extract(&tarball, &scratch.0)?;
     let mut cmd = command(cargo);
     cmd.args(["hakari", "generate", "--diff"]).current_dir(scratch.0.join("crates"));
-    let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`cargo hakari generate --diff` could not run: {e}"))?;
+    let out = run_bounded(cmd, crate::ci_tool::build_limits()).map_err(|e| format!("`cargo hakari generate --diff` could not run: {e}"))?;
     let code = match out.outcome {
         paddock_proc::Outcome::Exited(st) => st.code(),
         _ => None,
@@ -127,7 +125,7 @@ fn said(code: Option<i32>, out: &paddock_proc::Output) -> Result<(String, String
 fn extract(tarball: &Path, into: &Path) -> Result<(), String> {
     let mut cmd = command("tar");
     cmd.arg("-xf").arg(tarball).arg("-C").arg(into);
-    let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("tar could not run: {e}"))?;
+    let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| format!("tar could not run: {e}"))?;
     if out.success() {
         Ok(())
     } else {

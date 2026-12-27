@@ -287,7 +287,7 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     });
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
-    let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
+    let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded());
     Ok(())
 }
 

@@ -1,18 +1,18 @@
-//! A bounded phase of a host step: runs a closure for at most a limit,
-//! logs `<step>: <label> ...` before and `<step>: <label>: done|failed (exit 1) in N s` after, and tells a caller that a phase
-//! did not finish. The caller decides what a timeout means: a hard step ends in one `::error::` line, a soft one (a step that must
-//! never fail its job, `BOUNDED_SOFT=1` in the shell) warns and falls back.
+//! A phase of a host step that ends when nothing moves any more: runs a closure, logs `<step>: <label> ...` before and
+//! `<step>: <label>: done|failed (exit 1) in N s` after, and tells a caller that a phase did not get on. The caller decides what that
+//! means: a hard step ends in one `::error::` line, a soft one (a step that must never fail its job) warns and falls back.
 //!
-//! A phase that overruns is left behind: its thread is not killable. A program (git) it holds is told to the phase's [`Held`] and is
-//! ended with the phase when it is abandoned; the program's own limit through [`ToolCall`](crate::ci_tool::ToolCall) is the phase's
-//! limit, except under a clock mark (tests only), where it is the general one and the phase's bound, counted from the mark, ends it
-//! (ADR 0103, second amendment). A file-system call that hangs is abandoned and the process ends with the step.
+//! A slow machine makes a phase slower, never red. While a program of it runs, that program's own guard judges it
+//! ([`ToolCall::stall`](crate::ci_tool::ToolCall::stall)); between programs the phase is alive as long as this process works ([`Quiet`]).
+//!
+//! A phase that doesn't get on is left behind: its thread is not killable. A program (git) it holds is told to the phase's [`Held`] and is
+//! ended with the phase when it is abandoned. A file-system call that hangs is abandoned and the process ends with the step.
 
 use super::Step;
 use paddock_env::{There, there};
 use paddock_proc::gone::{self, ThisMachine, wait_gone_on};
-use paddock_proc::{Leftover, Presence, ProcessId, STALL};
-use std::sync::atomic::{AtomicBool, Ordering};
+use paddock_proc::{Leftover, OsSource, Presence, ProcessId, ProcessSource, Progress, STALL};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,19 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default)]
 pub struct Held {
     state: Mutex<HeldState>,
+    /// How many programs run now.
+    running: AtomicUsize,
+    /// A program was ended, because it did not get on.
+    hung: AtomicBool,
+}
+
+/// A program of the phase runs as long as this lives.
+pub(crate) struct Runs<'a>(&'a Held);
+
+impl Drop for Runs<'_> {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,6 +90,17 @@ impl Machine for ThisMachine {
 }
 
 impl Held {
+    /// A program of the phase runs from now on, and its own guard judges it.
+    pub(crate) fn runs(&self) -> Runs<'_> {
+        self.running.fetch_add(1, Ordering::SeqCst);
+        Runs(self)
+    }
+
+    /// A program's own guard ended it: the phase did not get on, whatever it makes of that.
+    pub(crate) fn note_hung(&self) {
+        self.hung.store(true, Ordering::SeqCst);
+    }
+
     /// A program started: `id` is its identity, `None` when its start time could not be read.
     pub(crate) fn note(&self, id: Option<ProcessId>) {
         let ended_at_once = {
@@ -194,66 +218,66 @@ fn warnings(done: &EndedAll) -> Vec<String> {
 
 /// Why a bounded phase ended without a value.
 pub enum Phase {
-    /// It did not finish in time.
+    /// It did not get on: nothing of it moved for its limit, or a program of it was ended for that.
     Timeout,
     /// It failed with this message.
     Failed(String),
 }
 
-/// Runs `f` for at most `limit`, logging `label ...` before and `label: done|failed in N s` after (the shell's `bounded`).
-pub fn bounded<T: Send + 'static>(
-    step: &mut Step<'_>,
-    label: &str,
+/// Whether a phase still gets on. It decides only: the time and the readings are passed in.
+struct Quiet {
     limit: Duration,
-    f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
-) -> Result<T, Phase> {
-    bounded_hung(step, label, limit, None, f)
+    /// Up to when time was counted.
+    counted: Duration,
+    quiet: Duration,
+    last: Option<Progress>,
 }
 
-/// [`bounded`] for a phase that can end itself at its limit (a program it runs is bounded by the same limit): when `hung` is set at
-/// the end of the phase, failed or not, the phase did not fail or finish, it hung, and the caller reports that, so no `failed` or
-/// `done` line is logged.
-pub fn bounded_hung<T: Send + 'static>(
-    step: &mut Step<'_>,
-    label: &str,
-    limit: Duration,
-    hung: Option<&AtomicBool>,
-    f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
-) -> Result<T, Phase> {
-    let start = Instant::now();
-    step.say(format!("{}: {label} ...", step.name));
-    let (tx, rx) = mpsc::channel();
-    let held = Arc::new(Held::default());
-    let mine = held.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(f(mine));
-    });
-    let secs = |s: Instant| s.elapsed().as_secs();
-    let r = match rx.recv_timeout(limit) {
-        // A program of the phase ended at its limit and the phase went on (the port of a shell function that ignores one step's
-        // status): the phase still ran for its limit, and the shell's `bounded` ends the whole phase there, so it hung.
-        Ok(Ok(_)) if hung.is_some_and(|h| h.load(Ordering::SeqCst)) => Err(Phase::Timeout),
-        Ok(Ok(v)) => {
-            step.say(format!("{}: {label}: done in {} s", step.name, secs(start)));
-            Ok(v)
+impl Quiet {
+    /// What a look itself costs this process stays below these: a few reads of `/proc`, well under a millisecond.
+    const CPU_MICROS: u64 = 10_000;
+    const IO_BYTES: u64 = 64 << 10;
+
+    fn new(limit: Duration) -> Quiet {
+        Quiet {
+            limit,
+            counted: Duration::ZERO,
+            quiet: Duration::ZERO,
+            last: None,
         }
-        Ok(Err(e)) => {
-            if hung.is_some_and(|h| h.load(Ordering::SeqCst)) {
-                return Err(Phase::Timeout);
-            }
-            step.say(format!("{}: {label}: failed (exit 1) in {} s", step.name, secs(start)));
-            Err(Phase::Failed(e))
-        }
-        Err(_) => Err(Phase::Timeout),
-    };
-    if matches!(r, Err(Phase::Timeout)) {
-        end_abandoned(step, label, &held);
     }
-    r
+
+    /// The gap between two looks.
+    fn every(&self) -> Duration {
+        (self.limit / 4).clamp(Duration::from_millis(50), Duration::from_secs(10))
+    }
+
+    /// One look at the time `now`: whether a program of the phase `runs`, and what this process has used so far. True when nothing moved
+    /// for the limit. A machine that stood still between two looks uses up none of it.
+    fn has_stopped(&mut self, now: Duration, runs: bool, used: Option<Progress>) -> bool {
+        let passed = now.saturating_sub(self.counted).min(self.every() * 2);
+        self.counted = now;
+        let works = self.last.zip(used).is_some_and(|(before, now)| {
+            now.cpu_micros.saturating_sub(before.cpu_micros) > Self::CPU_MICROS
+                || now.io_bytes.saturating_sub(before.io_bytes) > Self::IO_BYTES
+        });
+        self.last = used.or(self.last);
+        self.quiet = if runs || works { Duration::ZERO } else { self.quiet + passed };
+        self.quiet >= self.limit
+    }
 }
 
-/// A clock mark (ADR 0103, "Hang-point signal"; for tests): the phase's limit counts from the moment `file` appears, and until then the
-/// phase is bounded by `wait`.
+/// What this process alone has used so far.
+fn own_use() -> Option<Progress> {
+    let seen = OsSource::default().cpu_sample(std::process::id())?;
+    Some(Progress {
+        cpu_micros: seen.micros,
+        io_bytes: seen.io.map_or(0, |io| io.total()),
+    })
+}
+
+/// A clock mark (ADR 0103, "Hang-point signal"; for tests): the phase ends `limit` after `file` appears, whatever moves, and until then it
+/// is bounded by `wait`.
 #[derive(Clone, Copy)]
 pub struct ClockMark<'a> {
     /// The file the test's stand-in writes when it enters its hang (removed when the phase starts).
@@ -288,22 +312,20 @@ pub(super) fn assert_nobody_slept_to_the_end(trace: &std::path::Path) {
 /// How often a phase with a clock mark looks for it: the shell's first naps (0.05 s).
 const MARK_LOOK: Duration = Duration::from_millis(50);
 
-/// [`bounded_hung`] with an optional [`ClockMark`]; also returns whether the phase ended before its mark (so the mark's `wait`, not
-/// `limit`, was the bound: the caller's "did not finish within" line names it). The `done in` and `failed in` times count from the
-/// mark once it was seen, as the shell's do (its clock starts again at the mark).
+/// Runs `f` until it ends or doesn't get on for `limit`, logging `label ...` before and `label: done|failed in N s` after. Also returns
+/// whether the phase ended before its [`ClockMark`] (so the mark's `wait`, not `limit`, was the bound: the caller's line names it). The
+/// `done in` and `failed in` times count from the mark once it was seen.
 pub fn bounded_marked<T: Send + 'static>(
     step: &mut Step<'_>,
     label: &str,
     limit: Duration,
-    hung: Option<&AtomicBool>,
     mark: Option<ClockMark<'_>>,
     f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
 ) -> (Result<T, Phase>, bool) {
-    let Some(mark) = mark else {
-        return (bounded_hung(step, label, limit, hung, f), false);
-    };
-    let _ = std::fs::remove_file(mark.file);
-    let start = Instant::now();
+    if let Some(mark) = mark {
+        let _ = std::fs::remove_file(mark.file);
+    }
+    let mut from = Instant::now();
     step.say(format!("{}: {label} ...", step.name));
     let (tx, rx) = mpsc::channel();
     let held = Arc::new(Held::default());
@@ -311,43 +333,51 @@ pub fn bounded_marked<T: Send + 'static>(
     std::thread::spawn(move || {
         let _ = tx.send(f(mine));
     });
-    // Before the mark: look for it between waits for the result, up to `wait`; from the mark on, `limit`.
-    let (mut from, mut bound, mut seen) = (start, mark.wait, false);
+    let mut quiet = Quiet::new(limit);
+    let mut seen = false;
     let got = loop {
-        // One that cannot be looked at is looked for again; the wait for it ends at `mark.wait` all the same.
-        if !seen && matches!(there(mark.file.metadata()), There::Yes(_)) {
-            (from, bound, seen) = (Instant::now(), limit, true);
-        }
-        let left = bound.saturating_sub(from.elapsed());
-        if left.is_zero() {
-            break None;
-        }
-        let slice = if seen { left } else { left.min(MARK_LOOK) };
+        let slice = match mark {
+            None => quiet.every(),
+            Some(mark) => {
+                // One that cannot be looked at is looked for again; the wait for it ends at `mark.wait` all the same.
+                if !seen && matches!(there(mark.file.metadata()), There::Yes(_)) {
+                    (from, seen) = (Instant::now(), true);
+                }
+                let left = if seen { limit } else { mark.wait }.saturating_sub(from.elapsed());
+                if left.is_zero() {
+                    break None;
+                }
+                if seen { left } else { left.min(MARK_LOOK) }
+            }
+        };
         match rx.recv_timeout(slice) {
             Ok(r) => break Some(r),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("the phase's thread ended without a result".into())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let runs = held.running.load(Ordering::SeqCst) > 0;
+        if mark.is_none() && quiet.has_stopped(from.elapsed(), runs, own_use()) {
+            break None;
         }
     };
-    let is_hung = || hung.is_some_and(|h| h.load(Ordering::SeqCst));
     let secs = from.elapsed().as_secs();
     let r = match got {
-        Some(Ok(_)) if is_hung() => Err(Phase::Timeout),
+        None => Err(Phase::Timeout),
+        // The phase may have gone on without the program that was ended. What it made then is not to be relied on.
+        Some(_) if held.hung.load(Ordering::SeqCst) => Err(Phase::Timeout),
         Some(Ok(v)) => {
             step.say(format!("{}: {label}: done in {secs} s", step.name));
             Ok(v)
         }
-        Some(Err(_)) if is_hung() => Err(Phase::Timeout),
         Some(Err(e)) => {
             step.say(format!("{}: {label}: failed (exit 1) in {secs} s", step.name));
             Err(Phase::Failed(e))
         }
-        None => Err(Phase::Timeout),
     };
     if matches!(r, Err(Phase::Timeout)) {
         end_abandoned(step, label, &held);
     }
-    (r, !seen)
+    (r, mark.is_some() && !seen)
 }
 
 #[cfg(test)]
@@ -370,7 +400,7 @@ mod tests {
             name: "t",
         };
         let mark = ClockMark { file, wait };
-        let (r, before_mark) = bounded_marked(&mut step, "p", Duration::from_secs(1), None, Some(mark), f);
+        let (r, before_mark) = bounded_marked(&mut step, "p", Duration::from_secs(1), Some(mark), f);
         (r, before_mark, String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -399,6 +429,128 @@ mod tests {
             "hang",
             "the phase was ended after its mark, not in its work before the hang"
         );
+    }
+
+    /// The result of a phase without a mark, and the step's lines.
+    fn unmarked(limit: Duration, f: impl FnOnce(Arc<Held>) -> Result<(), String> + Send + 'static) -> (Result<(), Phase>, String) {
+        // conformance: no-clock-mark - no time counts while a program runs, so a slow start can't meet the limit
+        let env = HashMap::new();
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &env,
+            out: &mut out,
+            windows: false,
+            name: "t",
+        };
+        let (r, _) = bounded_marked(&mut step, "p", limit, None, f);
+        (r, String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// A stand-in that prints nothing and sleeps for `time`, as a program of a phase.
+    fn silent_program(dir: &std::path::Path, time: Duration) -> crate::ci_tool::ToolCall {
+        let program = paddock_testkit::StandIn::new(dir, "silent").sleeps(time).install().unwrap();
+        crate::ci_tool::ToolCall::new(program.program().display().to_string())
+    }
+
+    #[test]
+    fn a_phase_whose_program_takes_longer_than_the_limit_is_done_and_not_hung() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = silent_program(dir.path(), Duration::from_secs(3));
+        let env: HashMap<String, String> = crate::process_env::vars().collect();
+        let (r, said) = unmarked(Duration::from_millis(400), move |held| {
+            call.held_by(held).run(&env, &mut std::io::sink()).map(|_| ())
+        });
+        assert!(r.is_ok(), "{said}");
+    }
+
+    #[test]
+    fn a_phase_whose_program_was_ended_by_its_own_guard_did_not_get_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = silent_program(dir.path(), HUNG_TEST_HANG).stall(Duration::from_secs(1));
+        let env: HashMap<String, String> = crate::process_env::vars().collect();
+        // The phase makes nothing of the end of its program.
+        let (r, said) = unmarked(STALL, move |held| call.held_by(held).run(&env, &mut std::io::sink()).map(|_| ()));
+        assert!(matches!(r, Err(Phase::Timeout)), "{said}");
+    }
+
+    #[test]
+    fn a_phase_ends_only_when_nothing_of_it_moves_for_the_limit() {
+        let used = |cpu_micros, io_bytes| Some(Progress { cpu_micros, io_bytes });
+        type See = fn(u64) -> (bool, Option<Progress>);
+        let table: [(&str, See, Option<u64>); 6] = [
+            (
+                "nothing moves",
+                |_| {
+                    (
+                        false,
+                        Some(Progress {
+                            cpu_micros: 7,
+                            io_bytes: 7,
+                        }),
+                    )
+                },
+                Some(300),
+            ),
+            // What the looks themselves use.
+            (
+                "only the looks",
+                |n| {
+                    (
+                        false,
+                        Some(Progress {
+                            cpu_micros: n * 500,
+                            io_bytes: n * 5000,
+                        }),
+                    )
+                },
+                Some(300),
+            ),
+            ("nobody can look", |_| (false, None), Some(300)),
+            ("a program runs", |_| (true, None), None),
+            (
+                "a hundredth of a processor",
+                |n| {
+                    (
+                        false,
+                        Some(Progress {
+                            cpu_micros: n * 100_000,
+                            io_bytes: 0,
+                        }),
+                    )
+                },
+                None,
+            ),
+            (
+                "it writes",
+                |n| {
+                    (
+                        false,
+                        Some(Progress {
+                            cpu_micros: 0,
+                            io_bytes: n << 20,
+                        }),
+                    )
+                },
+                None,
+            ),
+        ];
+        for (what, see, want) in table {
+            let mut quiet = Quiet::new(Duration::from_secs(300));
+            let end = (1..=720).find(|n| {
+                let (runs, used) = see(*n);
+                quiet.has_stopped(Duration::from_secs(n * 10), runs, used)
+            });
+            assert_eq!(end.map(|n| n * 10), want, "{what}");
+        }
+        // The machine stood still for an hour: that is two looks, not an hour in which nothing moved.
+        let mut quiet = Quiet::new(Duration::from_secs(300));
+        assert!(!quiet.has_stopped(Duration::from_secs(10), false, used(7, 7)));
+        assert!(!quiet.has_stopped(Duration::from_secs(3610), false, used(7, 7)));
+    }
+
+    #[test]
+    fn this_process_can_be_looked_at() {
+        assert!(own_use().is_some());
     }
 
     /// A sleeper stand-in ([`HUNG_TEST_HANG`]) started the way a phase's program is: the caller waits for it in a thread, and `held` is told
@@ -601,14 +753,14 @@ mod tests {
         assert!(!file.try_exists().unwrap(), "no mark was written");
     }
 
-    /// The functions of a test module's text that bound work with a phase (`.phase(`, `bounded`, `bounded_hung`, `bounded_marked`,
-    /// `run_with`) and neither use a clock mark (`ClockMark`, `hang_flow(`, `hang_env(`) nor carry the exemption line
+    /// The functions of a test module's text that bound work with a phase (`.phase(`, `bounded_marked`, `run_with`) and neither use a
+    /// clock mark (`ClockMark`, `hang_flow(`, `hang_env(`) nor carry the exemption line
     /// `// conformance: no-clock-mark - <reason>`: such a test times its limit from the phase's start, so setup work before its hang
     /// (a stand-in git that is slow to start under load) can meet the limit. The class seen four times (ADR 0103, second amendment).
     /// A function that calls `run_with` (every phase of a whole command: the slot's folder is made on disk for real, so "the operations
     /// are fakes" never holds for all of them, CI runs 9237 and 9238) takes no exemption: it uses a clock mark.
     fn unmarked_phase_tests(text: &str) -> Vec<String> {
-        let trigger = regex::Regex::new(concat!(r"\.pha", r"se\(|\bbound", r"ed(_hung|_marked)?\(|\brun_", r"with\(")).unwrap();
+        let trigger = regex::Regex::new(concat!(r"\.pha", r"se\(|\bbound", r"ed_marked\(|\brun_", r"with\(")).unwrap();
         let marked = regex::Regex::new(concat!(
             r"Clock",
             r"Mark|hang_",

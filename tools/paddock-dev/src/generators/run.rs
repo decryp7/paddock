@@ -16,25 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The longest a check may run, by its cost class. These are hang guards, not measurements: a fast check is a script over files
-/// (seconds), a heavy one may build a workspace on a loaded machine (a cold `cargo test --workspace` is the longest known).
-pub fn limit(cost: Cost) -> Duration {
-    match cost {
-        Cost::Fast => Duration::from_secs(300),
-        Cost::Heavy => Duration::from_secs(1800),
-    }
-}
-/// The longest the build phase of an entry with `build` may take: a hang guard of its own, so a cold build never counts against
-/// the run's guard ([`limit`]). Measured: see [`BUILD_LIMIT_SOURCE`].
-pub fn build_limit() -> Duration {
-    BUILD_LIMIT
-}
-const BUILD_LIMIT: Duration = Duration::from_secs(BUILD_LIMIT_SECS);
-/// About 4x the measured cold build of the largest entry (`ts-debrief-wire`: 866 s at load 29 to 42, 2 jobs, no sccache; recorded in
-/// [`BUILD_LIMIT_SOURCE`]); train 10 needed more than 1800 s for build plus run under heavier load. A hang guard, not a budget.
-const BUILD_LIMIT_SECS: u64 = 3600;
-/// Where the build bound's measurement is recorded (rule 48).
-pub const BUILD_LIMIT_SOURCE: &str = "docs/benchmarks.md, \"gen check: cold build of a generator's test binary\"";
+/// How long nothing may move of a check or its build until it is ended. However long it takes, one that works is waited for.
+pub const STALL: Duration = crate::ci_tool::BUILD_STALL;
 
 /// What a started command did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +33,8 @@ pub enum Ran {
     },
     /// It could not be started (a program that is not installed): the text says which.
     Unavailable(String),
-    /// It did not finish within the limit and its tree was ended.
-    TimedOut,
+    /// Nothing of it moved for [`STALL`], and its tree was ended.
+    Hung,
     /// It wrote more than the output cap and its tree was ended.
     OutputCap,
 }
@@ -78,8 +61,8 @@ pub struct Spec<'a> {
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit`.
-    fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
+    /// Runs `argv` in `dir` until it ends or doesn't get on.
+    fn run(&self, dir: &Path, argv: &[String], spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry). `Err`: not known.
     fn exists(&self, path: &Path) -> std::io::Result<bool>;
     /// What a check of the tree at `root` is about: its head and a digest of the working tree the checks read.
@@ -151,6 +134,8 @@ pub struct Real {
     wrapper: crate::local_sccache::Lazy,
     /// What `run` is told of this repository; looked up by the first check that runs.
     around: std::sync::OnceLock<Around>,
+    /// [`STALL`], or less in a test.
+    pub stall: Duration,
 }
 
 impl Real {
@@ -174,6 +159,7 @@ impl Real {
             default_roots,
             wrapper: crate::local_sccache::Lazy::off(),
             around: around.map(Into::into).unwrap_or_default(),
+            stall: STALL,
         }
     }
 
@@ -283,7 +269,7 @@ pub(super) fn ran_from(over: &Over, text: String, full: bool) -> Ran {
     match over.by {
         None => Ran::Unavailable(over.why.clone()),
         Some(_) if full => Ran::OutputCap,
-        Some(By::Limit | By::Still | By::Judge(_)) => Ran::TimedOut,
+        Some(By::Limit | By::Still | By::Judge(_)) => Ran::Hung,
         Some(By::Itself | By::Stop(_)) => Ran::Exited {
             code: over.status.and_then(|s| s.code()),
             tail: tail(&text),
@@ -293,7 +279,7 @@ pub(super) fn ran_from(over: &Over, text: String, full: bool) -> Ran {
 }
 
 impl Runner for Real {
-    fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran {
+    fn run(&self, dir: &Path, argv: &[String], spec: &Spec) -> Ran {
         let target = match self.target_dir(spec.workspace) {
             Ok(t) => t,
             Err(why) => return Ran::Unavailable(why),
@@ -340,7 +326,7 @@ impl Runner for Real {
                 started: None,
             },
             opts: RunOpts {
-                run_max: Some(limit),
+                stall: Some(self.stall),
                 ..RunOpts::default()
             },
             row: None,
@@ -399,6 +385,9 @@ pub fn broken_tool(text: &str) -> Option<&'static str> {
 fn status_says_not_measured(code: i32) -> bool {
     matches!(code, 6 | 126 | 127)
 }
+
+/// What is said of a [`Ran::Hung`].
+const NOT_GOT_ON: &str = "nothing of it moved for 30 minutes, so it was ended";
 
 /// One generator's result.
 #[derive(Debug, Clone)]
@@ -529,11 +518,11 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         id: &g.id,
         workspace: &g.cwd,
     };
-    // Phase 1, the build: its own bound and its own logged duration (ER-27), so a cold build never eats the run's guard (ER-12).
+    // Phase 1, the build: with its own logged duration (ER-27).
     if !g.build.is_empty() {
         log(&format!("gen {}: building [{}] {}", g.id, g.cost.name(), g.build_line()));
         let start = Instant::now();
-        let ran = runner.run(&dir, &g.build, build_limit(), &spec);
+        let ran = runner.run(&dir, &g.build, &spec);
         let took = start.elapsed();
         built = Some(took);
         if let Some(why) = build_failed(ran) {
@@ -544,7 +533,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
     }
     log(&format!("gen {}: running [{}] {}", g.id, g.cost.name(), g.check_line()));
     let start = Instant::now();
-    let ran = runner.run(&dir, &g.check, limit(g.cost), &spec);
+    let ran = runner.run(&dir, &g.check, &spec);
     let took = start.elapsed();
     if !g.build.is_empty()
         && let Ran::Exited { text, .. } = &ran
@@ -581,7 +570,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
                 Ran::Exited { code: Some(0), .. } => Ok(Vec::new()),
                 Ran::Exited { code, tail, text } => classify_failure(g, code, &tail, &text),
                 Ran::Unavailable(why) => not(why),
-                Ran::TimedOut => not(format!("it did not finish within {} s and was ended", limit(g.cost).as_secs())),
+                Ran::Hung => not(NOT_GOT_ON.into()),
                 Ran::OutputCap => not("it wrote more output than the cap (4 MiB) and was ended".into()),
             }
         },
@@ -605,9 +594,8 @@ fn build_failed(ran: Ran) -> Option<String> {
             broken_tool(&text).map(|w| format!(" ({w})")).unwrap_or_default()
         )),
         Ran::Unavailable(why) => Some(format!("the build phase could not start: {why}")),
-        Ran::TimedOut => Some(format!(
-            "the build phase did not finish within {} s, its own bound, and was ended. Next: build it once by hand to see why",
-            build_limit().as_secs()
+        Ran::Hung => Some(format!(
+            "the build phase was ended: {NOT_GOT_ON}. Next: build it once by hand to see why"
         )),
         Ran::OutputCap => Some("the build phase wrote more output than the cap (4 MiB) and was ended".into()),
     }
@@ -616,6 +604,11 @@ fn build_failed(ran: Ran) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_of_a_hung_check_names_the_time_of_its_guard() {
+        assert!(NOT_GOT_ON.contains(&format!("{} minutes", STALL.as_secs() / 60)));
+    }
 
     #[test]
     fn a_tool_that_could_not_run_is_not_drift() {

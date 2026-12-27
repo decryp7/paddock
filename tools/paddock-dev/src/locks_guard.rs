@@ -20,13 +20,12 @@
 
 use crate::locks::{Kind, Runner, Target, check_all, plan, program_for};
 use paddock_cli::{CliError, Exit, Report};
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::{command, run_bounded};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 /// Whether a finding fails the run. The shared mode of the report-only checks of paddock-dev (this guard, `mutants gate` and
 /// `mutants record`): [`Mode::exit`] is the one place that turns what a run saw into its exit code.
@@ -79,8 +78,6 @@ pub const MODE: Mode = Mode::Gate;
 
 /// The file that holds the watch list and the pinned features (data, read through [`parse_pins`]).
 pub const PINS_FILE: &str = "docs/shared-crate-features.toml";
-
-const LIMIT: Duration = Duration::from_secs(600);
 
 /// The watch list and the features pinned for each watched crate in each workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -312,7 +309,7 @@ impl Metadata for RealMetadata {
         cmd.current_dir(dir)
             .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["metadata", "--locked", "--format-version", "1"]);
-        let out = run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 27)).map_err(|e| format!("cargo could not run: {e}"))?;
+        let out = run_bounded(cmd, crate::ci_tool::build_limits().max_output(1 << 27)).map_err(|e| format!("cargo could not run: {e}"))?;
         if !out.success() {
             let err = out.stderr().shown();
             let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();

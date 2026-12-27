@@ -270,15 +270,12 @@ pub const S3_HEALTH_MAX: u64 = 5;
 /// The one health check of the S3 store, CI's step and the developer's `./dev sccache env` alike (ER-22): curl with a connect limit of
 /// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
 pub fn s3_health_call(url: &str) -> ToolCall {
-    ToolCall::new("curl")
-        .args(["-fsS", "--noproxy", "*", "--connect-timeout"])
-        .args([
-            S3_HEALTH_CONNECT.to_string(),
-            "--max-time".to_string(),
-            S3_HEALTH_MAX.to_string(),
-            url.to_string(),
-        ])
-        .timeout(Duration::from_secs(S3_HEALTH_MAX + 5))
+    ToolCall::new("curl").args(["-fsS", "--noproxy", "*", "--connect-timeout"]).args([
+        S3_HEALTH_CONNECT.to_string(),
+        "--max-time".to_string(),
+        S3_HEALTH_MAX.to_string(),
+        url.to_string(),
+    ])
 }
 
 /// What [`s3_health_call`] says: `Ok` for a 2xx answer, else one sentence with the cause (never a key).
@@ -678,9 +675,7 @@ impl Step<'_> {
     }
 
     fn sccache_version(&mut self, exe: &Path) -> Option<String> {
-        let call = ToolCall::new(exe.to_string_lossy())
-            .args(["--version"])
-            .timeout(Duration::from_secs(30));
+        let call = ToolCall::new(exe.to_string_lossy()).args(["--version"]);
         let call = pass_sccache(call, &self.ctx.env_snapshot());
         let ran = self.run(&call).ok()?;
         // `sccache 0.19.0`: the second field, as `awk '{print $2}'`.
@@ -706,10 +701,7 @@ impl Step<'_> {
         let archive = dl.join(format!("{name}.{}", pin.ext));
         let base = self.get(PADDOCK_SCCACHE_RELEASES.name).unwrap_or(RELEASES).to_string();
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{}", pin.ext);
-        let curl = ToolCall::new("curl")
-            .args(["-fsSL"])
-            .pass(NETWORK_ENV.iter().copied())
-            .timeout(Duration::from_secs(300));
+        let curl = ToolCall::new("curl").args(["-fsSL"]).pass(NETWORK_ENV.iter().copied());
         let parent = self.ctx.env_snapshot();
         match crate::download::fetch(
             &parent,
@@ -791,7 +783,6 @@ impl Step<'_> {
         } else {
             ToolCall::new("tar").args(["-xzf", a.as_str(), "-C", d.as_str()])
         };
-        let call = call.timeout(Duration::from_secs(120));
         match self.run(&call) {
             Ok(r) if r.success => Ok(()),
             Ok(r) => {
@@ -963,8 +954,7 @@ impl Step<'_> {
                 .args([a])
                 .env(listen.env().0, listen.env().1)
                 .secret(secret.clone())
-                .secret(password.clone())
-                .timeout(Duration::from_secs(60));
+                .secret(password.clone());
             let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
@@ -1070,7 +1060,7 @@ impl Step<'_> {
         let curl = |config: String| {
             let mut cmd = paddock_proc::command("curl");
             cmd.args(["-q", "-K", "-"]);
-            run_bounded_with_input(cmd, config.into_bytes(), Limits::new(Duration::from_secs(30)))
+            run_bounded_with_input(cmd, config.into_bytes(), Limits::hang_guarded())
         };
         let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
             Ok(out) => match out.stdout().text() {
@@ -1336,7 +1326,7 @@ impl Step<'_> {
                 .pass(NETWORK_ENV.iter().copied())
                 .pass(["DEBIAN_FRONTEND"])
                 .output(Output::Stream)
-                .timeout(Duration::from_secs(900))
+                .builds()
         };
         let mut install = vec!["install", "-y"];
         install.extend(TAURI_LINUX_PACKAGES);

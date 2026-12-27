@@ -1013,7 +1013,7 @@ impl RealExec {
                 .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
                 .pass(crate::child_env::PASS.iter().copied())
                 .cwd(self.root.clone())
-                .timeout(Duration::from_secs(30 * 60))
+                .builds()
                 .cancel_on(Arc::clone(&self.stop));
             let ran = call.run(&self.env, &mut std::io::sink())?;
             if ran.success {
@@ -1278,10 +1278,7 @@ impl Exec for RealExec {
     }
 
     fn load(&self) -> Option<f64> {
-        let ran = ToolCall::new("uptime")
-            .timeout(Duration::from_secs(10))
-            .run(&self.env, &mut std::io::sink())
-            .ok()?;
+        let ran = ToolCall::new("uptime").run(&self.env, &mut std::io::sink()).ok()?;
         parse_load(&ran.stdout.ok()?)
     }
 

@@ -12,21 +12,17 @@
 //! exit code and the next step (ER-27); the job summary says what ran.
 //!
 //! Everything that starts a program, asks who runs it or changes an owner sits behind [`Machine`], so the root path (which a test cannot
-//! take: it would need `sudo`) is tested with a fake that records the command lines. Both programs run with a limit (ER-32): the build
-//! `PADDOCK_GUARDIAN_BUILD_TIMEOUT` seconds (default 600), each test run `PADDOCK_GUARDIAN_TEST_TIMEOUT` (default 300). The basis is
-//! the Linux crates job's recent runs: 193 s p90 for the whole job, 5 s median for this step (docs/benchmarks.md, "Orphan guardian
-//! step"); the shell had no limit, so these only end a hang.
+//! take: it would need `sudo`) is tested with a fake that records the command lines. Both programs compile or test as long as
+//! something of them moves ([`ToolCall::builds`]).
 
 use super::Step;
 use crate::ci_tool::{Output, Ran, ToolCall};
 use clap::Args as ClapArgs;
-use paddock_ci_config::settings::{
-    PADDOCK_BROWSER_NO_SANDBOX, PADDOCK_GUARDIAN_BUILD_TIMEOUT, PADDOCK_GUARDIAN_TEST_TIMEOUT, PADDOCK_STAND_IN_BIN, PADDOCK_TEST_UID,
-};
+use paddock_ci_config::settings::{PADDOCK_BROWSER_NO_SANDBOX, PADDOCK_STAND_IN_BIN, PADDOCK_TEST_UID};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// `dev ci guardian-as-user` (no arguments: `PADDOCK_TEST_UID` and the job's summary file come from the environment).
 #[derive(ClapArgs, Debug)]
@@ -57,10 +53,7 @@ pub struct Real<'a> {
 
 impl Machine for Real<'_> {
     fn euid(&self) -> Result<u32, String> {
-        let ran = ToolCall::new("id")
-            .args(["-u"])
-            .timeout(Duration::from_secs(20))
-            .run(self.env, &mut std::io::sink());
+        let ran = ToolCall::new("id").args(["-u"]).run(self.env, &mut std::io::sink());
         // How a failed `id -u` ended (exit or signal, its last words), not only what it printed (ER-27).
         if let Some(why) = crate::ci_tool::probe_failure("id -u", &ran) {
             return Err(why);
@@ -140,15 +133,6 @@ pub fn stand_in_of(build_output: &str) -> Option<String> {
             .then(|| v["executable"].as_str().map(str::to_string))
             .flatten()
     })
-}
-
-fn seconds(env: &HashMap<String, String>, key: &str, default: u64) -> Duration {
-    Duration::from_secs(
-        env.get(key)
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(default),
-    )
 }
 
 /// A private folder (mode 0700) under the temp folder that is removed at the end.
@@ -291,7 +275,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         ])
         .args([archive.display().to_string()])
         .pass(child_pass())
-        .timeout(seconds(env, PADDOCK_GUARDIAN_BUILD_TIMEOUT.name, 600))
+        .builds()
         .output(Output::File(build_log.clone()));
     let ran = machine.run(&build, &mut log);
     flush(&mut step, &mut log);
@@ -324,7 +308,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
             let build = ToolCall::new("cargo")
                 .args(["build", "-p", "paddock-testkit", "--bin", STAND_IN_BIN, "--message-format=json"])
                 .pass(child_pass())
-                .timeout(seconds(env, PADDOCK_GUARDIAN_BUILD_TIMEOUT.name, 600))
+                .builds()
                 .output(Output::File(stand_in_log.clone()));
             let mut log = Vec::new();
             let ran = machine.run(&build, &mut log);
@@ -413,7 +397,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
     let call = ToolCall::new(argv[0].clone())
         .args(argv[1..].iter().cloned())
         .pass(child_pass())
-        .timeout(seconds(env, PADDOCK_GUARDIAN_TEST_TIMEOUT.name, 300))
+        .builds()
         .output(Output::Stream);
     let mut log = Vec::new();
     let ran = machine.run(&call, &mut log);
@@ -531,6 +515,7 @@ mod tests {
             Ok(Ran {
                 success: !failed,
                 how: if failed { "exit 101".into() } else { "exit 0".into() },
+                gave_up: false,
                 stdout: Ok(String::new()),
                 stderr: if call.display().starts_with("cargo build ") {
                     STAND_IN_BUILD.to_string()

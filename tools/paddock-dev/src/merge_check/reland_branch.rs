@@ -25,10 +25,6 @@ use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
-
-/// The longest one git step may take (hooks included): a hang detector, not a speed limit (ER-12).
-const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `./dev merge reland <branch> [--base <target>] [--root <worktree>]`.
 pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, CliError> {
@@ -103,7 +99,7 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
     let run = |args: &[&str]| -> Result<Ran, String> {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(&root).args(args);
-        run_bounded(cmd, Limits::new(TIMEOUT))
+        run_bounded(cmd, Limits::hang_guarded())
             .map(|o| Ran::of(&o))
             .map_err(|e| format!("git {} could not run: {e}", args.first().unwrap_or(&"")))
     };

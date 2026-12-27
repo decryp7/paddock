@@ -181,6 +181,7 @@ pub fn capture(
         let ran = ToolCall::new(look.program.clone())
             .args(look.args.clone())
             .pass(crate::child_env::PASS.iter().copied())
+            // clock: matter — a picture for a reader, and a step waits for it
             .timeout(LOOK_LIMIT)
             .output(Output::Capture)
             .run(env, &mut std::io::sink());

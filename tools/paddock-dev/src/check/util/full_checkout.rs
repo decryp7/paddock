@@ -5,13 +5,12 @@
 use paddock_ci_config::settings::PADDOCK_ALLOW_SPARSE;
 use paddock_proc::{Limits, run_bounded};
 use std::path::Path;
-use std::time::Duration;
 
 /// What git answered; `None` when it did not run or ended badly (`git config --get` does for a key nobody set).
 fn git(root: &Path, args: &[&str]) -> Result<Option<String>, paddock_proc::Cut> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(args);
-    match run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24)) {
+    match run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)) {
         Ok(out) if out.success() => out.stdout().text().map(Some),
         Ok(_) | Err(_) => Ok(None),
     }

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -246,7 +246,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
     let (_keep, root) = fixture_repo();
     let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(golden_dir().join("cases.json")).unwrap()).unwrap();
     assert!(cases.len() >= 20, "the recorded cases");
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let mut failures = Vec::new();
     for case in &cases {
         let name = case["name"].as_str().unwrap();
@@ -292,7 +292,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
 #[test]
 fn graph_an_uncommitted_job_edit_has_the_plan_of_the_committed_one() {
     let (_keep, root) = fixture_repo();
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let ci = ".gitea/workflows/ci.yml";
     let req = |files: &[&str], base: Option<&str>| Request {
         files: files.iter().map(|f| f.to_string()).collect(),
@@ -322,7 +322,7 @@ fn graph_an_uncommitted_job_edit_has_the_plan_of_the_committed_one() {
 #[test]
 fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
     let (_keep, root) = fixture_repo();
-    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let history = GitHistory::new(&root);
     let req = |files: &[&str], all: bool, base: Option<&str>| Request {
         files: files.iter().map(|f| f.to_string()).collect(),
         all,
@@ -777,14 +777,14 @@ impl Edits {
         // The edits change the text of tracked files, never which files or manifests exist: one reading of the graph serves all, and
         // it reads the checkout itself (the copy has no manifests on disk), for the files the copy holds.
         let started = Instant::now();
-        let graph = read_graph(&repo_root(), &GitHistory::new(&copy, Duration::from_secs(60))).unwrap();
+        let graph = read_graph(&repo_root(), &GitHistory::new(&copy)).unwrap();
         eprintln!("read_graph: {:.1} s", started.elapsed().as_secs_f64());
         Edits { _keep: dir, copy, graph }
     }
 
     /// The plan of edit `n` (of `rel`) alone. Edits are commits, so any number of them can be planned at once.
     fn plan(&self, n: usize, rel: &str, what: &str) -> Value {
-        let history = GitHistory::new(&self.copy, Duration::from_secs(60));
+        let history = GitHistory::new(&self.copy);
         let req = Request {
             files: Vec::new(),
             all: false,

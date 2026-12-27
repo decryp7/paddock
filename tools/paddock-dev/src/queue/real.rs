@@ -215,8 +215,8 @@ pub struct GitTrain {
     pub answers: AnswersFn,
     /// The planner; [`run_planner`] outside the tests.
     pub planner: PlannerFn,
-    /// The longest one git command may run: new, not raised (the calls had no bound); it only ends a hang.
-    pub timeout: Duration,
+    /// When a git command is ended: when nothing of it moves, also at a silent server ([`crate::git_env::SILENT_SERVER`]).
+    pub limits: paddock_proc::Limits,
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
     /// the member gate: they try again on their next turn) sends the push at once, as before.
     pub push_hold: Option<Duration>,
@@ -249,9 +249,6 @@ impl CloneHold {
     }
 }
 
-/// [`GitTrain::timeout`] by default: a clone or fetch of this repository over the network takes seconds to a few minutes.
-pub const GIT_TIMEOUT: Duration = Duration::from_secs(600);
-
 impl GitTrain {
     /// The queue's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
     /// planner. Nothing here is the job's own checkout, and nothing in it ever runs.
@@ -283,7 +280,7 @@ impl GitTrain {
             merge_check: crate::merge_check::command,
             answers: crate::merge_check::answer_lines,
             planner: run_planner,
-            timeout: GIT_TIMEOUT,
+            limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
             clone_hold: Some(hold),
@@ -305,6 +302,14 @@ impl GitTrain {
         Ok(g)
     }
 
+    /// [`GitTrain::open`] for a command that a person gave the longest time (`--max`): it holds for the wait for the clone, and for a push while
+    /// the server is down.
+    pub fn open_at_most(url: &str, scratch: &Path, token: Option<String>, max: Duration) -> Result<GitTrain, String> {
+        let mut g = GitTrain::open_waiting(url, scratch, token, true, false, Some(max))?;
+        g.push_hold = Some(max);
+        Ok(g)
+    }
+
     /// An existing clone, for the tests (its `origin` is already right).
     pub fn for_clone(root: PathBuf, url: &str) -> GitTrain {
         GitTrain {
@@ -318,7 +323,7 @@ impl GitTrain {
             merge_check: crate::merge_check::command,
             answers: crate::merge_check::answer_lines,
             planner: run_planner,
-            timeout: GIT_TIMEOUT,
+            limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
             clone_hold: None,
@@ -340,7 +345,7 @@ impl GitTrain {
             merge_check: crate::merge_check::command,
             answers: crate::merge_check::answer_lines,
             planner: run_planner,
-            timeout: GIT_TIMEOUT,
+            limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
             clone_hold: None,
@@ -453,16 +458,29 @@ impl GitTrain {
         let mut cmd = self.command(dir, kind);
         cmd.args(args);
         // Bounded (ER-32): a fetch or push that never answers ends the git tree and says so, instead of holding the tool.
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(self.timeout)).map_err(|e| format!("cannot run git: {e}"))?;
-        if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) {
+        let out = paddock_proc::run_bounded(cmd, self.limits).map_err(|e| format!("cannot run git: {e}"))?;
+        if let Some(why) = out.unfinished() {
             return Err(format!(
-                "git {} ended before it answered (limit {}): {}",
+                "git {} {why}, before it answered: {}",
                 args.first().unwrap_or(&""),
-                crate::wait::fmt_duration(self.timeout),
                 self.redact(out.stderr().last_words().trim())
             ));
         }
         Ok(out)
+    }
+
+    /// Pushes the commit `sha` to `reference` on origin; `how` are further options of the push. When the push fails, the server says whether
+    /// it has the commit all the same ([`crate::git::push_settled`]).
+    pub fn push(&self, how: &[&str], sha: &str, reference: &str) -> Result<(), String> {
+        let spec = format!("{sha}:{reference}");
+        let failed = match self.run_git(Child::Authed, &[&["push", "--quiet"], how, &["origin", &spec]].concat()) {
+            Ok((true, _)) => return Ok(()),
+            Ok((false, said)) => format!("git push failed: {}", said.trim()),
+            Err(why) => why,
+        };
+        let has = self.run_git(Child::Authed, &["ls-remote", "origin", reference]);
+        let has = has.and_then(|(ok, said)| if ok { Ok(said) } else { Err(said.trim().to_string()) });
+        crate::git::push_settled(&failed, reference, sha, has)
     }
 
     fn run_in(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<(bool, String), String> {

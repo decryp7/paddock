@@ -79,7 +79,6 @@ pub fn stop_job_cache(env: &std::collections::HashMap<String, String>, out: &mut
     let _ = crate::ci_tool::ToolCall::new("sccache")
         .args(["--stop-server"])
         .pass(["SCCACHE_*"])
-        .timeout(std::time::Duration::from_secs(30))
         .run(env, &mut log);
     let _ = out.write_all(&log);
 }

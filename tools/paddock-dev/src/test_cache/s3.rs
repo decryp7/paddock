@@ -197,6 +197,7 @@ impl S3Store {
         let out = run_bounded_with_input(
             cmd,
             self.config_with(blocks, write_out, request_secs).into_bytes(),
+            // clock: matter — only the cache is left out; the tests run then
             Limits::new(Duration::from_secs(call_secs)),
         )
         .map_err(|e| StoreError(self.mask(&format!("the store did not answer: {e}"))))?;

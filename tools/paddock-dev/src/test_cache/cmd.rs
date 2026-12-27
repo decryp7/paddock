@@ -19,11 +19,6 @@ use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
 use paddock_repo_graph::GitHistory;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-const READ_TIMEOUT: Duration = Duration::from_secs(120);
-/// A hang detector, not a speed limit (ER-12): a whole workspace's tests on a loaded machine.
-const RUN_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 
 /// Arguments of `ci test-cache`.
 #[derive(Args)]
@@ -183,7 +178,7 @@ pub struct World {
 
 /// Reads the graph and the model of the checkout at `root`.
 pub fn world(root: &Path) -> Result<World, CliError> {
-    let history = GitHistory::new(root, READ_TIMEOUT);
+    let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
     Ok(World { graph, world })
@@ -590,7 +585,7 @@ fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<St
 fn os_build() -> String {
     let mut cmd = paddock_proc::command("uname");
     cmd.arg("-sr");
-    run_bounded(cmd, Limits::new(Duration::from_secs(10)))
+    run_bounded(cmd, Limits::hang_guarded())
         .ok()
         .filter(|o| o.success())
         .and_then(|o| o.stdout().text().ok())
@@ -644,7 +639,7 @@ fn nextest(
         cmd.args(["-E", &f]);
     }
     cmd.env("RUSTUP_AUTO_INSTALL", "0");
-    let out = run_bounded(cmd, Limits::new(RUN_TIMEOUT).max_output(1 << 28)).map_err(|e| {
+    let out = run_bounded(cmd, crate::ci_tool::build_limits().max_output(1 << 28)).map_err(|e| {
         fail(format!(
             "::error::ci test-cache: nextest did not run: {e}. Next step: install cargo-nextest (`cargo install cargo-nextest --locked`)."
         ))

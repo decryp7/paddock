@@ -303,6 +303,15 @@ impl Output {
         self.not_known.as_deref()
     }
 
+    /// Why it did not end by itself, in words that stand behind the program's name; `None` when it did.
+    pub fn unfinished(&self) -> Option<&str> {
+        match self.outcome {
+            Outcome::Exited(_) => None,
+            Outcome::OutputCap => Some("was ended, because it wrote too much"),
+            Outcome::TimedOut => Some(self.not_known().unwrap_or(DID_NOT_GET_ON)),
+        }
+    }
+
     /// It exited with status 0.
     pub fn success(&self) -> bool {
         matches!(self.outcome, Outcome::Exited(s) if s.success())
@@ -780,9 +789,7 @@ fn run_bounded_inner(
         err.map(|c| take(&c)).unwrap_or_default(),
     );
     // Without the start time nobody ends a program (rule 53).
-    let not_ended = root.is_none().then(|| {
-        "could not be ended, because the system did not say when it had started, and perhaps it still runs".to_string()
-    });
+    let not_ended = root.is_none().then(|| NOT_ENDED.to_string());
     // It counts only for a program that had not ended before.
     let not_known = not_ended
         .or(not_known)
@@ -822,13 +829,19 @@ fn run_bounded_inner(
     Ok(output)
 }
 
+/// The words for a program that a limit ended.
+const DID_NOT_GET_ON: &str = "was ended, because it did not get on within its limits";
+
+/// The words for a program without a readable start time.
+pub(crate) const NOT_ENDED: &str = "could not be ended, because the system did not say when it had started, and perhaps it still runs";
+
 /// The words for a program that was ended without anybody knowing whether it had stopped; `why`.
 fn ended_blind(why: &str) -> String {
     format!("was ended, and whether it had stopped is not known: {why}")
 }
 
 /// Says why the watch ends a run ([`log_tool_run`] tells of a time limit), and what is not known then ([`Output::not_known`]).
-fn log_end(name: &str, why: Why) -> Option<String> {
+pub(crate) fn log_end(name: &str, why: Why) -> Option<String> {
     let mins = |time: Duration| match time.as_secs() {
         secs @ 0..120 => format!("{secs} s"),
         secs => format!("{} minutes", secs / 60),

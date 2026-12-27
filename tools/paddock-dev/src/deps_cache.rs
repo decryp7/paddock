@@ -50,13 +50,6 @@ pub const DEFAULT_CAP_GIB: u64 = 10;
 /// The variable that overrides [`DEFAULT_CAP_GIB`].
 pub const CAP_ENV: &str = PADDOCK_DEPS_CACHE_MAX_GIB.name;
 
-/// How long `npm ci` may run: a hang detector (ER-12), set from the measurement in docs/benchmarks.md with a wide margin.
-const NPM_CI_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// How long `npm run build -w ui` may run (same reason).
-const UI_BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// How long a short helper (`node --version`, the hash, a clone) may run.
-const HELPER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-
 /// The cache folder below the dev-targets folder.
 pub fn cache_root(dev_targets: &Path) -> PathBuf {
     dev_targets.join("cache").join("npm")
@@ -457,7 +450,6 @@ pub fn clone_tree(root: &Path, src: &Path, dest: &Path) -> Result<(), String> {
         let ran = ToolCall::new("cp")
             .args(flags.iter().copied())
             .args([src.display().to_string(), dest.display().to_string()])
-            .timeout(HELPER_TIMEOUT)
             .run(&env, &mut std::io::sink())?;
         if ran.success {
             return Ok(());
@@ -581,18 +573,15 @@ fn cache_for(root: &Path) -> Result<Cache, CliError> {
 /// The environment variables an npm run keeps besides the restricting ones (as `./dev worktree add`'s install does).
 const PASS: &[&str] = &["npm_config_*", "NPM_CONFIG_*", "NODE_*", "NG_*"];
 
-fn tool(program: &str, root: &Path, timeout: Duration) -> ToolCall {
+fn tool(program: &str, root: &Path) -> ToolCall {
     ToolCall::new(program)
         .cwd(root)
         .pass(NETWORK_ENV.iter().copied().chain(PASS.iter().copied()))
-        .timeout(timeout)
 }
 
 /// `node --version`, the part of the key that says which native binaries `npm ci` fetched.
 fn node_version(root: &Path, env: &HashMap<String, String>) -> Result<String, String> {
-    let ran = tool("node", root, HELPER_TIMEOUT)
-        .args(["--version"])
-        .run(env, &mut std::io::sink())?;
+    let ran = tool("node", root).args(["--version"]).run(env, &mut std::io::sink())?;
     if !ran.success {
         return Err(format!(
             "`node --version` failed ({}). Next: install the Node version in .nvmrc",
@@ -684,7 +673,8 @@ pub fn install(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Res
     let name = npm_name(root, env)?;
     let how = cache.fetch(&name, NODE_MARKERS, root, || {
         eprintln!("deps: no cached node_modules for {name}: running npm ci (once; the next worktree clones it)");
-        let ran = tool("npm", root, NPM_CI_TIMEOUT)
+        let ran = tool("npm", root)
+            .builds()
             .args(["ci", "--no-audit", "--no-fund"])
             .output(Output::Stream)
             .run(env, &mut std::io::stderr())?;
@@ -704,7 +694,7 @@ pub fn install(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Res
 fn source_hashes(root: &Path, env: &HashMap<String, String>) -> Result<(String, String), String> {
     const CODE: &str = "import { sourceHash } from './ui/scripts/source-hash.ts'; \
                         console.log(sourceHash('ui', 'dist')); console.log(sourceHash('ui', 'css'));";
-    let ran = tool("node", root, HELPER_TIMEOUT)
+    let ran = tool("node", root)
         .args(["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", CODE])
         .run(env, &mut std::io::sink())?;
     let printed = ran.stdout?;
@@ -760,7 +750,8 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
     }
     let how = cache.fetch(&name, UI_MARKERS, root, || {
         eprintln!("deps: no cached ui build for {name}: running npm run build -w ui (once; the next worktree clones it)");
-        let ran = tool("npm", root, UI_BUILD_TIMEOUT)
+        let ran = tool("npm", root)
+            .builds()
             .args(["run", "build", "-w", "ui"])
             .output(Output::Stream)
             .run(env, &mut std::io::stderr())?;

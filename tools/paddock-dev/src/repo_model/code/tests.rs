@@ -399,7 +399,7 @@ fn p1_3_a_read_outside_the_readers_crate_is_a_data_node_owning_exactly_that_path
 #[test]
 fn graph_on_the_real_tree_every_read_candidate_parses_with_syn() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(120));
+    let history = paddock_repo_graph::GitHistory::new(&root);
     let graph = crate::plan::read_graph(&root, &history).unwrap();
     let files = paddock_repo_graph::History::tracked_files(&history).unwrap();
     let decls = crate::repo_model::decl::load(

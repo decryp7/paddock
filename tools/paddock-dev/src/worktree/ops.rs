@@ -3,7 +3,7 @@
 
 use super::git::{Repo, WorkState, WorktreeInfo, git_at, is_under, key, worktrees};
 use super::note::{Note, check_owner, format_utc, now_secs};
-use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
+use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
@@ -278,18 +278,13 @@ fn require_locked(w: &WorktreeInfo, k: &str) -> Result<(), CliError> {
     }
 }
 
-/// Git calls one `add` makes after its reservation: `worktree add`, `sparse-checkout set` and `checkout`.
-const ADD_GIT_STEPS: u64 = 3;
-// A live `add` must never outlast its reservation, or a second `add` could take the path while the first still runs.
-const _: () = assert!(PENDING_TTL > super::git::GIT_TIMEOUT_SECS * ADD_GIT_STEPS + 60);
-
 /// `add`: `git worktree add --lock --reason <owner note>` under the worktree root.
 ///
 /// The owner map's lock is held only to check and reserve the path, and again to confirm it: the slow git work (a checkout of
 /// a large tree) runs between the two with the lock free, so other claims never wait for it. **The reservation is the only
 /// guard against two `add`s of one path**: git does not refuse an existing path atomically (the reviewer measured two raw
-/// `git worktree add` of one path both succeeding in 5 of 30 runs). A reservation older than `PENDING_TTL` is a crashed
-/// `add`; the compile-time assert below keeps that longer than any live `add` can run.
+/// `git worktree add` of one path both succeeding in 5 of 30 runs). A reservation counts as long as the
+/// program that made it is not proven gone.
 pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report, CliError> {
     add_with(repo, caller, req, &crate::prerequisites::ready_note)
 }
@@ -338,6 +333,10 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
         session: req.session,
     }
     .render();
+    let me = paddock_proc::ProcessId::of(std::process::id()).ok_or_else(|| {
+        CliError::failure("When this program started is not known, so the path can't be reserved for it.")
+            .with_hint("Run it again; if it repeats, the system refuses to list its programs.")
+    })?;
     let store = OwnerStore::open(&repo.common_dir);
     // 1. Under the lock: check, then reserve.
     store
@@ -351,7 +350,7 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                         .with_hint("Pick a new name; the coordinator frees an old entry with `./dev worktree reassign`."),
                 );
             }
-            if map.is_pending(&k, now_secs()) {
+            if map.is_pending(&k) {
                 return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
                     .with_hint("Pick another name, or run it again once that command has finished."));
             }
@@ -361,7 +360,7 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                     CliError::refused(format!("{k} already exists.")).with_hint("Pick a new name; never reuse another agent's folder.")
                 );
             }
-            map.reserve(&k, now_secs());
+            map.reserve(&k, me);
             Ok(())
         })
         .map_err(owner_failure)??;
@@ -473,7 +472,7 @@ fn check_nesting(repo: &Repo, k: &str, map: &OwnerMap) -> Result<(), CliError> {
         .collect();
     others.extend(map.iter().map(|(p, _)| (p.to_string(), "another worktree".to_string())));
     others.extend(
-        map.pending_paths(now_secs())
+        map.pending_paths()
             .into_iter()
             .map(|p| (p, "a worktree another `add` is making".to_string())),
     );

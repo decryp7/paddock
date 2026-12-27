@@ -229,7 +229,7 @@ fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
         "--json",
     ])
     .current_dir(root);
-    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(300))) {
+    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
         Ok(o) => o,
         Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
     };
@@ -240,7 +240,7 @@ fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
 fn count_of(out: &paddock_proc::Output) -> super::register::Count {
     use super::register::Count;
     let paddock_proc::Outcome::Exited(status) = out.outcome else {
-        return Count::NotMeasured("it did not finish in 300 s".to_string());
+        return Count::NotMeasured(format!("it {}", out.unfinished().unwrap_or_default()));
     };
     // Both streams decide: a part may lack a finding, or the word that there is no such check.
     let (text, err) = match (out.stdout().text(), out.stderr().text()) {
@@ -430,7 +430,7 @@ impl RustPlanner {
 impl super::gating::Planner for RustPlanner {
     fn prefetch(&self, files: &[String]) {
         let started = std::time::Instant::now();
-        let history = paddock_repo_graph::GitHistory::new(&self.root, std::time::Duration::from_secs(120));
+        let history = paddock_repo_graph::GitHistory::new(&self.root);
         let run = crate::plan::read_graph(&self.root, &history)
             .map_err(|e| {
                 format!(

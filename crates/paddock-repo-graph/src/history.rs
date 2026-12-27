@@ -51,23 +51,29 @@ pub const GIT_REPO_VARS: [&str; 8] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// `git` through `paddock-proc`, every call bounded by a timeout.
+/// `git` through `paddock-proc`, every call ended when nothing of it moves.
 #[cfg(feature = "git-history")]
 pub struct GitHistory {
     root: std::path::PathBuf,
-    timeout: std::time::Duration,
+    limits: paddock_proc::Limits,
     program: std::ffi::OsString,
 }
 
 #[cfg(feature = "git-history")]
 impl GitHistory {
     /// For the repository whose working tree is `root`.
-    pub fn new(root: impl Into<std::path::PathBuf>, timeout: std::time::Duration) -> GitHistory {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> GitHistory {
         GitHistory {
             root: root.into(),
-            timeout,
+            limits: paddock_proc::Limits::hang_guarded(),
             program: "git".into(),
         }
+    }
+
+    /// The same with a call that is ended after `quiet` without a move (tests).
+    pub fn stall(mut self, quiet: std::time::Duration) -> GitHistory {
+        self.limits = self.limits.stall(quiet);
+        self
     }
 
     /// The same with another `git` program (a full path, or a name that is not there, for tests).
@@ -88,11 +94,8 @@ impl GitHistory {
 
     fn git(&self, args: &[&str]) -> Result<paddock_proc::Output, GraphError> {
         let cmd = self.command(args);
-        paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(self.timeout).max_output(1 << 28),
-        )
-        .map_err(|e| GraphError::History(e.to_string()))
+        paddock_proc::run_bounded(cmd, self.limits.max_output(1 << 28))
+            .map_err(|e| GraphError::History(e.to_string()))
     }
 
     fn lines(&self, args: &[&str]) -> Result<Vec<String>, GraphError> {
@@ -170,7 +173,7 @@ mod tests {
     #[cfg(feature = "git-history")]
     #[test]
     fn a_call_removes_every_variable_that_selects_a_repository_and_keeps_the_arguments() {
-        let h = GitHistory::new("/some/worktree", std::time::Duration::from_secs(5));
+        let h = GitHistory::new("/some/worktree");
         let cmd = h.command(&["ls-files"]);
         let removed: std::collections::BTreeSet<String> = cmd
             .get_envs()
@@ -190,8 +193,7 @@ mod tests {
     #[cfg(feature = "git-history")]
     #[test]
     fn a_revision_that_looks_like_an_option_is_refused_before_git_runs() {
-        let h = GitHistory::new(".", std::time::Duration::from_secs(5))
-            .with_program("paddock-no-such-git");
+        let h = GitHistory::new(".").with_program("paddock-no-such-git");
         for result in [
             h.changed_files("--output=x", "HEAD").err(),
             h.changed_files("HEAD", "-x").err(),
@@ -213,7 +215,7 @@ mod tests {
             .unwrap();
         // clock: expires — the program that git left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
-        let h = GitHistory::new(t.path(), limit).with_program(&git);
+        let h = GitHistory::new(t.path()).stall(limit).with_program(&git);
         for result in [
             h.tracked_files().err(),
             h.changed_files("a", "b").err(),

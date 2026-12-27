@@ -381,7 +381,7 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const r = await job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit
   assert.equal(r.status, 0, r.out);
   assert.equal(read(atClean), 'gone\n', 'the reused clone is cleaned once, and the link is removed by itself before git clean runs');
-  assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
+  assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not get on for ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());
   assert.doesNotMatch(r.out, /::error::/);

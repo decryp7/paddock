@@ -5,7 +5,7 @@
   with `Limits::hang_guarded`, and the wait of ADR [0103](../0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md)
   (amendment of roadmap 1821) for the programs of an abandoned phase.
 - Enforcing checks: the tests of `crates/paddock-proc/src/run_watch.rs`, `run.rs`, `gone.rs` and `tree.rs`, and of
-  `tools/paddock-dev/src/ci_host/phase.rs` and `cleanup.rs`. The wider C201 is the last part of roadmap 1807 and not built yet.
+  `tools/paddock-dev/src/ci_host/phase.rs`, `cleanup.rs`, `ci_tool.rs`, `git.rs`, `download.rs` and `worktree/owners.rs`. The wider C201 is the last part of roadmap 1807 and not built yet.
 - Evidence head (ADR 0091), read 2026-12-27: `origin/main` = `c74b250a8dc998d6158d9141d0bb8bbbaf13d427`. No claim here is about released code.
 
 ## What changes
@@ -42,8 +42,31 @@ kernel frees a lock when its holder ends, so the wait needs no short end.
 - **Two that wait for each other** would wait until that end. So the order of the locks stands at the function, with the one pair that is known.
 - Not in it: SQLite, the slots, the wait for a free machine, and the locks that nobody waits for (`InstanceLock`).
 
+## Programs that the tools ask
+
+About 100 program calls of `tools/paddock-dev` and those of `paddock-git` and `paddock-repo-graph` had a time of their own, from 20 s to 24 hours. They
+end by the table above now. Three kinds of call differ:
+
+- **A build** (cargo, npm, a generator, a check in another worktree) may be silent for 30 minutes, as a step of `./dev run`, and has no spin
+  (`ci_tool::build_limits`).
+- **A server that says nothing.** git and curl give up a connection on which less than 1 byte a second came for 5 minutes, and say so themselves
+  (`git_env::SILENT_SERVER`; `download.rs`). A download has no total time any more. npm has the same 5 minutes as its own default
+  (`fetch-timeout`, read from npm 11.19.1).
+- **The time is the matter:** a caller's `--max`, a number that is only shown, a cache that is left out when it is slow. These keep a fixed time,
+  with the reason beside it (`// clock: matter — ...`).
+
+**A push that was cut** can have reached the server. The queue's, the trial's and the landing's push ask `git ls-remote` then: the commit is there, so the
+push is done; it is not there; or that is not known, and the message says how to look.
+
+**A phase of `kept-clone` or `stable-workspace`** ends when nothing of it moves for its limit (15 and 5 minutes). Before, it ended after that time, whatever it
+did. While a program of the phase runs, the guard of that program judges it. Between programs the phase is alive as long as this process uses the processor
+or reads and writes. A program that was ended by its guard makes the phase one that did not get on, also when the phase itself makes nothing of it.
+
+**The reservation of a new worktree** holds the program that makes it (process id and start time). Before, it counted for 10 minutes, and a slower
+`git worktree add` lost its place.
+
 ## What it costs
 
 A program that nobody can look at, or whose output is held, costs 5 minutes, where it held its caller for ever. One that asks again and again is
 found after 60 minutes, four times later than before. One that spins on a busy machine is found later too, because its processor time grows more
-slowly.
+slowly. A program of the tools that hangs costs 5 minutes, where some calls gave up after 20 s to 2 minutes.

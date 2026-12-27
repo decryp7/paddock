@@ -23,10 +23,6 @@ use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
-
-/// How long `df`, `diskutil` or `getconf` may run (about 0.2 s on the CI Mac) before it is ended and the folder is judged internal.
-const LIMIT: Duration = Duration::from_secs(20);
 
 /// `dev ci boot-volume`.
 #[derive(ClapArgs, Debug)]
@@ -168,7 +164,6 @@ impl RealProbe<'_> {
     fn run(&self, program: &str, args: &[&str], notes: &mut Vec<String>) -> Option<String> {
         let ran = ToolCall::new(program)
             .args(args.iter().map(|a| a.to_string()))
-            .timeout(LIMIT)
             .run(self.env, &mut std::io::sink());
         if let Some(why) = crate::ci_tool::probe_failure(&format!("boot-volume: {program} {}", args.join(" ")), &ran) {
             notes.push(why);

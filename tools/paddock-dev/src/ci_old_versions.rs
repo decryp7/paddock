@@ -25,10 +25,7 @@ use crate::log_text::error_line;
 use clap::Args;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::time::Duration;
 
-/// How long one git call may run: a hang detector with a wide margin (the fetch moves up to about 50 MiB), not a speed limit.
-const GIT_TIMEOUT: Duration = Duration::from_secs(900);
 /// The most a listing may print (256 MiB); a longer one is an error, never a cut list.
 const MAX_LISTING: usize = 256 << 20;
 
@@ -56,10 +53,7 @@ pub fn run(a: &OldVersionsArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32
 }
 
 fn git(args: &[&str]) -> ToolCall {
-    ToolCall::new("git")
-        .args(args.iter().copied())
-        .timeout(GIT_TIMEOUT)
-        .max_output(MAX_LISTING)
+    ToolCall::new("git").args(args.iter().copied()).max_output(MAX_LISTING)
 }
 
 /// Runs a call and gives its standard output, or the cause (git's own words).

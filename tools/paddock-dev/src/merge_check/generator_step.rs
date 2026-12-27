@@ -155,7 +155,7 @@ mod tests {
         use crate::generators::run::{Ran, Spec};
         struct NothingRuns;
         impl Runner for NothingRuns {
-            fn run(&self, _: &Path, argv: &[String], _: std::time::Duration, _: &Spec) -> Ran {
+            fn run(&self, _: &Path, argv: &[String], _: &Spec) -> Ran {
                 panic!("{argv:?} was run")
             }
             fn exists(&self, _: &Path) -> std::io::Result<bool> {

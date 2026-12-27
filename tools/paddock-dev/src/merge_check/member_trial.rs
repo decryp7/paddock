@@ -20,16 +20,12 @@ use super::gates::GateRun;
 use super::generator_step::Step;
 use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_TRIAL;
 use paddock_cli::Exit;
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::{command, run_bounded};
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
 
 /// Whether a head with no trial run is refused. False (report-only, ER-41) until the first green train that used trials is recorded.
 pub const ENFORCE_NO_RUN: bool = false;
-
-/// The reader reads the run list over the network: a hang detector, wide (the API answers in seconds), not a speed limit.
-const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Asks what the member's trial says.
 pub trait Reader {
@@ -53,7 +49,7 @@ impl Reader for Real {
             cmd.args(["--needs-apps", &needs.join(",")]);
         }
         cmd.current_dir(root);
-        let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci trial-verdict` could not run: {e}"))?;
+        let out = run_bounded(cmd, crate::ci_tool::build_limits()).map_err(|e| format!("`ci trial-verdict` could not run: {e}"))?;
         GateRun::of(&out)
     }
 }

@@ -37,9 +37,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A planner failure. In a workflow (`GITHUB_ACTIONS`) an `::error::` annotation with the cause and the next step goes first (ER-27).
 fn fail(message: impl Into<String>) -> CliError {
@@ -189,7 +186,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
     if a.files.is_none() && a.base.is_none() && !a.all {
         return Err(fail("no base, --files or --all given"));
     }
-    let history = GitHistory::new(&root, TIMEOUT);
+    let history = GitHistory::new(&root);
     let req = Request {
         files: a.files.unwrap_or_default(),
         all: a.all,
@@ -211,7 +208,7 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
         .filter(|n| !n.is_empty())
         .map(str::to_string)
         .collect();
-    let history = GitHistory::new(root, TIMEOUT);
+    let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
     let text = |f: &str| std::fs::read_to_string(root.join(f)).ok();
@@ -376,7 +373,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     {
         prefetch_old_versions(root, env, b)?;
     }
-    let history = GitHistory::new(root, TIMEOUT);
+    let history = GitHistory::new(root);
     let asked_for = Request {
         files: Vec::new(),
         all: plan_app.is_some() || base.is_none(),
@@ -1038,7 +1035,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     }
     // The WebKit legs too when a WebKit job or leg failed, or the matrix would have no leg to rerun it in.
     let webkit = wants_webkit(env) || plan.needs_webkit();
-    let history = GitHistory::new(root, TIMEOUT);
+    let history = GitHistory::new(root);
     let all = Request {
         files: Vec::new(),
         all: true,

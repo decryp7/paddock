@@ -9,9 +9,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
-use std::time::Duration;
-
-const TIMEOUT: Duration = Duration::from_secs(120);
 
 pub use paddock_repo_graph::model::narrow::{guard_set, guards_changed};
 
@@ -209,7 +206,7 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     let (root, root_text) = graph_root(&resolved, paddock_env::Os::current())?;
     let root = root.as_path();
     let disk = DiskFiles(root.to_path_buf());
-    let cli = CargoCli::new(root, TIMEOUT);
+    let cli = CargoCli::new(root);
     // ADR 0121: each `cargo metadata` run is charged to the test's `graph` cost class, at the run itself (a fixture with no workspace
     // starts none and is charged nothing).
     let charged = Charged(&cli);

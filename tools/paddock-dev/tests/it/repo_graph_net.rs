@@ -10,7 +10,6 @@ use paddock_dev::repo_model::build_world;
 use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -150,7 +149,7 @@ mod generators {
     #[test]
     fn graph_a_script_a_generator_reads_makes_it_due_through_the_graph_and_the_control_removes_the_edge() {
         let root = repo_root();
-        let history = GitHistory::new(&root, Duration::from_secs(60));
+        let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
         let mut world = build_world(&root, &history, &graph_, None).unwrap();
         let reg = registry(&root);
@@ -189,7 +188,7 @@ mod generators {
     #[test]
     fn graph_a_workflow_edit_makes_the_ci_run_golden_due_for_the_push_row_and_a_docs_edit_none() {
         let root = repo_root();
-        let history = GitHistory::new(&root, Duration::from_secs(60));
+        let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
         let due = |file: &str| paddock_dev::generators::row_due_in(&root, &history, &graph_, &[file.to_string()]).unwrap();
         assert!(due(".gitea/workflows/ci.yml").contains(&"ci-run-golden".to_string()));
@@ -201,7 +200,7 @@ mod generators {
         // The two paths WP-7 moved out of `paths` into `reads` (docs/generators.toml history: scripts/notices.sh in the three notices
         // entries, .gitea/workflows/ci.yml in the ci-run golden): the net for the migration of the hand lists.
         let root = repo_root();
-        let history = GitHistory::new(&root, Duration::from_secs(60));
+        let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
         let mut world = build_world(&root, &history, &graph_, None).unwrap();
         let reg = registry(&root);
@@ -221,7 +220,7 @@ mod generators {
     #[test]
     fn graph_a_merge_is_stale_for_the_generators_both_sides_reach() {
         let root = repo_root();
-        let history = GitHistory::new(&root, Duration::from_secs(60));
+        let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
         let mut world = build_world(&root, &history, &graph_, None).unwrap();
         let reg = registry(&root);
@@ -244,7 +243,7 @@ mod generators {
 fn graph_every_register_under_docs_is_owned() {
     use paddock_repo_graph::History;
     let root = repo_root();
-    let history = GitHistory::new(&root, Duration::from_secs(120));
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
     let files: Vec<String> = history
         .tracked_files()

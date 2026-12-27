@@ -29,10 +29,7 @@ use paddock_proc::{Limits, command as proc_command, run_bounded};
 pub use parse::{Finding, Fix, Measure, NPM_LEVELS, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-/// The longest any one audit command may run (a cold run fetches the advisory database and the registry index).
-const LIMIT: Duration = Duration::from_secs(900);
 /// Where the merge base's manifests are extracted, under the tool's own ignored build folder.
 const BASE_DIR: &str = "tools/paddock-dev/target/audit-base";
 
@@ -208,7 +205,7 @@ impl Runner for Real {
             cfg!(windows),
         ));
         cmd.current_dir(dir).args(args).env("RUSTUP_AUTO_INSTALL", "0");
-        match run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 25)) {
+        match run_bounded(cmd, crate::ci_tool::build_limits().max_output(1 << 25)) {
             Ok(o) => ran_of(&o),
             Err(e) => Ran {
                 code: None,
@@ -351,7 +348,7 @@ fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
     cmd.arg("-C")
         .arg(root)
         .args(["ls-files", "--", "*Cargo.lock", "*Cargo.toml", "*deny.toml", "*package-lock.json"]);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24))
+    let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24))
         .map_err(|e| CliError::failure(format!("git could not list the tracked files: {e}.")))?;
     if !out.success() {
         return Err(CliError::failure(format!(
@@ -376,8 +373,7 @@ impl GitBase {
     fn git(&self, args: &[&str]) -> Result<String, String> {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(&self.root).args(args);
-        let out =
-            run_bounded(cmd, Limits::new(Duration::from_secs(300)).max_output(1 << 24)).map_err(|e| format!("git {}: {e}", args[0]))?;
+        let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)).map_err(|e| format!("git {}: {e}", args[0]))?;
         if out.success() {
             Ok(out.stdout().text()?)
         } else {
@@ -389,7 +385,7 @@ impl GitBase {
     fn git_with(&self, args: &[&str], index: &Path, input: Option<Vec<u8>>) -> Result<String, String> {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(&self.root).args(args).env("GIT_INDEX_FILE", index);
-        let limits = Limits::new(Duration::from_secs(300)).max_output(1 << 26);
+        let limits = Limits::hang_guarded().max_output(1 << 26);
         let run = match input {
             Some(bytes) => paddock_proc::run_bounded_with_input(cmd, bytes, limits),
             None => run_bounded(cmd, limits),

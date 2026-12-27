@@ -33,7 +33,7 @@ pub enum Failed {
     Start(String),
     /// The last try failed: how it ended, what it said, and how many tries were made.
     Tries {
-        /// `exit 22`, `timed out after 300 s`, `exit 0 but no file`.
+        /// `exit 22`, `exit 0 but no file`.
         how: String,
         /// The tail of curl's error output.
         stderr: String,
@@ -54,11 +54,11 @@ fn status_of(stdout: &str) -> u32 {
 }
 
 /// Whether a failed try is worth another: what curl calls transient (timeout, connection error) or an HTTP 408, 429 or 5xx.
-/// An exit 0 without a file, a 404, a bad URL, a full disk are not.
+/// An exit 0 without a file, a 404, a bad URL, a full disk are not, and neither is a curl that we ended.
 pub fn transient(how: &str, status: u32) -> bool {
     match exit_code(how) {
-        // Not an exit code: a signal, or our timeout ending the try.
-        None => how.starts_with("timed out"),
+        // Not an exit code: a signal, or we ended it.
+        None => false,
         // 5 proxy, 6 host, 7 connect, 18 partial file, 28 timeout, 35 TLS connect, 52 empty reply, 55 send, 56 receive.
         Some(5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56) => true,
         Some(22) => matches!(status, 408 | 429 | 500..=599),
@@ -71,14 +71,17 @@ fn forget(dest: &Path) {
     let _ = std::fs::remove_file(dest);
 }
 
+/// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`.
+const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
+
 /// Seconds curl waits to connect, when the caller's call sets no `--connect-timeout` of its own.
 pub const CONNECT_TIMEOUT_SECS: &str = "20";
 
 /// Downloads `url` into `dest` with `base` (a `curl` call that carries every option but `-o`, `-w` and the URL: `-fsSL`, limits,
 /// the environment to pass, the secrets to mask). `Ok` means curl exited 0 and `dest` exists. Each try is logged to `log`.
 ///
-/// `base`'s timeout is the TOTAL for all tries and the waits between them, measured on `clock` (it was the limit of the whole
-/// `curl --retry` run before): a try gets what is left of it, and no new try starts when the wait would pass it.
+/// However slow it is, a download goes on while bytes come: curl gives up a server that sends none for five minutes (`paddock_proc::STALL`).
+/// A try that ended after that long is not followed by another: the server had its time.
 pub fn fetch(
     env: &HashMap<String, String>,
     base: &ToolCall,
@@ -88,23 +91,19 @@ pub fn fetch(
     log: &mut dyn Write,
 ) -> Result<(), Failed> {
     let shown = base.masked(url);
-    let total = base.limit();
-    let begun = clock.elapsed();
-    let spent = |clock: &dyn Clock| clock.elapsed().saturating_sub(begun);
     let mut n = 0;
     loop {
         n += 1;
         forget(dest);
         let mut call = base
             .clone()
-            .timeout(total.saturating_sub(spent(clock)).max(Duration::from_secs(1)))
+            .args(SILENT_SERVER)
             .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url]);
         if !base.has_arg("--connect-timeout") {
             // After the URL, so the positions of the others do not move (curl takes options anywhere).
             call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
         }
-        // Logged from the call itself, so the log shows the limit curl was really given.
-        let limit = call.limit();
+        let begun = clock.elapsed();
         let ran = call.run(env, log).map_err(Failed::Start)?;
         let status = ran.stdout.as_deref().map_or(0, status_of);
         // A file that cannot be looked at is no download anybody can use: the try counts as failed and says so.
@@ -112,8 +111,7 @@ pub fn fetch(
         if ran.success && present {
             let _ = writeln!(
                 log,
-                "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {} and HTTP {status}; done.",
-                limit.as_secs(),
+                "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.",
                 ran.how
             );
             return Ok(());
@@ -125,28 +123,19 @@ pub fn fetch(
             ran.how.clone()
         };
         let stderr = tail(&ran.stderr, 3).trim().to_string();
-        let out_of_time = spent(clock) + wait_after(n) >= total;
-        let again = n < MAX_TRIES && transient(&how, status) && !out_of_time;
-        let next = if out_of_time && n < MAX_TRIES && transient(&how, status) {
-            format!("transient, but the total limit of {} s is used up", total.as_secs())
-        } else if again {
+        let had_its_time = clock.elapsed().saturating_sub(begun) >= paddock_proc::STALL;
+        let again = n < MAX_TRIES && transient(&how, status) && !had_its_time;
+        let next = if again {
             format!("transient; waiting {} s, then try {}", wait_after(n).as_secs(), n + 1)
+        } else if transient(&how, status) && had_its_time {
+            "not tried again, because this try took five minutes or more; check the network path to the server and run it again".to_string()
         } else if n >= MAX_TRIES && transient(&how, status) {
             "tries used up; check the network path to the server and run it again".to_string()
         } else {
             "not retried (not a transient error); check the URL, the tag and the access".to_string()
         };
-        let _ = writeln!(
-            log,
-            "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {how}, HTTP {status}; {next}.",
-            limit.as_secs()
-        );
+        let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {how}, HTTP {status}; {next}.");
         if !again {
-            let how = if out_of_time && transient(&how, status) && n < MAX_TRIES {
-                format!("{how}; total limit of {} s used up", total.as_secs())
-            } else {
-                how
-            };
             return Err(Failed::Tries { how, stderr, tries: n });
         }
         clock.sleep(wait_after(n));
@@ -170,7 +159,6 @@ mod tests {
         ] {
             assert!(transient(ok.0, ok.1), "{ok:?}");
         }
-        assert!(transient("timed out after 300 s", 0));
         for bad in [
             ("exit 22", 404),
             ("exit 22", 403),
@@ -178,6 +166,7 @@ mod tests {
             ("exit 37", 0),
             ("exit 23", 0),
             ("signal 9", 0),
+            ("ended, because it did not get on", 0),
             ("exit 0", 200),
         ] {
             assert!(!transient(bad.0, bad.1), "{bad:?}");
@@ -288,62 +277,44 @@ mod tests {
             assert!(!exists);
         }
 
-        /// A clock that goes on 100 s every time it is read, as a curl that takes that long would.
-        struct Ticking(std::cell::Cell<u64>, Vec<Duration>);
+        /// A clock on which every try takes `.0`.
+        struct Ticking(Duration, std::cell::Cell<Duration>);
         impl Clock for Ticking {
             fn elapsed(&self) -> Duration {
-                self.0.set(self.0.get() + 100);
-                Duration::from_secs(self.0.get())
-            }
-            fn sleep(&mut self, d: Duration) {
-                self.1.push(d);
-            }
-        }
-
-        #[test]
-        fn the_total_limit_is_for_all_tries_together_on_the_injected_clock() {
-            let d = tempfile::tempdir().unwrap();
-            let base = curl(d.path(), "printf 503; exit 22").timeout(Duration::from_secs(250));
-            let mut clock = Ticking(Default::default(), Vec::new());
-            let r = fetch(
-                &HashMap::new(),
-                &base,
-                "https://h/x",
-                &d.path().join("g"),
-                &mut clock,
-                &mut Vec::new(),
-            );
-            match r {
-                Err(Failed::Tries { how, tries, .. }) => {
-                    assert!(tries < MAX_TRIES, "{tries} tries");
-                    assert!(how.contains("total limit of 250 s used up"), "{how}");
-                }
-                other => panic!("{other:?}"),
-            }
-        }
-
-        /// A clock that reads out `secs` one by one (the last one for ever), so a test says how long each try took.
-        struct Scripted(std::cell::RefCell<Vec<u64>>);
-        impl Clock for Scripted {
-            fn elapsed(&self) -> Duration {
-                let mut v = self.0.borrow_mut();
-                let now = if v.len() > 1 { v.remove(0) } else { v[0] };
-                Duration::from_secs(now)
+                self.1.replace(self.1.get() + self.0)
             }
             fn sleep(&mut self, _: Duration) {}
         }
 
         #[test]
-        fn a_try_gets_only_what_is_left_of_the_total() {
+        fn a_slow_try_is_followed_by_another_and_one_of_five_minutes_is_not() {
+            for (took, want) in [(299, MAX_TRIES), (300, 1)] {
+                let d = tempfile::tempdir().unwrap();
+                let base = curl(d.path(), "exit 28");
+                let mut clock = Ticking(Duration::from_secs(took), Default::default());
+                let mut log = Vec::new();
+                let r = fetch(&HashMap::new(), &base, "https://h/x", &d.path().join("g"), &mut clock, &mut log);
+                assert!(matches!(r, Err(Failed::Tries { tries, .. }) if tries == want), "{took} s: {r:?}");
+            }
+        }
+
+        #[test]
+        fn curl_gives_up_a_server_that_is_silent_as_long_as_any_program_may_be() {
+            assert_eq!(SILENT_SERVER[3], paddock_proc::STALL.as_secs().to_string());
             let d = tempfile::tempdir().unwrap();
-            let base = curl(d.path(), "exit 28").timeout(Duration::from_secs(10));
-            // Reads: the start; try 1's limit; the check after try 1 (4 s spent); try 2's limit (4 s); the check after try 2.
-            let mut clock = Scripted(std::cell::RefCell::new(vec![0, 0, 4, 4, 100]));
-            let mut log = Vec::new();
-            let _ = fetch(&HashMap::new(), &base, "https://h/x", &d.path().join("g"), &mut clock, &mut log);
-            let log = String::from_utf8(log).unwrap();
-            assert!(log.contains("try 1/4 of https://h/x (limit 10 s)"), "{log}");
-            assert!(log.contains("try 2/4 of https://h/x (limit 6 s)"), "{log}");
+            let base = curl(d.path(), "echo \"$ALL\" > \"$OUT.args\"; printf 404; exit 22");
+            let dest = d.path().join("g");
+            let r = fetch(
+                &HashMap::new(),
+                &base,
+                "https://h/x",
+                &dest,
+                &mut Sleeps::default(),
+                &mut Vec::new(),
+            );
+            assert!(r.is_err());
+            let args = std::fs::read_to_string(d.path().join("g.args")).unwrap();
+            assert!(args.contains(&SILENT_SERVER.join(" ")), "{args}");
         }
 
         #[test]

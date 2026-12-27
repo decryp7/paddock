@@ -14,7 +14,6 @@ use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use paddock_proc::{Limits, run_bounded};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-use std::time::Duration;
 
 /// Whether `key` can be an entry: one line, no surrounding white space, not empty, not starting with `#` (that is a comment). A key
 /// that cannot is never in a baseline, so a site with such a key always counts as new (it cannot be baselined by mistake).
@@ -188,7 +187,7 @@ pub(super) fn git(root: &Path, args: &[&str]) -> Result<String, (String, String)
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(args);
     let failed = |e: String| (format!("Command failed: git {}", args.join(" ")), e);
-    match run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 26)) {
+    match run_bounded(cmd, Limits::hang_guarded().max_output(1 << 26)) {
         Ok(out) if out.success() => out.stdout().text().map_err(|cut| failed(cut.to_string())),
         Ok(out) => Err(failed(out.stderr().shown())),
         Err(e) => Err(failed(e.to_string())),

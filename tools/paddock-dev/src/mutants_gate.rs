@@ -348,6 +348,7 @@ pub struct Real;
 
 impl Tool for Real {
     fn mutants(&self, cwd: &Path, args: &[String], tmp: &Path) -> Result<Ran, String> {
+        // clock: matter — the job's share; what it did not reach is named as not measured
         let out = run_bounded(mutants_command(cwd, args, tmp), Limits::new(RUN_LIMIT).max_output(1 << 26))
             .map_err(|e| format!("cargo mutants could not run: {e}"))?;
         Ran::of(&out)
@@ -358,8 +359,7 @@ impl Tool for Real {
         let mut cmd = crate::git_env::git();
         cmd.args(["diff", "--relative", "--no-color", base, "HEAD", "--", "*.rs"])
             .current_dir(root.join(ws));
-        let out = run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 26))
-            .map_err(|e| format!("git diff could not run: {e}"))?;
+        let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 26)).map_err(|e| format!("git diff could not run: {e}"))?;
         if !out.success() {
             return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr().shown())));
         }
@@ -369,7 +369,7 @@ impl Tool for Real {
     fn checkout(&self, root: &Path, head: &str, tree: &Path) -> Result<(), String> {
         // A shared clone (it borrows the repository's objects, so it is quick and crosses devices: CI's temp folder is not on the checkout's disk), with the whole history: tests replay trains from `git log`. Its `origin` is
         // the repository at `root`, whose branches it holds as remote branches, which is what the safe-remove proof reads. Then `head`.
-        let step = Limits::new(Duration::from_secs(900)).max_output(1 << 22);
+        let step = Limits::hang_guarded().max_output(1 << 22);
         let mut clone = crate::git_env::git();
         clone.args(["clone", "--quiet", "--shared", "--no-checkout"]).arg(root).arg(tree);
         let out = run_bounded(clone, step).map_err(|e| format!("git clone could not run: {e}"))?;

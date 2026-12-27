@@ -13,10 +13,6 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
-/// The longest any one command may run (a cold `cargo metadata` fetches the registry index).
-const LIMIT: Duration = Duration::from_secs(600);
 
 /// What a lockfile is, and so which tool regenerates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +166,7 @@ impl Runner for Real {
             cfg!(windows),
         ));
         cmd.current_dir(dir).args(args);
-        match run_bounded(cmd, Limits::new(LIMIT).max_output(1 << 22)) {
+        match run_bounded(cmd, crate::ci_tool::build_limits().max_output(1 << 22)) {
             Ok(o) => Ran {
                 ok: o.success(),
                 tail: tail(&format!("{}\n{}", o.stderr().shown(), o.stdout().shown())),
@@ -275,7 +271,7 @@ pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
     cmd.arg("-C")
         .arg(root)
         .args(["ls-files", "--", "*Cargo.lock", "*Cargo.toml", "*package-lock.json", "*hakari.toml"]);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 24))
+    let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24))
         .map_err(|e| CliError::failure(format!("git could not list the tracked files: {e}.")))?;
     if !out.success() {
         return Err(CliError::failure(format!(

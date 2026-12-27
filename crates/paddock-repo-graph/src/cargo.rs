@@ -263,19 +263,30 @@ pub fn cargo_graph(
 #[cfg(feature = "cargo-metadata")]
 pub struct CargoCli {
     root: std::path::PathBuf,
-    timeout: std::time::Duration,
+    limits: paddock_proc::Limits,
     program: std::ffi::OsString,
 }
 
 #[cfg(feature = "cargo-metadata")]
 impl CargoCli {
-    /// For the repository at `root`, each call bounded by `timeout`.
-    pub fn new(root: impl Into<std::path::PathBuf>, timeout: std::time::Duration) -> CargoCli {
+    /// For the repository at `root`, each call ended when nothing of it moves.
+    pub fn new(root: impl Into<std::path::PathBuf>) -> CargoCli {
         CargoCli {
             root: root.into(),
-            timeout,
+            // It waits as long for the lock of another cargo as a build may be silent, and computes as long as it likes.
+            limits: paddock_proc::Limits {
+                spin: None,
+                ..paddock_proc::Limits::hang_guarded()
+                    .stall(std::time::Duration::from_secs(30 * 60))
+            },
             program: "cargo".into(),
         }
+    }
+
+    /// The same with a call that is ended after `quiet` without a move (tests).
+    pub fn stall(mut self, quiet: std::time::Duration) -> CargoCli {
+        self.limits = self.limits.stall(quiet);
+        self
     }
 
     /// The same with another `cargo` program (a full path, or a name that is not there, for tests).
@@ -304,11 +315,8 @@ impl CargoMetadata for CargoCli {
         ])
         .arg(&path);
         cmd.current_dir(path.parent().unwrap_or(&self.root));
-        let out = paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(self.timeout).max_output(1 << 28),
-        )
-        .map_err(|e| fail(e.to_string()))?;
+        let out = paddock_proc::run_bounded(cmd, self.limits.max_output(1 << 28))
+            .map_err(|e| fail(e.to_string()))?;
         if !out.success() {
             let err = out.stderr().shown();
             let tail: Vec<&str> = err.trim().lines().rev().take(3).collect();
@@ -443,7 +451,7 @@ mod tests {
             .unwrap();
         // clock: expires — the program that cargo left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
-        let cli = CargoCli::new(t.path(), limit).with_program(&cargo);
+        let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
         let why = cli.metadata("Cargo.toml").unwrap_err().to_string();
         assert!(why.contains("left behind"), "{why}");
     }

@@ -7,14 +7,16 @@
 //!   whole step;
 //! - the values to mask ([`ToolCall::secret`]): every line this module prints (the command, the stderr tail) has them replaced
 //!   by `***`;
-//! - a timeout: no program runs unbounded; at the limit its whole tree is ended (`paddock_proc`, ADR 0033);
+//! - an end that a slow machine never meets: a program is ended when nothing of it moves (`paddock_proc::Limits::hang_guarded`), one that
+//!   compiles or installs only after a longer silence ([`ToolCall::builds`]). A fixed time ([`ToolCall::timeout`]) is for a call whose time is
+//!   the matter. The whole tree is ended (ADR 0033);
 //! - one of three ways to treat its output ([`Output`]): captured (short programs; the tail is printed when it fails), streamed
 //!   to the job log as it comes (long programs such as apt-get: the log holds every line), or written to a file (a program that
 //!   leaves a daemon behind, such as `sccache --start-server`, whose server would hold a pipe open for its whole life).
 //!
 //! [`ToolCall::run`] logs one `run:` line before (the masked command line and the names, never the values, of the variables it
-//! sets) and one `ran:` line after (how it ended: the exit code, with the NTSTATUS in hex on Windows, the signal on Unix, or the
-//! timeout; and the duration). The caller decides what a failure means and prints exactly one `::error::` line for it with
+//! sets) and one `ran:` line after (how it ended: the exit code, with the NTSTATUS in hex on Windows, the signal on Unix, or why we
+//! ended it; and the duration). The caller decides what a failure means and prints exactly one `::error::` line for it with
 //! [`crate::log_text::error_line`]: the cause, then `Next step:`.
 
 use crate::log_text::describe_status;
@@ -60,6 +62,17 @@ pub const NETWORK_ENV: &[&str] = &[
     "CURL_CA_BUNDLE",
 ];
 
+/// How long nothing of a program that compiles or installs may move before it is ended: the `step_silence_min` of docs/runs.toml.
+pub const BUILD_STALL: Duration = Duration::from_secs(30 * 60);
+
+/// The limits of a program that compiles or installs: [`BUILD_STALL`], and no end for one that only computes (a long link prints nothing).
+pub fn build_limits() -> Limits {
+    Limits {
+        spin: None,
+        ..Limits::hang_guarded().stall(BUILD_STALL)
+    }
+}
+
 /// How many lines of a failed program's error output are printed.
 pub const TAIL_LINES: usize = 40;
 
@@ -92,7 +105,7 @@ pub struct ToolCall {
     env: Vec<(String, String)>,
     pass: Vec<String>,
     secrets: Vec<String>,
-    timeout: Duration,
+    limits: Limits,
     output: Output,
     cwd: Option<PathBuf>,
     unset: Vec<String>,
@@ -108,8 +121,11 @@ pub struct ToolCall {
 pub struct Ran {
     /// It exited with status 0.
     pub success: bool,
-    /// How it ended, for a person: `exit 0`, `exit 3221225477 (0xC0000005)`, `signal 9`, `timed out after 60 s`.
+    /// How it ended, for a person: `exit 0`, `exit 3221225477 (0xC0000005)`, `signal 9`, `timed out after 60 s`,
+    /// `ended, because it did not get on`.
     pub how: String,
+    /// We ended it: its time was up, nothing of it moved, or nobody could see whether anything did.
+    pub gave_up: bool,
     /// Standard output (captured runs only). After a good end it is all of it, or why it is not; after a bad one it is what there is, to show.
     pub stdout: Result<String, String>,
     /// Standard error (captured runs), or the file's text (file runs).
@@ -117,7 +133,7 @@ pub struct Ran {
 }
 
 impl ToolCall {
-    /// A call of `program` with the default limits: captured output, a two-minute timeout.
+    /// A call of `program` with the default limits: captured output, ended when nothing of it moves.
     pub fn new(program: impl Into<String>) -> ToolCall {
         let program: String = program.into();
         // Whatever a caller passes through, git never gets the variables that select a repository (crate::git_env).
@@ -132,7 +148,7 @@ impl ToolCall {
             env: Vec::new(),
             pass: Vec::new(),
             secrets: Vec::new(),
-            timeout: Duration::from_secs(120),
+            limits: Limits::hang_guarded(),
             output: Output::Capture,
             cwd: None,
             unset,
@@ -249,19 +265,26 @@ impl ToolCall {
         self
     }
 
-    /// The timeout this call has now.
-    pub fn limit(&self) -> Duration {
-        self.timeout
-    }
-
     /// Whether `arg` is one of the arguments given so far (a caller's own option, so a shared wrapper does not add a second).
     pub fn has_arg(&self, arg: &str) -> bool {
         self.args.iter().any(|a| a == arg)
     }
 
-    /// The timeout.
+    /// Ends it after this time, however well it gets on: only where the time itself is the matter, with the reason beside the call.
     pub fn timeout(mut self, timeout: Duration) -> ToolCall {
-        self.timeout = timeout;
+        self.limits = Limits::new(timeout);
+        self
+    }
+
+    /// Ends it when nothing of it moves for this long (instead of `paddock_proc::STALL`).
+    pub fn stall(mut self, quiet: Duration) -> ToolCall {
+        self.limits = self.limits.stall(quiet);
+        self
+    }
+
+    /// It compiles or installs ([`build_limits`]).
+    pub fn builds(mut self) -> ToolCall {
+        self.limits = build_limits();
         self
     }
 
@@ -322,6 +345,9 @@ impl ToolCall {
         if let Some(dir) = &self.cwd {
             cmd.current_dir(dir);
         }
+        if self.program == "git" {
+            cmd.envs(crate::git_env::SILENT_SERVER);
+        }
         for (k, v) in self.child_env(parent) {
             cmd.env(k, v);
         }
@@ -349,19 +375,25 @@ impl ToolCall {
         }
     }
 
-    fn timed_out(&self) -> String {
-        format!("timed out after {} s", self.timeout.as_secs())
+    /// How it ended, when we ended it; `not_known` says that nobody could see it.
+    fn given_up(&self, not_known: Option<&str>) -> String {
+        match not_known {
+            Some(why) => why.to_string(),
+            None if self.limits.timeout < Duration::MAX => format!("timed out after {} s", self.limits.timeout.as_secs()),
+            None => "ended, because it did not get on".to_string(),
+        }
     }
 
     fn run_captured(&self, cmd: std::process::Command) -> Result<Ran, String> {
+        let _runs = self.held.as_ref().map(|h| h.runs());
         let note = |id: Option<paddock_proc::ProcessId>| {
             if let Some(h) = &self.held {
                 h.note(id);
             }
         };
         let limits = match self.max_output {
-            Some(n) => Limits::new(self.timeout).max_output(n).stop_on_cap(),
-            None => Limits::new(self.timeout),
+            Some(n) => self.limits.max_output(n).stop_on_cap(),
+            None => self.limits,
         };
         let out = match &self.input {
             Some(bytes) => run_bounded_with_input_noting(cmd, bytes.clone(), limits, &note),
@@ -372,21 +404,25 @@ impl ToolCall {
         if self.held.as_ref().is_some_and(|h| h.given_up()) {
             return Err(format!("{} was ended, because the phase it belongs to was given up", self.program));
         }
+        if let (Some(h), Outcome::TimedOut) = (&self.held, &out.outcome) {
+            h.note_hung();
+        }
         let (success, how) = match out.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
-            Outcome::TimedOut => (false, self.timed_out()),
+            Outcome::TimedOut => (false, self.given_up(out.not_known())),
             Outcome::OutputCap => (false, "stopped at the output cap".to_string()),
         };
         Ok(Ran {
             success,
             how,
+            gave_up: out.outcome == Outcome::TimedOut,
             stdout: out.printed().map_err(|cut| cut.to_string()),
             // `how` says the end.
             stderr: out.stderr().last_words(),
         })
     }
 
-    /// Streamed or file output, through `paddock_proc::run_waited` (bounded, the whole tree ended at the timeout).
+    /// Streamed or file output, through `paddock_proc::run_waited` (within the call's limits, the whole tree ended).
     fn run_to(&self, cmd: std::process::Command, sink: Sink, file: Option<&PathBuf>) -> Result<Ran, String> {
         debug_assert!(
             self.held.is_none(),
@@ -399,17 +435,18 @@ impl ToolCall {
                 (n.0)(id);
             }
         };
-        let (outcome, cancelled) = run_waited_noting(cmd, self.timeout, sink, flag, &noted).map_err(|e| self.not_started(e))?;
+        let waited = run_waited_noting(cmd, self.limits, sink, flag, &noted).map_err(|e| self.not_started(e))?;
         let text = file.map(|p| read_tail(p, FILE_TAIL_BYTES)).unwrap_or_default();
-        let (success, how) = match outcome {
+        let (success, how) = match waited.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
-            Outcome::TimedOut if cancelled => (false, "cancelled".to_string()),
-            Outcome::TimedOut => (false, self.timed_out()),
+            Outcome::TimedOut if waited.cancelled => (false, "cancelled".to_string()),
+            Outcome::TimedOut => (false, self.given_up(waited.not_known.as_deref())),
             Outcome::OutputCap => (false, "stopped at the output cap".to_string()),
         };
         Ok(Ran {
             success,
             how,
+            gave_up: waited.outcome == Outcome::TimedOut && !waited.cancelled,
             stdout: Ok(String::new()),
             stderr: text,
         })
@@ -534,6 +571,7 @@ mod tests {
             Ok(Ran {
                 success,
                 how: how.into(),
+                gave_up: false,
                 stdout: Ok("ignored".into()),
                 stderr: stderr.into(),
             })
@@ -701,6 +739,26 @@ mod tests {
         assert!(log.contains("ran: sh (exit 3, "), "{log}");
     }
 
+    #[test]
+    fn a_build_may_be_silent_as_long_as_the_settings_of_the_repository_say() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let settings = crate::run_settings::Settings::read(&root).unwrap();
+        assert_eq!(BUILD_STALL, settings.step_silence);
+    }
+
+    /// Without a time of its own, a call that does nothing is ended as one that did not get on, captured and streamed alike.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_that_does_nothing_is_ended_without_a_time_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = parent(&[("PATH", "/usr/bin:/bin")]);
+        for output in [Output::Capture, Output::File(dir.path().join("out.txt"))] {
+            let call = ToolCall::new("sleep").args(["50"]).stall(Duration::from_secs(1)).output(output);
+            let ran = call.run(&env, &mut Vec::new()).unwrap();
+            assert_eq!((ran.gave_up, ran.how.as_str()), (true, "ended, because it did not get on"));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_waited_run_is_bounded_ends_its_tree_and_a_file_run_keeps_its_output() {
@@ -739,7 +797,7 @@ mod tests {
             "the grandchild never reported its identity, so the limit was not tested"
         );
         assert!(!ran.success);
-        assert!(ran.how.starts_with("timed out"), "{}", ran.how);
+        assert!(ran.gave_up && ran.how == "timed out after 0 s", "{}", ran.how);
         assert_eq!(ran.stderr, "started\n");
         let grandchild =
             crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit ended the run");

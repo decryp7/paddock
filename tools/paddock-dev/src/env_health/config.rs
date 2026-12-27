@@ -188,7 +188,7 @@ pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Reso
 pub fn git_lookup(cwd: &std::path::Path) -> Result<impl Fn(&str) -> Option<String> + use<>, String> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(cwd).args(["config", "--get-regexp", r"^paddock\.health\."]);
-    let limits = paddock_proc::Limits::new(std::time::Duration::from_secs(10)).max_output(1 << 14);
+    let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 14);
     let ran = paddock_proc::run_bounded(cmd, limits).map_err(|e| e.to_string())?;
     let found = git_values(&ran)?;
     Ok(move |k: &str| found.get(&k.to_ascii_lowercase()).cloned())

@@ -8,6 +8,8 @@
 //! A missing file is an empty map. A file that cannot be read as a map is an error, never an empty map: falling back to
 //! "nobody owns anything" would let the next claim take over a worktree that an agent holds.
 
+use super::note::{identity_text, parse_session};
+use paddock_proc::ProcessId;
 use paddock_proc::waiting_lock::{LockWait, NotTaken};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -46,13 +48,11 @@ pub enum Claim {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerMap {
     entries: BTreeMap<String, Entry>,
-    /// Paths an `add` is making right now (path to seconds since the epoch). `add` reserves the path under the lock, makes
-    /// the worktree without it, then confirms; a reservation older than [`PENDING_TTL`] is a crashed `add` and is ignored.
-    pending: BTreeMap<String, u64>,
+    /// Paths an `add` is making right now, with the program that makes it. `add` reserves the path under the lock, makes
+    /// the worktree without it, then confirms; the reservation of a program that is gone is a crashed `add` and is ignored. However long
+    /// an `add` takes, its reservation holds.
+    pending: BTreeMap<String, ProcessId>,
 }
-
-/// How long a reservation counts.
-pub const PENDING_TTL: u64 = 600;
 
 /// Two paths name one worktree: equal, ignoring case where the file system does (macOS, Windows).
 pub fn same_path(a: &str, b: &str) -> bool {
@@ -92,29 +92,26 @@ impl OwnerMap {
         }
     }
 
-    /// A live reservation for `path`.
-    pub fn is_pending(&self, path: &str, now: u64) -> bool {
-        self.pending
-            .iter()
-            .any(|(k, t)| same_path(k, path) && now.saturating_sub(*t) < PENDING_TTL)
+    /// A live reservation for `path`: its program is not proven gone.
+    pub fn is_pending(&self, path: &str) -> bool {
+        self.pending.iter().any(|(k, by)| same_path(k, path) && !by.has_ended())
     }
 
     /// Every live reservation.
-    pub fn pending_paths(&self, now: u64) -> Vec<String> {
-        self.pending
-            .iter()
-            .filter(|(_, t)| now.saturating_sub(**t) < PENDING_TTL)
-            .map(|(k, _)| k.clone())
-            .collect()
+    pub fn pending_paths(&self) -> Vec<String> {
+        let by: Vec<ProcessId> = self.pending.values().copied().collect();
+        let ended = paddock_proc::ended_among(&by);
+        let live = self.pending.iter().filter(|(_, by)| !ended.contains(by));
+        live.map(|(path, _)| path.clone()).collect()
     }
 
-    /// Reserves `path` for an `add` in progress; `false` when another reservation is alive.
-    pub fn reserve(&mut self, path: &str, now: u64) -> bool {
-        if self.is_pending(path, now) {
+    /// Reserves `path` for the `add` that the program `by` runs; `false` when another reservation is alive.
+    pub fn reserve(&mut self, path: &str, by: ProcessId) -> bool {
+        if self.is_pending(path) {
             return false;
         }
         self.pending.retain(|k, _| !same_path(k, path));
-        self.pending.insert(path.to_string(), now);
+        self.pending.insert(path.to_string(), by);
         true
     }
 
@@ -152,7 +149,7 @@ impl OwnerMap {
                 json!({"agent_id": e.agent_id, "agent_type": e.agent_type, "claimed": e.claimed}),
             );
         }
-        let pending: Map<String, Value> = self.pending.iter().map(|(k, t)| (k.clone(), json!(t))).collect();
+        let pending: Map<String, Value> = self.pending.iter().map(|(k, by)| (k.clone(), json!(identity_text(*by)))).collect();
         json!({"version": VERSION, "owners": Value::Object(owners), "pending": Value::Object(pending)})
     }
 
@@ -177,10 +174,12 @@ impl OwnerMap {
                 },
             );
         }
+        // A bare number is a reservation of a tool before 2026-12-27, which counted for 10 minutes.
+        let by = |v: &Value| parse_session(v.as_str()?);
         let pending = v
             .get("pending")
             .and_then(Value::as_object)
-            .map(|o| o.iter().filter_map(|(k, t)| t.as_u64().map(|t| (k.clone(), t))).collect())
+            .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), by(v)?))).collect())
             .unwrap_or_default();
         Ok(OwnerMap { entries, pending })
     }
@@ -383,23 +382,30 @@ mod tests {
     }
 
     #[test]
-    fn a_reservation_blocks_a_second_one_until_it_ends_or_goes_stale() {
+    fn a_reservation_blocks_a_second_one_until_it_ends_or_its_program_is_gone() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        // This program's number, handed on: the one that had it before is gone.
+        let gone = parse_session(&format!("{}@1", me.pid())).unwrap();
         let mut m = OwnerMap::default();
-        assert!(m.reserve("/w/a", 1000));
-        assert!(m.is_pending("/w/a", 1001));
-        assert!(!m.reserve("/w/a", 1001));
+        assert!(m.reserve("/w/a", me));
+        assert!(m.is_pending("/w/a"));
+        assert!(!m.reserve("/w/a", me));
         m.unreserve("/w/a");
-        assert!(m.reserve("/w/a", 1002));
-        // A crashed add's reservation stops counting after the TTL.
-        assert!(!m.is_pending("/w/a", 1002 + PENDING_TTL));
-        assert!(m.reserve("/w/a", 1002 + PENDING_TTL));
+        assert!(m.reserve("/w/a", gone), "nobody has it any more");
+        assert!(!m.is_pending("/w/a"), "a crashed add");
+        assert!(m.reserve("/w/b", me));
+        assert_eq!(m.pending_paths(), ["/w/b"]);
+        assert!(m.reserve("/w/a", me));
     }
 
     #[test]
     fn a_reservation_survives_a_round_trip_and_an_old_file_without_one_still_reads() {
         let (_d, s) = store();
-        s.update(|m| m.reserve("/w/a", 5)).unwrap();
-        assert!(s.read().unwrap().is_pending("/w/a", 6));
+        let me = ProcessId::of(std::process::id()).unwrap();
+        s.update(|m| m.reserve("/w/a", me)).unwrap();
+        assert!(s.read().unwrap().is_pending("/w/a"));
+        std::fs::write(s.file(), r#"{"version":1,"owners":{},"pending":{"/w/a":5}}"#).unwrap();
+        assert!(!s.read().unwrap().is_pending("/w/a"), "an older tool's");
         std::fs::write(s.file(), r#"{"version":1,"owners":{}}"#).unwrap();
         assert!(s.read().unwrap().is_empty());
     }

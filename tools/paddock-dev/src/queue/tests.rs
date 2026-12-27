@@ -1885,6 +1885,23 @@ fn a_fetch_of_a_branch_the_server_does_not_have_fails_and_an_absent_train_is_for
     assert!(e.contains("fetch") && e.contains("feat/gone"), "{e}");
 }
 
+/// The way to the server fails after the server took the push, and before it did.
+#[test]
+fn a_push_that_fails_on_its_way_is_done_when_the_server_has_the_commit() {
+    let w = World::new();
+    w.repos.branch("feat/p", "crates/x/p.rs");
+    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    g.fetch(&["main".into(), "feat/p".into()]).unwrap();
+    let head = git(&w.repos.queue, &["rev-parse", "refs/remotes/origin/feat/p"]);
+    let receives = |program: &str| git(&w.repos.queue, &["config", "remote.origin.receivepack", program]);
+    receives("f() { git receive-pack \"$@\"; exit 1; }; f");
+    g.push(&[], &head, "refs/heads/taken").unwrap();
+    assert_eq!(w.repos.origin_ref("refs/heads/taken"), head);
+    receives("f() { exit 1; }; f");
+    let why = g.push(&[], &head, "refs/heads/not-taken").unwrap_err();
+    assert!(why.contains("the server has nothing at refs/heads/not-taken"), "{why}");
+}
+
 #[test]
 fn open_makes_its_own_clone_of_the_given_url_and_resets_a_wrong_origin() {
     let w = World::new();

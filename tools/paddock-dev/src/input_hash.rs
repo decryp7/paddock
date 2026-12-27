@@ -14,7 +14,6 @@ use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The hash the binary was built from, when the wrapper passed it (`PADDOCK_DEV_HASH`).
 pub const EMBEDDED: Option<&str> = embedded_from(include_str!(concat!(env!("OUT_DIR"), "/embedded_hash.txt")));
@@ -24,8 +23,6 @@ pub const EMBEDDED: Option<&str> = embedded_from(include_str!(concat!(env!("OUT_
 pub const fn embedded_from(file: &str) -> Option<&str> {
     if file.is_empty() { None } else { Some(file) }
 }
-
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The input paths of `inputs.txt`: one per line, `#` comments and blank lines skipped, no spaces, no absolute or `..` paths.
 pub fn parse_inputs(text: &str) -> Result<Vec<String>, CliError> {
@@ -259,10 +256,10 @@ pub trait Exec {
 const MAX_REPLY: usize = 64 << 20;
 
 /// Runs `cmd` with `bytes` on its standard input through paddock-proc's bounded runner (ADR 0108 G1: one runner that takes input,
-/// its tree ended by identity at the limit, output read while it runs). A child still running at `limit`, or one that writes more
-/// than [`MAX_REPLY`], is an error; a timeout names the last of its error output.
-fn run_input(cmd: std::process::Command, bytes: &[u8], limit: Duration) -> std::io::Result<paddock_proc::Output> {
-    run_input_noting(cmd, bytes, limit, &|_| {})
+/// its tree ended by identity, output read while it runs). A child that does not end within `limits`, or one that writes more
+/// than [`MAX_REPLY`], is an error; the first names the last of its error output.
+fn run_input(cmd: std::process::Command, bytes: &[u8], limits: Limits) -> std::io::Result<paddock_proc::Output> {
+    run_input_noting(cmd, bytes, limits, &|_| {})
 }
 
 /// [`run_input`] that tells `on_start` the program's identity once it has started. The limit's clock starts after `on_start` returns,
@@ -271,28 +268,23 @@ fn run_input(cmd: std::process::Command, bytes: &[u8], limit: Duration) -> std::
 fn run_input_noting(
     cmd: std::process::Command,
     bytes: &[u8],
-    limit: Duration,
+    limits: Limits,
     on_start: &dyn Fn(Option<paddock_proc::ProcessId>),
 ) -> std::io::Result<paddock_proc::Output> {
-    let out = paddock_proc::run_bounded_with_input_noting(
-        cmd,
-        bytes.to_vec(),
-        Limits::new(limit).max_output(MAX_REPLY).stop_on_cap(),
-        on_start,
-    )
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let out = paddock_proc::run_bounded_with_input_noting(cmd, bytes.to_vec(), limits.max_output(MAX_REPLY).stop_on_cap(), on_start)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     match out.outcome {
         paddock_proc::Outcome::Exited(_) => Ok(out),
         paddock_proc::Outcome::OutputCap => Err(std::io::Error::other(format!("it wrote more than {} MiB", MAX_REPLY >> 20))),
         paddock_proc::Outcome::TimedOut => {
-            let why = not_finished(&out, limit);
+            let why = not_finished(&out);
             Err(std::io::Error::new(std::io::ErrorKind::TimedOut, why))
         }
     }
 }
 
-/// Why there is no answer of a program that met `limit`; a silent one adds nothing.
-fn not_finished(out: &paddock_proc::Output, limit: Duration) -> String {
+/// Why there is no answer of a program that a limit ended; a silent one adds nothing.
+fn not_finished(out: &paddock_proc::Output) -> String {
     let text = out.stderr().last_words();
     let keep: Vec<&str> = text.trim().lines().rev().take(5).collect();
     let said = keep.into_iter().rev().collect::<Vec<_>>().join(" | ");
@@ -301,7 +293,7 @@ fn not_finished(out: &paddock_proc::Output, limit: Duration) -> String {
     } else {
         format!("; its stderr so far: {said}")
     };
-    format!("it did not finish within {} seconds{said}", limit.as_secs())
+    format!("it {}{said}", out.unfinished().unwrap_or_default())
 }
 
 /// The real thing, through `paddock-proc` (stdin only for `git hash-object`, which reads it and ends).
@@ -319,8 +311,8 @@ impl Exec for Real {
             crate::git_env::remove_from(&mut cmd);
         }
         let out = match stdin {
-            None => run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| fail(e.to_string()))?,
-            Some(bytes) => run_input(cmd, bytes, TIMEOUT).map_err(|e| fail(e.to_string()))?,
+            None => run_bounded(cmd, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
+            Some(bytes) => run_input(cmd, bytes, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
         };
         if !out.success() {
             return Err(fail(out.stderr().shown().trim().to_string()));
@@ -339,7 +331,7 @@ impl Exec for Real {
             .current_dir(cwd)
             .env("RUSTUP_TOOLCHAIN", toolchain)
             .env("RUSTUP_AUTO_INSTALL", "0");
-        let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| fail(e.to_string()))?;
+        let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?;
         if !out.success() {
             return Err(fail(out.stderr().shown().trim().to_string()));
         }
@@ -580,6 +572,7 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::time::Duration;
 
     /// The binary embeds the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and build.rs keeps
     /// `rerun-if-env-changed` for it), and nothing when none was passed.
@@ -612,7 +605,7 @@ mod tests {
     #[test]
     fn a_run_with_input_reads_a_large_reply_while_the_child_runs() {
         let bytes = vec![b'x'; 1 << 20];
-        let out = run_input(proc_command("cat"), &bytes, Duration::from_secs(20)).expect("finishes");
+        let out = run_input(proc_command("cat"), &bytes, Limits::hang_guarded()).expect("finishes");
         assert_eq!(out.stdout().bytes().unwrap().len(), bytes.len());
     }
 
@@ -621,10 +614,13 @@ mod tests {
         use paddock_proc::{Outcome, Output};
         let told = |words| {
             let out = Output::fake(Outcome::TimedOut, "", words).stopped();
-            not_finished(&out, Duration::from_secs(3))
+            not_finished(&out)
         };
-        assert_eq!(told(""), "it did not finish within 3 seconds");
-        assert_eq!(told("a\nb\n"), "it did not finish within 3 seconds; its stderr so far: a | b");
+        assert_eq!(told(""), "it was ended, because it did not get on within its limits");
+        assert_eq!(
+            told("a\nb\n"),
+            "it was ended, because it did not get on within its limits; its stderr so far: a | b"
+        );
     }
 
     #[test]
@@ -1062,7 +1058,7 @@ mod tests {
                 crate::test_sleeper::reported(&report).is_some()
             }));
         };
-        let err = run_input_noting(cmd, b"x", Duration::from_millis(500), &wait_for_grandchild).unwrap_err();
+        let err = run_input_noting(cmd, b"x", Limits::new(Duration::from_millis(500)), &wait_for_grandchild).unwrap_err();
         assert!(
             reported_in_time.get(),
             "the grandchild never reported its identity, so the limit was not tested"

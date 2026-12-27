@@ -289,9 +289,7 @@ fn on_the_real_tree_a_shared_action_that_runs_dev_ci_reaches_every_app() {
     // From --compare: conformance/ci/build-folder.sh (run by kit.sh's `build-folder)` branch) reached no app. kit.sh is gone (670): the
     // action runs `./dev ci build-folder` itself, and the action file is what an app's gates read.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let files: Vec<String> =
-        paddock_repo_graph::History::tracked_files(&paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(60)))
-            .unwrap();
+    let files: Vec<String> = paddock_repo_graph::History::tracked_files(&paddock_repo_graph::GitHistory::new(&root)).unwrap();
     let read = crate::repo_model::GitBulk::new(&root, None);
     let mut a = adapter();
     a.apps = crate::plan::apps_of(&files);

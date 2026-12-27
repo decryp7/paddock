@@ -7,7 +7,6 @@
 use paddock_dev::plan::read_graph;
 use paddock_repo_graph::{GitHistory, parse_targets};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -31,7 +30,7 @@ fn doctested(json: &str, root: &str) -> Vec<String> {
 #[test]
 fn graph_every_library_target_has_doctests_off() {
     let root = root();
-    let history = GitHistory::new(&root, Duration::from_secs(120));
+    let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
     let abs = paddock_testkit::path::text(paddock_env::winpath::real(&root).unwrap());
     assert!(

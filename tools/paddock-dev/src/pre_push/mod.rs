@@ -164,8 +164,6 @@ impl PrePushArgs {
     }
 }
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// A pushed commit checked out in a folder of its own: locked while this run lives, unlocked and removed when it is dropped, with the
 /// build folder that `gen check` made for it ([`remove_tree`]).
 struct Detached {
@@ -696,7 +694,7 @@ fn command_in(
         around: crate::run_step::around(&root, &env),
     };
     let queue_stall = crate::run_step::queue_stall(&env);
-    let history = GitHistory::new(&work, GIT_TIMEOUT);
+    let history = GitHistory::new(&work);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
     let (graph, plan) = planned_with_graph(&work, &history, &req).map_err(|e| {

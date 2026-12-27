@@ -4,7 +4,6 @@ use super::{Seen, World};
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
 
 /// The interface names that exist on a Docker host and never inside a container with a network of its own: the default bridge, a
 /// user-defined bridge and the host side of a container's pair.
@@ -70,7 +69,7 @@ pub fn results_service_seen(env: &HashMap<String, String>) -> Seen {
     config.push_str("\"\nconnect-timeout = 4\nmax-time = 8\nwrite-out = \"%{http_code}\"\n");
     let mut cmd = paddock_proc::command("curl");
     cmd.args(["-q", "-K", "-"]);
-    match paddock_proc::run_bounded_with_input(cmd, config.into_bytes(), paddock_proc::Limits::new(Duration::from_secs(15))) {
+    match paddock_proc::run_bounded_with_input(cmd, config.into_bytes(), paddock_proc::Limits::hang_guarded()) {
         Err(e) => Seen::Failed(format!("curl could not run: {e}")),
         Ok(out) => match out.stdout().text().map(|code| code.trim().parse::<u16>()) {
             Err(cut) => Seen::Failed(format!("what the results service answered is not known: {cut}")),

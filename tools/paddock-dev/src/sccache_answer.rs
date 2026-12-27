@@ -77,6 +77,7 @@ mod tests {
         Ok(Ran {
             success: true,
             how: "exit 0".into(),
+            gave_up: false,
             stdout: Ok(stdout.into()),
             stderr: String::new(),
         })
@@ -118,6 +119,7 @@ mod tests {
                 Ok(Ran {
                     success: false,
                     how: "exit 2".into(),
+                    gave_up: false,
                     stdout: Ok(String::new()),
                     stderr: "\nsccache: error: failed to get stats from server\nsccache: caused by: Failed to fill whole buffer\n".into(),
                 }),
@@ -130,6 +132,7 @@ mod tests {
                 Ok(Ran {
                     success: true,
                     how: "exit 0".into(),
+                    gave_up: false,
                     stdout: Err("cut off".into()),
                     stderr: String::new(),
                 }),
