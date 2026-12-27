@@ -41,7 +41,7 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 5] = ["os", "workspace", "filter", "stress", "rehearsal"];
+pub const INPUTS: [&str; 7] = ["os", "workspace", "filter", "stress", "rehearsal", "tool_hash", "own_tool"];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
 pub const ARTIFACT: &str = "run-test-results";
@@ -80,6 +80,15 @@ impl Os {
             Os::Windows => "windows",
         }
     }
+
+    /// The tool's file in the store, for the runner of this OS.
+    pub fn tool_file(self) -> &'static str {
+        match self {
+            Os::Linux => "paddock-dev-x86_64-unknown-linux-gnu",
+            Os::Macos => "paddock-dev-aarch64-apple-darwin",
+            Os::Windows => "paddock-dev-x86_64-pc-windows-msvc.exe",
+        }
+    }
 }
 
 /// The command line.
@@ -103,6 +112,10 @@ pub struct RunTestArgs {
     /// happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
     #[arg(long, conflicts_with = "new")]
     pub rehearsal: bool,
+    /// Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool
+    /// together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch.
+    #[arg(long)]
+    pub own_tool: bool,
     /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the
     /// pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
@@ -140,6 +153,8 @@ pub struct Request {
     pub stress: u32,
     /// Whether the run takes the path of a release tag.
     pub rehearsal: bool,
+    /// Whether the job builds the branch's own `./dev`, whatever main has published.
+    pub own_tool: bool,
     /// The branch, without `refs/heads/`.
     pub git_ref: String,
     /// The longest the command takes.
@@ -148,13 +163,19 @@ pub struct Request {
 
 impl Request {
     /// The workflow inputs, in [`INPUTS`]' order.
-    pub fn inputs(&self) -> Vec<(String, String)> {
+    pub fn inputs(&self, tool: &Tool) -> Vec<(String, String)> {
+        let (hash, own) = match tool {
+            Tool::Mains(hash) => (hash.clone(), String::new()),
+            Tool::Own(why) => (String::new(), why.clone()),
+        };
         let values = [
             self.os.input().to_string(),
             self.workspace.clone(),
             self.filter.clone(),
             self.stress.to_string(),
             self.rehearsal.to_string(),
+            hash,
+            own,
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
     }
@@ -162,6 +183,78 @@ impl Request {
     /// What runs, for the log lines.
     fn what(&self) -> String {
         format!("{} {}", self.workspace, self.filter)
+    }
+}
+
+/// Whose `./dev` a run's job starts: its setup, its flags, its test step. The tests are built from the branch either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tool {
+    /// The one main's CI published, by its hash. Nothing of the tool is compiled in the job.
+    Mains(String),
+    /// The branch's own, built in the job, and why.
+    Own(String),
+}
+
+impl std::fmt::Display for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Tool::Mains(hash) => write!(f, "main's tool {hash}"),
+            Tool::Own(why) => write!(f, "the branch's own tool ({why})"),
+        }
+    }
+}
+
+/// The tool for `req`. Main's hash and the store are asked only when they matter. A measurement branch may lack the very guards it
+/// measures, so its own tool never runs in a job: without main's the run is refused. Any other branch then builds its own.
+pub fn choose_tool(
+    req: &Request,
+    knows_input: bool,
+    main: &dyn Fn() -> Result<String, String>,
+    published: &mut dyn FnMut(&str) -> Result<bool, String>,
+) -> Result<Tool, String> {
+    if req.rehearsal {
+        return Ok(Tool::Own("a rehearsal builds it from source, as a release does".into()));
+    }
+    if req.own_tool {
+        return Ok(Tool::Own("--own-tool".into()));
+    }
+    let mut mains = || {
+        if !knows_input {
+            return Err(format!(
+                ".gitea/workflows/{WORKFLOW} on {} cannot be told to use main's tool: merge origin/main into the branch and push it",
+                req.git_ref
+            ));
+        }
+        let hash = main()?;
+        match published(&hash) {
+            Ok(true) => Ok(hash),
+            Ok(false) => Err(format!(
+                "main's tool {hash} isn't published for {} yet: start it again in a few minutes",
+                req.os.input()
+            )),
+            Err(e) => Err(format!("whether main's tool {hash} is published is not known: {e}")),
+        }
+    };
+    match mains() {
+        Ok(hash) => Ok(Tool::Mains(hash)),
+        Err(why) if crate::trailers::is_measurement(&req.git_ref) => Err(format!(
+            "{} is a measurement branch and runs only with main's tool. {why}",
+            req.git_ref
+        )),
+        Err(why) => Ok(Tool::Own(why)),
+    }
+}
+
+/// Main's store of the tool below a server, as `dev` names it (`download_any`); a test holds the two equal.
+pub const TOOL_STORE: &str = "api/packages/paddock-build-inputs/generic/paddock-dev";
+
+/// Whether main's store has the tool of `hash` for `os`: its checksum file is read, the first one `dev` asks for.
+fn is_published(http: &mut dyn crate::http::Http, server: &str, token: &str, os: Os, hash: &str) -> Result<bool, String> {
+    let url = format!("{}/{TOOL_STORE}/{hash}/{}.sha256", server.trim_end_matches('/'), os.tool_file());
+    match http.get_text(&url, token) {
+        Ok(_) => Ok(true),
+        Err(e) if crate::wait::http_status(&e) == Some(404) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -231,31 +324,52 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     if max.is_zero() || max > crate::wait::MAX_LIMIT {
         return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
     }
+    let git_ref = branch(&a.git_ref)?;
+    refuse_own_tool(a, &git_ref)?;
     Ok(Request {
         os,
         workspace: workspace(&given(&a.workspace))?,
         filter: filter(&given(&a.filter))?,
         stress,
         rehearsal: a.rehearsal,
-        git_ref: branch(&a.git_ref)?,
+        own_tool: a.own_tool,
+        git_ref,
         max,
     })
+}
+
+/// A measurement branch never runs a tool of its own in a job: the guards it took out would be missing in the job's own steps, not only in
+/// the test.
+fn refuse_own_tool(a: &RunTestArgs, git_ref: &str) -> Result<(), String> {
+    let flag = if a.own_tool {
+        "--own-tool"
+    } else if a.rehearsal {
+        "--rehearsal"
+    } else {
+        return Ok(());
+    };
+    if !crate::trailers::is_measurement(git_ref) {
+        return Ok(());
+    }
+    Err(format!(
+        "{flag} builds the branch's own ./dev, and {git_ref} is a measurement branch: its tool may lack a guard, and the job's own steps run \
+         with it. Next step: leave {flag} away, the job then uses main's tool; to show what a guard of the tool does, write the proof as a \
+         test of the function and name it with --filter"
+    ))
 }
 
 /// Reads a file of the ref's tree: `Ok(None)` when the tree has no such file.
 pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
-/// Whether the workflow file declares the `rehearsal` input.
-fn declares_rehearsal(workflow: &str) -> bool {
-    yaml_rust2::YamlLoader::load_from_str(workflow).is_ok_and(|docs| {
-        docs.iter()
-            .any(|d| !d["on"]["workflow_dispatch"]["inputs"]["rehearsal"].is_badvalue())
-    })
+/// Whether the workflow file declares the input `name`.
+fn declares(workflow: &str, name: &str) -> bool {
+    yaml_rust2::YamlLoader::load_from_str(workflow)
+        .is_ok_and(|docs| docs.iter().any(|d| !d["on"]["workflow_dispatch"]["inputs"][name].is_badvalue()))
 }
 
-/// Whether the ref's tree can run the request: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
+/// Whether the ref's tree can run the request, and then whether its workflow can be told to use main's tool: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
 /// configuration has the `ci` profile (the hang guard the workflow runs under). `Err` names what is missing and the next step.
-pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
+pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
     let wf = format!(".gitea/workflows/{WORKFLOW}");
     let Some(workflow) = read(&wf)? else {
         return Err(format!(
@@ -263,7 +377,7 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
             req.git_ref
         ));
     };
-    if req.rehearsal && !declares_rehearsal(&workflow) {
+    if req.rehearsal && !declares(&workflow, "rehearsal") {
         return Err(format!(
             "{wf} on {} has no input `rehearsal`, so --rehearsal would run the ordinary path: merge origin/main into the branch and push it",
             req.git_ref
@@ -286,7 +400,7 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
             "{config} has no [profile.ci]: the run would have no hang guard (its slow-timeouts); add the profile to the workspace first"
         ));
     }
-    Ok(())
+    Ok(declares(&workflow, "tool_hash"))
 }
 
 // ---- the stress log ----
@@ -522,6 +636,8 @@ pub struct RunReport {
     pub not_measured: CouldNotLook,
     /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
     pub release_path: Option<String>,
+    /// Whose `./dev` the job started, as its log says; `None`: the log does not say it.
+    pub tool: Option<String>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -730,6 +846,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             ran: Err("the run has not finished".to_string()),
             not_measured: CouldNotLook::Unknown("the run has not finished".to_string()),
             release_path: None,
+            tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -756,6 +873,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             ran: Err("the run has no job that ran".to_string()),
             not_measured: CouldNotLook::Unknown("the run has no job that ran".to_string()),
             release_path: None,
+            tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -827,8 +945,15 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         ran,
         not_measured,
         release_path: log.as_deref().and_then(release_path),
+        tool: log.as_deref().and_then(tool_line),
         verdict,
     })
+}
+
+/// Whose tool the step `Tests (stress)` of run-test.yml started, as it printed it (read as [`release_path`] reads its line).
+fn tool_line(log: &str) -> Option<String> {
+    log.lines()
+        .find_map(|raw| Some(plain(raw).strip_prefix("::notice::run-test: ./dev is ")?.trim_end().to_string()))
 }
 
 /// What the step `The release path was taken` of run-test.yml printed. The runner writes the step's own text into the log too (`echo "::notice::...`),
@@ -945,6 +1070,9 @@ impl RunReport {
                 _ => "no job ran".to_string(),
             }
         );
+        if self.job.is_some() {
+            t.push_str(&format!("tool: {}\n", self.tool.as_deref().unwrap_or("not named in the log")));
+        }
         let mut blind = self.not_measured.tests();
         for ((bin, test), r) in &self.stress.tests {
             t.push_str(&format!(
@@ -1036,6 +1164,7 @@ impl RunReport {
             "asked": self.asked,
             "head": self.head,
             "release_path": self.release_path,
+            "tool": self.tool,
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
@@ -1090,10 +1219,15 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
             CliError::usage(format!("origin/{} is not in this checkout.", req.git_ref))
                 .with_hint("Push the branch, then `git fetch origin`; the run tests the pushed commit.")
         })?;
-    check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
+    let knows_input = check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
+    let tool = choose_tool(&req, knows_input, &|| crate::tool_cache::main_hash(&root), &mut |hash| {
+        is_published(&mut crate::wait::CurlHttp, &a.server, &token, req.os, hash)
+    })
+    .map_err(|e| CliError::failure(format!("not dispatched: {e}.")).with_hint(hint))?;
     // ER-27: one start and one end line, sharing the request as their key.
     let path = if req.rehearsal { " (release rehearsal)" } else { "" };
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
+    eprintln!("run-test: the job runs with {tool}");
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
     let end = |outcome: &str| {
         eprintln!(
@@ -1143,7 +1277,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         &mut http,
         &d,
         WORKFLOW,
-        &req.inputs(),
+        &req.inputs(&tool),
         &mut super::dispatch::system_clock(),
         Some(&mut health),
         &mut std::io::stderr(),
@@ -1212,7 +1346,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let mut data = report.data();
     data["request"] = json!({
         "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
-        "rehearsal": req.rehearsal, "ref": req.git_ref,
+        "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
     });
     Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))
 }

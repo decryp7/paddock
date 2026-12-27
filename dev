@@ -610,6 +610,24 @@ hash=$({ git -C "$root" ls-tree HEAD -- $inputs; printf '%s\n%s\n' "$compiler" "
 # shellcheck disable=SC2086
 dirty=$(git -C "$root" status --porcelain --untracked-files=all -- $inputs)
 
+# PADDOCK_DEV_EXACT_HASH: this job runs the tool of that hash and no other: from the tool cache, else from main's store, which only main's CI
+# writes; checked as every cached or downloaded tool is. Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names
+# main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
+# without a read token: they build their own (ADR 0022).
+exact=${PADDOCK_DEV_EXACT_HASH:-}
+if [ -n "$exact" ]; then
+  case $exact in *[!0-9a-f]*) _bad=1 ;; *) _bad= ;; esac
+  if [ -n "$_bad" ] || [ "${#exact}" -ne 40 ]; then
+    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH is no hash of a tool (40 of 0-9 and a-f). Next step: pass the hash that './dev self hash' prints in a checkout of main, or unset it." >&2
+    exit 2
+  fi
+  if strict_run || [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
+    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH names a tool to fetch, but this run builds its own from source (a release, a rehearsal, PADDOCK_DEV_FRESH=1, or no read token). Next step: unset one of the two." >&2
+    exit 2
+  fi
+  hash=$exact dirty=''
+fi
+
 # The inputs of the hash that are not the tracked files, one line, so a miss (a binary published under another hash) can be
 # explained from the logs alone (ER-27): the compiler release, the names (never the values) of the hashed environment variables,
 # and the digests of the cargo config files. Built by the shell alone (it was eight programs and four forks per call, ER-20).
@@ -852,19 +870,18 @@ download_enabled() {
     *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
   esac
 }
-# download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
+# download_prebuilt <package base> <tier name> [what comes next]: one tier. Without the third argument the caller builds.
 download_prebuilt() {
   _base=$1
   _tier=$2
-  _then="building it"
-  [ -z "${3:-}" ] || _then="trying the ci tier"
+  _then=${3:-building it}
   _tmo=${PADDOCK_DEV_DOWNLOAD_TIMEOUT:-60}
   command -v curl >/dev/null 2>&1 || {
-    echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Building it." >&2
+    echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Next: $_then." >&2
     return 1
   }
   if ! mkdir -p "$cache" || ! _dl=$(mktemp -d "$cache/.download.XXXXXX"); then
-    echo "::notice::./dev cannot write the cache folder $cache, so it cannot keep a download. Building it." >&2
+    echo "::notice::./dev cannot write the cache folder $cache, so it cannot keep a download. Next: $_then." >&2
     return 1
   fi
   # Whether a token exists, without its value ever reaching a trace (a subshell with tracing off).
@@ -922,11 +939,15 @@ download_prebuilt() {
 # its bounded wait (connect timeout 10 s, PADDOCK_DEV_DOWNLOAD_TIMEOUT per file) and the build.
 download_any() {
   _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  if [ -n "$exact" ]; then
+    download_prebuilt "$_main" "main store" "this run ends, because it may use no other tool"
+    return
+  fi
   if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ]; then
     download_prebuilt "$_main" "main store"
     return
   fi
-  download_prebuilt "$_main" "main store" more || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
+  download_prebuilt "$_main" "main store" "trying the ci tier" || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
 }
 
 # restart_or_fail <build status> <the wrapper's arguments>: 75 starts the wrapper over once (the compiler changed under the build),
@@ -1033,6 +1054,10 @@ fi
 if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
   fetched=
   if download_enabled && download_any; then fetched=1; fi
+  if [ -z "$fetched" ] && [ -n "$exact" ]; then
+    echo "::error::./dev: paddock-dev $exact for $host is neither in the tool cache $cache nor to be had from main's store (the lines above say why, or this run may not download), and PADDOCK_DEV_EXACT_HASH allows no other tool. Next step: when main has just moved, its CI is still publishing it: start this again in a few minutes." >&2
+    exit 1
+  fi
   if [ -z "$fetched" ]; then
     # One build folder per compiler (never one that spans two): cargo's own lock on it serialises builds of one compiler, a
     # change to an input rebuilds only the tool's own crate (warm), and a build of another compiler cannot meet its rlibs (run 8027:

@@ -434,6 +434,95 @@ fn a_shell_trace_of_a_download_never_prints_the_token() {
     assert!(!err.contains("trace-secret-token-9876"), "the token reached the trace");
 }
 
+// ---- one tool and no other: `PADDOCK_DEV_EXACT_HASH` ----
+
+/// The hash of another tool than this checkout's, as main's is for a branch that changes the tool.
+const MAINS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Main's store with the tool under [`MAINS`]; the tool claims `embedded`, and its checksum is `sha` or the right one.
+fn store_of_mains(s: &Setup, embedded: &str, sha: Option<String>) -> Server {
+    let body = published_tool(embedded);
+    let sha = sha.unwrap_or_else(|| sha256_of(&body, s.scratch.path()));
+    let file = format!("/generic/paddock-dev/{MAINS}/paddock-dev-test-host");
+    Server::start(vec![
+        (file.clone(), Reply::Body(body)),
+        (
+            format!("{file}.sha256"),
+            Reply::Body(format!("{sha}  paddock-dev-test-host\n").into_bytes()),
+        ),
+    ])
+}
+
+#[test]
+fn the_named_tool_is_used_and_not_the_one_of_this_checkout_also_with_uncommitted_changes() {
+    let s = setup();
+    let server = store_of_mains(&s, MAINS, None);
+    std::fs::write(s.f.root().join("tools/paddock-dev/src/main.rs"), "fn main() { changed }\n").unwrap();
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    let (code, out, err) = s.run(&server, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(!s.built(), "{err}");
+    // From then on it is in the machine's cache: the store isn't asked again.
+    let before = server.requests().len();
+    assert_eq!(s.run(&server, &env).0, 0);
+    assert_eq!(server.requests().len(), before);
+}
+
+/// Every way the named tool can be missing or wrong ends the run: no build, no tool of the CI tier, no cached tool of another hash.
+#[test]
+fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
+    let s = setup();
+    let ci = store_of_mains(&s, MAINS, None);
+    let cases = [
+        (Server::start(vec![]), "not published"),
+        (store_of_mains(&s, MAINS, Some("0".repeat(64))), "checksum"),
+        (store_of_mains(&s, &s.hash, None), "is not for hash"),
+    ];
+    for (server, want) in cases {
+        let (code, out, err) = s.run(
+            &server,
+            &[
+                ("PADDOCK_DEV_DOWNLOAD", "1"),
+                ("PADDOCK_DEV_EXACT_HASH", MAINS),
+                ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
+            ],
+        );
+        assert_eq!((code, out.as_str()), (1, ""), "{want}: {err}");
+        assert!(err.contains(want) && err.contains("this run ends"), "{want}: {err}");
+        assert!(
+            err.contains("PADDOCK_DEV_EXACT_HASH allows no other tool") && err.contains("in a few minutes"),
+            "{err}"
+        );
+        assert!(!s.built(), "{want}: {err}");
+    }
+    assert_eq!(ci.requests(), Vec::<String>::new());
+}
+
+/// A release builds its own tool, whatever else is said; and a value that is no hash is no answer.
+#[test]
+fn a_named_tool_is_refused_in_a_run_that_builds_from_source_and_when_it_is_no_hash() {
+    let s = setup();
+    let server = store_of_mains(&s, MAINS, None);
+    for (hash, more) in [
+        (MAINS, ("PADDOCK_DEV_DOWNLOAD", "0")),
+        (MAINS, ("GITHUB_REF", "refs/tags/v1.0.0")),
+        (MAINS, ("PADDOCK_TAG_REHEARSAL", "1")),
+        (MAINS, ("PADDOCK_DEV_FRESH", "1")),
+        ("main", ("PADDOCK_DEV_DOWNLOAD", "1")),
+        (&MAINS[1..], ("PADDOCK_DEV_DOWNLOAD", "1")),
+        ("../3456789abcdef0123456789abcdef01234567x", ("PADDOCK_DEV_DOWNLOAD", "1")),
+    ] {
+        let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_EXACT_HASH", hash), more]);
+        assert_eq!((code, out.as_str()), (2, ""), "{hash} {more:?}: {err}");
+        assert!(
+            err.contains("::error::./dev: PADDOCK_DEV_EXACT_HASH") && err.contains("Next step:"),
+            "{err}"
+        );
+        assert!(!s.built(), "{err}");
+    }
+    assert_eq!(server.requests(), Vec::<String>::new());
+}
+
 // ---- the CI tier (ADR 0126, decisions 3, 4 and 6): `PADDOCK_DEV_CI_PACKAGES`, tried after the main store ----
 
 impl Setup {
