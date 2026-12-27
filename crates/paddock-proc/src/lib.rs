@@ -76,6 +76,7 @@ pub mod queue_stall;
 #[cfg(any(test, feature = "test-support"))]
 pub mod recorded;
 mod run;
+mod run_watch;
 mod runstate;
 pub mod scope;
 pub mod self_test;

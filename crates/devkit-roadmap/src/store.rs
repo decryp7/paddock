@@ -573,10 +573,7 @@ impl Store {
         if out.success() {
             return Ok(out);
         }
-        Err(match out.outcome {
-            Outcome::TimedOut => "git was ended because it did not get on".into(),
-            _ => first_words(&out.stderr().shown(), &out.stdout().shown()),
-        })
+        Err(why_not(&out))
     }
 
     /// Which files of the folder git sees as changed.
@@ -898,6 +895,17 @@ fn read_file(path: &Path) -> Result<Option<String>, Error> {
     }
 }
 
+/// Why a git did not end well.
+fn why_not(out: &Output) -> String {
+    match (out.outcome, out.not_known()) {
+        (Outcome::TimedOut, Some(why)) => {
+            format!("git was ended, and whether it had stopped is not known: {why}")
+        }
+        (Outcome::TimedOut, None) => "git was ended because it did not get on".into(),
+        _ => first_words(&out.stderr().shown(), &out.stdout().shown()),
+    }
+}
+
 /// The first line of what git printed, without its prefix.
 fn first_words(stderr: &str, stdout: &str) -> String {
     let line = |text: &str| {
@@ -913,4 +921,24 @@ fn first_words(stderr: &str, stdout: &str) -> String {
     line(stderr)
         .or_else(|| line(stdout))
         .unwrap_or_else(|| "git said nothing".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_git_of_which_nobody_knows_whether_it_had_stopped_is_not_said_to_have_stopped() {
+        let out = || Output::fake(Outcome::TimedOut, "", "fatal: no");
+        assert_eq!(why_not(&out()), "git was ended because it did not get on");
+        let unknown = why_not(&out().ended_unknown("nobody could look"));
+        assert!(
+            unknown.ends_with("whether it had stopped is not known: nobody could look"),
+            "{unknown}"
+        );
+        assert_eq!(
+            why_not(&Output::fake(Outcome::fake_exit(1), "", "fatal: no")),
+            "no"
+        );
+    }
 }

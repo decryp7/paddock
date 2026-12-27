@@ -10,6 +10,7 @@
 )]
 
 use crate::identity::ProcessId;
+use crate::run_watch::{RunWatch, Why};
 use crate::tree::kill_tree;
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -21,9 +22,13 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// No output, no CPU and no bytes read or written in the whole process tree for this long is a hang (user decision 699).
 pub const STALL: Duration = Duration::from_secs(5 * 60);
-/// CPU with no new output and no bytes read or written for this long is a program that spins (user decision 707). The same for
-/// every outside program and step; nothing sets a shorter one. Tests have nextest's 15 minutes of wall time instead.
+/// This much processor time with no new output and no bytes read or written is a program that spins (user decision 707). It is not the time
+/// that passes: a slow machine gives a healthy program little of it. The same for every outside program and step; nothing sets a shorter one.
+/// Tests have nextest's 15 minutes of wall time instead.
 pub const SPIN: Duration = Duration::from_secs(15 * 60);
+/// No output and no byte read or written for this long ends a watched run, whatever processor time it uses. A program that asks a silent server
+/// again and again needs so little of it that a spin would show after days.
+pub(crate) const SILENT: Duration = Duration::from_secs(60 * 60);
 /// How long to wait for the pipes to close after the tree was ended (a helper that left the tree may still hold them).
 pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
 
@@ -32,9 +37,11 @@ pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
 pub struct Limits {
     /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock).
     pub timeout: Duration,
-    /// End the run when the tree wrote no output, used no CPU and read or wrote no bytes for this long ([`crate::hang`]).
+    /// End the run when the tree wrote no output, used no CPU and read or wrote no bytes for this long ([`crate::hang`]). The same time ends a
+    /// run whose program nobody could look at ([`Output::not_known`]), and, after the program's own end, one whose output another program
+    /// goes on holding ([`Printed::text`] says so). An hour without output and without a byte read or written ends it in any case.
     pub stall: Option<Duration>,
-    /// With [`Limits::stall`]: end the run when the tree used CPU but wrote no output and read or wrote no bytes for this long.
+    /// With [`Limits::stall`]: end the run when the tree used this much processor time and wrote no output and read or wrote no bytes.
     pub spin: Option<Duration>,
     /// Most bytes kept of each of stdout and stderr; the rest is read and dropped so the child never blocks on a full
     /// pipe.
@@ -60,6 +67,7 @@ impl Limits {
 
     /// The limits of an outside program (npm, git, a compiler) whose run time nobody can know (user decisions 693, 699 and 707): no
     /// wall clock; it is ended when nothing in its tree moves for [`STALL`], or when it spins for [`SPIN`]. A slow machine never ends it.
+    /// Every run has an end all the same: see [`Limits::stall`].
     pub fn hang_guarded() -> Limits {
         let mut l = Limits::new(Duration::MAX).stall(STALL);
         l.spin = Some(SPIN);
@@ -96,7 +104,8 @@ impl Limits {
 pub enum Outcome {
     /// The program exited on its own (any status).
     Exited(ExitStatus),
-    /// It did not finish within [`Limits::timeout`] and its tree was ended.
+    /// It did not finish within [`Limits::timeout`] or [`Limits::stall`] and its tree was ended. [`Output::not_known`] says whether it is
+    /// known that it had stopped.
     TimedOut,
     /// It wrote more than [`Limits::max_output`] and [`Limits::stop_on_cap`] ended its tree.
     OutputCap,
@@ -128,6 +137,8 @@ pub struct Output {
     stdout_cut: Option<Cut>,
     /// Why a part of the error output is missing.
     stderr_cut: Option<Cut>,
+    /// See [`Output::not_known`].
+    not_known: Option<String>,
 }
 
 /// A program's text that is not known to be whole. Whoever decides on such a text would decide on something that is not known.
@@ -147,6 +158,8 @@ enum Missing {
     Unread(String),
     /// The run ended the program before it had closed the stream.
     Stopped,
+    /// The run ended the program, and whether it had stopped is not known; why ([`Output::not_known`]).
+    NotKnown(String),
     /// The program ended by itself, and another one still held the stream when the time was up. Nobody knows whether more was to come.
     Held,
 }
@@ -168,6 +181,10 @@ impl std::fmt::Display for Cut {
             Missing::Stopped => write!(
                 f,
                 "{program} was ended before it was done, so its {stream} is not whole. Try again; if it is ended again, find out what it waits for"
+            ),
+            Missing::NotKnown(why) => write!(
+                f,
+                "{program} was ended, so its {stream} is not whole, and whether it had stopped is not known: {why}. Try again; if it says the same, look at the machine and at whom it asks"
             ),
             Missing::Held => write!(
                 f,
@@ -248,7 +265,9 @@ impl<'a> Printed<'a> {
         };
         let what = match cut.missing {
             Missing::Held => "perhaps not all of it",
-            Missing::Over(_) | Missing::Unread(_) | Missing::Stopped => "not all of it",
+            Missing::Over(_) | Missing::Unread(_) | Missing::Stopped | Missing::NotKnown(_) => {
+                "not all of it"
+            }
         };
         format!("{}\n({what}: {cut})", text.trim_end())
             .trim_start()
@@ -256,7 +275,8 @@ impl<'a> Printed<'a> {
     }
 
     /// Like [`shown`](Self::shown), for a message that says itself how the program ended ("failed (signal 9): its last words"): what a program
-    /// wrote until it was ended stands there without a second word about its end. A part that got lost is still marked.
+    /// wrote until it was ended stands there without a second word about its end. A part that got lost is still marked, and so is an end of
+    /// which nobody knows whether the program had stopped.
     pub fn last_words(self) -> String {
         match self.cut {
             Some(cut) if cut.missing == Missing::Stopped => {
@@ -268,6 +288,13 @@ impl<'a> Printed<'a> {
 }
 
 impl Output {
+    /// Why it is not known whether the program had stopped when it was ended ([`Outcome::TimedOut`]): nobody could look at it, or it showed
+    /// nothing but a little processor time for an hour. `None` when it is known, and when it ended by itself. Whoever writes about the end
+    /// of a run says this and not that the program hung.
+    pub fn not_known(&self) -> Option<&str> {
+        self.not_known.as_deref()
+    }
+
     /// It exited with status 0.
     pub fn success(&self) -> bool {
         matches!(self.outcome, Outcome::Exited(s) if s.success())
@@ -282,7 +309,18 @@ impl Output {
             stderr: stderr.into(),
             stdout_cut: None,
             stderr_cut: None,
+            not_known: None,
         }
+    }
+
+    /// The same run, whose program was ended without anybody knowing whether it had stopped; `why`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ended_unknown(mut self, why: &str) -> Output {
+        self.outcome = Outcome::TimedOut;
+        self.not_known = Some(why.into());
+        self.stdout_cut = Some(Cut::fake("standard output", Missing::NotKnown(why.into())));
+        self.stderr_cut = Some(Cut::fake("error output", Missing::NotKnown(why.into())));
+        self
     }
 
     /// The same run with a part of its standard output missing.
@@ -550,6 +588,10 @@ struct Seams {
     waiter_delay: Option<Duration>,
     /// How long, after the tree was ended, the run waits for the pipes (a status that is certain to come is waited for apart).
     pipe_grace: Duration,
+    /// How the stall check looks at the tree.
+    look: fn(ProcessId) -> Option<crate::Progress>,
+    /// See [`SILENT`].
+    silent: Duration,
 }
 
 impl Default for Seams {
@@ -557,6 +599,8 @@ impl Default for Seams {
         Self {
             waiter_delay: Some(Duration::ZERO),
             pipe_grace: PIPE_GRACE,
+            look: crate::tree_progress,
+            silent: SILENT,
         }
     }
 }
@@ -626,12 +670,9 @@ fn run_bounded_inner(
     drop(tx);
 
     let started = Instant::now();
-    let micros =
-        |at: Instant| u64::try_from(at.duration_since(started).as_micros()).unwrap_or(u64::MAX);
-    let mut watch = limits.stall.map(|q| {
-        let w = crate::hang::HangWatch::new(q, 0);
-        limits.spin.map_or(w.clone(), |s| w.spinning(s))
-    });
+    let mut watch = limits
+        .stall
+        .map(|stall| RunWatch::new(stall, limits.spin, seams.silent));
     let seen = || {
         [&out, &err]
             .into_iter()
@@ -643,6 +684,7 @@ fn run_bounded_inner(
     // from being given out again, so the ends below can't meet a stranger's tree. On Unix it guarantees nothing: the wait has given the number back.
     let mut status: Option<(std::io::Result<ExitStatus>, Child)> = None;
     let mut stopped: Option<Outcome> = None;
+    let mut not_known: Option<String> = None;
     let mut killed_at: Option<Instant> = None;
     // Taken before the tree of a program that has ended is ended: a stream that closes from then on may have closed because of that.
     let mut stopping_at: Option<Instant> = None;
@@ -677,54 +719,34 @@ fn run_bounded_inner(
                     killed_at = Some(Instant::now());
                 }
             }
-            Err(RecvTimeoutError::Timeout)
-                if killed_at.is_none() && watch.is_some() && started.elapsed() < limits.timeout =>
-            {
-                // A look of the stall check (only a watched run gets here before its guard). Once the program exited, its tree
-                // cannot be read (not measured, never idle): a helper still holding the pipes runs to the guard, as without a watch.
-                let Some(w) = watch.as_mut() else { continue };
-                let now = micros(Instant::now());
-                let how = match w.observe(now, seen(), || root.and_then(crate::tree_progress)) {
-                    crate::hang::Verdict::Hung(d) => Some((
-                        "tool.run stalled: no output, CPU or I/O; ending its tree",
-                        d,
-                    )),
-                    crate::hang::Verdict::Spinning(d) => Some((
-                        "tool.run spinning: CPU but no output or I/O; ending its tree",
-                        d,
-                    )),
-                    _ => None,
-                };
-                if let Some((what, quiet)) = how {
-                    log::warn!(Tool = name.as_str(), QuietS = quiet.as_secs(); "{what}");
-                    stopped = Some(Outcome::TimedOut);
-                    if let Some(r) = root {
-                        kill_tree(r);
-                    }
-                    killed_at = Some(Instant::now());
-                }
-            }
+            Err(RecvTimeoutError::Timeout) if killed_at.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {
-                if killed_at.is_none() {
-                    // Even when the program exited and only a helper holds the pipes open, the tree is ended. A program that had already
-                    // ended on its own, only not yet read by the waiter (it starts after `on_start`, so under load the limit can win that
-                    // race), is `Exited` with its real status: it ended before this kill, which is read from the OS (a zombie, or the
-                    // signaled handle), never guessed from the exit code. Its pid is still held by the unreaped child.
-                    if status.is_none() {
-                        if root.is_some_and(crate::sys::root_ended) {
-                            ended_unread = true;
-                        } else {
-                            stopped = Some(Outcome::TimedOut);
-                        }
+                let why = match watch.as_mut() {
+                    Some(watch) if started.elapsed() < limits.timeout => {
+                        watch.look(started.elapsed(), status.is_some(), seen(), || {
+                            root.and_then(seams.look)
+                        })
                     }
-                    stopping_at = Some(Instant::now());
-                    if let Some(r) = root {
-                        kill_tree(r);
+                    _ => Some(Why::Limit),
+                };
+                let Some(why) = why else { continue };
+                not_known = log_end(&name, why);
+                // Even when the program exited and only a helper holds the pipes open, the tree is ended. A program that had already
+                // ended on its own, only not yet read by the waiter (it starts after `on_start`, so under load the limit can win that
+                // race), is `Exited` with its real status: it ended before this kill, which is read from the OS (a zombie, or the
+                // signaled handle), never guessed from the exit code. Its pid is still held by the unreaped child.
+                if status.is_none() {
+                    if root.is_some_and(crate::sys::root_ended) {
+                        ended_unread = true;
+                    } else {
+                        stopped = Some(Outcome::TimedOut);
                     }
-                    killed_at = Some(Instant::now());
-                } else {
-                    break;
                 }
+                stopping_at = Some(Instant::now());
+                if let Some(r) = root {
+                    kill_tree(r);
+                }
+                killed_at = Some(Instant::now());
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -745,6 +767,8 @@ fn run_bounded_inner(
         out.map(|c| take(&c)).unwrap_or_default(),
         err.map(|c| take(&c)).unwrap_or_default(),
     );
+    // It counts only for a program that this run ended before its own end.
+    let not_known = not_known.filter(|_| outcome == Outcome::TimedOut);
     // Only a program that ended with an exit code had said all it wanted to: one that was ended, by this run or by anybody else, may
     // have had more to print, even when its stream came to an end. And after the program's own end a helper may still have held the stream.
     let cut = |c: &Captured, stream: &'static str| {
@@ -755,7 +779,10 @@ fn run_bounded_inner(
             Outcome::Exited(status) if status.code().is_some() => {
                 (!in_time).then_some(Missing::Held)
             }
-            _ => Some(Missing::Stopped),
+            _ => Some(match &not_known {
+                Some(why) => Missing::NotKnown(why.clone()),
+                None => Missing::Stopped,
+            }),
         });
         missing.map(|missing| Cut {
             program: name.clone(),
@@ -770,9 +797,51 @@ fn run_bounded_inner(
         stderr: e.bytes,
         stdout_cut,
         stderr_cut,
+        not_known,
     };
     log_tool_run(&name, cmd.get_args().count(), started.elapsed(), &output);
     Ok(output)
+}
+
+/// Says why the watch ends a run ([`log_tool_run`] tells of a time limit), and what is not known then ([`Output::not_known`]).
+fn log_end(name: &str, why: Why) -> Option<String> {
+    let mins = |time: Duration| match time.as_secs() {
+        secs @ 0..120 => format!("{secs} s"),
+        secs => format!("{} minutes", secs / 60),
+    };
+    let (what, time, not_known) = match why {
+        Why::Limit => return None,
+        Why::Hung(time) => (
+            "tool.run stalled: no output, CPU or I/O; ending its tree",
+            time,
+            None,
+        ),
+        Why::Spins(time) => (
+            "tool.run spinning: CPU but no output or I/O; ending its tree",
+            time,
+            None,
+        ),
+        Why::Unseen(time) => (
+            "tool.run not known: nobody could look at it, and it printed nothing; ending its tree",
+            time,
+            Some(format!("nobody could look at it for {}", mins(time))),
+        ),
+        Why::Silent(time) => (
+            "tool.run not known: a little CPU, no output and no I/O; ending its tree",
+            time,
+            Some(format!(
+                "it printed nothing and read and wrote nothing for {}, but it used some processor time",
+                mins(time)
+            )),
+        ),
+        Why::Held(time) => (
+            "tool.run ended, and another program goes on holding its output; ending what is left of its tree",
+            time,
+            None,
+        ),
+    };
+    log::warn!(Tool = name, QuietS = time.as_secs(); "{what}");
+    not_known
 }
 
 /// The `tool.run` line (ER-27): the program's name (never its arguments, which can hold paths and secrets) and how many there were,
@@ -892,12 +961,13 @@ fn looks_like_file_name(word: &str) -> bool {
         && stem.chars().any(|c| c.is_ascii_alphabetic())
 }
 
-/// How a run ended in a word (`0`, `3`, `signal`, `timeout`, `output-cap`) and the last 200 characters of its error output.
+/// How a run ended in a word (`0`, `3`, `signal`, `timeout`, `not-known`, `output-cap`) and the last 200 characters of its error output.
 fn describe_run(output: &Output) -> (String, String) {
     let how = match &output.outcome {
         Outcome::Exited(s) => s
             .code()
             .map_or_else(|| "signal".to_string(), |c| c.to_string()),
+        Outcome::TimedOut if output.not_known.is_some() => "not-known".into(),
         Outcome::TimedOut => "timeout".into(),
         Outcome::OutputCap => "output-cap".into(),
     };
@@ -1049,6 +1119,7 @@ mod tests {
                 // clock: data — a seam length, not a verdict: the waiter is held back and the grace is nil, so the grace always runs out first
                 waiter_delay: Some(Duration::from_millis(300)),
                 pipe_grace: Duration::ZERO,
+                ..Seams::default()
             },
         )
         .unwrap();
@@ -1092,6 +1163,108 @@ mod tests {
             "a writing program runs to the guard: {:?}",
             t.elapsed()
         );
+    }
+
+    /// Without a time limit: a helper that a program left behind holds the output, and the tree of an ended program can't be read.
+    #[test]
+    fn a_run_without_a_time_limit_ends_when_a_helper_goes_on_holding_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut leaves = crate::testchild::with_ready_file(Mode::Leave, &ready);
+        leaves.env(crate::testchild::LIVES, "50");
+        let o = run_bounded(
+            leaves,
+            Limits::new(Duration::MAX).stall(Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert!(o.success(), "the program itself ended well: {o:?}");
+        assert!(
+            !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
+            "the run waited until the helper ended by itself"
+        );
+        let why = o.stdout().text().unwrap_err().to_string();
+        assert!(why.contains("a program that it left behind"), "{why}");
+    }
+
+    /// Without a time limit: a program that nobody can look at. It is ended, and that says nothing about how far it was.
+    #[test]
+    fn a_run_without_a_time_limit_ends_when_nobody_can_look_at_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut sleeps = crate::testchild::with_ready_file(Mode::Sleep, &ready);
+        sleeps.env(crate::testchild::LIVES, "50");
+        let seams = Seams {
+            look: |_| None,
+            ..Seams::default()
+        };
+        let limits = Limits::new(Duration::MAX).stall(Duration::from_secs(1));
+        let o = run_bounded_inner(sleeps, limits, None, &|_| {}, seams).unwrap();
+        assert!(
+            !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
+            "the run waited until the program ended by itself"
+        );
+        assert_eq!(o.outcome, Outcome::TimedOut);
+        let why = o.not_known().expect("nobody saw whether it had stopped");
+        assert!(why.contains("nobody could look at it"), "{why}");
+        for words in [
+            o.stdout().text().unwrap_err().to_string(),
+            o.stderr().last_words(),
+        ] {
+            assert!(
+                words.contains("not known") && words.contains(why),
+                "{words}"
+            );
+        }
+    }
+
+    /// The last end: a program that uses a little processor time at every look and shows nothing else.
+    #[test]
+    fn a_run_without_a_time_limit_ends_when_its_program_only_asks_again_and_again() {
+        static USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut sleeps = crate::testchild::with_ready_file(Mode::Sleep, &ready);
+        sleeps.env(crate::testchild::LIVES, "50");
+        let seams = Seams {
+            look: |_| {
+                let used = USED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(crate::Progress::from(used))
+            },
+            silent: Duration::from_secs(2),
+            ..Seams::default()
+        };
+        let mut limits = Limits::hang_guarded();
+        limits.stall = Some(Duration::from_secs(1));
+        let o = run_bounded_inner(sleeps, limits, None, &|_| {}, seams).unwrap();
+        assert!(
+            !crate::testchild::lived_marker(&ready).try_exists().unwrap(),
+            "the run waited until the program ended by itself"
+        );
+        assert_eq!(o.outcome, Outcome::TimedOut);
+        let why = o.not_known().expect("nobody knows what it did");
+        assert!(why.contains("read and wrote nothing"), "{why}");
+        assert_eq!(describe_run(&o).0, "not-known");
+    }
+
+    /// A hang is known, and so is a time limit; a program that ended by itself has nothing that isn't.
+    #[test]
+    fn only_an_end_that_nobody_could_judge_is_not_known() {
+        for (why, known) in [
+            (Why::Limit, true),
+            (Why::Hung(STALL), true),
+            (Why::Spins(SPIN), true),
+            (Why::Held(STALL), true),
+            (Why::Unseen(STALL), false),
+            (Why::Silent(SILENT), false),
+        ] {
+            assert_eq!(log_end("tool", why).is_none(), known, "{why:?}");
+        }
+        let said = log_end("tool", Why::Silent(SILENT)).unwrap();
+        assert!(said.contains("for 60 minutes"), "{said}");
+        // clock: expires — a program that never ends by itself while the test runs
+        let limits = Limits::new(Duration::from_millis(300));
+        let o = run_bounded(child(Mode::Sleep), limits).unwrap();
+        assert_eq!((o.outcome, o.not_known()), (Outcome::TimedOut, None));
     }
 
     /// The input reaches the child in one start, and a child that never reads a large input still ends the run.
@@ -1700,6 +1873,10 @@ mod tests {
                 "the disk is gone",
             ),
             (Missing::Stopped, "ended before it was done"),
+            (
+                Missing::NotKnown("nobody could look at it for 5 minutes".into()),
+                "not known: nobody could look at it",
+            ),
             (Missing::Held, "a program that it left behind"),
         ] {
             let why = says(missing);

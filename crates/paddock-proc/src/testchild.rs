@@ -16,7 +16,6 @@ const LEFT: &str = "PADDOCK_PROC_LEFT";
 const STOP: &str = "PADDOCK_PROC_STOP";
 const UNTIL: &str = "PADDOCK_PROC_UNTIL";
 /// How many seconds a sleeper lives instead of [`LIFETIME`].
-#[cfg(windows)]
 pub const LIVES: &str = "PADDOCK_PROC_LIVES";
 /// Where a child writes its coverage: nowhere. Most tests end their child, and one that is ended while it writes at its own end leaves a cut
 /// file, which fails the measurement of all crates (runs 9011 and 12570). This file is left out of the measurement.
@@ -319,9 +318,7 @@ fn say(line: &str) {
 }
 
 fn sleep_out() {
-    let lives = LIFETIME;
-    #[cfg(windows)]
-    let lives = std::env::var(LIVES).map_or(lives, |s| Duration::from_secs(s.parse().unwrap()));
+    let lives = std::env::var(LIVES).map_or(LIFETIME, |s| Duration::from_secs(s.parse().unwrap()));
     std::thread::sleep(lives);
     // Nothing ended it in time: say so, for a test that asserts its limit really ended the tree.
     if let Some(ready) = std::env::var_os(READY_FILE) {

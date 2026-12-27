@@ -43,10 +43,7 @@ pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
             Ok(text) => Ok(text.trim().to_string()),
             Err(cut) => Err(cut.to_string()),
         },
-        false => Err(match out.outcome {
-            Outcome::Exited(status) => format!("it ended with {status}"),
-            _ => "it hung and was ended".into(),
-        }),
+        false => Err(why_not(&out)),
     };
     let mut front = called("git").map_err(said)?;
     front.arg(CHECK_ARG);
@@ -78,6 +75,15 @@ pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why a run of the program did not end well.
+fn why_not(out: &Output) -> String {
+    match (out.outcome, out.not_known()) {
+        (Outcome::Exited(status), _) => format!("it ended with {status}"),
+        (_, Some(why)) => format!("it was ended, and whether it hung is not known: {why}"),
+        (_, None) => "it hung and was ended".into(),
+    }
 }
 
 /// A line that `rules` forbid: a force push where a rule is about that, else a line that nobody can read, which is refused under any rules.
@@ -120,6 +126,17 @@ mod tests {
         );
         assert_eq!(works(&copy, None), Ok(()), "it does start");
         said
+    }
+
+    #[test]
+    fn a_program_of_which_nobody_knows_whether_it_hung_is_not_said_to_have_hung() {
+        let out = || Output::fake(Outcome::TimedOut, "", "");
+        assert_eq!(why_not(&out()), "it hung and was ended");
+        let unknown = why_not(&out().ended_unknown("nobody could look"));
+        assert!(
+            unknown.ends_with("whether it hung is not known: nobody could look"),
+            "{unknown}"
+        );
     }
 
     #[test]
