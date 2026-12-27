@@ -24,6 +24,8 @@ toml = "0.9"
 [dev-dependencies]
 # The never-panics test of every crate that parses text (conformance C36), and git repositories copied from one template.
 paddock-testkit = { workspace = true }
+# A run that was ended without anybody knowing whether it had stopped.
+paddock-proc = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 
 [package.metadata.paddock]
