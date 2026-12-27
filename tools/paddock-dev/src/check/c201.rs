@@ -43,10 +43,10 @@ use super::jsre::rx;
 use super::lex::rust::{mask, production_lines};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
-use paddock_repo_graph::model::os::is_test_file;
 use regex::Regex;
 use std::sync::LazyLock;
 
+mod built;
 mod product;
 
 /// The rule field: the clock rules of decision 852 (number given when the train lands).
@@ -655,10 +655,6 @@ fn read(rel: &str) -> bool {
     rel.ends_with(".rs") && !rel.split('/').any(|s| s == "target" || s == "node_modules")
 }
 
-fn test_file(rel: &str) -> bool {
-    is_test_file(rel) || rel.rsplit('/').next().is_some_and(|n| n.starts_with("testutil"))
-}
-
 /// The check.
 pub struct C201;
 
@@ -698,10 +694,15 @@ impl Check for C201 {
                     "hang_guard = [\"HANG_GUARD\"]\nproduct_areas = [\"crates/a/\"]\n",
                 ),
                 ("crates/a/src/wait.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
+                // Shipped, whatever its name says (as `ci_setup_windows_tests.rs`), beside one that only tests have.
+                ("crates/a/src/lib.rs", "pub mod setup_tests;\n#[cfg(test)]\nmod kind;\n"),
+                ("crates/a/src/setup_tests.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
+                ("crates/a/src/kind.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
                 ("crates/a/tests/it/bad.rs", bad),
                 ("crates/b/tests/it/good.rs", good),
             ],
             expect: vec![
+                ("crates/a/src/setup_tests.rs", 2),
                 ("crates/a/src/wait.rs", 2),
                 ("crates/a/tests/it/bad.rs", 3),
                 ("crates/a/tests/it/bad.rs", 4),
@@ -737,10 +738,16 @@ impl Check for C201 {
         };
         let mut findings = Vec::new();
         let mut probes = 0;
-        for f in ctx.files().iter().filter(|f| read(f) && settings.in_scope(f)) {
-            let Some(text) = ctx.read(f) else { continue };
+        let product = |f: &str| settings.product_areas.iter().any(|a| f.starts_with(a.as_str()));
+        let files = ctx.files();
+        let read = files.iter().filter(|f| read(f) && (settings.in_scope(f) || product(f)));
+        let texts: Vec<(&str, std::rc::Rc<String>)> = read.filter_map(|f| Some((f.as_str(), ctx.read(f)?))).collect();
+        let texts: Vec<(&str, &str)> = texts.iter().map(|(f, t)| (*f, t.as_str())).collect();
+        let for_tests = built::only_in_a_test_build(&texts);
+        let test_file = |f: &str| built::in_tests_folder(f) || for_tests.contains(f);
+        for (f, text) in texts.iter().filter(|(f, _)| settings.in_scope(f)) {
             probes += 1;
-            for (line, rule) in scan(&text, test_file(f), &settings) {
+            for (line, rule) in scan(text, test_file(f), &settings) {
                 let what = match rule {
                     Rule::R2 => "a duration string is given to a program",
                     Rule::R1 => "a fixed Duration literal reaches a call, field or builder of a test",
@@ -758,11 +765,19 @@ impl Check for C201 {
                 ));
             }
         }
-        let product = |f: &str| settings.product_areas.iter().any(|a| f.starts_with(a.as_str()));
-        for f in ctx.files().iter().filter(|f| read(f) && product(f) && !test_file(f)) {
-            let Some(text) = ctx.read(f) else { continue };
+        let (mut shipped, mut in_tests, mut cfg_test) = (0, 0, 0);
+        for (f, text) in texts.iter().filter(|(f, _)| product(f)) {
+            if built::in_tests_folder(f) {
+                in_tests += 1;
+                continue;
+            }
+            if for_tests.contains(*f) {
+                cfg_test += 1;
+                continue;
+            }
+            shipped += 1;
             probes += 1;
-            findings.extend(product::scan(&text).into_iter().map(|line| {
+            findings.extend(product::scan(text).into_iter().map(|line| {
                 Finding::error(
                     "C201",
                     RULE,
@@ -779,7 +794,9 @@ impl Check for C201 {
             completed: true,
             precondition: Precondition {
                 met: probes > 0 || ctx.is_in_memory(),
-                detail: format!("{probes} Rust files read"),
+                detail: format!(
+                    "{probes} Rust files read, {shipped} of them for the ends of waits in shipped code; there {in_tests} were left out because they lie in a tests folder, {cfg_test} because only a test build has them (`#[cfg(test)]`)"
+                ),
             },
         }
     }

@@ -42,8 +42,6 @@ const RUN_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
 /// The private keys the Windows tests make for the registry seam S1 (`HKCU\Software\PaddockSetupTest\...`).
 const HIVE_KEY: &str = r"HKCU\Software\PaddockSetupTest";
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockSetupTest";
-/// The hang detector of one cargo build: one hour, not a speed limit and not measured (the job has no green run yet, ER-12).
-const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a folder is removed again while a program (Defender's scan of one that just started) still holds it: bounded, not a fast poll.
 const REMOVE_TRIES: u32 = 24;
 const REMOVE_EVERY: Duration = Duration::from_millis(500);
@@ -522,22 +520,33 @@ impl Real {
         ToolCall::new(program).pass(NETWORK_ENV.iter().copied())
     }
 
-    fn reg(&self, args: &[&str]) -> Option<(bool, Result<String, String>)> {
-        self.tool(&system32_program(&self.env, "reg.exe"))
+    fn reg(&self, args: &[&str]) -> Reg {
+        let ran = self
+            .tool(&system32_program(&self.env, "reg.exe"))
             .args(args.iter().copied())
-            .timeout(Duration::from_secs(60))
-            .run(&self.env, &mut std::io::sink())
-            .ok()
-            .map(|r| (r.success, r.stdout))
+            .run(&self.env, &mut std::io::sink())?;
+        if ran.gave_up {
+            return Err(format!("reg {} {}", args.join(" "), ran.how));
+        }
+        Ok((ran.success, ran.stdout))
     }
 }
 
-impl Real {
-    /// Deletes a registry key; `reg query` fails when it is absent, which is nothing to delete.
-    fn delete_key(&self, key: &str) -> bool {
-        match self.reg(&["query", key]) {
-            Some((false, _)) => true,
-            _ => self.reg(&["delete", key, "/f"]).is_some_and(|(ok, _)| ok),
+/// What reg.exe said: its exit code as yes or no, and its text. `Err`: it did not start, or we ended it before it answered.
+type Reg = Result<(bool, Result<String, String>), String>;
+
+/// Deletes a registry key; whether it is gone. Only an exit code of `reg query` says that it was absent, which is nothing to delete. Without
+/// an answer the deletion is tried, and its answer counts.
+fn delete_key(reg: &dyn Fn(&[&str]) -> Reg, key: &str) -> bool {
+    let asked = reg(&["query", key]);
+    if matches!(asked, Ok((false, _))) {
+        return true;
+    }
+    match reg(&["delete", key, "/f"]) {
+        Ok((gone, _)) => gone,
+        Err(why) => {
+            eprintln!("::warning::whether {key} is gone is not known: {why}");
+            false
         }
     }
 }
@@ -583,14 +592,17 @@ impl Machine for Real {
         let gone = || matches!(there(dir.metadata()), There::No);
         // `rmdir /s /q`, as the tests' own clean-up does: it removes a junction or a link inside without following it.
         for _ in 0..REMOVE_TRIES {
-            let _ = self
+            let ran = self
                 .tool(&system32_program(&self.env, "cmd.exe"))
                 .args(["/c", "rmdir", "/s", "/q"])
                 .args([dir.display().to_string()])
-                .timeout(Duration::from_secs(60))
                 .run(&self.env, &mut std::io::sink());
             if gone() {
                 return true;
+            }
+            // Only a folder that a scanner holds for a moment is worth another try, not a `rmdir` that hung.
+            if ran.is_ok_and(|r| r.gave_up) {
+                return false;
             }
             std::thread::sleep(REMOVE_EVERY); // conformance: hang-guard — a scanner may hold a just-started program's folder; 24 tries x 0.5 s bound the wait to 12 s
         }
@@ -599,25 +611,24 @@ impl Machine for Real {
 
     fn run_values(&self) -> Vec<String> {
         match self.reg(&["query", RUN_KEY]) {
-            Some((_, Ok(text))) => run_value_names(&text),
-            Some((_, Err(cut))) => {
-                eprintln!("::warning::the Run entries of earlier tests are not known, none is removed: {cut}");
+            Ok((_, Ok(text))) => run_value_names(&text),
+            Ok((_, Err(why))) | Err(why) => {
+                eprintln!("::warning::the Run entries of earlier tests are not known, none is removed: {why}");
                 Vec::new()
             }
-            None => Vec::new(),
         }
     }
 
     fn delete_run_value(&self, name: &str) -> bool {
-        self.reg(&["delete", RUN_KEY, "/v", name, "/f"]).is_some_and(|(ok, _)| ok)
+        self.reg(&["delete", RUN_KEY, "/v", name, "/f"]).is_ok_and(|(ok, _)| ok)
     }
 
     fn delete_uninstall_key(&self) -> bool {
-        self.delete_key(UNINSTALL_KEY)
+        delete_key(&|args| self.reg(args), UNINSTALL_KEY)
     }
 
     fn delete_hive_key(&self) -> bool {
-        self.delete_key(HIVE_KEY)
+        delete_key(&|args| self.reg(args), HIVE_KEY)
     }
 
     fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -635,7 +646,7 @@ impl Machine for Real {
             .pass(["RUST*", "CARGO*", "SCCACHE*"])
             .env("CARGO_INCREMENTAL", "0")
             .cwd(&self.crates)
-            .timeout(BUILD_TIMEOUT)
+            .builds()
             .output(Output::File(log.clone()));
         for (k, v) in env {
             call = call.env(k, v);
@@ -659,7 +670,6 @@ impl Machine for Real {
         let r = self
             .tool(&exe.display().to_string())
             .args(args.iter().cloned())
-            .timeout(Duration::from_secs(120))
             .run(&self.env, &mut std::io::sink())?;
         if r.success {
             Ok(())
@@ -936,6 +946,26 @@ mod tests {
         );
         assert!(out.contains("::warning::a program could not be ended"), "{out}");
         assert_eq!(stuck.folders.borrow().len(), 1, "the other folder was still removed");
+    }
+
+    /// A `reg query` that we ended said nothing: the key can still be there, so it is not called gone.
+    #[test]
+    fn only_an_exit_code_of_reg_query_says_that_a_key_is_absent() {
+        let cut = || -> Reg { Err("reg query was ended, because it did not get on".into()) };
+        let said = |yes: bool| -> Reg { Ok((yes, Ok(String::new()))) };
+        for (query, delete, gone) in [
+            (said(false), cut(), true),
+            (said(true), said(true), true),
+            (said(true), said(false), false),
+            (said(true), cut(), false),
+            (cut(), said(false), false),
+            (cut(), said(true), true),
+            (cut(), cut(), false),
+        ] {
+            let shown = format!("{query:?}, {delete:?}");
+            let reg = |args: &[&str]| if args[0] == "query" { query.clone() } else { delete.clone() };
+            assert_eq!(delete_key(&reg, "HKLM\\X"), gone, "{shown}");
+        }
     }
 
     #[test]

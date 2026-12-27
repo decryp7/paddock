@@ -87,6 +87,24 @@ fn c201_asks_shipped_code_for_the_reason_of_a_time() {
     assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
+/// Whether a file is a test comes from how it is built, not from its name. The live control is the shipped file that the name rule left out:
+/// with a fixed time put into it, the check sees it.
+#[test]
+fn live_c201_reads_a_shipped_file_whose_name_says_tests() {
+    let real = include_str!("../../src/ci_setup_windows_tests.rs");
+    let planted = format!("fn planted() {{\n    rx.recv_timeout(LIMIT);\n}}\n{real}");
+    let tree = tree_of(&[
+        ("conformance/c201.toml", "areas = [\"nothing/\"]\nproduct_areas = [\"tool/\"]\n"),
+        ("tool/src/lib.rs", "pub mod ci_setup_windows_tests;\n#[cfg(test)]\nmod tests;\n"),
+        ("tool/src/ci_setup_windows_tests.rs", &planted),
+        ("tool/src/tests.rs", "fn t() {\n    rx.recv_timeout(LIMIT);\n}\n"),
+        ("tool/tests/it/a.rs", "fn t() {\n    rx.recv_timeout(LIMIT);\n}\n"),
+    ]);
+    let r = run_checks(&options(tree.path()), &registry()).unwrap();
+    let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, [("tool/src/ci_setup_windows_tests.rs", 2)], "{:?}", r.findings);
+}
+
 /// The positive control (ER-33): the host ran the check over its planted tree and saw the probe shapes.
 #[test]
 fn c201_control_sees_the_probe_shapes() {
@@ -116,7 +134,10 @@ fn c201_without_a_rust_file_is_not_measured() {
 fn live_c201_sees_the_probe_tests_that_flaked() {
     const HEADER: usize = 3;
     let text = include_str!("../fixtures/c201/probe_tests_2f169af60a.rs.txt");
-    let tree = tree_of(&[("tools/x/src/probe/tests.rs", text)]);
+    let tree = tree_of(&[
+        ("tools/x/src/probe.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("tools/x/src/probe/tests.rs", text),
+    ]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     let lines: Vec<usize> = r.findings.iter().map(|f| f.line).collect();
     for want in [15, 16, 521, 796] {
