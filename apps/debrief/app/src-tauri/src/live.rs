@@ -372,7 +372,7 @@ pub(crate) fn probe_without_tauri(
                 let (weak, first, begins) = (weak.clone(), batch_stop.clone(), flush_begins.clone());
                 std::thread::Builder::new()
                     .name("debrief-live-flush".into())
-                    .spawn(move || probe_flush_loop(&weak, first, &begins, &|wait| std::thread::sleep(wait)))
+                    .spawn(move || probe_flush_loop(&weak, first, &begins))
                     .unwrap();
             }
             release_off_worker(state);
@@ -384,15 +384,11 @@ pub(crate) fn probe_without_tauri(
     drop(replaced);
 }
 
-/// PROBE: [`flush_loop`] without the events to the window.
+/// PROBE: [`flush_loop`] without the events to the window and without its pause: it asks the store again at once.
 #[cfg(test)]
-fn probe_flush_loop(state: &Weak<WindowState>, first: StopToken, begins: &std::sync::mpsc::Sender<()>, wait: &dyn Fn(Duration)) {
+fn probe_flush_loop(state: &Weak<WindowState>, first: StopToken, begins: &std::sync::mpsc::Sender<()>) {
     let mut stop = first;
     loop {
-        let Some(win) = state.upgrade() else { return };
-        let idle = Duration::from_millis(tail_options(&win).carry_flush_ms);
-        drop(win);
-        wait(idle + Duration::from_millis(100));
         let Some(win) = state.upgrade() else { return };
         while stop.is_stopped() {
             match win.live.flush.end() {
