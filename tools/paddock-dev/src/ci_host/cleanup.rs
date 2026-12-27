@@ -215,11 +215,12 @@ pub fn run_with(
                         found.len(),
                         told.len() - left.len()
                     ));
-                    // One that still runs is named by the leak check below, which reads the table again.
-                    for (id, _) in left.iter().filter(|(_, seen)| *seen != Presence::Running) {
-                        step.warn(format!(
-                            "{id} was told to end and could not be looked at, so whether it still runs is not known. Next: look on the runner"
-                        ));
+                    for (id, seen) in left {
+                        let state = match seen {
+                            Presence::Unknown => "could not be looked at, so whether it still runs is not known",
+                            Presence::Running | Presence::Gone => "still runs",
+                        };
+                        step.warn(format!("{id} was told to end and {state}. Next: look on the runner"));
                     }
                     scoped_patterns.push(re);
                 }

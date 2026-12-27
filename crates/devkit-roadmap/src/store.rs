@@ -898,9 +898,7 @@ fn read_file(path: &Path) -> Result<Option<String>, Error> {
 /// Why a git did not end well.
 fn why_not(out: &Output) -> String {
     match (out.outcome, out.not_known()) {
-        (Outcome::TimedOut, Some(why)) => {
-            format!("git was ended, and whether it had stopped is not known: {why}")
-        }
+        (Outcome::TimedOut, Some(why)) => format!("git {why}"),
         (Outcome::TimedOut, None) => "git was ended because it did not get on".into(),
         _ => first_words(&out.stderr().shown(), &out.stdout().shown()),
     }

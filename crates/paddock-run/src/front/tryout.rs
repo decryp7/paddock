@@ -81,7 +81,7 @@ pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
 fn why_not(out: &Output) -> String {
     match (out.outcome, out.not_known()) {
         (Outcome::Exited(status), _) => format!("it ended with {status}"),
-        (_, Some(why)) => format!("it was ended, and whether it hung is not known: {why}"),
+        (_, Some(why)) => format!("it {why}"),
         (_, None) => "it hung and was ended".into(),
     }
 }
@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(why_not(&out()), "it hung and was ended");
         let unknown = why_not(&out().ended_unknown("nobody could look"));
         assert!(
-            unknown.ends_with("whether it hung is not known: nobody could look"),
+            unknown.ends_with("whether it had stopped is not known: nobody could look"),
             "{unknown}"
         );
     }

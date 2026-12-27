@@ -150,16 +150,9 @@ fn ended_among_with(
         .collect()
 }
 
-/// [`ProcessId::presence`] of many at once, in their order, after one refresh of the process table for all of them. One that has ended and
-/// only waits to be collected is gone, whatever the table says of it.
+/// [`ProcessId::presence`] of many at once, in their order, after one refresh of the process table for all of them.
 pub(crate) fn presences(ids: &[ProcessId]) -> Vec<Presence> {
-    let looks = presences_with(ids, sysinfo::System::new);
-    let settled = |(id, look): (&ProcessId, Presence)| match look {
-        // per-item: the system answers this for one program at a time, and only those that still run are asked about
-        Presence::Running if crate::own::waits_to_be_collected(*id) => Presence::Gone,
-        look => look,
-    };
-    ids.iter().zip(looks).map(settled).collect()
+    presences_with(ids, sysinfo::System::new)
 }
 
 /// The looks of [`ended_among`] and [`presences`].

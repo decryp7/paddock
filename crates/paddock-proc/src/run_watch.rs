@@ -1,6 +1,7 @@
 //! When a run that is watched is ended ([`crate::Limits::stall`]). Deciding only: the time and the readings are passed in.
 //!
-//! [`HangWatch`] finds a program that has stopped or that spins. Three ends stand here, so that a run always has one:
+//! [`HangWatch`] finds a program that has stopped or that spins. Three ends stand here, so that a run has one unless it goes on printing or reading and
+//! writing:
 //! - the program has ended and another one holds its output;
 //! - nobody could look at the program;
 //! - it uses a little processor time and shows nothing else, such as one that asks a silent server again and again.

@@ -10,7 +10,8 @@
 
 ## What changes
 
-A run without a time limit of its own ends in one of these ways. None depends on how fast the machine is.
+A run without a time limit of its own ends in one of these ways, and goes on as long as it prints or reads and writes. A slow machine alone
+leads to one of them only: silent computing that gets less than a quarter of a processor for an hour ends as "not known".
 
 | What is seen | When it ends | Its answer |
 |---|---|---|
@@ -18,8 +19,8 @@ A run without a time limit of its own ends in one of these ways. None depends on
 | Nothing in the tree moves | after 5 minutes (`STALL`), as before | hung |
 | It uses the processor, and nothing else happens | after 15 minutes **of processor time** (`SPIN`); before, 15 minutes of the clock | spins |
 | Nobody can look at it for 5 minutes, and no output comes | then; before, never | not known |
-| It asks again and again and prints nothing | after 60 minutes without output; before, never | not known |
-| It has ended, and a helper it left behind holds its output | 5 minutes after its own end; before, when the helper ended | its exit code, and the output is marked as not whole |
+| It asks again and again, with a little processor time, and prints nothing | after 60 minutes without output; before, after 15 minutes of the clock, as a spin | not known |
+| It has ended, and a helper it left behind holds its output | 5 minutes after its own end; before, when the helper ended. What is left of the program's own tree is ended then, the helper too | its exit code, and the output is marked as not whole |
 
 "Not known" is an answer of its own (`Output::not_known`). It never says that the program hung, and it is never a pass.
 
@@ -31,5 +32,6 @@ was only slow to end is not in it.
 
 ## What it costs
 
-A program that hangs in one of the two new ways costs up to 5 or 60 minutes, where it held its caller for ever. One that spins on a busy machine is
-found later than before, because its processor time grows more slowly.
+A program that nobody can look at, or whose output is held, costs 5 minutes, where it held its caller for ever. One that asks again and again is
+found after 60 minutes, four times later than before. One that spins on a busy machine is found later too, because its processor time grows more
+slowly.
