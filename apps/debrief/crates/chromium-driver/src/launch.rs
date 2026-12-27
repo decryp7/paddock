@@ -1219,7 +1219,8 @@ mod tests {
         let (d, _fake, mut b) = launch_fake(crate::fake::Mode::Obey, 1);
         let dir = b.dir.clone();
         STAYS.set(true);
-        assert_ne!(b.close_gracefully(Duration::from_secs(10)).1, Leftover::Nobody);
+        let (_, left) = b.close_gracefully(Duration::from_secs(10));
+        assert_ne!(left, Leftover::Nobody);
         assert!(dir.try_exists().unwrap(), "after the close");
         drop(b);
         assert!(dir.try_exists().unwrap(), "after the drop");
