@@ -1033,6 +1033,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
             .map(str::to_string),
         )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
+        .chain(std::iter::once(AUDIT_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
         .collect();
@@ -1671,6 +1672,41 @@ fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {
             assert!(raw.contains(trap), "{}: the recording no longer holds its trap line", shape.name);
         }
     }
+}
+
+/// Run 12482, a landing run: its job `quick` was red because one fetch of the advisory list from GitHub failed, and `land` stopped. The
+/// recording keeps the log of that job only.
+const AUDIT_SHAPE: &str = "audit-not-reached";
+
+/// As it was recorded, the log says only that cargo-deny printed no summary: a real red, as on that day. With the line that `./dev audit` prints since
+/// roadmap 1815 the same job is the network's fault, and it alone is rerun.
+#[test]
+fn an_audit_that_did_not_reach_its_server_is_rerun_alone_by_its_own_line() {
+    let read = |f: &mut Fake| super::rule54::read_run(&mut client(f), 12482).unwrap();
+    let mut f = serve(AUDIT_SHAPE);
+    let recorded = read(&mut f);
+    let [job] = recorded.failed.as_slice() else {
+        panic!("one failed job: {:?}", recorded.failed)
+    };
+    assert_eq!(job.steps, [super::infra::AUDIT_STEP]);
+    assert!(!job.fault.is_infra(), "{}", job.fault);
+
+    let raw = std::fs::read_to_string(dir_of(AUDIT_SHAPE).join(format!("log-{}.txt", job.id))).unwrap();
+    let end = "audit: 10 lockfile(s)";
+    assert_eq!(raw.matches(end).count(), 1);
+    // The lines that the audit itself makes from such a verdict, with the runner's timestamp before each.
+    let away = crate::audit::Measure::NotMeasured(crate::audit::Unmeasured::not_reached("no answer"));
+    let verdict = crate::audit::Verdict::nightly("cargo crates/Cargo.lock", &away);
+    let line = crate::audit::lines(&verdict, crate::audit::Mode::Compare, true).join("\n2026-12-26T13:55:15.7006979Z ");
+    let line = format!("{line}\n2026-12-26T13:55:15.7006979Z {end}");
+    let mut f = serve(AUDIT_SHAPE);
+    f.log(job.id, &raw.replace(end, &line));
+    let today = read(&mut f);
+    assert!(
+        today.failed[0].fault.is_infra() && today.failed[0].fault.reruns_alone(),
+        "{}",
+        today.failed[0].fault
+    );
 }
 
 fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {

@@ -7,6 +7,9 @@
 //! check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once through `audit compare`
 //! in ci.yml's quick job (`./dev audit compare`: the merge base's lockfiles with the same tools, a finding the base lacks, any version of a cargo
 //! dependency included, fails); the push hook's deny row ([`crate::pre_push::deny`], [`PUSH_FLAGS`]) exists only for Pitwall.
+//! Where that audit runs beside a plain `cargo deny` step, the step leaves the advisories out: they would be asked for twice, and each `cargo deny`
+//! that asks fetches the list from GitHub, which turned a run red when the connection failed (run 8654, roadmap 1815). The run says so itself
+//! (`PADDOCK_AUDIT_BESIDE`, ci.yml); one that says nothing goes on warning.
 //! The deny.toml files keep `yanked = "deny"` and every advisory lint at its strict level: a run that never asks this module stays strict
 //! (ER-33: nothing here can loosen a run by being skipped).
 //!
@@ -15,6 +18,7 @@
 //! (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict).
 
 use clap::Args;
+use paddock_ci_config::settings::{EnvFn, PADDOCK_AUDIT_BESIDE, Settings};
 use std::io::Write;
 
 /// What kind of run is judging the dependencies.
@@ -22,15 +26,19 @@ use std::io::Write;
 pub enum RunKind {
     /// A branch, a trial, a train, a push to main or the nightly: an advisory or a yanked version is a warning (the nightly audit is red).
     Warn,
+    /// The same, with the audit of every lockfile in a job beside it: no question about advisories here.
+    Audited,
     /// A tag or a release run: every advisory is an error.
     Strict,
 }
 
-/// The run's kind from its environment (`GITHUB_REF`, the planner's `PLAN_RELEASE`).
+/// The run's kind from its environment (`GITHUB_REF`, the planner's `PLAN_RELEASE`, `PADDOCK_AUDIT_BESIDE`).
 pub fn run_kind(env: &dyn Fn(&str) -> Option<String>) -> RunKind {
     let release = env("PLAN_RELEASE").is_some_and(|v| v == "true" || v == "1");
     if release || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) {
         RunKind::Strict
+    } else if Settings::new(&EnvFn(env)).is_on(PADDOCK_AUDIT_BESIDE) {
+        RunKind::Audited
     } else {
         RunKind::Warn
     }
@@ -41,14 +49,18 @@ pub fn run_kind(env: &dyn Fn(&str) -> Option<String>) -> RunKind {
 /// graph (who depends on it) is `cargo tree -i <crate>` or a local `cargo deny check` without the flag.
 pub const HIDE_INCLUSION_GRAPH: &str = "--hide-inclusion-graph";
 
-/// The `cargo deny check` options of this kind: [`HIDE_INCLUSION_GRAPH`] for every kind, and cargo-deny's `--warn <lint>` for each
-/// advisory lint when an advisory is a warning (a yanked version is `yanked`).
+/// The checks of cargo-deny without `advisories`. With only these it fetches no list.
+pub const OTHER_CHECKS: [&str; 3] = ["licenses", "bans", "sources"];
+
+/// The `cargo deny check` options of this kind: [`HIDE_INCLUSION_GRAPH`] for every kind, cargo-deny's `--warn <lint>` for each
+/// advisory lint when an advisory is a warning (a yanked version is `yanked`), and the names of the [`OTHER_CHECKS`] when the audit runs beside it.
 pub fn flags(kind: RunKind) -> Vec<&'static str> {
-    let lints: Vec<&'static str> = match kind {
+    let more: Vec<&'static str> = match kind {
         RunKind::Warn => ADVISORY_LINTS.iter().flat_map(|l| ["--warn", *l]).collect(),
+        RunKind::Audited => OTHER_CHECKS.to_vec(),
         RunKind::Strict => Vec::new(),
     };
-    std::iter::once(HIDE_INCLUSION_GRAPH).chain(lints).collect()
+    std::iter::once(HIDE_INCLUSION_GRAPH).chain(more).collect()
 }
 
 /// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
@@ -69,10 +81,11 @@ pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let _ = writeln!(
         err,
         "deny-flags: {}",
-        if kind == RunKind::Strict {
-            "strict run (tag or release): an advisory is an error"
-        } else {
-            "an advisory is a warning here; the nightly `audit` job is the one that turns red (user decision 569)"
+        match kind {
+            RunKind::Strict => "strict run (tag or release): an advisory is an error",
+            RunKind::Audited =>
+                "advisories are left out here; `./dev audit compare` in the job `quick` of this run asks for them, for every lockfile",
+            RunKind::Warn => "an advisory is a warning here; the nightly `audit` job is the one that turns red (user decision 569)",
         }
     );
     0

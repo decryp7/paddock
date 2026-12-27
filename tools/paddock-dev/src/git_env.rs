@@ -32,6 +32,20 @@ pub const NEVER_WAITS: [(&str, &str); 3] = [
     ("GIT_HTTP_LOW_SPEED_TIME", "300"),
 ];
 
+/// Settings for a git that another program starts, as `GIT_CONFIG_*` variables. `taken` settings stand in the environment already; these come
+/// after them. They hold for this child and what it starts, but git doesn't pass them to the side that serves a local fetch or push.
+pub fn config_env(taken: usize, settings: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let mut n = taken;
+    for (key, value) in settings {
+        env.push((format!("GIT_CONFIG_KEY_{n}"), key));
+        env.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+        n += 1;
+    }
+    env.push(("GIT_CONFIG_COUNT".to_string(), n.to_string()));
+    env
+}
+
 /// Removes them from one child's environment.
 pub fn remove_from(cmd: &mut Command) {
     for v in REPO_VARS {

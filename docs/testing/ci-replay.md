@@ -27,6 +27,8 @@ test feeds them invented runs. A replay feeds them what the server really answer
 - `gate-rows-passed` (remote gate rows, run 10466): a passing gate job; the recorder keeps failed jobs' logs only, so `log-73893.txt` holds the one `gate-row-verdict` line captured by hand from the server. `replay.rs` reads it with the dispatch id; `pre_push::remote_phase` replays it through the driver and `settle`.
 - `e2e-trace-artifact` (user decision 389, `ci_runs/trace.rs`, `./dev ci trace`) is the artifact list in Gitea's own shape for a run whose browser legs kept their results (`<app>-<leg>-results-<n>`, one expired) with invented zips: no run of the server has such an artifact in the retention window, so it was assembled from `plan-record-artifact`'s recorded list. Re-record it with `record-fixture` from the first run that has one (a failed browser leg) and keep the test titles.
 - `FIRST_ERROR_SHAPES` in `replay.rs` replays a failed run through `rule54::read_run` and asserts the one-line first error of its failed job, which comes from the failed step's own part of the log (`ci_runs/step_log.rs`: the step list's times cut the log; the recorder keeps the line before a runner exit line for it).
+- `audit-not-reached` (roadmap 1815, run 12482) keeps only the log of the failed job `quick`. A test in `replay.rs` reads it as recorded (a real red) and with
+  the line that `./dev audit` prints today when a server it asks was not reached (the network's fault, that job alone is rerun).
 - What a replay cannot hold is git. A shape declares what the change touched (`Touch`) and the first-parent line the reuse reader walks;
   the table says which.
 

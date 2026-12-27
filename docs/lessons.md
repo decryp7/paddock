@@ -6281,3 +6281,17 @@ failed start, the next start of the app, "Clear" in Settings.
 
 **Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change repaired. No check finds a new place that deletes without
 asking; what is still open is in roadmap 1839.
+
+## One fetch failed, and a landing stopped (2026-12-28, roadmap 1815; ER-20, ER-33)
+
+**What happened.** The audit started `cargo deny` once per lockfile, and each start fetched the same list of security advisories from GitHub. In run 12482
+one of those fetches failed, so the audit had not measured one lockfile and `./dev land` stopped for a person. The repair fetches the list once and lets
+the audit answer for the plain deny steps too. A review then found that those steps had asked with every feature and the audit had not: a dependency
+behind a switched-off feature would have been seen by nobody until the tag.
+
+**What we learned.**
+- When one step takes over the question of another, compare the two calls option by option, and let a test hold it.
+- A program that knows that only the network failed says so in its type and in one line. Its caller then needs no guess from the text of git.
+
+**Enforced by:** `the_audit_sees_all_that_the_plain_steps_leave_to_it` in `tools/paddock-dev/tests/it/deny_flags.rs` for the options and the folders, and the
+tests of `Unmeasured` and of `ci_runs/infra.rs`. No check compares two other steps that take over from each other.
