@@ -421,12 +421,13 @@ pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
         // per-item: one `merge-base --is-ancestor` of a trial's second parent, which no bulk form answers (`for-each-ref --merged` tests
         // the ref's own tip); the loop is bounded by the live trial refs, which prune keeps to a handful.
         // The head the trial merged is its second parent: on main, the branch landed.
-        // A ref with one parent is no trial's merge, so nothing says what it trialed: it stays.
-        let landed = g.asked(Child::Local, |run| match git_ask::commit(run, &format!("{short}^2"))? {
-            Some(head) => git_ask::ancestry(run, &head, "origin/main")?.known(),
-            None => Ok(false),
-        })?;
-        if landed {
+        let Some(trialed) = g.asked(Child::Local, |run| git_ask::commit(run, &format!("{short}^2")))? else {
+            eprintln!("trial-prune: {trial_ref} stays: its commit is no merge, so it does not say what it tested");
+            continue;
+        };
+        if g.asked(Child::Local, |run| git_ask::ancestry(run, &trialed, "origin/main"))?
+            .known()?
+        {
             stale.push(Stale {
                 trial_ref: trial_ref.to_string(),
                 why: format!("branch {branch} landed on main"),

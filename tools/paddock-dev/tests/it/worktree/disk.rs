@@ -422,8 +422,22 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
     for kept in [&dirty, &stash, &local] {
         assert!(check(kept).is_err(), "{kept:?} must be kept");
     }
-    let why = check(&damaged).unwrap_err();
-    assert!(why.contains("git could not say whether"), "{why}");
+    let unsaid = |d: &Path| {
+        let why = check(d).unwrap_err();
+        assert!(why.contains("git could not say whether"), "{why}");
+    };
+    unsaid(&damaged);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = stash.join("inner/.git/refs/stash");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_err() {
+            unsaid(&stash);
+        } else {
+            paddock_testkit::not_measured!("this user may read a file without rights", "run it as another user");
+        }
+    }
 }
 
 #[test]

@@ -88,13 +88,51 @@ fn found(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> {
     }
 }
 
-/// The id of the object that `name` (a ref, a revision, `<revision>:<path>`) names here, or `None` when nothing has this name. A full id
-/// is its own answer, there or not: ask for its kind ([`commit`], `<id>^{tree}`).
-pub fn id(run: &mut Run<'_>, name: &str) -> Result<Option<String>, String> {
-    if name.is_empty() || name.starts_with('-') {
-        return Err(format!("{name:?} is no name of an object"));
+/// Refuses a name that git would read as an option.
+fn names(all: &[&str]) -> Result<(), String> {
+    match all.iter().find(|name| name.is_empty() || name.starts_with('-')) {
+        Some(name) => Err(format!("{name:?} is no name of an object")),
+        None => Ok(()),
     }
-    found(run, &["rev-parse", "--verify", "--quiet", name])
+}
+
+/// What git printed for `args` as an id: 40 or 64 hex digits.
+fn found_id(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> {
+    match found(run, args)? {
+        Some(id) if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Err(format!("git {} printed {id:?}, which is no id", args.join(" ")))
+        }
+        id => Ok(id),
+    }
+}
+
+/// The id of the object that `name` (a ref, a revision, `<revision>:<path>`) names here, or `None` when nothing has this name. A full id
+/// is its own answer, there or not: ask for its kind ([`commit`], `<id>^{tree}`). A tree that is missing reads as "no such path".
+pub fn id(run: &mut Run<'_>, name: &str) -> Result<Option<String>, String> {
+    names(&[name])?;
+    let id = found_id(run, &["rev-parse", "--verify", "--quiet", name])?;
+    let reference = name.split(['^', '~', ':']).next().unwrap_or(name);
+    let reference = reference.split("@{").next().unwrap_or(reference);
+    if id.is_none() && reference.starts_with("refs/") {
+        no_such_ref(run, reference)?;
+    }
+    Ok(id)
+}
+
+/// `Ok` when git lists no ref `reference`: `rev-parse` also says "none", without a word, for a ref whose file can't be read.
+fn no_such_ref(run: &mut Run<'_>, reference: &str) -> Result<(), String> {
+    let args = ["for-each-ref", "--format=%(refname)", reference];
+    let said = run(&args)?;
+    if said.code != Some(0) || !said.err.trim().is_empty() {
+        return Err(no_answer(&args, &said));
+    }
+    // The pattern also matches the refs below it.
+    if said.out.lines().any(|r| r.trim() == reference) {
+        return Err(format!(
+            "{reference} is there, but this clone does not have what it names (run `git fetch origin`)"
+        ));
+    }
+    Ok(())
 }
 
 /// The id of the commit that `name` names here.
@@ -107,13 +145,22 @@ pub fn known_commit(run: &mut Run<'_>, name: &str) -> Result<String, String> {
     commit(run, name)?.ok_or_else(|| missing(name))
 }
 
-/// Whether `old` is in the history of `new`.
+/// `Ok` when this clone has the whole history. In one that is cut, git's "no" can mean "not seen".
+fn whole_history(run: &mut Run<'_>) -> Result<(), String> {
+    match found(run, &["rev-parse", "--is-shallow-repository"])?.as_deref() {
+        Some("false") => Ok(()),
+        _ => Err("not known: the history of this clone is cut (run `git fetch --unshallow origin`)".into()),
+    }
+}
+
+/// Whether `old` is in the history of `new`. In a clone whose history is cut, "no" is an error: the way may lie behind the cut.
 pub fn ancestry(run: &mut Run<'_>, old: &str, new: &str) -> Result<Ancestry, String> {
+    names(&[old, new])?;
     let args = ["merge-base", "--is-ancestor", old, new];
     let said = run(&args)?;
     match said.code {
         Some(0) => return Ok(Ancestry::Yes),
-        Some(1) => return Ok(Ancestry::No),
+        Some(1) => return whole_history(run).map(|()| Ancestry::No),
         _ => {}
     }
     // Git ends in the same way for a commit it does not have and for one it cannot read, so it is asked for each.
@@ -125,9 +172,15 @@ pub fn ancestry(run: &mut Run<'_>, old: &str, new: &str) -> Result<Ancestry, Str
     Err(no_answer(&args, &said))
 }
 
-/// The best common commit of `a` and `b`, or `None` when their histories have none. A commit this clone lacks is an error.
+/// The best common commit of `a` and `b`, or `None` when their histories have none. A commit this clone lacks is an error, and so is
+/// "none" where the history is cut.
 pub fn merge_base(run: &mut Run<'_>, a: &str, b: &str) -> Result<Option<String>, String> {
-    found(run, &["merge-base", a, b])
+    names(&[a, b])?;
+    let base = found_id(run, &["merge-base", a, b])?;
+    if base.is_none() {
+        whole_history(run)?;
+    }
+    Ok(base)
 }
 
 /// The branch that is checked out, without `refs/heads/`, or `None` for a detached HEAD.
@@ -138,6 +191,7 @@ pub fn branch(run: &mut Run<'_>) -> Result<Option<String>, String> {
 
 /// The value of the setting `key`, or `None` when nobody set it. `from` narrows where git looks (`--local`), empty for everywhere.
 pub fn setting(run: &mut Run<'_>, from: &[&str], key: &str) -> Result<Option<String>, String> {
+    names(&[key])?;
     let (set, value) = yes_no(run, &[&["config"], from, &["--get", key]].concat())?;
     Ok(set.then(|| value.trim().to_string()))
 }
@@ -154,21 +208,32 @@ mod tests {
 
     type Question = fn(&mut Run<'_>) -> Result<String, String>;
 
-    /// (name, question with its answer as text, that text for exit 0 and a printed "x", that text for exit 1).
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// (name, question with its answer as text, that text for exit 0 and a printed [`ID`], that text for exit 1).
     const QUESTIONS: &[(&str, Question, &str, &str)] = &[
         ("yes_no", |r| yes_no(r, &["any"]).map(|(yes, _)| said(yes)), "yes", "no"),
-        ("id", |r| id(r, "a").map(none), "x", "none"),
-        ("commit", |r| commit(r, "a").map(none), "x", "none"),
-        ("known_commit", |r| known_commit(r, "a"), "x", "error"),
+        ("id", |r| id(r, "a").map(none), ID, "none"),
+        ("commit", |r| commit(r, "a").map(none), ID, "none"),
+        ("known_commit", |r| known_commit(r, "a"), ID, "error"),
         ("ancestry", |r| ancestry(r, "a", "b").map(told), "yes", "no"),
-        ("merge_base", |r| merge_base(r, "a", "b").map(none), "x", "none"),
-        ("branch", |r| branch(r).map(none), "x", "none"),
-        ("setting", |r| setting(r, &["--local"], "a.b").map(none), "x", "none"),
+        ("merge_base", |r| merge_base(r, "a", "b").map(none), ID, "none"),
+        ("branch", |r| branch(r).map(none), ID, "none"),
+        ("setting", |r| setting(r, &["--local"], "a.b").map(none), ID, "none"),
         ("ignores", |r| ignores(r, "a").map(said), "yes", "no"),
     ];
 
     fn said(yes: bool) -> String {
         if yes { "yes" } else { "no" }.into()
+    }
+
+    /// Git's exit 0 with `word`.
+    fn shallow(word: &str) -> Said {
+        Said {
+            code: Some(0),
+            out: format!("{word}\n"),
+            err: String::new(),
+        }
     }
 
     fn none(found: Option<String>) -> String {
@@ -194,10 +259,13 @@ mod tests {
                 (Some(128), "error"),
                 (None, "error"),
             ] {
-                let got = ask(&mut |_: &[&str]| {
+                let got = ask(&mut |args: &[&str]| {
+                    if args.contains(&"--is-shallow-repository") {
+                        return Ok(shallow("false"));
+                    }
                     Ok(Said {
                         code,
-                        out: "x\n".into(),
+                        out: format!("{ID}\n"),
                         err: if code == Some(1) { "" } else { "fatal: bad object" }.into(),
                     })
                 });
@@ -226,7 +294,19 @@ mod tests {
             })
         };
         assert!(id(&mut warned, "a").unwrap_err().contains("broken ref"));
-        assert!(id(&mut silent, "--all").unwrap_err().contains("no name"));
+        for refused in [
+            id(&mut silent, "--all").map(none),
+            ancestry(&mut silent, "a", "--all").map(told),
+            merge_base(&mut silent, "--all", "a").map(none),
+            setting(&mut silent, &[], "--unset").map(none),
+        ] {
+            assert!(refused.unwrap_err().contains("no name"));
+        }
+        assert!(
+            id(&mut |_: &[&str]| Ok(shallow("warning: something")), "a")
+                .unwrap_err()
+                .contains("no id")
+        );
     }
 
     /// The real git: what is there, what is not, what is damaged, and a folder that is no repository.
@@ -264,8 +344,36 @@ mod tests {
         run(&["update-ref", "--no-deref", "HEAD", &new]);
         assert_eq!(git.branch(), Ok(None));
 
-        std::fs::write(repo.join(".git/refs/stash"), "").unwrap();
+        // A ref whose file is damaged or can't be read is there, and so is one whose commit is gone.
+        let stash = repo.join(".git/refs/stash");
+        assert_eq!(git.object_id("refs/stash"), Ok(None));
+        std::fs::write(&stash, "").unwrap();
         assert!(git.object_id("refs/stash").unwrap_err().contains("broken ref"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(&stash, &new).unwrap();
+            std::fs::set_permissions(&stash, std::fs::Permissions::from_mode(0o000)).unwrap();
+            match std::fs::read(&stash) {
+                Ok(_) => paddock_testkit::not_measured!("this user may read a file without rights", "run it as another user"),
+                Err(_) => assert!(git.object_id("refs/stash").unwrap_err().contains("broken ref")),
+            }
+        }
+        std::fs::remove_file(&stash).unwrap();
+        std::fs::write(repo.join(".git/refs/heads/hollow"), &absent).unwrap();
+        assert!(git.commit_id("refs/heads/hollow").unwrap_err().contains("is there"));
+        std::fs::remove_file(repo.join(".git/refs/heads/hollow")).unwrap();
+
+        // Where the history is cut, "not seen" is no "no"; a yes stays one.
+        std::fs::write(repo.join(".git/shallow"), format!("{new}\n")).unwrap();
+        for why in [
+            git.is_ancestor(&old, &new).map(told).unwrap_err(),
+            git.merge_base(&old, &new).map(none).unwrap_err(),
+        ] {
+            assert!(why.contains("history of this clone is cut"), "{why}");
+        }
+        assert_eq!(git.is_ancestor(&new, "main"), Ok(Ancestry::Yes));
+        std::fs::remove_file(repo.join(".git/shallow")).unwrap();
 
         // An object that can't be read is there.
         let file = repo.join(".git/objects").join(&new[..2]).join(&new[2..]);

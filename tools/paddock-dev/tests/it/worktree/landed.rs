@@ -179,7 +179,7 @@ fn dirty_stashed_busy_and_unlanded_worktrees_are_kept_each_with_its_reason() {
 
     // Positive control (ER-33): the same worktrees go once what kept them is gone, so each check can see its signal.
     fx.git(&fx.primary, &["stash", "drop", "-q"]);
-    // A list of stashes that git can't read is not "no stash": a damaged ref, and one whose commit is gone.
+    // A list of stashes that git can't read is not "no stash": a damaged ref, one whose commit is gone, one without the right to read it.
     let stash = fx.primary.join(".git/refs/stash");
     for damaged in [String::new(), "1".repeat(40)] {
         std::fs::write(&stash, damaged).unwrap();
@@ -187,6 +187,18 @@ fn dirty_stashed_busy_and_unlanded_worktrees_are_kept_each_with_its_reason() {
         let why = reason(&r, &stashed);
         assert!(why.contains("whether a stash holds its work is not known"), "{why}");
         assert!(stashed.try_exists().unwrap());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&stash, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&stash).is_err() {
+            let r = landing(&fx, "train", &["stashed"], &[]);
+            let why = reason(&r, &stashed);
+            assert!(why.contains("whether a stash holds its work is not known"), "{why}");
+        } else {
+            paddock_testkit::not_measured!("this user may read a file without rights", "run it as another user");
+        }
     }
     std::fs::remove_file(&stash).unwrap();
     std::fs::remove_file(dirty.join("wip.txt")).unwrap();

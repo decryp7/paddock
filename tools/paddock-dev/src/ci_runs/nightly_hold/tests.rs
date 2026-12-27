@@ -225,7 +225,7 @@ fn the_rule_is_read_from_the_nightlys_commit() {
     assert_eq!(has_rule(root, &before), Ok(false));
     assert_eq!(has_rule(root, &after), Ok(true));
     assert!(has_rule(root, &"f".repeat(40)).unwrap_err().contains("git fetch origin"));
-    // A tree that can't be read is no "without the rule", which would let a red night pass.
+    // A tree that can't be read is no "without the rule": the reason would be a wrong one.
     let tree = git(&["rev-parse", &format!("{after}^{{tree}}")]);
     let file = root.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
     std::fs::rename(&file, root.join("whole")).unwrap();
