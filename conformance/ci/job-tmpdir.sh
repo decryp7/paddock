@@ -162,6 +162,18 @@ cmd_remove() {
   rm -rf "$base"
 }
 
+# is_gone <path>: whether the system says that nothing has this name. A path that cannot be looked at (a refused look, a lost grant for
+# the volume) is not gone: the job may run, so its folder stays, and one line says so. `[ -e ]` says "no" to both.
+is_gone() {
+  local said
+  if said="$(LC_ALL=C ls -d -- "$1" 2>&1 >/dev/null)"; then return 1; fi
+  case "$said" in
+    *": No such file or directory" | *": Not a directory") return 0 ;;
+  esac
+  echo "::warning::job-tmpdir: kept what belongs to $1: whether it is gone is not known (${said##*: }). Next: let the runner's user read it, or delete it by hand when no job runs" >&2
+  return 1
+}
+
 cmd_sweep() {
   [ "${RUNNER_OS:-}" != Windows ] || return 0
   local b owner iroot f d
@@ -170,7 +182,7 @@ cmd_sweep() {
     [ -f "$f" ] || continue
     owner="$(head -n 1 "$f")"
     d="${f%.owner}"
-    if [ -n "$owner" ] && [ ! -e "$owner" ]; then
+    if [ -n "$owner" ] && is_gone "$owner"; then
       if [ -d "$d" ] && [ ! -L "$d" ]; then rm -rf "$d"; fi
       rm -f "$f"
       echo "job-tmpdir: removed the internal job folder $d (the runner folder $owner is gone)" >&2
@@ -180,7 +192,7 @@ cmd_sweep() {
     ours "$b" || continue
     [ -f "$b/.owner" ] || continue
     owner="$(head -n 1 "$b/.owner")"
-    if [ -n "$owner" ] && [ ! -e "$owner" ]; then
+    if [ -n "$owner" ] && is_gone "$owner"; then
       stop_sccache_in "$b"
       rm -rf "$b"
       echo "job-tmpdir: removed $b (the job folder $owner is gone)" >&2

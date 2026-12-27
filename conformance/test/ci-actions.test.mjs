@@ -1372,6 +1372,33 @@ test('job-tmpdir: sweep removes the socket folders of jobs whose folder is gone,
   assert.ok(existsSync(noOwner), 'no .owner: not ours to judge, kept');
 });
 
+test('job-tmpdir: sweep keeps the folders of a job whose folder cannot be looked at, and says so', () => {
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
+  const internal = join(root, 'internal-tmp');
+  // No user can look at a name this long, root neither.
+  const owner = join(root, 'x'.repeat(300), 'tmp');
+  const socket = join(root, 'sockets', 'pd-lockedjob');
+  const folder = join(internal, 'abc');
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(socket, { recursive: true, mode: 0o700 });
+  const owned = (by) => {
+    writeFileSync(join(socket, '.owner'), `${by}\n`);
+    writeFileSync(join(internal, 'abc.owner'), `${by}\n`);
+  };
+  owned(owner);
+  const extra = { PADDOCK_INTERNAL_TMP_ROOT: internal };
+  const r = runJobTmpdir('sweep', { root, extra });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(socket) && existsSync(folder) && existsSync(join(internal, 'abc.owner')), r.stderr);
+  assert.equal(r.stderr.match(/whether it is gone is not known \(File name too long\)/g)?.length, 2, r.stderr);
+  // A file stands where a folder on the way was: nothing can be below it, so the job folder is gone.
+  writeFileSync(join(root, 'file'), '');
+  owned(join(root, 'file', 'tmp'));
+  const gone = runJobTmpdir('sweep', { root, extra });
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.ok(!existsSync(socket) && !existsSync(folder), gone.stderr);
+});
+
 /** The jobs of every workflow with the OS they run on: 'container' (a Linux container), 'host' (macOS or Windows) or 'none'. */
 function jobsWithHost() {
   const out = [];
