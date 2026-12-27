@@ -13,83 +13,86 @@
 
 use paddock_env::text_busy::retry;
 use std::io;
-#[cfg(not(unix))]
-use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Writes `bytes` to `path` as a program (mode 0o755 on Unix), replacing what is there, and closes it before returning, so
-/// the file is ready to run.
+/// the file is ready to run. It appears whole: until then whoever looks at `path` sees what stood there before.
 ///
 /// On Unix the file is made by a short-lived `install` process from a staging file beside it, never by this process:
 ///
-/// - **no leaked write handle.** The only descriptor that was ever open for writing on `path` belongs to a process that has
+/// - **no leaked write handle.** The only descriptor that was ever open for writing on the program belongs to a process that has
 ///   ended when this returns, so a child another thread forks cannot hold it, and the exec of `path` cannot meet `ETXTBSY`
 ///   for that reason. (The staging file's write handle can leak, which is harmless: the staging file is never run, and is
 ///   removed.)
-/// - **a running program is replaced, not rewritten.** `install` unlinks an existing `path` and makes a new file, so a program
-///   that has just ended, or still runs, never makes this fail with `ETXTBSY`.
+/// - **a running program is replaced, not rewritten,** so one that has just ended, or still runs, never makes this fail with
+///   `ETXTBSY`. Windows replaces no program that runs: that is an error, and the old program stays.
 ///
 /// # Errors
 /// The file could not be written.
 pub fn write_program(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    let (path, bytes) = (path.as_ref(), bytes.as_ref());
-    #[cfg(unix)]
-    {
-        install_program(path, bytes)
-    }
-    #[cfg(not(unix))]
-    {
-        retry(&format!("write {}", path.display()), || {
-            let mut file = std::fs::File::create(path)?;
-            file.write_all(bytes)?;
-            file.flush()
-        })
-    }
+    let bytes = bytes.as_ref();
+    appear(path.as_ref(), |beside| {
+        #[cfg(not(unix))]
+        return std::fs::write(beside, bytes);
+        #[cfg(unix)]
+        {
+            let staging = beside.with_extension("staging");
+            std::fs::write(&staging, bytes)?;
+            install_program(&staging, beside).and(std::fs::remove_file(&staging))
+        }
+    })
 }
 
-#[cfg(unix)]
-fn install_program(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+/// Lets a file appear at `path` whole: `make` writes it under the name it is given, beside `path`, and one rename puts it in place of what
+/// stood there. Nothing is left behind when a step fails. For tests: nothing is flushed to the disk, and nothing takes turns.
+pub(crate) fn appear(path: &Path, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    // The OS tool by its absolute path: a test may have emptied PATH.
-    const INSTALL: &str = "/usr/bin/install";
-    let name = path
-        .file_name()
-        .map_or_else(|| "program".into(), |n| n.to_string_lossy().into_owned());
-    let staging = path.with_file_name(format!(
-        ".{name}.staging-{}-{}",
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = path.with_file_name(format!(
+        ".{name}.{}-{}.new",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&staging, bytes)?;
-    let made = paddock_env::command::command(INSTALL)
+    let done = make(&beside).and_then(|()| {
+        // conformance: write-atomic — a program needs its right to run before it has its name, and a hard link has no bytes to write
+        std::fs::rename(&beside, path)
+    });
+    // It is still there after a failure, and where both names were links of one file: then the rename has nothing to do.
+    let left = match std::fs::remove_file(&beside) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    done.and(left)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot write {}: {e}", path.display())))
+}
+
+#[cfg(unix)]
+fn install_program(from: &Path, to: &Path) -> io::Result<()> {
+    // The OS tool by its absolute path: a test may have emptied PATH.
+    const INSTALL: &str = "/usr/bin/install";
+    let out = paddock_env::command::command(INSTALL)
         .args(["-m", "755"])
-        .arg(&staging)
-        .arg(path)
+        .args([from, to])
         .stdin(std::process::Stdio::null())
-        .output();
-    let removed = std::fs::remove_file(&staging);
-    let out = made.map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            io::Error::new(
+        .output()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::new(
                 e.kind(),
                 format!(
                     "{INSTALL} is missing: install it (coreutils) to run tests that write programs"
                 ),
-            )
-        } else {
-            e
-        }
-    })?;
+            ),
+            _ => e,
+        })?;
     if !out.status.success() {
         return Err(io::Error::other(format!(
-            "install could not write the program {}: {}",
-            path.display(),
+            "install: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    removed
+    Ok(())
 }
 
 /// [`Command::spawn`], retrying `ETXTBSY`.

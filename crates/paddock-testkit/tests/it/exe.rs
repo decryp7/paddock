@@ -1,12 +1,14 @@
-//! `exe`: a program the test wrote is ready to run, and a start that meets `ETXTBSY` is retried. Unix only (`ETXTBSY` and the
-//! program's mode are Unix refusals). The program written is the kit's stand-in binary with its script beside it ([`program`]).
-#![cfg(unix)]
+//! `exe`: a program the test wrote is whole and ready to run, and on Unix a start that meets `ETXTBSY` is retried. The program written is the kit's stand-in binary with its script beside it ([`program`]).
 
-use paddock_testkit::{StandIn, exe};
+#[cfg(unix)]
+use paddock_testkit::StandIn;
+use paddock_testkit::exe;
+#[cfg(unix)]
 use std::path::Path;
 
 /// Writes the stand-in binary to `path` through `exe::write_program` (the function under test) and its script, which prints
 /// `said` and exits with `code`, beside it: a program that runs the same on every OS, with no shell script planted.
+#[cfg(unix)]
 fn program(path: &Path, said: Option<&str>, code: i32) {
     let src = paddock_testkit::tempdir();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap();
@@ -23,6 +25,64 @@ fn program(path: &Path, said: Option<&str>, code: i32) {
     .unwrap();
 }
 
+/// Whoever looks at the path while the program is replaced sees the old one or the new one, whole and with the right to run.
+#[test]
+fn a_program_that_is_being_replaced_is_never_seen_half_made() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const LEAST: usize = 8 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prog");
+    exe::write_program(&path, vec![0; LEAST]).unwrap();
+    let over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let looks = threads.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                let seen = std::fs::metadata(&path).map_err(|e| format!("it is gone: {e}"))?;
+                if seen.len() < LEAST as u64 {
+                    return Err(format!("{} bytes of it are there", seen.len()));
+                }
+                #[cfg(unix)]
+                if std::os::unix::fs::PermissionsExt::mode(&seen.permissions()) & 0o777 != 0o755 {
+                    return Err("it may not run yet".to_string());
+                }
+            }
+            Ok(())
+        });
+        for more in 1..=20 {
+            exe::write_program(&path, vec![0; LEAST + more]).unwrap();
+            let now = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(now, (LEAST + more) as u64);
+        }
+        over.store(true, Ordering::Relaxed);
+        assert_eq!(looks.join().unwrap(), Ok(()));
+    });
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// Windows lets nobody replace a program that runs: the call says so, and the old program is there whole.
+#[cfg(windows)]
+#[test]
+fn a_program_that_runs_is_not_replaced_and_stays_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prog.exe");
+    std::fs::copy(r"C:\Windows\System32\ping.exe", &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut child = paddock_env::command::command(&path)
+        .args(["-n", "50", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = exe::write_program(&path, b"new");
+    let after = std::fs::read(&path);
+    let names = std::fs::read_dir(dir.path()).unwrap().count();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let why = refused.unwrap_err();
+    assert!(why.to_string().contains("prog.exe"), "{why}");
+    assert!(after.unwrap() == before && names == 1, "{names} names");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_written_program_is_executable_and_runs() {
     let dir = tempfile::tempdir().unwrap();

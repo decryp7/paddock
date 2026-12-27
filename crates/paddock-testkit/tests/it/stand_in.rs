@@ -268,6 +268,60 @@ fn installing_again_replaces_the_script_and_empties_the_record() {
     assert_eq!(out(&run(second.program(), &[])), "two\n");
 }
 
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Somebody who looks while the stand-in is installed: once its program is there, its script is there too.
+#[test]
+fn a_program_that_is_there_has_its_script_already() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Scratch::new();
+    let over = AtomicBool::new(false);
+    let file = format!("tool{}", std::env::consts::EXE_SUFFIX);
+    let dirs: Vec<_> = (0..100).map(|n| s.work().join(n.to_string())).collect();
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::thread::scope(|threads| {
+        let looks = threads.spawn(|| {
+            for dir in &dirs {
+                while !paddock_testkit::path::is_file(dir.join(&file)) {
+                    if over.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                if !paddock_testkit::path::is_file(dir.join("tool.stand-in.json")) {
+                    return Err(names(dir));
+                }
+            }
+            Ok(())
+        });
+        for dir in &dirs {
+            StandIn::new(dir, "tool").install().unwrap();
+        }
+        over.store(true, Ordering::Relaxed);
+        assert_eq!(looks.join().unwrap(), Ok(()));
+    });
+}
+
+/// Where the program is a hard link, renaming one link over another does nothing and leaves both names.
+#[test]
+fn installing_again_leaves_nothing_beside_the_stand_in() {
+    let s = Scratch::new();
+    for _ in 0..2 {
+        StandIn::new(&s.work(), "tool").install().unwrap();
+        let program = format!("tool{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(names(&s.work()), [program.as_str(), "tool.stand-in.json"]);
+    }
+}
+
 #[test]
 fn a_broken_script_exits_70_and_says_why() {
     let s = Scratch::new();
