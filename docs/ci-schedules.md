@@ -226,7 +226,9 @@ variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or rele
 ref) keeps every check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once:
 `./dev audit compare` in ci.yml's quick job audits the merge base's lockfiles with the same tools and fails a finding the base lacks, for a cargo
 lockfile on another version of the same dependency too (the lettre case; once `PADDOCK_AUDIT_ENFORCE` is `1`, like the nightly audit). The push hook's deny row
-(its scope above) exists only for Pitwall. `tests/it/deny_flags.rs` checks every deny step.
+(its scope above) exists only for Pitwall. Where the job `quick` runs in the same run, the plain `cargo deny` steps of ci.yml leave the advisories out
+(`PADDOCK_AUDIT_BESIDE`): the audit asks for them once, and these steps fetch no list. A rerun of failed jobs without `quick`, and Debrief's own
+workflow, which has no audit job, go on warning. `tests/it/deny_flags.rs` checks every deny step.
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base
