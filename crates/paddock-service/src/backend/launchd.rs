@@ -11,10 +11,10 @@
 )]
 
 use super::{
-    Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts, Mechanism,
-    NotUpdated, Registration, Start, StartFacts, Switch, Target, UnitFile, UnitFileState,
-    UnitOrigin, UnregisterError, Updated, answered, as_started, as_written, identified, no_answer,
-    not_written, with_failure,
+    Answer, Backend, Capabilities, DisabledMark, Inspection, Job, LastExit, LoginItemFacts,
+    Mechanism, NotUpdated, Registration, Start, StartFacts, Switch, Target, UnitFile,
+    UnitFileState, UnitOrigin, UnregisterError, Updated, answered, as_started, as_written,
+    identified, no_answer, not_written, with_failure,
 };
 use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
@@ -344,7 +344,7 @@ impl LaunchdFile {
         let text = self.definition();
         self.sys
             .write(&self.plist, &text)
-            .map_err(|e| not_written(&self.plist, &e))
+            .map_err(|e| not_written(self.spec.kind(), &self.plist, &e))
     }
 
     /// Hands the plist to launchd, which starts the job, and reads back.
@@ -502,13 +502,16 @@ impl Backend for LaunchdFile {
     fn switch_on(&mut self) -> Result<(), RegisterError> {
         let target = self.launchd_target();
         match answered(self.sys.as_mut(), LAUNCHCTL, &["enable", &target]) {
-            Ok(o) if o.success() => Ok(()),
-            Ok(o) if denied(&o.stderr) => Err(RegisterError::NeedsElevation),
-            Ok(o) => Err(RegisterError::Refused(format!(
+            Answer::Done(_) => Ok(()),
+            // Whichever try was refused: the person can switch it on again, and nothing else hangs on it.
+            Answer::Refused(o) | Answer::RefusedLate(o) if denied(&o.stderr) => {
+                Err(RegisterError::NeedsElevation)
+            }
+            Answer::Refused(o) | Answer::RefusedLate(o) => Err(RegisterError::Refused(format!(
                 "launchctl enable: {}",
                 o.reason()
             ))),
-            Err(e) => Err(no_answer("launchctl enable", &e)),
+            Answer::Silent(e) => Err(no_answer("launchctl enable", &e)),
         }
     }
 

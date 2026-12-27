@@ -22,6 +22,15 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-chromium`: a throwaway profile stays when a program of the browser may still run, or when nobody could look for a helper that had
   left its tree. A later start removes it; that sweep does not ask whether the browser still runs.
 
+### Services: each answer says what is true (roadmap 1822)
+
+- `paddock-service`, Linux: a unit whose file was removed while its program went on is restarted when it is registered again. Before, `enable --now` left the
+  old program running, and the install said that all was well. A unit that `systemctl is-active` calls inactive or failed is only started, as before.
+- `paddock-service`, macOS and Linux: a system service whose file may not be written says that administrator rights are needed; before, that reason got
+  lost and the error was "could not be written". A user's own agent still gets the text with the file, because administrator rights are no help there.
+- `paddock-service`, Windows (breaking): when a step gave no answer and it isn't known whether the users can still start the service, the error no
+  longer goes on with "only an administrator can start it". `End::Kept` carries a `CanStart` (as before, administrators, not known) in place of a `bool`.
+
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
 - `paddock-proc`, Linux: the end of a program whose programs keep starting one another could signal nobody and say that nobody was left, while they went

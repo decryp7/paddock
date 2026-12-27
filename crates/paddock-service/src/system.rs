@@ -129,11 +129,11 @@ impl System for RealSystem {
     }
 
     fn write(&mut self, path: &Path, text: &str) -> std::io::Result<()> {
-        paddock_env::write_atomic(path, text.as_bytes(), false).map_err(std::io::Error::other)
+        paddock_env::write_atomic(path, text.as_bytes(), false).map_err(std::io::Error::from)
     }
 
     fn write_private(&mut self, path: &Path, text: &str) -> std::io::Result<()> {
-        paddock_env::write_atomic(path, text.as_bytes(), true).map_err(std::io::Error::other)
+        paddock_env::write_atomic(path, text.as_bytes(), true).map_err(std::io::Error::from)
     }
 
     fn remove(&mut self, path: &Path) -> std::io::Result<()> {
@@ -207,6 +207,36 @@ pub fn stable_copy(exe: &Path, data_dir: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// The kind says whether rights were missing, and the text says where.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_write_says_that_it_was_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shut = dir.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(shut.join("probe"), "x").is_ok() {
+            paddock_testkit::not_measured!(
+                "this user may write in every folder, so none can be shut",
+                "Run it as a user without administrator rights."
+            );
+        }
+        let mut sys = RealSystem::new();
+        let file = shut.join("job.plist");
+        for refused in [sys.write(&file, "x"), sys.write_private(&file, "x")] {
+            let e = refused.unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("job.plist"), "{e}");
+        }
+        // Another reason keeps its own kind: here a file stands where the folder should be.
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        let e = sys
+            .write(&dir.path().join("file").join("job.plist"), "x")
+            .unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_private_write_is_owner_only() {

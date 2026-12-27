@@ -784,12 +784,10 @@ fn systemd_failure_paths_say_what_to_do() {
     assert!(
         matches!(b.register(), Err(RegisterError::Unavailable(e)) if e.contains("is systemd installed"))
     );
+    // The unit is in the user's own folder: administrator rights would be the wrong advice.
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
-    assert_eq!(
-        b.register(),
-        Err(RegisterError::NothingWritten(Box::new(
-            RegisterError::NeedsElevation
-        )))
+    assert!(
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(&*why, RegisterError::Refused(e) if e.contains("pitwall.service")))
     );
     sys.fail_writes(Some(std::io::ErrorKind::Other));
     assert!(
@@ -2045,6 +2043,52 @@ fn a_systemd_unit_registered_over_another_text_is_restarted_and_over_the_same_te
     let mut c = systemd(&sys2, "/usr/bin/pitwall-server");
     let _ = c.register();
     assert_eq!(restarts(&sys2), 0, "{:?}", changes(&sys2));
+}
+
+/// The unit was removed and its old program didn't end. The file is gone then, so only systemd can say that something still runs, and
+/// `enable --now` does nothing to a unit that is active.
+#[test]
+fn a_unit_that_may_still_run_after_its_file_is_gone_is_restarted() {
+    use crate::backend::{Backend, Start};
+    use crate::port::RunError;
+    let restart = "systemctl --user restart pitwall.service";
+    let said = |word: &str| Ok(Output::ok(word));
+    for (says, restarts) in [
+        (said("active\n"), true),
+        (said("activating\n"), true),
+        (said("deactivating\n"), true),
+        (said("weird\n"), true),
+        (Err(RunError::TimedOut("systemctl".into())), true),
+        (Err(RunError::NoReply("systemctl".into())), true),
+        (said("inactive\n"), false),
+        (said("failed\n"), false),
+    ] {
+        let sys = FakeSystem::new();
+        sys.put_program("/usr/bin/pitwall-server");
+        let mut b = systemd(&sys, "/usr/bin/pitwall-server");
+        b.register().unwrap();
+        b.unregister().unwrap();
+        assert!(sys.file(&unit_path()).is_none());
+        let case = format!("{says:?}");
+        sys.on("systemctl --user is-active", move |_, _| says.clone());
+        sys.clear_calls();
+        // What the look afterwards says is not the matter here.
+        let done = b.register();
+        let steps = changes(&sys);
+        let case = format!("{case}: {done:?} {steps:?}");
+        assert_eq!(steps.iter().any(|s| s == restart), restarts, "{case}");
+        // One that the person switched off is neither started nor restarted, whatever systemd says.
+        b.unregister().ok();
+        sys.clear_calls();
+        let off = b.register_as(Start::Off);
+        let steps = changes(&sys);
+        assert!(
+            !steps
+                .iter()
+                .any(|s| s.contains("start") || s.contains("enable")),
+            "{case}, off: {off:?} {steps:?}"
+        );
+    }
 }
 
 #[test]

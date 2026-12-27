@@ -10,10 +10,10 @@
 )]
 
 use super::{
-    ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
-    NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
-    UnregisterError, Updated, as_started, ask_again, identified, no_answer, not_written,
-    with_failure,
+    ANSWER_PAUSE, ANSWER_TRIES, Answer, Backend, Capabilities, Inspection, Job, LastExit,
+    Mechanism, NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState,
+    UnitOrigin, UnregisterError, Updated, answered_by, as_started, identified, no_answer,
+    not_written, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -111,21 +111,22 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
-        let got = self.answered(args);
+        let got = match self.answered(args) {
+            // Whichever try was refused: the caller stops here and says it in the same words.
+            Answer::Done(o) | Answer::Refused(o) | Answer::RefusedLate(o) => Ok(o),
+            Answer::Silent(e) => Err(e),
+        };
         Self::judged(args, got)
     }
 
     /// A step that may be run twice, until it answers.
-    fn answered(&mut self, args: &[&str]) -> Result<Output, RunError> {
-        let mut tries = 1;
-        loop {
-            let got = self.ctl(args);
-            if !ask_again(SYSTEMCTL, args, &got, tries) {
-                return got;
+    fn answered(&mut self, args: &[&str]) -> Answer {
+        answered_by(SYSTEMCTL, args, &mut |pause| {
+            if let Some(pause) = pause {
+                self.sys.pause(pause);
             }
-            tries += 1;
-            self.sys.pause(ANSWER_PAUSE);
-        }
+            self.ctl(args)
+        })
     }
 
     /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the answer is then the reason, and
@@ -181,26 +182,41 @@ impl Systemd {
         }
     }
 
-    /// Writes the unit file and tells systemd; a packaged one is dpkg's. Whether another text was there, or may have been.
+    /// Writes the unit file and tells systemd; a packaged one is dpkg's. Whether an old program may still run from the unit.
     fn write_unit(&mut self) -> Result<bool, RegisterError> {
         if self.packaged {
             return Ok(false);
         }
         let text = self.definition();
-        let replaces = match there(self.sys.read(&self.unit_path)) {
-            There::No => false,
+        let old_may_run = match there(self.sys.read(&self.unit_path)) {
+            // Removed before, and perhaps its job never ended: only systemd can say it, and only before the new file is there.
+            // That `is-active` still says "active" then follows from the manual (systemd(1): a unit stays loaded in every state but inactive;
+            // systemctl(1), is-active), which doesn't name a removed file, and was not seen on a real machine.
+            There::No => {
+                let runs = self.activity();
+                // One that isn't known counts as running: `register` starts the service anyway, so a restart is the safe answer.
+                let may_run = match &runs {
+                    Ok(UnitActivity::Inactive | UnitActivity::Failed) => false,
+                    Ok(UnitActivity::Active | UnitActivity::Changing | UnitActivity::Unknown)
+                    | Err(_) => true,
+                };
+                if may_run {
+                    log::warn!(unit:% = self.unit_path.display(), runs:? = runs; "systemd: the unit has no file, and it runs or may run an old program");
+                }
+                may_run
+            }
             There::Yes(old) => old != text,
-            // What it said is not known, so an old program may run from it: the restart that follows is the safe answer.
+            // What it said is not known, so an old program may run from it: the restart in `register` is the safe answer.
             There::NotKnown(why) => {
-                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read; the service is restarted");
+                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read, so an old program may run from it");
                 true
             }
         };
         self.sys
             .write(&self.unit_path, &text)
-            .map_err(|e| not_written(&self.unit_path, &e))?;
+            .map_err(|e| not_written(self.spec.kind(), &self.unit_path, &e))?;
         self.checked(&["daemon-reload"])?;
-        Ok(replaces)
+        Ok(old_may_run)
     }
 
     /// An update that leaves the switch alone: never `enable`, and a unit that is off isn't started.
@@ -351,12 +367,13 @@ impl Backend for Systemd {
     }
 
     fn register(&mut self) -> Result<Inspection, RegisterError> {
-        let replaces = self.write_unit()?;
+        let old_may_run = self.write_unit()?;
         let unit = self.spec.unit_file_name();
         let mut late = self.started(&["enable", "--now", &unit])?;
-        // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
-        // new version runs (registering over a running service is the one step that replaces it).
-        if replaces {
+        // A unit that runs keeps its old program after `enable --now`: restart it, so the new version runs (registering over a running
+        // service is the one step that replaces it).
+        if old_may_run {
+            log::info!(unit = unit.as_str(); "systemd: the service is restarted, because an old program may still run from the unit");
             late = self.started(&["restart", &unit])?.or(late);
         }
         self.read_back(late, false)
@@ -386,15 +403,17 @@ impl Backend for Systemd {
         // `disable --now` is checked (ADR 0054 RC-2): a unit that is already stopped, disabled or unknown is fine, anything
         // else is remembered and judged against what systemd says afterwards.
         let tool_failure = match self.answered(&["disable", "--now", &unit]) {
-            Ok(o) if o.success() || unit_unknown(&o.stderr) => None,
-            Ok(o) if systemd_unreachable(&o.stderr) => {
+            Answer::Done(_) => None,
+            // Whichever try was refused: the read-back below says what is there.
+            Answer::Refused(o) | Answer::RefusedLate(o) if unit_unknown(&o.stderr) => None,
+            Answer::Refused(o) | Answer::RefusedLate(o) if systemd_unreachable(&o.stderr) => {
                 return Err(UnregisterError::Unavailable(explain_systemctl(&o.stderr)));
             }
-            Ok(o) => Some(format!(
+            Answer::Refused(o) | Answer::RefusedLate(o) => Some(format!(
                 "systemctl disable --now {unit}: {}",
                 explain_systemctl(&o.stderr)
             )),
-            Err(e) => Some(format!("systemctl disable --now {unit} {e}")),
+            Answer::Silent(e) => Some(format!("systemctl disable --now {unit} {e}")),
         };
         if let Some(why) = &tool_failure {
             log::warn!(unit = unit.as_str(), why = why.as_str(), packaged = self.packaged; "systemd: disable --now failed");
