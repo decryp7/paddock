@@ -375,13 +375,11 @@ mod script {
     //! The prebuild step's own text from ci.yml, run with a stand-in for `./dev`: ends 0 whatever happens, says why, and
     //! prints one outcome line.
     use paddock_testkit::TestCommand;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     fn executable(path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(path, body).unwrap();
     }
 
     /// A stand-in for `./dev` in `dir`: records every call; `ci build-jobs 1` writes the launcher's messages (`says`) to standard error

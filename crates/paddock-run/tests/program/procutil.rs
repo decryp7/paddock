@@ -179,12 +179,20 @@ impl World {
     }
     /// How many runs of this world go on now, by their entries in the folder of running steps.
     pub fn running(&self) -> usize {
-        std::fs::read_dir(self.root().join("running"))
-            .map_or(0, |r| r.filter_map(Result::ok).count())
+        let entries = paddock_testkit::path::files_below(self.root().join("running"));
+        entries.unwrap().len()
     }
     pub fn read(&self, p: impl AsRef<Path>) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
     }
+}
+
+/// Everything below `dir`, as path and text. The programs of the world may still work there.
+pub fn below(dir: &Path) -> Vec<(PathBuf, String)> {
+    let all = paddock_testkit::path::contents_below(dir).unwrap();
+    all.into_iter()
+        .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+        .collect()
 }
 
 /// The shell loop every test holder runs, written once: it waits for the file named by `$<var>` and ends on its own when the flag's

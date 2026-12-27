@@ -437,11 +437,10 @@ mod tests {
     #[cfg(all(unix, feature = "cargo-metadata"))]
     #[test]
     fn metadata_that_came_only_in_part_is_an_error() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let cargo = t.path().join("cargo");
-        std::fs::write(&cargo, "#!/bin/sh\nprintf '{}'\nsleep 30 &\n").unwrap();
-        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&cargo, "#!/bin/sh\nprintf '{}'\nsleep 30 &\n")
+            .unwrap();
         // clock: expires — the program that cargo left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
         let cli = CargoCli::new(t.path(), limit).with_program(&cargo);

@@ -154,6 +154,8 @@ impl Runner {
 enum Fail {
     Never,
     On(&'static str),
+    /// Its server is gone when it is asked.
+    Gone,
 }
 
 /// A fake sccache at `path` that logs the job's token and its call, prints its version, and fails as `fail` says.
@@ -170,12 +172,22 @@ fn write_shim(path: &Path, calls: &Path, fail: Fail) {
         .exact_name()
         .answers(base())
         .when_args(&["--version"], base().stdout("sccache 0.22.0"))
+        .when_args(&["--show-adv-stats"], base().stdout("Effective cache mode            ReadWrite"))
         .when_args(
             &["--start-server"],
             base().writes_with(&calls.with_file_name("server-env").display().to_string(), "{environ}"),
         );
-    if let Fail::On(first) = fail {
-        shim = shim.when_args(&[first], base().exit(1));
+    match fail {
+        Fail::Never => {}
+        Fail::On(first) => shim = shim.when_args(&[first], base().exit(1)),
+        Fail::Gone => {
+            shim = shim
+                .when_args(&["--show-adv-stats"], base().stdout("Compile requests                      0"))
+                .when_args(
+                    &["--show-adv-stats", "--stats-format=json"],
+                    base().stdout(r#"{"effective_cache_mode":null}"#),
+                );
+        }
     }
     shim.install().unwrap();
 }
@@ -855,7 +867,10 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
 
 #[test]
 fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly_uncached_and_says_why() {
-    for (shim, cause) in [("--start-server", "start-failed-twice"), ("--show-stats", "no-answer-after-start")] {
+    for (shim, cause) in [
+        ("--start-server", "start-failed-twice"),
+        ("--show-adv-stats", "no-answer-after-start"),
+    ] {
         let r = Runner::new(Some(Fail::On(shim)));
         let rs = same(&r, &LOCAL, &[]);
         // No wrapper, no port, no conf: only the state, so the stats step reads "not measured", never the default port's numbers (ER-33, ER-51).
@@ -868,6 +883,20 @@ fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly
         assert_eq!(rs.calls.matches("--start-server").count(), 2, "one retry, no more: {}", rs.calls);
         assert!(rs.out.contains(cause), "the cause is in the log: {}", rs.out);
     }
+}
+
+/// `--start-server` ended well and its server is gone: the client then ends with 0 too, and prints counters of 0. That is no answer.
+#[test]
+fn a_server_that_is_gone_after_its_start_leaves_the_job_plainly_uncached() {
+    let r = Runner::new(Some(Fail::Gone));
+    let rs = r.rust(&LOCAL, &[]);
+    assert_eq!(
+        (rs.code, rs.env.as_str()),
+        (0, "PADDOCK_SCCACHE_STATE=off:no-answer-after-start\n"),
+        "{}",
+        rs.out
+    );
+    assert!(rs.out.contains("nobody answers"), "{}", rs.out);
 }
 
 #[test]
@@ -1042,7 +1071,7 @@ fn a_pinned_copy_in_the_tool_cache_is_put_on_path_and_used() {
     // then starts the server and asks for statistics.
     let (first, rest) = rs.calls.split_once('\n').unwrap();
     assert!(first.starts_with("--version "), "{}", rs.calls);
-    assert!(rest.contains("--start-server ") && rest.contains("--show-stats "), "{rest}");
+    assert!(rest.contains("--start-server ") && rest.contains("--show-adv-stats "), "{rest}");
     // The recorded answer is a host runner's (a slot folder of its own); a Linux container has a lane or none, with the machine's own
     // cores and memory, so it records nothing (the first Linux run of the trial 11904 showed it).
     if os == "macOS" {
@@ -1178,7 +1207,7 @@ fn in_a_container_a_pinned_copy_in_the_tool_cache_is_put_on_path() {
         "the port checks the cached copy's version first: {}",
         rs.calls
     );
-    assert!(rest.contains("--start-server ") && rest.contains("--show-stats "), "{rest}");
+    assert!(rest.contains("--start-server ") && rest.contains("--show-adv-stats "), "{rest}");
     record(&r, &rs);
 }
 

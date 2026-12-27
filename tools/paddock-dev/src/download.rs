@@ -201,7 +201,6 @@ mod tests {
     #[cfg(unix)]
     mod fake {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
         #[derive(Default)]
         struct Sleeps(Vec<Duration>);
@@ -222,8 +221,7 @@ mod tests {
                  C=\"{d}/count\"; TRY=$(( $(cat \"$C\" 2>/dev/null || echo 0) + 1 )); echo $TRY > \"$C\"\n{script}\n",
                 d = dir.display()
             );
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(&path, body).unwrap();
             ToolCall::new(path.to_string_lossy().into_owned())
         }
 

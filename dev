@@ -731,7 +731,9 @@ selfbuild_cached() {
     else
       RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=always run_cargo_build "$_ct" "$_ch" 9>&- || _rc=$?
     fi
-    _st=$(sccache --show-stats 2>/dev/null 9>&-) || _st=
+    # Without a server the client prints counters of 0. Only a server's answer names its mode (tools/paddock-dev/src/sccache_answer.rs).
+    _st=$(sccache --show-adv-stats 2>/dev/null 9>&-) || _st=
+    case "$_st" in *"Effective cache mode"*) ;; *) _st= ;; esac
     _h=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "hits" && NF == 3 { print $3; exit }')
     _x=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "misses" && NF == 3 { print $3; exit }')
     echo "dev: compile cache of the self-build ($sb_dir): ${_h:-unknown} hits, ${_x:-unknown} misses." >&2

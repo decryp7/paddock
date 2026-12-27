@@ -12,6 +12,7 @@
 //! build then asks again and goes uncached); a person ends the hung child.
 
 use super::{Look, Server};
+use crate::sccache_answer::Answer;
 use paddock_proc::ProcessId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -107,14 +108,12 @@ fn requests_in(text: &str) -> Option<u64> {
         .find_map(|l| l.trim_start().strip_prefix("Compile requests ").and_then(|r| r.trim().parse().ok()))
 }
 
-/// One statistics answer: `(finished work, compile requests, seconds)`; `None` when it did not answer within `limit`.
+/// One statistics answer: `(finished work, compile requests, seconds)`; `None` when no server answered within `limit`.
 fn stats_once(server: &Server<'_>, env: &HashMap<String, String>, limit: Duration) -> Option<(u64, Option<u64>, f64)> {
     let t = std::time::Instant::now();
-    let r = server.call("--show-adv-stats").timeout(limit).run(env, &mut std::io::sink()).ok()?;
-    if !r.success {
+    let Answer::Numbers(said) = server.ask(env, Some(limit)) else {
         return None;
-    }
-    let said = r.stdout.ok()?;
+    };
     Some((finished_work(&said)?, requests_in(&said), t.elapsed().as_secs_f64()))
 }
 

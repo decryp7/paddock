@@ -180,12 +180,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_answer_counts_when_its_end_came_whatever_else_is_cut() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let ask = |lines: &str, limit| {
             let shell = t.path().join("shell");
-            std::fs::write(&shell, format!("#!/bin/sh\n{lines}\n")).unwrap();
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(&shell, format!("#!/bin/sh\n{lines}\n")).unwrap();
             crate::testchild::log_lines();
             (
                 ask_shell(&shell, limit),

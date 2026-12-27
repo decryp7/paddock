@@ -2368,19 +2368,26 @@ fn empty_cache_folders_are_a_group_of_their_own_and_never_take_the_cache_with_th
     assert_eq!(empty_left, 5, "the empty folders keep five, like any tool");
 }
 
-/// What a stand-in `sccache` answers to `--show-stats` in the self-build tests: the counters the wrapper reports, without cache paths.
+/// What a stand-in `sccache` answers to `--show-adv-stats` in the self-build tests: the counters the wrapper reports, without cache paths.
 #[cfg(unix)]
 const SELF_BUILD_STATS: &str = "Compile requests                    385
 Compile requests executed           316
 Cache hits                          312
 Cache misses                          1
 Cache hits rate                  99.68 %
+Effective cache mode            ReadWrite
+";
+/// What it answers when its server is gone.
+#[cfg(unix)]
+const SELF_BUILD_NO_SERVER: &str = "Compile requests                      0
+Cache hits                            0
+Cache misses                          0
 ";
 
 /// One run of the wrapper in a cold CI job (`GITHUB_ACTIONS`, a kept volume, a stand-in `sccache`) with a stand-in `cargo` that logs the
 /// compile-cache variables it was started with and its arguments. Returns (exit code, wrapper output, cargo's log, sccache's calls).
 #[cfg(unix)]
-fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool) -> (i32, String, String, String) {
+fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool, stats: &str) -> (i32, String, String, String) {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
@@ -2390,7 +2397,7 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool) -> (i32, 
     let call = |a: Actions| a.appends_with(&sccache_log.display().to_string(), "{args}\n");
     let mut sccache = stand_in_at(&f.cargo_home.path().join("shims").join("sccache"))
         .answers(call(Actions::new()))
-        .when_args(&["--show-stats"], call(Actions::new()).stdout(SELF_BUILD_STATS));
+        .when_args(&["--show-adv-stats"], call(Actions::new()).stdout(stats));
     if sccache_start_fails {
         sccache = sccache.when_args(&["--start-server"], call(Actions::new()).stderr("cannot bind").exit(1));
     }
@@ -2433,7 +2440,7 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool) -> (i32, 
 #[cfg(unix)]
 #[test]
 fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
-    let (_, said, cargo, sccache) = self_build(&[], false);
+    let (_, said, cargo, sccache) = self_build(&[], false, SELF_BUILD_STATS);
     assert!(
         cargo.contains("wrapper=sccache") && cargo.contains("/mount/paddock-dev-build-cache ") && cargo.contains("incr=0"),
         "{cargo}"
@@ -2443,13 +2450,22 @@ fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
     let calls: Vec<&str> = sccache.lines().collect();
     assert_eq!(
         calls,
-        ["--stop-server", "--start-server", "--show-stats", "--stop-server"],
+        ["--stop-server", "--start-server", "--show-adv-stats", "--stop-server"],
         "a stale server is stopped, ours runs for this build, and ends with it"
     );
     assert!(
         said.contains("compile cache") && said.contains("312 hits") && said.contains("1 misses"),
         "{said}"
     );
+}
+
+/// The server is gone at the end of the build: the build is as good as before, and nobody reads "0 hits".
+#[cfg(unix)]
+#[test]
+fn a_self_build_whose_server_is_gone_says_that_its_hits_are_unknown() {
+    let (_, said, cargo, _) = self_build(&[], false, SELF_BUILD_NO_SERVER);
+    assert!(cargo.contains("wrapper=sccache"), "{cargo}");
+    assert!(said.contains("unknown hits, unknown misses"), "{said}");
 }
 
 /// The wrapper's hash does not know about the compile cache: the same inputs name the same tool with or without it (the dev-tool
@@ -2488,7 +2504,7 @@ fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_
         ("switched off", vec![("PADDOCK_DEV_SELFBUILD_CACHE", "off".to_string())]),
     ];
     for (what, env) in cases {
-        let (_, said, cargo, sccache) = self_build(&env, false);
+        let (_, said, cargo, sccache) = self_build(&env, false, SELF_BUILD_STATS);
         let want = env
             .iter()
             .find(|(k, _)| *k == "RUSTC_WRAPPER")
@@ -2507,10 +2523,10 @@ fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_
 #[cfg(unix)]
 #[test]
 fn a_server_that_does_not_start_leaves_the_build_without_the_compile_cache() {
-    let (_, said, cargo, sccache) = self_build(&[], true);
+    let (_, said, cargo, sccache) = self_build(&[], true, SELF_BUILD_STATS);
     assert!(cargo.contains("wrapper=unset ") && cargo.contains("jobs=3"), "{cargo}");
     assert!(said.contains("::notice::") && said.contains("did not start"), "{said}");
-    assert!(sccache.contains("--start-server") && !sccache.contains("--show-stats"), "{sccache}");
+    assert!(sccache.contains("--start-server") && !sccache.contains("stats"), "{sccache}");
 }
 
 // ---- The CI kit's setup, done by the script itself (670, part 11) ----

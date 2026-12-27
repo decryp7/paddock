@@ -1954,8 +1954,7 @@ mod tests {
             }
             // A command that waits for room is one that compiles or tests by its own words.
             let program = d.path().join("vitest");
-            std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nexit 0\n").unwrap();
             let g = Gate {
                 program: program.to_string_lossy().into_owned(),
                 args: Vec::new(),
@@ -1991,8 +1990,7 @@ mod tests {
             // clock: expires — the wait of 3 s spends the cap; the command after it takes a third of the cap.
             ex.row_cap = Duration::from_secs(3);
             let program = d.path().join("vitest");
-            std::fs::write(&program, "#!/bin/sh\nsleep 1\n").unwrap();
-            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nsleep 1\n").unwrap();
             let g = Gate {
                 program: program.to_string_lossy().into_owned(),
                 args: Vec::new(),

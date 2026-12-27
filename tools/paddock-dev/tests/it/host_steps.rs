@@ -39,6 +39,12 @@ impl Fx {
         std::fs::write(p, text).unwrap();
     }
 
+    fn write_program(&self, rel: &str, text: &str) {
+        let p = self.p(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        paddock_testkit::exe::write_program(p, text).unwrap();
+    }
+
     /// A stand-in program at `rel` (its folder is made); install it when its answers are set.
     fn stand_in(&self, rel: &str) -> StandIn {
         let p = self.p(rel);
@@ -723,22 +729,18 @@ fn the_tag_script_fails_closed_when_the_file_system_cannot_say_and_removes_a_rea
 /// Runs the tag script from `fx`'s workspace with stand-in `cygpath`, a `cmd` that records its calls (`rmdir` succeeds) and a `powershell`
 /// that records its call and answers with `answer` (a shell snippet).
 fn tag_script(fx: &Fx, answer: &str) -> std::process::Output {
-    use std::os::unix::fs::PermissionsExt;
-    fx.write("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
-    fx.write(
+    fx.write_program("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
+    fx.write_program(
         "bin/cmd",
         &format!(
             "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *fsutil*) echo 'The system cannot find the file specified.'; exit 1;; esac\nexit 0\n",
             fx.p("calls").display()
         ),
     );
-    fx.write(
+    fx.write_program(
         "bin/powershell",
         &format!("#!/bin/sh\necho \"$*\" >> {}\n{answer}", fx.p("calls").display()),
     );
-    for n in ["bin/cygpath", "bin/cmd", "bin/powershell"] {
-        std::fs::set_permissions(fx.p(n), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let mut cmd = TestCommand::new("sh");
     cmd.args(["-c", "exec 2>&1; exec bash -e -o pipefail \"$0\" ui"])
         .arg(repo().join("conformance/ci/tag-node-caches.sh"))
@@ -833,7 +835,11 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
             std::fs::write(fx.p(&format!("cgroup/{f}")), v).unwrap();
         }
     };
-    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let shim = |fx: &Fx| {
+        fx.shim("sccache", |a| {
+            a.stdout("Compile requests 10").stdout("Effective cache mode            ReadWrite")
+        })
+    };
     let ok = same(
         &|fx| {
             shim(fx);
@@ -885,10 +891,14 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
 
 #[test]
 fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
-    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let shim = |fx: &Fx| {
+        fx.shim("sccache", |a| {
+            a.stdout("Compile requests 10").stdout("Effective cache mode            ReadWrite")
+        })
+    };
     let own = same(&shim, &sccache_stats(Some("4501")));
     assert_eq!(
-        own.calls, "sccache --show-stats token=\nsccache --stop-server token=",
+        own.calls, "sccache --show-adv-stats token=\nsccache --stop-server token=",
         "the token never reaches sccache"
     );
     assert!(own.stdout.contains("Compile requests 10"), "{own:?}");
@@ -913,7 +923,12 @@ fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
     );
     same(&|_| {}, &sccache_stats(None));
     let broken = same(&|fx| fx.shim("sccache", |a| a.exit(2)), &sccache_stats(Some("4501")));
-    assert!(broken.stdout.contains("::notice::sccache statistics are unavailable"), "{broken:?}");
+    assert!(
+        broken
+            .stdout
+            .contains("::notice::sccache-stats: not measured: sccache ended with exit 2"),
+        "{broken:?}"
+    );
 }
 
 // ---- build-folder ----
@@ -1912,7 +1927,7 @@ const KEPT_PHASES: [(&str, &str, &str); 7] = [
 ];
 
 /// The environment of a hung-phase test: the hanging phase's own limit (1 s), the clock mark its git writes, and a bounded general
-/// limit, which bounds every other phase and the hanging one until its mark (`HUNG_TEST_GENERAL_LIMIT`, with its measurement).
+/// limit, which bounds every other phase and the hanging one until its mark (`HUNG_TEST_GENERAL_LIMIT`).
 fn kept_hang_env(id: &'static str) -> Vec<(&'static str, String)> {
     vec![
         (id, "1".into()),
@@ -1959,7 +1974,9 @@ fn kept_phase_is_bounded_by_its_own_limit(id: &str) {
             .answers(Actions::new().execs(&Exec::program(&real)))
             .when(
                 &Case::new().args_text_contains(word),
-                Actions::new().writes(&fx.p("hang-mark"), "").sleeps(Duration::from_secs(30)),
+                Actions::new()
+                    .writes(&fx.p("hang-mark"), "")
+                    .sleeps(paddock_dev::ci_host::phase::HUNG_TEST_HANG),
             )
             .install()
             .unwrap();
@@ -2036,7 +2053,9 @@ fn kept_clone_a_phase_that_hangs_ends_in_one_warning_and_never_fails_the_job() {
             .answers(Actions::new().execs(&Exec::program(real.trim())))
             .when(
                 &Case::new().args_text_contains(" fetch "),
-                Actions::new().writes(&fx.p("hang-mark"), "").sleeps(Duration::from_secs(30)),
+                Actions::new()
+                    .writes(&fx.p("hang-mark"), "")
+                    .sleeps(paddock_dev::ci_host::phase::HUNG_TEST_HANG),
             )
             .install()
             .unwrap();

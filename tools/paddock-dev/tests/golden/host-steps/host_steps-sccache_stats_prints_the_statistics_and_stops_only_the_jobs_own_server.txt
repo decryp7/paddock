@@ -1,10 +1,10 @@
 == call 1
 Seen {
     code: 0,
-    stdout: "Compile requests 10\nsccache-stats: host at the end of the job: READING",
+    stdout: "Compile requests 10\nEffective cache mode            ReadWrite\nsccache-stats: host at the end of the job: READING",
     github_env: "",
     github_path: "",
-    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    calls: "sccache --show-adv-stats token=\nsccache --stop-server token=",
     tree: [
         "d home",
         "d work",
@@ -61,10 +61,10 @@ Seen {
 == call 5
 Seen {
     code: 0,
-    stdout: "::notice::sccache statistics are unavailable (the cache server was not reachable).\nsccache-stats: host at the end of the job: READING",
+    stdout: "::notice::sccache-stats: not measured: sccache ended with exit 2: \nsccache-stats: host at the end of the job: READING",
     github_env: "",
     github_path: "",
-    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    calls: "sccache --show-adv-stats token=\nsccache --stop-server token=",
     tree: [
         "d home",
         "d work",

@@ -105,12 +105,8 @@ fn typed(f: &Front, dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) 
 
 /// The troubleshooting log of the world, empty while there is none.
 fn own_log(f: &Front) -> String {
-    let Ok(files) = std::fs::read_dir(f.w.root().join("logs")) else {
-        return String::new();
-    };
-    let text =
-        |file: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(file.unwrap().path());
-    files.map(|file| text(file).unwrap()).collect()
+    let logs = below(&f.w.root().join("logs"));
+    logs.into_iter().map(|(_, text)| text).collect()
 }
 
 #[test]

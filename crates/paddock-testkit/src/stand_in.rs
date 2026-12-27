@@ -945,13 +945,17 @@ impl StandIn {
         let (file, stem) = self.file_and_stem();
         let program = self.dir.join(file);
         let record = self.dir.join(format!("{stem}.stand-in.calls"));
-        let _ = std::fs::remove_file(&program);
-        let _ = std::fs::remove_file(&record);
-        paddock_env::program_file::place(&stub, &program)?;
-        std::fs::write(
-            self.dir.join(format!("{stem}.stand-in.json")),
-            self.script(&record).to_json(),
-        )?;
+        match std::fs::remove_file(&record) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        // The program last: whoever finds it can start it at once.
+        crate::exe::appear(&self.dir.join(format!("{stem}.stand-in.json")), |new| {
+            std::fs::write(new, self.script(&record).to_json())
+        })?;
+        crate::exe::appear(&program, |new| {
+            paddock_env::program_file::place(&stub, new).map(drop)
+        })?;
         Ok(Installed {
             dir: self.dir.clone(),
             program,

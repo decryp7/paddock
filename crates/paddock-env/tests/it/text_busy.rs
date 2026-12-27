@@ -67,14 +67,12 @@ fn a_file_that_stays_busy_fails_after_the_bound_with_the_same_error() {
 mod real {
     use super::*;
     use std::fs::OpenOptions;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
 
     /// A copy of `true` of its own: a program the kernel maps, not a script.
     fn program(dir: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("prog");
         std::fs::copy("/bin/true", &path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 

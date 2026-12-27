@@ -1253,7 +1253,7 @@ mod tests {
             .records_args()
             .sleeps(Duration::from_millis(1500))
             .writes(&mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         let flow = hang_flow(&bin, &mark);
@@ -1288,13 +1288,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        // A git that logs its call, writes the hang mark and sleeps (the stand-in records every call's arguments and stays for 30 s);
-        // the phase's 1 s counts from the mark, so the stand-in's start-up under load is not in it.
+        // A git that logs its call, writes the hang mark and sleeps (the stand-in records every call's arguments and stays until
+        // it is ended); the phase's 1 s counts from the mark, so the stand-in's start-up under load is not in it.
         let mark = dir.path().join("hang-mark");
         let git = paddock_testkit::StandIn::new(&bin, "git")
             .records_args()
             .writes(&mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         let flow = hang_flow(&bin, &mark);
@@ -1337,18 +1337,19 @@ mod tests {
     }
 
     /// The stand-ins of the abandoned-phase test: a `sleeper`, and a git that waits `delay` (a loaded machine starting it), starts the
-    /// sleeper below it (as a `git fetch` has helpers), writes the hang mark and hangs.
+    /// sleeper below it (as a `git fetch` has helpers), writes the hang mark and hangs. A sleeper that nobody ends writes `slept`.
     #[cfg(unix)]
-    fn git_with_a_program_below(bin: &Path, pid_file: &Path, mark: &Path, delay: Duration) {
+    fn git_with_a_program_below(bin: &Path, pid_file: &Path, mark: &Path, slept: &Path, delay: Duration) {
         paddock_testkit::StandIn::new(bin, "sleeper")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
+            .writes(slept, "")
             .install()
             .unwrap();
         paddock_testkit::StandIn::new(bin, "git")
             .sleeps(delay)
             .spawns(&paddock_testkit::Spawn::new("sleeper").pid_file(pid_file))
             .writes(mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
     }
@@ -1356,7 +1357,7 @@ mod tests {
     /// The git command ends itself at the phase's limit, one second before the phase's bound; but ending it takes time (a loaded
     /// machine), and when it outlasts that second the phase is abandoned with its git still running, and the step ends with it: the
     /// program outlives the step (the reaper's "below a child", run 2026-11-18 of
-    /// `kept_clone_the_create_phase_is_bounded_by_its_own_limit`). Stood in here by a git whose own limit is far past the bound (60 s),
+    /// `kept_clone_the_create_phase_is_bounded_by_its_own_limit`). Stood in here by a git whose own limit is past the general limit,
     /// with a program below it; both must be gone when `phase` returns. `delay` is how long the git takes to start: the phase's limit
     /// counts from the hang mark, so a start past the bound (2.5 s, the control) must not end the phase before the program below runs.
     #[cfg(unix)]
@@ -1365,7 +1366,8 @@ mod tests {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let (pid_file, mark) = (dir.path().join("below.pid"), dir.path().join("hang-mark"));
-        git_with_a_program_below(&bin, &pid_file, &mark, delay);
+        let slept = dir.path().join("slept-to-the-end");
+        git_with_a_program_below(&bin, &pid_file, &mark, &slept, delay);
         let flow = hang_flow(&bin, &mark);
         let mut out = Vec::new();
         let mut step = Step {
@@ -1375,16 +1377,19 @@ mod tests {
             name: NAME,
         };
         let r = flow.phase(&mut step, PhaseId::Fetch, "fetch", move |kc| {
-            IN_PHASE.with(|p| p.set(Some(Duration::from_secs(60)))); // the git's own limit is not what ends it
+            // The git's own limit is not what ends it: it comes after the general one, which bounds the time to the mark.
+            IN_PHASE.with(|p| p.set(Some(crate::ci_host::phase::HUNG_TEST_GENERAL_LIMIT * 2)));
             kc.git(true, &["fetch"])
         });
-        assert!(matches!(r, Err(Hung)), "the phase is abandoned at its bound");
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert!(matches!(r, Err(Hung)), "the phase is abandoned at its bound: {text}");
         let below = paddock_testkit_start::recorded::read_pid_file(&pid_file, "the program below the abandoned phase's git");
         assert!(
             below.has_ended(),
             "a program below the abandoned phase's git ({}) still runs when the phase returns",
             below.pid()
         );
+        crate::ci_host::phase::assert_nobody_slept_to_the_end(&slept);
     }
 
     #[cfg(unix)]

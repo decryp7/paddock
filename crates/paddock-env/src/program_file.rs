@@ -75,12 +75,8 @@ mod tests {
 
     fn program(dir: &Path) -> std::path::PathBuf {
         let p = dir.join("prog");
-        std::fs::write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        // The test kit's `write_program` is built on this crate. A copy of a program is one, on every system.
+        std::fs::copy(std::env::current_exe().unwrap(), &p).unwrap();
         p
     }
 

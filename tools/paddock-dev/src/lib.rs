@@ -150,6 +150,7 @@ pub mod run_settings;
 pub mod run_step;
 pub mod runs;
 pub mod scaffold;
+pub mod sccache_answer;
 pub mod sccache_endpoint;
 pub mod setup;
 pub mod slots;

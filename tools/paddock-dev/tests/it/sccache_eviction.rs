@@ -9,8 +9,9 @@
 //! it, survives, so the test can tell eviction from a file that was never there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_dev::ci_tool::ToolCall;
+use paddock_dev::ci_tool::{Ran, ToolCall};
 use paddock_dev::local_sccache::start_server;
+use paddock_dev::sccache_answer::{self, Answer};
 use paddock_env::{Os, winpath};
 use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
@@ -87,26 +88,28 @@ impl Cache {
             let started = c
                 .start_first(&log)
                 .expect("sccache is on PATH (the CI image has it): not measured otherwise");
-            let stats = c.command("sccache").arg("--show-stats").output().unwrap();
-            if started.success && c.is_named_in(&stats.stdout) {
+            let answer = c.answer();
+            let ours = matches!(&answer, Answer::Numbers(stats) if c.is_named_in(stats));
+            if started.success && ours {
                 return c;
             }
             // Only the port itself is worth another try: one that is taken or refused, or a server that started here but answers with
             // another folder. Any other failure (a panic, a storage error) fails now.
             let taken = port_is_unusable(&started.stderr) || started.success;
             tries.push(format!(
-                "port {port}: --start-server {s1}, output {e1:?}; --show-stats {s2}, location {loc:?}, stderr {e2:?}; \
+                "port {port}: --start-server {s1}, output {e1:?}; its statistics: {said}; \
                  listener: {who}; server log ({log}): {tail}",
                 port = c.port,
                 s1 = started.how,
                 e1 = tail(started.stderr.as_bytes()),
-                s2 = stats.status,
-                loc = String::from_utf8_lossy(&stats.stdout)
-                    .lines()
-                    .find(|l| l.starts_with("Cache location"))
-                    .unwrap_or("<no Cache location line>")
-                    .to_string(),
-                e2 = tail(&stats.stderr),
+                said = match &answer {
+                    Answer::Numbers(stats) => stats
+                        .lines()
+                        .find(|l| l.starts_with("Cache location"))
+                        .unwrap_or("no location")
+                        .into(),
+                    other => format!("{other:?}"),
+                },
                 who = listener(c.port),
                 log = log.display(),
                 tail = std::fs::read(&log).map_or_else(|e| format!("<none: {e}>"), |b| tail(&b)),
@@ -139,7 +142,7 @@ impl Cache {
     }
 
     /// Starts the server the way `./dev` does, before any step, with this cache's settings.
-    fn start_first(&self, log: &Path) -> Result<paddock_dev::ci_tool::Ran, String> {
+    fn start_first(&self, log: &Path) -> Result<Ran, String> {
         let text = |s: std::ffi::OsString| s.into_string().unwrap();
         let env = self
             .command("sccache")
@@ -158,40 +161,43 @@ impl Cache {
     }
 
     /// Whether `stats` are of a server with this cache's folder.
-    fn is_named_in(&self, stats: &[u8]) -> bool {
-        String::from_utf8_lossy(stats)
+    fn is_named_in(&self, stats: &str) -> bool {
+        stats
             .lines()
             .any(|l| l.starts_with("Cache location") && location_names(l, &self.cache_dir, Os::current()))
     }
 
-    /// How many compiles this cache's server was asked for since it started; `None` when nobody listens on its port. Asking starts nothing.
+    /// How many compiles this cache's server was asked for since it started; `None` when it has no server. Asking starts nothing.
     pub(crate) fn asked(&self) -> Option<u64> {
         self.ask().unwrap_or_else(|why| panic!("{why}"))
     }
 
     fn ask(&self) -> Result<Option<u64>, String> {
-        if !self.is_listened_on()? {
-            return Ok(None);
-        }
-        let out = self
-            .command("sccache")
-            .arg("--show-stats")
-            .output()
-            .map_err(|e| format!("sccache: {e}"))?;
-        // A server that ends lets the question go unanswered. When it was gone before the question, sccache makes up a count of 0, with the
-        // folder of whoever asks.
-        if !self.is_listened_on()? {
-            return Ok(None);
-        }
-        let (text, why) = (String::from_utf8_lossy(&out.stdout), tail(&out.stderr));
-        if !out.status.success() {
-            return Err(format!("port {} answers and its server does not: {}, {why}", self.port, out.status));
-        }
-        if !self.is_named_in(&out.stdout) {
-            return Err(format!("another server: {}, {why}", tail(&out.stdout)));
+        let text = match self.answer() {
+            Answer::Numbers(text) => text,
+            Answer::NoServer => return Ok(None),
+            // A server that ends lets the question go unanswered.
+            Answer::NotKnown(_) if !self.is_listened_on()? => return Ok(None),
+            Answer::NotKnown(why) => return Err(format!("port {} answers and its server does not: {why}", self.port)),
+        };
+        if !self.is_named_in(&text) {
+            return Err(format!("another server: {text}"));
         }
         let count = text.lines().find_map(|l| l.strip_prefix("Compile requests ")?.trim().parse().ok());
-        count.map(Some).ok_or_else(|| format!("no count in {text}, {why}"))
+        count.map(Some).ok_or_else(|| format!("no count in {text}"))
+    }
+
+    /// What this cache's client says about the server on its port.
+    fn answer(&self) -> Answer {
+        sccache_answer::ask(|more| {
+            let out = self.command("sccache").arg(sccache_answer::QUESTION).args(more).output();
+            out.map_err(|e| e.to_string()).map(|out| Ran {
+                success: out.status.success(),
+                how: out.status.to_string(),
+                stdout: String::from_utf8(out.stdout).map_err(|e| e.to_string()),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })
+        })
     }
 
     /// Whether somebody listens on the port.
@@ -240,13 +246,11 @@ impl Cache {
             .output()
             .expect("rustc is on PATH: not measured otherwise");
         assert!(out.status.success(), "the compile failed: {}", String::from_utf8_lossy(&out.stderr));
-        let stats = self.command("sccache").arg("--show-stats").output().unwrap();
-        let stats = String::from_utf8_lossy(&stats.stdout);
+        let answer = self.answer();
+        let missed = |l: &str| l.starts_with("Cache misses ") && !l.trim_end().ends_with(" 0");
         assert!(
-            stats
-                .lines()
-                .any(|l| l.starts_with("Cache misses ") && !l.trim_end().ends_with(" 0")),
-            "the compile was not cached, so the test saw no insert: {stats}"
+            matches!(&answer, Answer::Numbers(stats) if stats.lines().any(missed)),
+            "the compile was not cached, so the test saw no insert: {answer:?}"
         );
     }
 }
@@ -313,22 +317,38 @@ fn cache_at(listener: &std::net::TcpListener, scratch: &Path) -> std::mem::Manua
     })
 }
 
-/// A server that ends takes the connection of whoever asks and never answers; or it is gone between the look at its port and the question.
+/// A server that ends takes the connection of whoever asks and never answers; or it is gone before the question.
 #[test]
 fn a_server_that_goes_while_it_is_asked_is_nobody() {
     let scratch = tempfile::tempdir().unwrap();
-    for connections in [1, 2] {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let cache = cache_at(&listener, scratch.path());
-        let server = std::thread::spawn(move || {
-            let taken: Vec<_> = (0..connections).map(|_| listener.accept().unwrap()).collect();
-            // As sccache's own server ends: first it listens no more, then its connections close.
-            drop(listener);
-            drop(taken);
-        });
-        assert_eq!(cache.ask(), Ok(None), "gone after {connections}");
-        server.join().unwrap();
-    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cache = cache_at(&listener, scratch.path());
+    let server = std::thread::spawn(move || {
+        let taken = listener.accept().unwrap();
+        // As sccache's own server ends: first it listens no more, then its connections close.
+        drop(listener);
+        drop(taken);
+    });
+    assert_eq!(cache.ask(), Ok(None), "gone while it is asked");
+    server.join().unwrap();
+    assert_eq!(cache.ask(), Ok(None), "gone before the question");
+}
+
+/// The client of the pinned release ends well with counters of 0 when nobody listens: that is no server, and never zero requests. While its
+/// server runs the same question gives numbers, so the line that tells the two apart is there in the release that is used.
+#[test]
+fn the_real_client_tells_a_server_without_requests_from_no_server() {
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = Cache::start(&scratch.path().join("mount"), &scratch.path().join("work"));
+    let answer = cache.answer();
+    let zero = |l: &str| l.starts_with("Compile requests ") && l.ends_with(" 0");
+    assert!(matches!(&answer, Answer::Numbers(stats) if stats.lines().any(zero)), "{answer:?}");
+    cache.stop();
+    paddock_testkit::wait_until("the port is free", || !cache.is_listened_on().unwrap());
+    let plain = cache.command("sccache").arg("--show-stats").output().unwrap();
+    let plain = (plain.status.success(), String::from_utf8(plain.stdout).unwrap());
+    assert!(plain.0 && plain.1.lines().any(zero), "the made-up counters: {plain:?}");
+    assert_eq!(cache.answer(), Answer::NoServer);
 }
 
 #[test]

@@ -1111,7 +1111,6 @@ fn the_curl_config_of_a_request_carries_the_credential_only_in_its_header_line()
 #[cfg(unix)]
 #[test]
 fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let root = super::check::repo_root();
     let contract: Value = serde_json::from_str(&std::fs::read_to_string(root.join("crates/paddock.ci.json")).unwrap()).unwrap();
     let phase = contract["packaged"][0].as_str().unwrap();
@@ -1126,11 +1125,9 @@ fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_fo
         // The stand-in writes where cargo unpacks, and says whether it saw what was downloaded before.
         let cargo =
             "#!/bin/sh\nc=${CARGO_HOME:-$HOME/.cargo}\nmkdir -p \"$c/registry/src/ours\"\nls \"$c/registry/cache\"\nexit $STAND_IN_EXIT\n";
-        std::fs::write(at("bin/cargo"), cargo).unwrap();
-        std::fs::set_permissions(at("bin/cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(at("bin/cargo"), cargo).unwrap();
         let dev = "#!/bin/sh\n[ \"$*\" = 'worktree build-dir crates' ] && echo \"$HOME/../temp/of-the-worktree\"\n";
-        std::fs::write(at("bin/dev"), dev).unwrap();
-        std::fs::set_permissions(at("bin/dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(at("bin/dev"), dev).unwrap();
         let mut c = paddock_testkit::TestCommand::new("bash");
         c.args(["-c", phase])
             .current_dir(&root)

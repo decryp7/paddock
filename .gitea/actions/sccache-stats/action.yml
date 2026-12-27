@@ -1,5 +1,5 @@
 name: sccache-stats
-description: "Prints sccache --show-stats (hit rate) in the job log; use it as the last step with `if: always()`. Does nothing when sccache is absent. On Linux it also checks that this job still held its compile-cache lane to the end (`dev ci slot check`: the same holder, the same lock file) and says so with an ::error:: and a summary line when it did not (ADR 0111)."
+description: "Prints sccache --show-adv-stats (hit rate) in the job log, or that nobody answered; use it as the last step with `if: always()`. Does nothing when sccache is absent. On Linux it also checks that this job still held its compile-cache lane to the end (`dev ci slot check`: the same holder, the same lock file) and says so with an ::error:: and a summary line when it did not (ADR 0111)."
 runs:
   using: composite
   steps:

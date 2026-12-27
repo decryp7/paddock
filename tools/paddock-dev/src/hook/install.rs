@@ -1037,11 +1037,10 @@ mod tests {
 
     #[cfg(unix)]
     fn pushing() -> Pushing {
-        use std::os::unix::fs::PermissionsExt;
         let f = fixture();
         let log = f.root.parent().unwrap().join("gate.log");
         let dev = f.root.join("dev");
-        std::fs::write(
+        paddock_testkit::exe::write_program(
             &dev,
             format!(
                 "#!/bin/sh\n{{ echo \"ARGS $*\"; cat; }} >> '{log}'\n[ -e '{log}.fail' ] && exit 1\nexit 0\n",
@@ -1049,7 +1048,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
         git(&f, &["add", "-A"]);
         git(&f, &["commit", "-q", "-m", "dev"]);
         let bare = f.root.parent().unwrap().join("remote.git");
@@ -1151,11 +1149,9 @@ mod tests {
     /// `hooks main-tool`, and the tool of main that it names. Both log like `./dev` does, with a word of their own.
     #[cfg(unix)]
     fn mains_tool(p: &Pushing, answers: bool, stamp: serde_json::Value) {
-        use std::os::unix::fs::PermissionsExt;
         let folder = p.f.root.parent().unwrap();
         let write = |path: &Path, text: String| {
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paddock_testkit::exe::write_program(path, text).unwrap();
         };
         let (main, log) = (folder.join("mains-tool"), p.log.display().to_string());
         write(

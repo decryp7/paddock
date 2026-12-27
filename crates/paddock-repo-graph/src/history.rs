@@ -207,11 +207,10 @@ mod tests {
     #[cfg(all(unix, feature = "git-history"))]
     #[test]
     fn what_git_said_only_in_part_is_an_error() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let git = t.path().join("git");
-        std::fs::write(&git, "#!/bin/sh\nprintf 'one\\ntw'\nsleep 30 &\n").unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nprintf 'one\\ntw'\nsleep 30 &\n")
+            .unwrap();
         // clock: expires — the program that git left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
         let h = GitHistory::new(t.path(), limit).with_program(&git);

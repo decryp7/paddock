@@ -171,8 +171,7 @@ fn the_line_that_is_named_repairs_what_is_damaged() {
     let empty = |file: &Path| {
         // A new file, as a cut write leaves it: the copy may share its content with others.
         std::fs::remove_file(file).unwrap();
-        std::fs::write(file, "").unwrap();
-        std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(file, "").unwrap();
     };
     let damages: [(&str, &dyn Fn()); 5] = [
         ("no rules", &|| ()),

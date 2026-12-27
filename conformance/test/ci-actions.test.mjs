@@ -499,7 +499,7 @@ test('every job of a tag-triggered workflow that uses build-jobs, job-isolation 
 
 test('the sccache-stats action prints the statistics and tolerates a missing sccache; every Rust job of Paddock CI uses both on every OS', () => {
   const stats = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_host', 'sccache_stats.rs'));
-  assert.match(stats, /--show-stats/);
+  assert.match(stats, /sccache_answer::ask/);
   assert.match(stats, /on_path/);
   assert.match(read(join(ACTIONS, 'sccache-stats', 'action.yml')), /\.\.\/dev" ci sccache-stats/, 'the Rust step, with no tool fetched when sccache is not there');
   const ci = read(join(WORKFLOWS, 'ci.yml'));
