@@ -516,6 +516,11 @@ mod tests {
         };
         assert!(said(&[]).contains("but for 30.0s nobody looked at it. Another one of this run was full: large."));
         assert!(said(&[15]).ends_with("but another one of this run was: large."), "{}", said(&[15]));
+        // Nobody asks about a time before the test.
+        let steady = record(vec![step(Some(16), &[calm(1), calm(31), calm(36), calm(41), calm(46)])]);
+        let all = [on("tests", "small", Ok(&steady)), on("apps", "large", Ok(&full))];
+        let (text, _) = at_red(&all, "tests", &[red("parts a", 37, 44)]);
+        assert!(!text.join("\n").contains("nobody looked"), "{text:?}");
         // It begins in the middle of that time and looks only at its end: that is no look before.
         let mut late = step(Some(16), &[calm(31)]);
         late.at = 15 * S;

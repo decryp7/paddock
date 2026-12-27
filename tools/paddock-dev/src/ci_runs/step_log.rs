@@ -378,6 +378,14 @@ mod tests {
             assert_eq!(shown(&[&log[..], &["::error::failed (exit 101): cargo build"]].concat()), want);
         }
         let end = " (step \"Build\" exited with code 101)";
+        // Two crates fail at once: the one that says why stands behind the sum of the other.
+        let why = "error: linking with `cc` failed: exit status: 1";
+        assert_eq!(shown(&[count, why, count]), format!("{why}{end}"));
+        // The tool's line names the command, nextest's says nothing.
+        assert_eq!(
+            shown(&["error: test run failed", "::error::failed (exit 100): cargo nextest run -p shop"]),
+            "failed (exit 100): cargo nextest run -p shop"
+        );
         // Run 12452.
         let launcher = "launcher: the step left 1 that is ended: ? (6906)";
         let red = "error: test run failed";

@@ -347,6 +347,13 @@ fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say(
         value["tests"][2]["notKnown"],
         json!(["its log stops before the end of its test step"])
     );
+    // A log that the server does not hand out is not one without such a test.
+    f.fail(2, "HTTP 502");
+    let text = errors(&mut client(&mut f), RUN, &["docs".into()]).unwrap().1;
+    assert!(
+        text.contains("not known whether every test could look: docs: its log cannot be read: ") && text.contains("HTTP 502"),
+        "{text}"
+    );
     // The control: a run whose tests all looked says of how much it knows that.
     f.log(1, &log_of(&[TESTS[0], TESTS[1], OVER]));
     let text = errors(&mut client(&mut f), RUN, &["crate".into()]).unwrap().1;
@@ -407,12 +414,38 @@ fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed()
         (endings("failed"), endings("notMeasuredOrNotKnown")),
         (vec![json!("failed")], vec![json!("not measured"), json!("not known")])
     );
-    // Alone it is no failed run, and no good one.
-    let text = errors(&mut client(&mut f), RUN, &["blind".into()]).unwrap().1;
-    assert!(
-        text.contains("\nNo job is known to have failed, but not every job was measured. 1 test could not look.\n"),
-        "{text}"
+    // Alone each of them is no failed run, and no good one; a cancelled job neither.
+    let good = |id: u64, name: &str, word: &str| job(id, name, word, json!([step("Tests", word, "10:00:50", "10:02:01")]));
+    f.log(4, &log_of(&["fine", OVER]));
+    f.log(5, &log_of(&["fine", OVER]));
+    let more = [good(4, "stopped", "cancelled"), good(5, "docs", "success")];
+    serve(&mut f, "failure", &[&jobs[..], &more].concat());
+    for of in ["blind", "odd", "stopped"] {
+        let text = errors(&mut client(&mut f), RUN, &[of.into(), "docs".into()]).unwrap().1;
+        let says = "\nNo job is known to have failed, but not every job was measured.";
+        assert!(text.contains(says), "{of}: {text}");
+    }
+}
+
+/// "Not measured" is said of a job only when every step that failed says it, and when one did.
+#[test]
+fn a_job_with_one_red_step_or_none_at_all_is_not_taken_for_one_that_could_not_look() {
+    let mut f = Fake::default();
+    let blind = step("Tests", "failure", "10:00:50", "10:02:01");
+    let two = json!([blind, step("Audit", "failure", "10:02:02", "10:02:09")]);
+    serve(
+        &mut f,
+        "failure",
+        &[job(1, "two", "failure", two), job(2, "none", "failure", json!([]))],
     );
+    let left = "##[error]Process completed with exit code 6.";
+    let must = CLOSING[1].replace("::warning::", "::error::");
+    let log = log_of(&[&TESTS[..], &[CLOSING[0], &must, left]].concat());
+    let audit = "2026-12-23T10:02:03.0000000Z error: a hole\n2026-12-23T10:02:04.0000000Z ##[error]Process completed with exit code 1.\n";
+    f.log(1, &format!("{log}{audit}"));
+    f.log(2, &log);
+    let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+    assert!(text.starts_with("run 7: 2 of 2 jobs failed, 0 passed, 0 not measured"), "{text}");
 }
 
 /// Real runs, as the server answered: tests that could not look in a green one and in a red one, and a green one whose log is cut.
