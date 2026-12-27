@@ -6282,7 +6282,7 @@ failed start, the next start of the app, "Clear" in Settings.
 **Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change repaired. No check finds a new place that deletes without
 asking; what is still open is in roadmap 1839.
 
-## One fetch of nine failed, and a landing stopped (2026-12-28, roadmap 1815; ER-20, ER-33)
+## One fetch failed, and a landing stopped (2026-12-28, roadmap 1815; ER-20, ER-33)
 
 **What happened.** The audit started `cargo deny` once per lockfile, and each start fetched the same list of security advisories from GitHub. In run 12482
 one of those fetches failed, so the audit had not measured one lockfile and `./dev land` stopped for a person. The repair fetches the list once and lets

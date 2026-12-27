@@ -322,6 +322,7 @@ fn no_fetch() -> Result<Advisories, Unmeasured> {
 }
 
 /// The three error answers of npm 11.19.1, tried by hand on 28 December 2026: no connection, an answer of a busy server, no lockfile.
+/// The 403 and the answer without JSON are made up.
 #[test]
 fn an_npm_registry_that_was_not_reached_is_told_from_an_error_of_our_own() {
     let empty = r#""error": {"summary": "", "detail": ""}"#;

@@ -1674,7 +1674,7 @@ fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {
     }
 }
 
-/// Run 12482, a landing run: its job `quick` was red because one of nine fetches of the advisory list from GitHub failed, and `land` stopped. The
+/// Run 12482, a landing run: its job `quick` was red because one fetch of the advisory list from GitHub failed, and `land` stopped. The
 /// recording keeps the log of that job only.
 const AUDIT_SHAPE: &str = "audit-not-reached";
 

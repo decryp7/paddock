@@ -91,7 +91,7 @@ impl Unmeasured {
     }
 }
 
-/// Every other cause: running it again changes nothing.
+/// Every other cause, and one that is not known: nobody is told to run the audit again as it is.
 impl<S: Into<String>> From<S> for Unmeasured {
     fn from(why: S) -> Self {
         Unmeasured {
