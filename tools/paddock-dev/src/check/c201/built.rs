@@ -2,7 +2,7 @@
 //!
 //! A file holds only tests when it lies in the `tests/` folder of a crate, or when a module of a test build declares it: `#[cfg(test)]
 //! mod x;`, or any `mod x;` in a file that itself holds only tests. A file whose declaration isn't found (a list that `build.rs` writes, a
-//! module inside a module) counts as shipped, so it is read and not left out.
+//! module inside a module) counts as shipped, and so does one behind a feature (`any(test, feature = "test-support")`), so it is read and not left out.
 
 use super::super::jsre::rx;
 use super::super::lex::rust::{mask, production_lines};
@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 
 static MODULE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*;"));
 static PATH: LazyLock<Regex> = LazyLock::new(|| rx(r#"^\s*#\[path\s*=\s*"([^"]+)"\]"#));
+static FEATURE: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfeature\s*="));
 
 /// Whether `rel` lies in the `tests/` folder of a crate (one below `src/` is a module like any other).
 pub fn in_tests_folder(rel: &str) -> bool {
@@ -41,6 +42,15 @@ fn places(parent: &str, name: &str, path: Option<&str>) -> Vec<String> {
     vec![format!("{below}/{name}.rs"), format!("{below}/{name}/mod.rs")]
 }
 
+/// What stands directly above line `i`, the item's attributes and comments: as written, from the item up.
+fn above<'a>(raw: &'a [&'a str], masked: &'a [&'a str], i: usize) -> impl Iterator<Item = &'a str> {
+    let ends_an_item = |l: &str| l.trim_end().ends_with([';', '{', '}']);
+    (0..i)
+        .rev()
+        .take_while(move |&at| !raw[at].trim().is_empty() && !ends_an_item(masked[at]))
+        .map(|at| raw[at])
+}
+
 /// Of `files` (path and text) those that a build for users never holds, by a module's `#[cfg(test)]`.
 pub fn only_in_a_test_build(files: &[(&str, &str)]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
@@ -53,13 +63,16 @@ pub fn only_in_a_test_build(files: &[(&str, &str)]) -> BTreeSet<String> {
         let masked = mask(text);
         let shipped = production_lines(text);
         let raw: Vec<&str> = text.split('\n').collect();
-        for (i, line) in masked.split('\n').enumerate() {
+        let masked: Vec<&str> = masked.split('\n').collect();
+        for (i, line) in masked.iter().enumerate() {
             let Some(name) = MODULE.captures(line).and_then(|c| c.get(1)) else {
                 continue;
             };
-            let path = i.checked_sub(1).and_then(|above| PATH.captures(raw[above]));
+            let path = above(&raw, &masked, i).find_map(|l| PATH.captures(l));
             let path = path.as_ref().and_then(|c| c.get(1)).map(|p| p.as_str());
-            let for_tests = shipped.get(i).is_some_and(|l| l.trim().is_empty());
+            // With a feature in the condition a build for users can hold it too.
+            let by_feature = above(&raw, &masked, i).any(|l| FEATURE.is_match(l));
+            let for_tests = shipped.get(i).is_some_and(|l| l.trim().is_empty()) && !by_feature;
             declared.push((*parent, places(parent, name.as_str(), path), for_tests));
         }
     }
@@ -100,9 +113,15 @@ mod tests {
                 "a/src/big.rs",
                 "#[cfg(test)]\n#[path = \"big_tests.rs\"]\nmod tests;\nmod both;\n#[cfg(test)]\nmod seen {\n    mod inner;\n}\n",
             ),
-            ("a/src/tests.rs", "mod deep;\n#[path = \"../shared/x.rs\"]\nmod x;\n"),
+            (
+                "a/src/tests.rs",
+                "mod deep;\n#[path = \"../shared/x.rs\"]\n#[allow(dead_code)]\nmod x;\n#[path = \"../shared/both.rs\"]\nmod both;\n",
+            ),
             ("a/src/tests/deep.rs", "mod deeper;\n"),
-            ("a/src/setup_tests.rs", "mod part;\n// mod gone;\n"),
+            (
+                "a/src/setup_tests.rs",
+                "mod part;\n// mod gone;\n#[path = \"../shared/both.rs\"]\n// why it is shared\n#[allow(dead_code)]\npub mod both;\n#[cfg(any(test, feature = \"test-support\"))]\npub mod support;\n",
+            ),
         ];
         let got = only_in_a_test_build(&files);
         for (file, test) in [
@@ -116,6 +135,8 @@ mod tests {
             ("a/src/tests/deep.rs", true),
             ("a/src/tests/deep/deeper.rs", true),
             ("a/shared/x.rs", true),
+            ("a/shared/both.rs", false),
+            ("a/src/setup_tests/support.rs", false),
             ("a/src/nobody_declares_me_tests.rs", false),
         ] {
             assert_eq!(got.contains(file), test, "{file}: {got:?}");
