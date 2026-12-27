@@ -201,14 +201,14 @@ impl Systemd {
                     | Err(_) => true,
                 };
                 if may_run {
-                    log::warn!(unit:% = self.unit_path.display(), runs:? = runs; "systemd: the unit has no file, and it runs or may run an old program; the service is restarted");
+                    log::warn!(unit:% = self.unit_path.display(), runs:? = runs; "systemd: the unit has no file, and it runs or may run an old program");
                 }
                 may_run
             }
             There::Yes(old) => old != text,
-            // What it said is not known, so an old program may run from it: the restart that follows is the safe answer.
+            // What it said is not known, so an old program may run from it: the restart in `register` is the safe answer.
             There::NotKnown(why) => {
-                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read; the service is restarted");
+                log::warn!(unit:% = self.unit_path.display(), error:% = why; "systemd: the unit file that is replaced could not be read, so an old program may run from it");
                 true
             }
         };
@@ -373,6 +373,7 @@ impl Backend for Systemd {
         // A unit that runs keeps its old program after `enable --now`: restart it, so the new version runs (registering over a running
         // service is the one step that replaces it).
         if old_may_run {
+            log::info!(unit = unit.as_str(); "systemd: the service is restarted, because an old program may still run from the unit");
             late = self.started(&["restart", &unit])?.or(late);
         }
         self.read_back(late, false)
