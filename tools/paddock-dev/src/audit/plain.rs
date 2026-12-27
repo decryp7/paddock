@@ -313,7 +313,7 @@ pub fn run(
         }
         None => {
             let argv: Vec<String> = ["npm", "audit", "--omit=dev", "--json"].iter().map(|s| (*s).to_string()).collect();
-            let r = runner.run(cwd, &argv);
+            let r = runner.run(cwd, &argv, &[]);
             if r.code.is_none() {
                 return ended(
                     Exit::NotMeasured,

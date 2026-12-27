@@ -86,6 +86,7 @@ pub const S3_ENDPOINT_NAME: &str = "PADDOCK_SCCACHE_S3_ENDPOINT";
 #[rustfmt::skip]
 pub const DECLARED: &[Decl] = &[
     d("PADDOCK_ACCEPT_NOT_MEASURED", Exact("1"), Machine, None, "A gate that could not be measured passes anyway (the push gate's escape, logged)."),
+    d("PADDOCK_ADVISORY_DB_URL", Text, Repository, None, "Where `./dev audit` fetches the list of known holes (RustSec's advisory-db): a mirror's https:// address, without a user or password. Unset: GitHub, as cargo-deny itself."),
     d("PADDOCK_AGENT_ID", Text, Handoff, None, "The agent's id, written into a new worktree's owner note."),
     d("PADDOCK_AGENT_TYPE", Text, Handoff, None, "The agent's role, written into a new worktree's owner note."),
     d("PADDOCK_ALLOW_SPARSE", Switch, Machine, None, "Lets a gate run in a sparse checkout (a detached review copy)."),
@@ -302,6 +303,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
 
 named!(
     PADDOCK_ACCEPT_NOT_MEASURED,
+    PADDOCK_ADVISORY_DB_URL,
     PADDOCK_AGENT_ID,
     PADDOCK_AGENT_TYPE,
     PADDOCK_ALLOW_SPARSE,

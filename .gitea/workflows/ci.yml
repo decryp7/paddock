@@ -1694,6 +1694,8 @@ jobs:
       # The merge base's reference: the dispatch's `base` (the commit of main a train is built on), else origin/main (as the conformance job).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
+      # Where the audit fetches the list of known holes; not set: GitHub (docs/ci-schedules.md "Dependency audits").
+      PADDOCK_ADVISORY_DB_URL: ${{ vars.PADDOCK_ADVISORY_DB_URL }}
       CARGO_TERM_COLOR: always
     steps:
       # The whole history: the audit's merge base can be any older commit.

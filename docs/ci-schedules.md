@@ -193,6 +193,10 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
   merge base's lockfiles with the same tools, only when the change has a finding. An advisory main has too is a `::warning::` ("already
   present on main, decided there"); only an advisory the change introduces fails. No list of accepted findings is kept, so none can grow
   silently (ER-46).
+- **The list of known holes is fetched once.** cargo-deny fetches RustSec's list itself at each start, from GitHub, with one try; a failed connection there
+  turned a landing red (run 12482). `./dev audit` makes one copy, with up to three tries, and gives it to every `cargo deny` it starts (`audit/list.rs`). The
+  repository variable `PADDOCK_ADVISORY_DB_URL` names the address, a mirror on our own server; not set, the copy comes from GitHub. The first line of the
+  audit says the address and the number of entries. There is no second address to fall back on: without a list each `Cargo.lock` is not measured.
 - **Not measured.** A tool that cannot run, an offline advisory database or registry, a missing merge base or an unreadable answer is
   reported as NOT MEASURED (exit 6 when enforced), never as a pass (ER-33).
 

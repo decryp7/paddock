@@ -17,7 +17,8 @@ export function auditStep(text, id = 'audit') {
   if (!job) return null;
   const step = parseSteps(job.text).find((s) => /\.\/dev audit\b/.test(s.run ?? ''));
   if (!step) return { job, run: null };
-  return { job, run: step.run, jobEnv: /^\s*PADDOCK_AUDIT_ENFORCE:\s*\$\{\{\s*vars\.PADDOCK_AUDIT_ENFORCE\s*\}\}\s*$/m.test(job.text) };
+  const passes = (name) => new RegExp(`^\\s*${name}:\\s*\\$\\{\\{\\s*vars\\.${name}\\s*\\}\\}\\s*$`, 'm').test(job.text);
+  return { job, run: step.run, jobEnv: passes('PADDOCK_AUDIT_ENFORCE'), listEnv: passes('PADDOCK_ADVISORY_DB_URL') };
 }
 
 /** The arguments `./dev` receives when the step's script runs with PADDOCK_AUDIT_ENFORCE = `value` (undefined: unset), or throws why it could not run. */
@@ -40,6 +41,7 @@ for (const [file, sub, id] of WORKFLOWS) {
     const s = auditStep(readFileSync(join(PADDOCK, file), 'utf8'), id);
     assert.ok(s?.run, `${file} has a \`${id}\` job with a step that runs \`./dev audit\` (read through parseJobs and parseSteps)`);
     assert.ok(s.jobEnv, `${file}: the job ${id} passes the repository variable as PADDOCK_AUDIT_ENFORCE`);
+    assert.ok(s.listEnv, `${file}: the job ${id} passes the address of the advisory list, the repository variable PADDOCK_ADVISORY_DB_URL`);
     const on = devArgs(s.run, '1');
     assert.equal(on[0], 'audit');
     assert.equal(on[1], sub);

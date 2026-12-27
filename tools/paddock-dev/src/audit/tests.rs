@@ -295,6 +295,26 @@ fn exit_codes_new_findings_fail_not_measured_is_its_own_code_and_report_only_pas
     assert_eq!(exit_of(&missing, false), Exit::Ok.code(), "report-only");
 }
 
+/// An advisory list that nobody reads: the runners here answer from a table.
+fn advisories() -> Result<Advisories, String> {
+    let folder = tempfile::tempdir().unwrap();
+    Ok(Advisories {
+        env: vec![],
+        list: list::List {
+            copy: folder.path().join("1.git"),
+            address: list::SOURCE.into(),
+            entries: 1,
+            tries: 1,
+            _folder: folder,
+        },
+    })
+}
+
+/// A run that ends before its audit asks for no list.
+fn no_fetch() -> Result<Advisories, String> {
+    panic!("the advisory list was asked for")
+}
+
 /// A runner answering from a table, matching on the folder it runs in.
 struct Fake {
     answers: Vec<(&'static str, Ran)>,
@@ -302,7 +322,7 @@ struct Fake {
 }
 
 impl Runner for Fake {
-    fn run(&self, dir: &Path, argv: &[String]) -> Ran {
+    fn run(&self, dir: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
         self.ran_in.lock().unwrap().push(format!("{} @ {}", argv[0], dir.display()));
         let d = dir.display().to_string();
         self.answers
@@ -377,7 +397,7 @@ fn judge_all_audits_the_tree_and_then_the_merge_base_once_and_cleans_up() {
         result: Ok(dir.path().to_path_buf()),
     };
     let targets = [cargo_target("crates"), cargo_target("apps/dyno")];
-    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), Some(&base));
+    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), &advisories(), Some(&base));
     assert_eq!(v.existing.len(), 2, "both workspaces have it on main too");
     assert!(v.clean());
     assert_eq!((base.prepared.get(), base.released.get()), (1, 1), "extracted once, removed once");
@@ -395,7 +415,14 @@ fn a_merge_base_that_cannot_be_looked_at_is_not_measured() {
         released: Cell::new(0),
         result: Ok("a\0b".into()),
     };
-    let v = judge_all(&runner, Path::new("head"), &[cargo_target("crates")], &npm(), Some(&base));
+    let v = judge_all(
+        &runner,
+        Path::new("head"),
+        &[cargo_target("crates")],
+        &npm(),
+        &advisories(),
+        Some(&base),
+    );
     assert!(v.new.is_empty(), "{:?}", v.new);
     assert!(
         format!("{:?}", v.not_measured).contains("whether the merge base has"),
@@ -422,7 +449,7 @@ fn a_lockfile_the_change_adds_has_no_base_so_its_findings_are_new_not_unmeasured
         result: Ok(dir.path().to_path_buf()),
     };
     let targets = [cargo_target("crates"), cargo_target("apps/dyno")];
-    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), Some(&base));
+    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), &advisories(), Some(&base));
     assert!(v.not_measured.is_empty(), "{:?}", v.not_measured);
     assert_eq!(
         (v.new.len(), v.existing.len()),
@@ -448,7 +475,14 @@ fn judge_all_does_not_extract_the_merge_base_when_nothing_is_found() {
         released: Cell::new(0),
         result: Err("unused".into()),
     };
-    let v = judge_all(&runner, Path::new("/head/"), &[cargo_target("crates")], &npm(), Some(&base));
+    let v = judge_all(
+        &runner,
+        Path::new("/head/"),
+        &[cargo_target("crates")],
+        &npm(),
+        &advisories(),
+        Some(&base),
+    );
     assert!(v.clean());
     assert_eq!((base.prepared.get(), base.released.get()), (0, 0));
 }
@@ -464,14 +498,21 @@ fn judge_all_without_a_merge_base_is_not_measured_and_a_missing_tool_is_not_a_pa
         released: Cell::new(0),
         result: Err("origin/main is not fetched".into()),
     };
-    let v = judge_all(&runner, Path::new("/head/"), &[cargo_target("crates")], &npm(), Some(&base));
+    let v = judge_all(
+        &runner,
+        Path::new("/head/"),
+        &[cargo_target("crates")],
+        &npm(),
+        &advisories(),
+        Some(&base),
+    );
     assert!(!v.clean() && v.not_measured[0].1.contains("origin/main is not fetched"));
     // cargo-deny not installed: the runner could not start it.
     let none = Fake {
         answers: vec![],
         ran_in: Mutex::new(vec![]),
     };
-    let v = judge_all(&none, Path::new("/head/"), &[cargo_target("crates")], &npm(), None);
+    let v = judge_all(&none, Path::new("/head/"), &[cargo_target("crates")], &npm(), &advisories(), None);
     assert!(!v.clean() && v.new.is_empty());
 }
 
@@ -486,8 +527,8 @@ fn judge_all_in_a_nightly_run_fails_on_a_new_advisory_and_passes_without_it() {
         ran_in: Mutex::new(vec![]),
     };
     let t = [cargo_target("crates")];
-    assert_eq!(judge_all(&with, Path::new("/head/"), &t, &npm(), None).new.len(), 1);
-    assert!(judge_all(&without, Path::new("/head/"), &t, &npm(), None).clean());
+    assert_eq!(judge_all(&with, Path::new("/head/"), &t, &npm(), &advisories(), None).new.len(), 1);
+    assert!(judge_all(&without, Path::new("/head/"), &t, &npm(), &advisories(), None).clean());
 }
 
 #[test]
@@ -517,7 +558,7 @@ fn the_plan_audits_a_lockfile_only_with_its_manifest_and_deny_toml_and_skips_gol
 fn npm_audit_leaves_dev_dependencies_out_by_default_and_audits_them_when_asked() {
     struct Args(Mutex<Vec<String>>);
     impl Runner for Args {
-        fn run(&self, _: &Path, argv: &[String]) -> Ran {
+        fn run(&self, _: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
             *self.0.lock().unwrap() = argv.to_vec();
             Ran {
                 code: Some(0),
@@ -532,7 +573,7 @@ fn npm_audit_leaves_dev_dependencies_out_by_default_and_audits_them_when_asked()
         file: "package-lock.json".into(),
     };
     let r = Args(Mutex::new(vec![]));
-    audit_target(&r, Path::new("/x"), &t, &npm());
+    audit_target(&r, Path::new("/x"), &t, &npm(), &advisories());
     assert!(r.0.lock().unwrap().contains(&"--omit=dev".to_string()));
     audit_target(
         &r,
@@ -542,6 +583,7 @@ fn npm_audit_leaves_dev_dependencies_out_by_default_and_audits_them_when_asked()
             level: "high".into(),
             omit_dev: false,
         },
+        &advisories(),
     );
     assert!(!r.0.lock().unwrap().contains(&"--omit=dev".to_string()));
 }
@@ -790,14 +832,14 @@ fn report_only_a_broken_allow_file_and_an_unlistable_repository_do_not_turn_the_
         ran_in: Mutex::new(vec![]),
     };
     let gone = dir.path().join("no-such-folder");
-    let r = run(&none, &gone, &npm(), false, None).unwrap();
+    let r = run(&none, &gone, &npm(), false, &no_fetch, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code());
     assert!(
         r.text.starts_with("::warning::report-only, would fail: audit did not run"),
         "{}",
         r.text
     );
-    assert!(run(&none, &gone, &npm(), true, None).is_err());
+    assert!(run(&none, &gone, &npm(), true, &no_fetch, None).is_err());
 }
 
 #[test]

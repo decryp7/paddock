@@ -80,7 +80,7 @@ fn rank(level: &str) -> Option<usize> {
     NPM_LEVELS.iter().position(|l| *l == level)
 }
 
-fn last_lines(text: &str) -> String {
+pub(super) fn last_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines[lines.len().saturating_sub(2)..].join(" | ")
 }

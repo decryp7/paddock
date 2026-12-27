@@ -11,7 +11,7 @@ use std::path::Path;
 
 struct Npm(Option<String>);
 impl Runner for Npm {
-    fn run(&self, _dir: &Path, _argv: &[String]) -> Ran {
+    fn run(&self, _dir: &Path, _argv: &[String], _env: &[(String, String)]) -> Ran {
         match &self.0 {
             Some(out) => Ran {
                 code: Some(1),
