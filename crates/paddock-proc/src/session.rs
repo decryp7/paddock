@@ -383,7 +383,7 @@ impl Session {
                     stderr: self.last_words(),
                 });
             }
-            // clock: matter — the next look
+            // clock: matter — the next look, which ends nothing
             match self.chunks.recv_timeout(watch.sample_interval()) {
                 Ok(c) => {
                     #[cfg(test)]

@@ -812,7 +812,7 @@ impl Turn<'_, '_> {
                 self.target.let_go();
             }
             let now = Instant::now();
-            // clock: matter — the limit that the caller gave the step
+            // clock: matter — whoever started the step asked for this limit
             let over = |l: Duration| self.begun.elapsed() >= l + self.target.held();
             if self.by == By::Itself {
                 if self.limit.is_some_and(over) {
@@ -866,8 +866,8 @@ impl Turn<'_, '_> {
             hears &= stop.is_ok();
             let due = match stop {
                 Ok(Some(signal)) => Some(By::Stop(signal)),
+                // clock: matter — whoever started the step asked for this limit
                 // conformance: dropped-error — a question that panicked is not asked again (`hears`), and the limit still holds
-                // clock: matter — the limit that the caller gave the step
                 _ if self.limit.is_some_and(|l| self.begun.elapsed() >= l) => Some(By::Limit),
                 _ => self.judged.get().map(|found| By::Judge(*found)),
             };
@@ -1344,7 +1344,7 @@ impl Watcher {
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
         let finish = loop {
-            // clock: matter — the next look
+            // clock: matter — the next look, which ends nothing
             match asked.recv_timeout(wait.time()) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Ask::Last(say)) => {
@@ -1368,7 +1368,7 @@ impl Watcher {
             }
             let begun = Instant::now();
             self.look(&mut tree, &mut looked, wait, false);
-            // clock: matter — how often the machine is measured
+            // clock: matter — how often the machine is measured; it ends nothing
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
                 let sample = machine.sample(tree.cpu_micros(), tree.counts());

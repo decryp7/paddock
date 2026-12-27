@@ -607,7 +607,8 @@ impl Supervised {
 
     /// What still runs of the child's tree after the child itself has ended: its process group (Unix, without the group's keeper), its
     /// job (Windows, without the console hosts of the system). A helper that left the group on purpose (`setsid`) is not found here, and one
-    /// that is on its way out is not left.
+    /// that is on its way out is not left. On Linux one that starts another program and ends while this looks can be missed as long as the group
+    /// has another member, such as its keeper: "nobody" means that this look saw nobody.
     pub fn left_behind(&self) -> Leftover {
         #[cfg(windows)]
         let found = self.job.as_deref().map_or_else(

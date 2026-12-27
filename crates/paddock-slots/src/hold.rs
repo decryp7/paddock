@@ -365,7 +365,7 @@ pub fn hold_while(
         token: &token,
         owner,
         poll,
-        // clock: matter — the longest hold, which the caller gave
+        // clock: matter — the caller asked for a longest hold, so that a forgotten slot comes free
         until: max_hold.map(|d| Instant::now() + d),
         guard: &guard,
         alive,
@@ -463,7 +463,7 @@ pub fn release(
         return Ok(());
     }
     locks.request_release(id, token)?;
-    // clock: matter — the caller's time for a holder that was asked to let go
+    // clock: matter — the caller's time; after it the error says that the holder has not let go
     let deadline = Instant::now() + timeout;
     loop {
         if wait_free(locks, id, Duration::ZERO, poll)? {

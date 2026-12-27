@@ -155,7 +155,7 @@ impl LoadSource for SysLoad {
             idle,
         } = &mut *guard;
         if let (Some(before), Some(now)) = (*last, paddock_proc::machine_cpu()) {
-            // clock: matter — how often the processor is measured
+            // clock: matter — how often the processor is measured; it ends nothing
             if at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
                 *idle = idle_between(before, now);
                 *last = Some(now);
@@ -164,7 +164,7 @@ impl LoadSource for SysLoad {
             return *idle;
         }
         let sys = sys.as_mut()?;
-        // clock: matter — how often the processor is measured
+        // clock: matter — how often the processor is measured; it ends nothing
         if at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
             sys.refresh_cpu_usage();
             *idle = Some((100.0 - f64::from(sys.global_cpu_usage())).clamp(0.0, 100.0));

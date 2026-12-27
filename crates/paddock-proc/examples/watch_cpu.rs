@@ -20,7 +20,7 @@ fn cpu() -> Duration {
 #[cfg(unix)]
 fn run(label: &str, secs: u64, tick: impl Fn()) {
     let (start, c0) = (std::time::Instant::now(), cpu());
-    // clock: matter — how long the example measures
+    // clock: matter — the example measures over a time that its user gave
     while start.elapsed() < Duration::from_secs(secs) {
         tick();
         std::thread::sleep(Duration::from_millis(200));

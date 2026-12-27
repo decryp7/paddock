@@ -88,7 +88,7 @@ pub fn run_waited_noting(
     let status = loop {
         let left = limits.timeout.saturating_sub(started.elapsed());
         let cancelled = cancel.load(Ordering::SeqCst);
-        // clock: matter — the time that the caller gave, or the next look
+        // clock: matter — a time that the caller gave and says why; or the next look, which ends nothing
         let lost = match rx.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(status) => break status,
             // The waiter sends its word before it ends, so this is never seen. Without it nobody would hear of the program's end.

@@ -61,7 +61,7 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Report {
     let mut look = |view: &mut View| {
         view.local = watcher.look(&runs);
         view.landing = land.as_deref().map_or(Ok(None), watch::landing);
-        // clock: matter — how often the server is asked
+        // clock: matter — how often the server is asked; it ends nothing
         if asked.is_some_and(|t| t.elapsed() < ASK) {
             return;
         }
