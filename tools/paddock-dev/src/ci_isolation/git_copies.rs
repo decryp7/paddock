@@ -33,9 +33,21 @@ pub const TMP_DAYS: u64 = 7;
 /// Entries looked at in one tree (a bound on a huge `tmp`).
 const BUDGET: usize = 100_000;
 
+/// The text of the file `name` of `copy`, or `None` when it has none.
+fn text_of(copy: &Path, name: &str) -> Result<Option<String>, String> {
+    match there(std::fs::read_to_string(copy.join(name))) {
+        There::Yes(text) => Ok(Some(text)),
+        There::No => Ok(None),
+        There::NotKnown(e) => Err(format!("its {name} cannot be read: {e}")),
+    }
+}
+
 /// The `key=` value of a valid owner file, or `None` (missing, other header, no key).
-pub fn owner_key(copy: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(copy.join(OWNER_FILE)).ok()?;
+pub fn owner_key(copy: &Path) -> Result<Option<String>, String> {
+    Ok(text_of(copy, OWNER_FILE)?.and_then(|text| key_in(&text)))
+}
+
+fn key_in(text: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != OWNER_HEADER {
         return None;
@@ -117,10 +129,15 @@ fn stamps_below(p: &Path, budget: usize) -> Option<Vec<Stamp>> {
 }
 
 /// The time of the last job that took a copy: the text of its `used` file, else the `made_utc` line of its owner file.
-fn last_use(used: Option<&str>, owner: Option<&str>) -> Option<SystemTime> {
-    let time = |t: &str| t.trim().parse::<jiff::Timestamp>().ok().map(SystemTime::from);
-    used.and_then(time)
-        .or_else(|| owner?.lines().find_map(|l| l.trim().strip_prefix("made_utc=")).and_then(time))
+/// `None` when neither is there; `Err` when the one that counts holds no time.
+fn last_use(used: Option<&str>, owner: Option<&str>) -> Result<Option<SystemTime>, String> {
+    let made = || owner?.lines().find_map(|l| l.trim().strip_prefix("made_utc="));
+    let Some(text) = used.or_else(made).map(str::trim) else {
+        return Ok(None);
+    };
+    text.parse::<jiff::Timestamp>()
+        .map(|t| Some(SystemTime::from(t)))
+        .map_err(|_| format!("its last use, {text:?}, is no time"))
 }
 
 /// The `git-<16 hex>` a folder of the action's naming starts with, and what follows it.
@@ -162,26 +179,37 @@ enum Claim<L> {
     Held,
     /// Unused and locked: it may go while the lock is kept.
     Free(L),
+    /// Whether it was used is not known, and why.
+    NotKnown(String),
 }
 
 /// Looks, takes the lock without waiting, and looks again: a job may have taken the copy between the first look and the lock.
-fn claim<L>(mut unused: impl FnMut() -> bool, lock: impl FnOnce() -> Option<L>) -> Claim<L> {
-    if !unused() {
-        return Claim::InUse;
+fn claim<L>(mut unused: impl FnMut() -> Result<bool, String>, lock: impl FnOnce() -> Option<L>) -> Claim<L> {
+    match unused() {
+        Ok(true) => {}
+        Ok(false) => return Claim::InUse,
+        Err(why) => return Claim::NotKnown(why),
     }
     let Some(held) = lock() else { return Claim::Held };
-    if unused() { Claim::Free(held) } else { Claim::InUse }
+    match unused() {
+        Ok(true) => Claim::Free(held),
+        Ok(false) => Claim::InUse,
+        Err(why) => Claim::NotKnown(why),
+    }
 }
 
 /// Whether nothing used the folder `d` for `UNUSED_DAYS`.
-fn unused(d: &Path, leftover: bool, now: SystemTime) -> bool {
-    let read = |f: &str| std::fs::read_to_string(d.join(f)).ok();
+fn unused(d: &Path, leftover: bool, now: SystemTime) -> Result<bool, String> {
+    let used = text_of(d, "used")?;
     if leftover {
         // Everything in it, and its last use if it was ever taken.
-        return stamps_below(d, BUDGET).is_some_and(|s| expired(&s, now, UNUSED_DAYS))
-            && last_use(read("used").as_deref(), None).is_none_or(|t| older_than(t, now, UNUSED_DAYS));
+        let taken = last_use(used.as_deref(), None)?;
+        return Ok(
+            stamps_below(d, BUDGET).is_some_and(|s| expired(&s, now, UNUSED_DAYS)) && taken.is_none_or(|t| older_than(t, now, UNUSED_DAYS))
+        );
     }
-    last_use(read("used").as_deref(), read(OWNER_FILE).as_deref()).is_some_and(|t| older_than(t, now, UNUSED_DAYS))
+    let owner = text_of(d, OWNER_FILE)?;
+    Ok(last_use(used.as_deref(), owner.as_deref())?.is_some_and(|t| older_than(t, now, UNUSED_DAYS)))
 }
 
 /// Cleans the copies and this job's `tmp`; every outcome of a look is one line.
@@ -223,8 +251,14 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     for d in dirs {
         let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let leftover = is_leftover(&name);
-        if !leftover && owner_key(&d).is_none() {
-            continue;
+        let ours = if leftover { Ok(true) } else { owner_key(&d).map(|k| k.is_some()) };
+        match ours {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(why) => {
+                io.say(not_known(&d, &why));
+                continue;
+            }
         }
         let is_mine = mine.as_ref().is_some_and(|m| m == &d);
         if is_mine {
@@ -235,6 +269,10 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
             Claim::InUse => continue,
             Claim::Held => {
                 io.say(format!("git-private: kept {} (a job holds its lock)", d.display()));
+                continue;
+            }
+            Claim::NotKnown(why) => {
+                io.say(not_known(&d, &why));
                 continue;
             }
             Claim::Free(lock) => lock,
@@ -265,10 +303,28 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     }
 }
 
+/// The line for a copy that stays, because it cannot be told whether it may go.
+fn not_known(copy: &Path, why: &str) -> String {
+    format!(
+        "::warning::git-private: kept {0}: {why}. Next: when no job runs on this machine, make that file readable or delete {0}",
+        copy.display()
+    )
+}
+
 fn sweep_tmp(copy: &Path, home: Option<&Path>, io: &mut Sinks<'_>, now: SystemTime) {
     let tmp = copy.join("tmp");
-    let Ok(rd) = std::fs::read_dir(&tmp) else { return };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let listed = std::fs::read_dir(&tmp).and_then(|rd| rd.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let mut entries = match there(listed) {
+        There::Yes(entries) => entries,
+        There::No => return,
+        There::NotKnown(e) => {
+            io.say(format!(
+                "::warning::git-private: nothing in {} is cleaned: it cannot be listed ({e})",
+                tmp.display()
+            ));
+            return;
+        }
+    };
     entries.sort();
     for e in entries {
         if !stamps_below(&e, BUDGET).is_some_and(|s| expired(&s, now, TMP_DAYS)) {
@@ -329,6 +385,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (r, _) = runner(d.path());
         let c = copy(&r, "git-aaaa", true);
+        let owner_key = |c: &Path| super::owner_key(c).unwrap();
         assert_eq!(owner_key(&c).as_deref(), Some("git-aaaa"));
         std::fs::write(c.join(OWNER_FILE), "paddock-git-copy 2\nkey=git-aaaa\n").unwrap();
         assert_eq!(owner_key(&c), None, "another version is not read");
@@ -479,9 +536,14 @@ mod tests {
     fn the_last_use_comes_from_text() {
         let (used, owner) = ("2026-01-02T00:00:00.1234567Z\r\n", "x\nmade_utc=2025-01-02T00:00:00.0000000Z\n");
         let time = |t: &str| SystemTime::from(t.parse::<jiff::Timestamp>().unwrap());
-        assert_eq!(last_use(Some(used), Some(owner)), Some(time("2026-01-02T00:00:00.1234567Z")));
-        assert_eq!(last_use(None, Some(owner)), Some(time("2025-01-02T00:00:00Z")));
-        assert_eq!(last_use(Some("t"), Some("x")), None, "a use that is not known keeps the copy");
+        assert_eq!(last_use(Some(used), Some(owner)), Ok(Some(time("2026-01-02T00:00:00.1234567Z"))));
+        assert_eq!(last_use(None, Some(owner)), Ok(Some(time("2025-01-02T00:00:00Z"))));
+        assert_eq!(last_use(None, Some("x")), Ok(None));
+        let why = last_use(Some("t"), Some(owner)).unwrap_err();
+        assert!(
+            why.contains("is no time"),
+            "the older day in the owner file does not stand in for it: {why}"
+        );
     }
 
     #[test]
@@ -503,10 +565,45 @@ mod tests {
     #[test]
     fn a_copy_taken_between_the_look_and_the_lock_is_kept() {
         let mut looks = [true, false].into_iter();
-        assert_eq!(claim(|| looks.next().unwrap(), || Some(())), Claim::InUse);
-        assert_eq!(claim(|| true, || None::<()>), Claim::Held);
-        assert_eq!(claim(|| true, || Some(())), Claim::Free(()));
-        assert_eq!(claim::<()>(|| false, || panic!("no lock is taken for a copy in use")), Claim::InUse);
+        assert_eq!(claim(|| Ok(looks.next().unwrap()), || Some(())), Claim::InUse);
+        assert_eq!(claim(|| Ok(true), || None::<()>), Claim::Held);
+        assert_eq!(claim(|| Ok(true), || Some(())), Claim::Free(()));
+        assert_eq!(
+            claim::<()>(|| Ok(false), || panic!("no lock is taken for a copy in use")),
+            Claim::InUse
+        );
+        let mut looks = [Ok(true), Err("it cannot be read".to_string())].into_iter();
+        assert_eq!(
+            claim(|| looks.next().unwrap(), || Some(())),
+            Claim::NotKnown("it cannot be read".into())
+        );
+    }
+
+    /// The files say when a copy was used last. One that can't be read keeps the copy, and a person hears it. A folder stands in its place,
+    /// because no user can read that as a file, root neither.
+    #[test]
+    fn a_copy_whose_last_use_cannot_be_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let c = copy(&r, "git-aaaa", true);
+        long_unused(&c);
+        let owner = format!("{OWNER_HEADER}\nkey=git-aaaa\nmade_utc=2020-01-01T00:00:00Z\n");
+        std::fs::write(c.join(OWNER_FILE), owner).unwrap();
+        for file in ["used", OWNER_FILE] {
+            let (file_at, aside) = (c.join(file), c.join("aside"));
+            std::fs::rename(&file_at, &aside).unwrap();
+            std::fs::create_dir(&file_at).unwrap();
+            let said = run(&temp, None);
+            assert!(c.try_exists().unwrap(), "{said}");
+            assert!(
+                said.contains(&format!("its {file} cannot be read")) && said.contains("Next:"),
+                "{said}"
+            );
+            std::fs::rename(&file_at, d.path().join(file)).unwrap();
+            std::fs::rename(&aside, &file_at).unwrap();
+        }
+        let said = run(&temp, None);
+        assert!(!c.try_exists().unwrap(), "control: {said}");
     }
 
     #[cfg(windows)]
@@ -595,7 +692,7 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            assert_eq!(owner_key(d.path()).as_deref(), Some("git-0123456789abcdef"));
+            assert_eq!(owner_key(d.path()).unwrap().as_deref(), Some("git-0123456789abcdef"));
         }
     }
 
@@ -785,11 +882,13 @@ mod tests {
         assert!(path.trim().ends_with("\\bin") && path.contains("paddock-git"), "{path}");
         let owner = std::fs::read_to_string(copy.join(OWNER_FILE)).unwrap();
         assert!(
-            owner_key(&copy).is_some() && owner.contains("small"),
+            owner_key(&copy).unwrap().is_some() && owner.contains("small"),
             "made from the small Git: {owner}"
         );
         assert!(
-            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some()
+            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None)
+                .unwrap()
+                .is_some()
                 && paddock_testkit::path::is_dir(copy.join("tmp"))
         );
         let (said, _, _) = job("runner", &small, &ps1, 2);
