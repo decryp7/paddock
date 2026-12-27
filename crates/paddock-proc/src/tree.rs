@@ -25,6 +25,9 @@ pub enum Terminated {
     Gracefully,
     /// It ignored the request and was killed.
     Killed,
+    /// It was told to end, and it is not known whether it has ([`crate::Supervised::terminate`]): the wait for its end gave up. What
+    /// belongs to it stays.
+    ToldToEnd,
     /// The OS process table (or the process's start time) could not be read: nothing was asked and nothing was ended, and
     /// whether the process runs is not known. Not the same as [`Terminated::Gone`].
     Unknown,

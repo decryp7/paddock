@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
+
+- `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in
+  the system on a dead disk. After 10 s the log now names it, and the wait gives up when nothing has moved for 5 minutes. The answer (`Leftover`)
+  names that program, and asking again gives the same answer until it has ended. A thread of its own collects it then. An app that quits
+  normally can still take these 5 minutes; before, it hung for good.
+- New: `Supervised::kill_saying`, where the caller hears whom it waits for, and `Terminated::ToldToEnd`: told to end, not known whether it has.
+- Asking `kill` a second time no longer says that nobody is left when a helper was left the first time.
+
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
 - `paddock-proc`, Linux: the end of a program whose programs keep starting one another could signal nobody and say that nobody was left, while they went

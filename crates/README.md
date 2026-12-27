@@ -1561,6 +1561,8 @@ paddock_proc::end_all();                                       // at shutdown / 
   reap the tree. Every one is in a `Registry` (`global_registry()` for `spawn`), so `end_all()` ends them without their owners.
   `MemoryCap` samples the tree every 200 ms (PSS on Linux), warns at 80%, ends it over the cap and tells a `MemoryListener`
   (`Warning | Stopped | Ended`, with the peak); `stopped_over_memory()` and `memory_peak()` read it back.
+  `kill` waits for the child's end by the rule of `wait_gone` and gives up when nothing has moved for 5 minutes. Its `Leftover` then names the
+  child, and so does each later `kill`; `terminate` says `ToldToEnd`. Delete what belongs to the tree, such as its folder, only on `Leftover::Nobody`.
 - `process_memory(pid)` / `tree_memory(root)`: PSS from `/proc/<pid>/smaps_rollup` on Linux (resident size if unreadable),
   resident size elsewhere; thread entries are skipped (rule 26). `kill_tree`, `ask` / `end` (one pid, not its group, for the
   leftovers of finished jobs), `terminate(pid, grace)`, `is_alive`, `processes_mentioning(needle)` (leak checks).
