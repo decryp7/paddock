@@ -978,7 +978,7 @@ download_prebuilt() {
   for _f in "$name.sha256" "$name"; do
     # The token goes in through curl's config on stdin (so no process list shows it) and tracing is off while it is written.
     _code=$({ set +x; } 2>/dev/null; { printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-${GITHUB_TOKEN:-}}"; } |
-      curl -sS -K - --connect-timeout 10 --max-time "$_tmo" -o "$_dl/$_f" -w '%{http_code}' "$_base/paddock-dev/$hash/$_f" 2>"$_dl/curl.err") || _code=000
+      curl -sS -K - --connect-timeout 10 --max-time "$_tmo" -D "$_dl/head" -o "$_dl/$_f" -w '%{http_code}' "$_base/paddock-dev/$hash/$_f" 2>"$_dl/curl.err") || _code=000
     case "$_code" in
       200) ;;
       404)
@@ -997,7 +997,9 @@ download_prebuilt() {
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
   _got=$(sum_of "$_dl/$name") || _got=
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
-    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
+    # What came between the store and here can change a file: a web server once put a script into every tool that holds HTML (run 12794).
+    _said=$(tr -d '\r' <"$_dl/head" | awk -F': *' 'tolower($1) ~ /^(content-type|content-length|via|server)$/ { printf "%s%s", s, $0; s = ", " }' | tr -cd '[:print:]' | head -c 300)
+    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. $(wc -c <"$_dl/$name" | tr -d ' ') bytes arrived; the server said: ${_said:-nothing}. Next: $_then. If it happens again, compare the file with the one that the publishing run built." >&2
     rm -rf "$_dl"
     return 1
   fi

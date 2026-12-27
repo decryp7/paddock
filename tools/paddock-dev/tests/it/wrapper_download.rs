@@ -255,6 +255,10 @@ fn a_download_whose_checksum_differs_is_refused_and_built_instead() {
     let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(err.contains("::warning::") && err.contains("checksum"), "{err}");
+    // How long it is and what the server said of it: enough to see that something on the way changed it.
+    let bytes = body.len();
+    let said = format!("{bytes} bytes arrived; the server said: Content-Length: {bytes}. Next:");
+    assert!(err.contains(&said), "{err}");
     s.assert_clean();
 }
 

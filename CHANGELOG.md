@@ -8,8 +8,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
   the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
-- `./dev`, Windows: two runs never install a compiler at the same time any more. Before, a waiting run could take over from one that was still at work.
+- `./dev`, Windows: one install of a compiler at a time on the whole machine. Before, a waiting run could take over from one that was still at work.
+  An older `./dev` doesn't know this lock: beside one, two installs are still possible.
 - `./dev`, when it has waited too long for a lock, names the process that holds it, or says that it isn't known.
+- `./dev` refuses a downloaded tool that doesn't fit its checksum, as before, and now says how long it is and what the server said about it.
 - `./dev` says when a build waits for another one's folder, and for how long. Without a folder for the lock it builds nothing.
 - `./dev ci run-test` runs its job with main's published tool, also on a branch that changes the tool: the job no longer builds a second one first.
   The log and the result say whose tool ran. `--own-tool` takes the branch's own; a `measure/*` branch can't, and without main's tool it isn't started.
