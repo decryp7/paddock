@@ -521,7 +521,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 const LOG: &str = "run-log";
 
 /// A program that is not the command held the pipe of the step's output when the launcher stopped reading it.
-const HELD_OPEN: &str = "The step's output was still held open when the command had ended, so its last lines may be missing here";
+const HELD_OPEN: &str = "The step's output was still held open when the step was over, so its last lines may be missing here";
 
 /// Ends the step's tree and what it left outside of it (`left`), and says who still runs.
 fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
@@ -954,13 +954,15 @@ impl Turn<'_, '_> {
     fn wait_told(&mut self) {
         let name = self.child.process().map_or_else(|| "?".into(), named);
         let (output, target) = (self.output, self.target);
-        self.gave_up = !self.child.wait_told(&mut |line| {
+        let mut say = |line: &str| {
             if !output.is_writing() {
                 say_to(target, &format!("{name}: {line}"));
             }
-        });
+        };
+        self.gave_up = !self.child.wait_told(&mut say);
         #[cfg(test)]
         if STAYS.get() {
+            say("a line about the wait");
             self.gave_up = true;
         }
     }

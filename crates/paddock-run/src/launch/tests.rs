@@ -1401,6 +1401,7 @@ fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
         assert_eq!((ended.by, ended.status), (By::Limit, None));
         let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
         assert!(said.contains("is not known: told to end"), "{said}");
+        assert!(said.contains(": a line about the wait"), "{said}");
     }
 }
 
