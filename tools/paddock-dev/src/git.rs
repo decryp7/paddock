@@ -4,6 +4,7 @@
 
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
+use paddock_env::{There, there};
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -533,11 +534,23 @@ impl<'a> Git<'a> {
         Some(map)
     }
 
-    /// Asks one of the questions of [`git_ask`] with this reader.
+    /// Asks one of the questions of [`git_ask`] with this reader. A yes that can't change ([`cacheable`]) is remembered as in [`Git::run`].
     pub(crate) fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
         question(&mut |args: &[&str]| {
+            let key = cacheable(args).then(|| (args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), false));
+            if let Some(hit) = key.as_ref().and_then(|k| self.memo.borrow().get(k).cloned()) {
+                return Ok(git_ask::Said {
+                    code: Some(0),
+                    out: String::from_utf8_lossy(&hit).into_owned(),
+                    err: String::new(),
+                });
+            }
             let out = self.exec(args)?;
-            git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())
+            let said = git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())?;
+            if let Some(k) = key.filter(|_| said.code == Some(0)) {
+                self.memo.borrow_mut().insert(k, said.out.clone().into_bytes());
+            }
+            Ok(said)
         })
     }
 
@@ -676,6 +689,14 @@ fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bo
     cmd
 }
 
+/// The nearest folder from `start` upwards with a `.git` (a folder, or the file of a worktree). `None`: there is no repository, which is an
+/// ordinary place to be, so nobody warns there that git failed.
+pub fn repository_above(start: &Path) -> Option<PathBuf> {
+    // One that cannot be looked at is taken too: git says why there, where a repository further up would be another one.
+    let has_git = |d: &&Path| !matches!(there(d.join(".git").metadata()), There::No);
+    start.ancestors().find(has_git).map(Path::to_path_buf)
+}
+
 /// What git printed, or `None` when it failed. Only for tests: a program tells "no" from "git could not say" ([`git_ask`]).
 #[cfg(test)]
 pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
@@ -694,11 +715,13 @@ pub fn state_dir(root: &Path) -> PathBuf {
     let common = common.map_or_else(
         |why| {
             let git = root.join(".git");
-            crate::log_text::eline(&format!(
-                "::warning::the git folder of {} is taken to be {}: {why}",
-                root.display(),
-                git.display()
-            ));
+            if repository_above(root).is_some() {
+                crate::log_text::eline(&format!(
+                    "::warning::the git folder of {} is taken to be {}: {why}",
+                    root.display(),
+                    git.display()
+                ));
+            }
             git
         },
         |t| PathBuf::from(t.trim()),
@@ -851,13 +874,16 @@ mod tests {
         assert_eq!(g.starts(), 1, "the same read of a full id is answered from memory");
         assert!(g.is_shallow().is_ok() && g.is_shallow().is_ok());
         assert_eq!(g.starts(), 2, "whether the clone is shallow is asked once");
+        assert_eq!(g.merge_base(&sha, &sha), Ok(Some(sha.clone())));
+        assert_eq!(g.merge_base(&sha, &sha), Ok(Some(sha.clone())));
+        assert_eq!(g.starts(), 3, "so is the common commit of two ids");
         g.text(&["ls-tree", "-r", "-z", "HEAD"]).unwrap();
         g.text(&["ls-tree", "-r", "-z", "HEAD"]).unwrap();
-        assert_eq!(g.starts(), 4, "a ref can move: asked each time");
+        assert_eq!(g.starts(), 5, "a ref can move: asked each time");
         let missing = "0".repeat(40);
         assert!(g.text(&["ls-tree", "-r", "-z", &missing]).is_err());
         assert!(g.text(&["ls-tree", "-r", "-z", &missing]).is_err());
-        assert_eq!(g.starts(), 6, "a failure is never remembered");
+        assert_eq!(g.starts(), 7, "a failure is never remembered");
         // Positive control of the rule itself.
         assert!(cacheable(&["diff", "--name-only", "-z", &sha, &sha]));
         assert!(cacheable(&["log", "--format=%H", &format!("{sha}..{sha}")]));
