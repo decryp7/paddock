@@ -236,9 +236,16 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
     assert!(when.contains("inputs.workspace == 'apps/debrief'"), "{when}");
     let own = read_real(".gitea/workflows/debrief.yml");
     let theirs = step_script(&own, Some("rust-test"), "libduckdb").unwrap();
-    assert_eq!(steps[library]["run"].as_str(), Some(theirs.as_str()), "the same command as Debrief's own CI");
+    assert_eq!(
+        steps[library]["run"].as_str(),
+        Some(theirs.as_str()),
+        "the same command as Debrief's own CI"
+    );
     let script = steps[tests]["run"].as_str().unwrap();
-    assert!(script.contains("apps/debrief:Linux) wrap=(xvfb-run -a)"), "a display, as in debrief.yml: {script}");
+    assert!(
+        script.contains("apps/debrief:Linux) wrap=(xvfb-run -a)"),
+        "a display, as in debrief.yml: {script}"
+    );
 }
 
 /// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
