@@ -1204,7 +1204,7 @@ fn watchdog(
 /// this browser's processes match. Returns who is left of them.
 fn end_leftovers(dir: &Path) -> Leftover {
     let found = paddock_proc::processes_mentioning(&dir.to_string_lossy());
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     let found = found.filter(|_| !tests::BLIND.get());
     let Some(found) = found else {
         let why =
@@ -1222,7 +1222,7 @@ fn end_leftovers(dir: &Path) -> Leftover {
 /// Ends the browser's tree now, and says in the log and to the caller who is left of it.
 fn end_browser(process: &Mutex<Supervised>) -> Leftover {
     let left = lock(process).kill();
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     let left = match tests::STAYS.get() {
         true => Leftover::NotKnown("a test says so".into()),
         false => left,
