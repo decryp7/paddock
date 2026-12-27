@@ -995,7 +995,11 @@ impl Step<'_> {
             if answers {
                 break;
             }
-            cause = if up { "no-answer-after-start" } else { "start-failed-twice" };
+            cause = match answer {
+                None => "start-failed-twice",
+                Some(Answer::NotKnown(_)) => "answer-not-known",
+                Some(_) => "no-answer-after-start",
+            };
             if let Ok(r) = &started
                 && !r.success
             {

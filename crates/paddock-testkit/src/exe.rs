@@ -39,8 +39,10 @@ pub fn write_program(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Res
         #[cfg(unix)]
         {
             let staging = beside.with_extension("staging");
-            std::fs::write(&staging, bytes)?;
-            install_program(&staging, beside).and(std::fs::remove_file(&staging))
+            let made =
+                std::fs::write(&staging, bytes).and_then(|()| install_program(&staging, beside));
+            // Also after a write that failed half way; that fault is then the one to tell.
+            made.and(std::fs::remove_file(&staging))
         }
     })
 }

@@ -867,10 +867,7 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
 
 #[test]
 fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly_uncached_and_says_why() {
-    for (shim, cause) in [
-        ("--start-server", "start-failed-twice"),
-        ("--show-adv-stats", "no-answer-after-start"),
-    ] {
+    for (shim, cause) in [("--start-server", "start-failed-twice"), ("--show-adv-stats", "answer-not-known")] {
         let r = Runner::new(Some(Fail::On(shim)));
         let rs = same(&r, &LOCAL, &[]);
         // No wrapper, no port, no conf: only the state, so the stats step reads "not measured", never the default port's numbers (ER-33, ER-51).

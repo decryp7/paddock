@@ -303,10 +303,11 @@ fn a_program_that_is_there_has_its_script_already() {
             }
             Ok(())
         });
+        let ended = crate::exe::Over(&over);
         for dir in &dirs {
             StandIn::new(dir, "tool").install().unwrap();
         }
-        over.store(true, Ordering::Relaxed);
+        drop(ended);
         assert_eq!(looks.join().unwrap(), Ok(()));
     });
 }

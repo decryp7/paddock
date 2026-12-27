@@ -12,7 +12,8 @@
 //!
 //! A folder gets such a right too, and nobody writes a folder as a file, so it is no finding.
 //!
-//! **Not seen, by design:** a write in one function and the right in another; a mode that is an argument of the function; a write through an
+//! **Not seen, by design:** a write in one function and the right in another; a mode that is an argument of the function, stands in a `const`
+//! or is set with `permissions.set_mode(..)`; a bare `write(..)` or `copy(..)` after a `use` of it; a write through an
 //! open file (`OpenOptions`, `file.set_permissions`); what stands in the arguments of a macro; a module in a file of its own that only a
 //! `#[cfg(test)] mod x;` elsewhere makes test code. `apps/` is not read: the apps move to GPUI (roadmap 1706).
 //!
