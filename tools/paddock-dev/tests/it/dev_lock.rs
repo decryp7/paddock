@@ -108,16 +108,20 @@ impl Lock {
     }
 }
 
-/// Reads until the run says that it waits; what it said instead when it ended.
-fn says_that_it_waits(waiter: &mut TestChild) -> Result<(), String> {
-    let mut err = BufReader::new(waiter.stderr.as_mut().unwrap());
+/// Reads until the run says one of `texts`; what it said instead when it ended.
+fn says_one_of<'a>(run: &mut TestChild, texts: &[&'a str]) -> Result<&'a str, String> {
+    let mut err = BufReader::new(run.stderr.as_mut().unwrap());
     let mut said = String::new();
     while err.read_line(&mut said).unwrap() > 0 {
-        if said.contains("another run is building it on this host; waiting for it") {
-            return Ok(());
+        if let Some(text) = texts.iter().find(|t| said.contains(**t)) {
+            return Ok(text);
         }
     }
     Err(said)
+}
+
+fn says_that_it_waits(waiter: &mut TestChild) -> Result<(), String> {
+    says_one_of(waiter, &["another run is building it on this host; waiting for it"]).map(|_| ())
 }
 
 /// What the run printed, and its exit code.
@@ -144,6 +148,60 @@ fn a_second_run_waits_until_the_first_one_is_done_and_the_exit_code_is_the_comma
         let (code, out, err) = end(waiter);
         assert_eq!((code, out.as_str()), (Some(0), "after"), "{err}");
         assert!(err.contains("dev: waited ") && err.contains(" s for the other run."), "{err}");
+    }
+}
+
+/// Two jobs that install one toolchain take turns, on Windows from two copies of Git. The stand-in rustup says when it starts, goes on when
+/// it is told to, and writes down when it finds another one at work. The stand-in `uname` makes every system take Windows' way.
+#[test]
+fn two_installs_of_one_toolchain_take_turns() {
+    let sides = sides!();
+    for (first, second) in [(0, 1), (1, 0), (0, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let rustup = "#!/bin/sh\n[ \"$1\" = toolchain ] || exit 0\nmkdir \"$WORK/busy\" || echo beside >>\"$WORK/log\"\necho started >&2\n\
+                      until [ -e \"$WORK/go\" ]; do sleep 0.1; done\necho installed >>\"$WORK/log\"\nrmdir \"$WORK/busy\"\n";
+        for (name, text) in [
+            ("uname", "#!/bin/sh\necho MINGW64_NT-10.0\n"),
+            ("rustup", rustup),
+            ("rustc", "#!/bin/sh\nexit 0\n"),
+            ("cargo", "#!/bin/sh\nexit 0\n"),
+        ] {
+            paddock_testkit::exe::write_program(shims.join(name), text).unwrap();
+        }
+        let install = |side: &Option<PathBuf>| {
+            let mut c = match side {
+                Some(bin) => {
+                    let mut c = TestCommand::new(bin.join("sh.exe"));
+                    c.path_first(bin);
+                    c
+                }
+                None => TestCommand::new("sh"),
+            };
+            c.path_first(&shims)
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev"))
+                .args(["--install-toolchain", "1.90.0"])
+                .current_dir(dir.path())
+                .env("RUSTUP_HOME", dir.path().join("rustup"))
+                .env("WORK", dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            c.spawn().unwrap()
+        };
+        let mut one = install(&sides[first]);
+        assert_eq!(says_one_of(&mut one, &["started"]), Ok("started"));
+        let mut two = install(&sides[second]);
+        let waits = "another run is installing the toolchain 1.90.0 on this host; waiting for it";
+        let said = says_one_of(&mut two, &[waits, "started"]);
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        assert_eq!(said, Ok(waits), "started in {first}, then in {second}");
+        for run in [one, two] {
+            let (code, _, err) = end(run);
+            assert_eq!(code, Some(0), "{err}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.path().join("log")).unwrap(), "installed\ninstalled\n");
     }
 }
 

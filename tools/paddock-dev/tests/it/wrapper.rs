@@ -913,6 +913,63 @@ fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
     );
 }
 
+/// Windows' way, here through a stand-in `uname`: the install runs under the lock of the machine, a failure comes through with one error, and
+/// no record is left that somebody would have to judge.
+#[cfg(unix)]
+#[test]
+fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
+    let windows = |shims: &Path| {
+        StandIn::new(shims, "uname")
+            .stdout("MINGW64_NT-10.0")
+            .install()
+            .map(|_| ())
+            .unwrap()
+    };
+    let files = |f: &Fixture| {
+        let mut names: Vec<_> = std::fs::read_dir(f.cargo_home.path().join("rustup"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let ensure = |f: &Fixture, shims: &Path| {
+        let out = TestCommand::new("sh")
+            .arg(f.root().join("dev"))
+            .arg("--ensure-toolchain")
+            .current_dir(f.root())
+            .path_first(shims)
+            .env("CARGO_HOME", f.cargo_home.path())
+            .env("RUSTUP_HOME", f.cargo_home.path().join("rustup"))
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for (how, want, errors) in [(Rustup::InstallsOk, 0, 0), (Rustup::Fails, 2, 2)] {
+        let f = Fixture::new();
+        let (shims, log) = rustup_without_toolchain(&f, how);
+        windows(&shims);
+        let (code, err) = ensure(&f, &shims);
+        assert_eq!((code, err.matches("::error::").count()), (Some(want), errors), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap().matches("toolchain install").count(),
+            1,
+            "{err}"
+        );
+        assert_eq!(files(&f), [".paddock-install-1.90.0.machine-lock"], "{err}");
+    }
+    for (how, want) in [(Rustup::InstallsOk, 0), (Rustup::Fails, 1)] {
+        let f = Fixture::new();
+        let (shims, _) = rustup_without_toolchain(&f, how);
+        windows(&shims);
+        let out = install_toolchain(&f, &shims, &["1.90.0", "clippy", ""]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(want), "{err}");
+        assert_eq!(err.matches("::error::").count(), want as usize, "{err}");
+        assert_eq!(files(&f), [".paddock-install-1.90.0.machine-lock"], "{err}");
+    }
+}
+
 /// A rustup whose install leaves the toolchain broken in the way `what` names, as the Windows runner's 1.100.0 after two jobs
 /// installed it at once (CI run 8060: "cargo-clippy is not applicable to the toolchain") and after a repair uninstalled it under
 /// running jobs (run 8063: "can't find crate for `std`"). Returns the shims and rustup's log.
