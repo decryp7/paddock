@@ -10,10 +10,10 @@
 )]
 
 use super::{
-    ANSWER_PAUSE, ANSWER_TRIES, Backend, Capabilities, Inspection, Job, LastExit, Mechanism,
-    NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState, UnitOrigin,
-    UnregisterError, Updated, as_started, ask_again, identified, no_answer, not_written,
-    with_failure,
+    ANSWER_PAUSE, ANSWER_TRIES, Answer, Backend, Capabilities, Inspection, Job, LastExit,
+    Mechanism, NotUpdated, Registration, Start, Switch, Target, UnitFile, UnitFileState,
+    UnitOrigin, UnregisterError, Updated, answered_by, as_started, identified, no_answer,
+    not_written, with_failure,
 };
 use crate::parse::{
     UnitActivity, UnitShow, explain_systemctl, is_switched_off, parse_is_active,
@@ -111,21 +111,22 @@ impl Systemd {
     }
 
     fn checked(&mut self, args: &[&str]) -> Result<(), RegisterError> {
-        let got = self.answered(args);
+        let got = match self.answered(args) {
+            // Whichever try was refused: the caller stops here and says it in the same words.
+            Answer::Done(o) | Answer::Refused(o) | Answer::RefusedLate(o) => Ok(o),
+            Answer::Silent(e) => Err(e),
+        };
         Self::judged(args, got)
     }
 
     /// A step that may be run twice, until it answers.
-    fn answered(&mut self, args: &[&str]) -> Result<Output, RunError> {
-        let mut tries = 1;
-        loop {
-            let got = self.ctl(args);
-            if !ask_again(SYSTEMCTL, args, &got, tries) {
-                return got;
+    fn answered(&mut self, args: &[&str]) -> Answer {
+        answered_by(SYSTEMCTL, args, &mut |pause| {
+            if let Some(pause) = pause {
+                self.sys.pause(pause);
             }
-            tries += 1;
-            self.sys.pause(ANSWER_PAUSE);
-        }
+            self.ctl(args)
+        })
     }
 
     /// The step that starts the service. When it gives no answer in time, whether it worked is not known: the answer is then the reason, and
@@ -386,15 +387,17 @@ impl Backend for Systemd {
         // `disable --now` is checked (ADR 0054 RC-2): a unit that is already stopped, disabled or unknown is fine, anything
         // else is remembered and judged against what systemd says afterwards.
         let tool_failure = match self.answered(&["disable", "--now", &unit]) {
-            Ok(o) if o.success() || unit_unknown(&o.stderr) => None,
-            Ok(o) if systemd_unreachable(&o.stderr) => {
+            Answer::Done(_) => None,
+            // Whichever try was refused: the read-back below says what is there.
+            Answer::Refused(o) | Answer::RefusedLate(o) if unit_unknown(&o.stderr) => None,
+            Answer::Refused(o) | Answer::RefusedLate(o) if systemd_unreachable(&o.stderr) => {
                 return Err(UnregisterError::Unavailable(explain_systemctl(&o.stderr)));
             }
-            Ok(o) => Some(format!(
+            Answer::Refused(o) | Answer::RefusedLate(o) => Some(format!(
                 "systemctl disable --now {unit}: {}",
                 explain_systemctl(&o.stderr)
             )),
-            Err(e) => Some(format!("systemctl disable --now {unit} {e}")),
+            Answer::Silent(e) => Some(format!("systemctl disable --now {unit} {e}")),
         };
         if let Some(why) = &tool_failure {
             log::warn!(unit = unit.as_str(), why = why.as_str(), packaged = self.packaged; "systemd: disable --now failed");

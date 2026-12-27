@@ -13,8 +13,8 @@ use super::stand::{
 use super::trust::{self, Style, TrustPort, Untrusted};
 use super::windows_acl::{ICACLS, acl_command, acl_shape_ok};
 use crate::backend::{
-    Backend, Held, Inspection, Job, NotUpdated, Registration, Rights, Start, Switch, Updated,
-    answered,
+    Answer, Backend, Held, Inspection, Job, NotUpdated, Registration, Rights, Start, Switch,
+    Updated, answered,
 };
 use crate::port::{Output, RegisterError, System};
 use paddock_env::Os;
@@ -1077,7 +1077,11 @@ impl<'a> Installer<'a> {
 
     /// Runs `icacls` until it answers: both of its steps may be run twice.
     fn icacls(&mut self, args: &[&str]) -> Result<Output, Cause> {
-        answered(self.sys, ICACLS, args).map_err(|e| failed(Step::ApplyAcl, format!("icacls {e}")))
+        // Whichever try was refused, the folder's rights aren't shown to be right, and the install ends.
+        match answered(self.sys, ICACLS, args) {
+            Answer::Done(o) | Answer::Refused(o) | Answer::RefusedLate(o) => Ok(o),
+            Answer::Silent(e) => Err(failed(Step::ApplyAcl, format!("icacls {e}"))),
+        }
     }
 
     fn copy_program(&mut self, source: Option<&Path>) -> Result<String, Cause> {

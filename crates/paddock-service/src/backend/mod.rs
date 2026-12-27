@@ -634,36 +634,64 @@ pub enum NotUpdated {
 pub(crate) const ANSWER_TRIES: u32 = 5;
 pub(crate) const ANSWER_PAUSE: Duration = Duration::from_secs(1);
 
-/// Whether a step that may be run twice is run again after try number `tries`: it was started and gave no answer.
-pub(crate) fn ask_again(
-    program: &str,
-    args: &[&str],
-    got: &Result<Output, RunError>,
-    tries: u32,
-) -> bool {
-    let Err(why) = got else { return false };
-    if tries >= ANSWER_TRIES || !why.was_started() {
-        return false;
-    }
-    log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
-    true
+/// What a step that may be run twice came to. A caller that changes something matches every kind, without `_`.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// It worked.
+    Done(Output),
+    /// Refused at the first try, so it did nothing.
+    Refused(Output),
+    /// Refused after a try that gave no answer. That try may have done the work: look before you say that nothing was made.
+    RefusedLate(Output),
+    /// No answer at the last try either, or it could not be started then. Any try before may have done the work.
+    Silent(RunError),
 }
 
-/// Runs a step that may be run twice until it answers.
-pub(crate) fn answered(
-    sys: &mut dyn System,
+impl Answer {
+    /// For a step that only reads: it changes nothing, so it doesn't matter which try was refused.
+    pub(crate) fn of_a_read(self) -> Result<Output, RunError> {
+        match self {
+            Answer::Done(out) | Answer::Refused(out) | Answer::RefusedLate(out) => Ok(out),
+            Answer::Silent(why) => Err(why),
+        }
+    }
+}
+
+/// Runs a step that may be run twice until it answers, [`ANSWER_TRIES`] times at most: the one loop that repeats a step and counts its tries.
+/// `ask` runs it once, after the pause that it is given.
+pub(crate) fn answered_by(
     program: &str,
     args: &[&str],
-) -> Result<Output, RunError> {
+    ask: &mut dyn FnMut(Option<Duration>) -> Result<Output, RunError>,
+) -> Answer {
     let mut tries = 1;
+    let mut got = ask(None);
     loop {
-        let got = sys.run(program, args);
-        if !ask_again(program, args, &got, tries) {
-            return got;
+        match got {
+            Ok(out) if out.success() => return Answer::Done(out),
+            Ok(out) if tries == 1 => return Answer::Refused(out),
+            Ok(out) => return Answer::RefusedLate(out),
+            Err(why) if tries >= ANSWER_TRIES || !why.was_started() => {
+                return Answer::Silent(why);
+            }
+            Err(why) => {
+                log::warn!(program = program, step = args.first().copied().unwrap_or(""), error:% = why; "a step of the registration gave no answer; it is run again");
+            }
         }
         tries += 1;
-        sys.pause(ANSWER_PAUSE);
+        got = ask(Some(ANSWER_PAUSE));
     }
+}
+
+/// [`answered_by`] for a program that is run as it is.
+pub(crate) fn answered(sys: &mut dyn System, program: &str, args: &[&str]) -> Answer {
+    answered_by(program, args, &mut |pause| {
+        if let Some(pause) = pause {
+            sys.pause(pause);
+        }
+        sys.run(program, args)
+    })
 }
 
 /// The process that the OS names as the job's, by identity. The backend asks for it itself and hands the answer on: Pitwall's audit of the
@@ -1050,5 +1078,79 @@ mod tests {
             let text = job.describe();
             assert!(text.contains(words), "{job:?}: {text}");
         }
+    }
+
+    /// Each way a step can go, try by try. A refusal counts as "it did nothing" only when no try before it went without an answer.
+    #[test]
+    fn a_repeated_step_says_which_try_was_refused() {
+        use crate::testing::{Call, FakeSystem};
+        let silent = || Err(RunError::TimedOut("sc".into()));
+        let lost = || Err(RunError::NoReply("sc".into()));
+        let not_started = || RunError::NotStarted("gone".into());
+        let (done, refused) = (|| Output::ok("x"), || Output::code(5));
+        let cases = [
+            ("done", vec![Ok(done())], Answer::Done(done())),
+            ("refused", vec![Ok(refused())], Answer::Refused(refused())),
+            (
+                "silent, done",
+                vec![silent(), Ok(done())],
+                Answer::Done(done()),
+            ),
+            (
+                "silent, refused",
+                vec![silent(), Ok(refused())],
+                Answer::RefusedLate(refused()),
+            ),
+            (
+                "silent four times, refused",
+                vec![lost(), silent(), lost(), silent(), Ok(refused())],
+                Answer::RefusedLate(refused()),
+            ),
+            (
+                "silent five times",
+                vec![silent(), silent(), silent(), silent(), lost()],
+                Answer::Silent(RunError::NoReply("sc".into())),
+            ),
+            (
+                "not started",
+                vec![Err(not_started())],
+                Answer::Silent(not_started()),
+            ),
+            (
+                "silent, not started",
+                vec![silent(), Err(not_started())],
+                Answer::Silent(not_started()),
+            ),
+        ];
+        for (case, says, planned) in cases {
+            let sys = FakeSystem::new();
+            let mut tries = says.clone().into_iter();
+            sys.on("sc create", move |_, _| {
+                tries.next().expect("one try too many")
+            });
+            let got = answered(&mut sys.clone(), "sc", &["create", "DynoHelper"]);
+            assert_eq!(got, planned, "{case}");
+            // A pause before every try but the first, and none at the end.
+            let mut steps = vec![Call::Run("sc create DynoHelper".into())];
+            for _ in 1..says.len() {
+                steps.push(Call::Pause(ANSWER_PAUSE));
+                steps.push(Call::Run("sc create DynoHelper".into()));
+            }
+            assert_eq!(sys.calls(), steps, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_step_that_only_reads_takes_a_refusal_of_any_try() {
+        let out = || Output::code(5);
+        for answer in [
+            Answer::Done(out()),
+            Answer::Refused(out()),
+            Answer::RefusedLate(out()),
+        ] {
+            assert_eq!(answer.of_a_read(), Ok(out()));
+        }
+        let why = || RunError::NoReply("sc".into());
+        assert_eq!(Answer::Silent(why()).of_a_read(), Err(why()));
     }
 }
