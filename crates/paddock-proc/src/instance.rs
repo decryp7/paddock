@@ -323,6 +323,8 @@ mod tests {
         const MIN_SPAWNS: usize = 200;
         const MIN_ROUNDS: usize = 2000;
         const SPAWNERS: usize = 4;
+        /// The most programs of each spawner, however slowly the locks are taken: many starts can break macOS's program checker.
+        const MOST_SPAWNS: usize = 500;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.lock");
         let stop = Arc::new(AtomicBool::new(false));
@@ -331,7 +333,10 @@ mod tests {
             .map(|_| {
                 let (stop, spawned) = (stop.clone(), spawned.clone());
                 std::thread::spawn(move || {
-                    while !stop.load(Ordering::SeqCst) {
+                    for _ in 0..MOST_SPAWNS {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
                         let _ = crate::command("true").status();
                         spawned.fetch_add(1, Ordering::SeqCst);
                     }
