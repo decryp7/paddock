@@ -492,6 +492,69 @@ fn build_removing_stops_the_process_and_stop_all_leaves_nothing_running() {
     assert_eq!(host.get(fixture::ID).unwrap().id(), same.id());
 }
 
+/// Refused because one of its programs may still run, and the installed program is still there.
+fn assert_refused_for_who_may_still_run<T>(r: Result<T, PackageError>, program: &std::path::Path) {
+    let why = r.err().expect("refused").to_string();
+    assert!(why.contains("may still run"), "{why}");
+    assert!(program.try_exists().unwrap());
+}
+
+#[test]
+fn build_an_update_leaves_the_files_of_a_plugin_that_may_still_run() {
+    let rig = Rig::new();
+    let host = PluginHost::load(rig.plugins.clone(), rig.cfg.clone());
+    let program = rig.program("paddock-plugin-fixture");
+    let mut newer = fixture::manifest("2.0", "paddock-plugin-fixture", "");
+    let pkg = rig.package(newer.clone(), &program);
+    let digest = host.inspect(&pkg, &rig.trust).unwrap().digest;
+    let installed = host
+        .install(&pkg, &rig.trust, &digest, Grants::none())
+        .unwrap();
+    let echo = || {
+        host.get(fixture::ID)
+            .unwrap()
+            .invoke(fixture::TOOL, "echo", serde_json::json!({"text": "x"}))
+            .unwrap()
+    };
+    echo();
+    // A package that differs from the reviewed one is refused and stops nobody.
+    assert!(
+        host.install(&pkg, &rig.trust, "other", Grants::none())
+            .is_err()
+    );
+    assert_eq!(host.list()[0].status, Status::Running);
+
+    newer.version = "0.2.0".parse().unwrap();
+    let update = rig.package(newer, &program);
+    let digest = host.inspect(&update, &rig.trust).unwrap().digest;
+    paddock_ipc::testing::STAYS.set(true);
+    let refused = host.install(&update, &rig.trust, &digest, Grants::none());
+    paddock_ipc::testing::STAYS.set(false);
+    assert_refused_for_who_may_still_run(refused, &installed.program);
+    assert_eq!(host.list()[0].version, "0.1.0");
+}
+
+#[test]
+fn build_a_plugin_whose_failed_start_may_still_run_keeps_its_files() {
+    let rig = Rig::new();
+    let host = PluginHost::load(rig.plugins.clone(), rig.cfg.clone());
+    let program = rig.program("paddock-plugin-fixture-v1");
+    let pkg = rig.package(
+        fixture::manifest("2.0", "paddock-plugin-fixture-v1", ""),
+        &program,
+    );
+    let digest = host.inspect(&pkg, &rig.trust).unwrap().digest;
+    let installed = host
+        .install(&pkg, &rig.trust, &digest, Grants::none())
+        .unwrap();
+    let s = host.get(fixture::ID).unwrap();
+    paddock_ipc::testing::STAYS.set(true);
+    let failed = s.invoke(fixture::TOOL, "echo", serde_json::json!({"text": "x"}));
+    paddock_ipc::testing::STAYS.set(false);
+    assert!(failed.is_err());
+    assert_refused_for_who_may_still_run(host.remove(fixture::ID, false), &installed.program);
+}
+
 #[test]
 fn build_a_key_the_user_trusts_installs_as_signed_and_an_unknown_one_needs_developer_mode() {
     let rig = Rig::new();

@@ -141,8 +141,8 @@ impl PluginHost {
         self.dir.inspect(path, trust, &self.cfg.info)
     }
 
-    /// Installs or updates from the package at `path` that the user reviewed as `digest`. The old process is stopped; the new
-    /// program is verified again before its first start.
+    /// Installs or updates from the package at `path` that the user reviewed as `digest`. The old process is stopped first, and nothing is
+    /// installed when one of the old processes may still run; the new program is verified again before its first start.
     pub fn install(
         &self,
         path: &Path,
@@ -150,6 +150,11 @@ impl PluginHost {
         digest: &str,
         grants: Grants,
     ) -> Result<Installed, PackageError> {
+        let package = self.inspect(path, trust)?;
+        // One that cannot be installed is refused below, and stops nobody.
+        if package.digest == digest && package.installable().is_ok() {
+            self.end_or_refuse(package.manifest.id.as_str())?;
+        }
         let installed = self
             .dir
             .install(path, trust, &self.cfg.info, digest, grants)?;
@@ -157,7 +162,7 @@ impl PluginHost {
         let new = Supervisor::new(self.cfg.clone(), installed.clone());
         let old = lock(&self.plugins).remove(&id);
         if let Some(old) = old {
-            // A later removal asks about the old version's processes, too.
+            // A call since then may have started the old version again. A later removal asks about its processes, too.
             new.also_left(old.end());
         }
         lock(&self.unreadable).remove(&id);
@@ -190,20 +195,24 @@ impl PluginHost {
         }
     }
 
+    /// Ends the processes of `id`, before its files are deleted or replaced. An error when one of them may still run.
+    fn end_or_refuse(&self, id: &str) -> Result<(), PackageError> {
+        let left = self.get(id).map_or(Leftover::Nobody, |s| s.end());
+        if left == Leftover::Nobody {
+            return Ok(());
+        }
+        left.logged(&format!("plugin {id}, whose files are to be deleted,"));
+        Err(PackageError::Io(format!(
+            "Plugin {id} was stopped, but one of its programs may still run, so its files stay as they are. Try again later, or after a \
+             restart of the computer."
+        )))
+    }
+
     /// Removes a plugin: its process is stopped and its folders deleted (its data too unless `keep_data`). The plugin stays, stopped, when
     /// one of its processes may still run.
     pub fn remove(&self, id: &str, keep_data: bool) -> Result<(), PackageError> {
-        if let Some(s) = self.get(id) {
-            let left = s.end();
-            if left != Leftover::Nobody {
-                left.logged(&format!("plugin {id}, which is to be removed,"));
-                return Err(PackageError::Io(format!(
-                    "Plugin {id} was stopped, but one of its programs may still run, so its files stay. Remove it again later, or after a \
-                     restart of the computer."
-                )));
-            }
-            lock(&self.plugins).remove(id);
-        }
+        self.end_or_refuse(id)?;
+        lock(&self.plugins).remove(id);
         self.cfg.quarantine.release(id);
         self.dir.remove(id, keep_data)
     }

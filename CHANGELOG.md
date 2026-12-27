@@ -23,7 +23,10 @@ Conventional Commits; one semver tag for the whole repo.
   left its tree. A later start removes it; that sweep does not ask whether the browser still runs.
 - `paddock-chromium`: a browser that fails to start is now searched for helpers that left its tree, as one that is closed is, before its throwaway
   profile goes. The self-test of Chrome for Testing on Windows keeps its profile under the same rule.
-- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` stops it and answers with an error that says what to do.
+- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` and an update stop it and
+  answer with an error that says what to do. Before, an update deleted the old files first and stopped the plugin afterwards. Not yet: `rescan`
+  forgets a plugin whose record can't be read, and a later `remove` then asks nobody.
+- `paddock-ipc`: new `launch_or_left`, which says with its error who is left of a child that did not start. `Child::end` says it of a running one.
 - `paddock-run`: a step whose command was told to end and doesn't is over after 5 minutes in which nothing moved; before, it waited for good. After
   10 s a line names the command. The step keeps its result (limit, stop, silence), and the log and the record say who may still run.
 - `paddock-run`: when a program still holds the step's output after the command has ended, a line in the log says that the last lines may be missing,

@@ -395,6 +395,16 @@ impl Supervisor {
         HostError::Unavailable(why)
     }
 
+    /// Launches the process. Who is left of one that did not start belongs to the plugin, too.
+    fn launch(&self, spec: &ChildSpec) -> Result<Child, IpcError> {
+        paddock_ipc::launch_or_left(spec, self.inner.services.clone()).map_err(|failed| {
+            let (e, left) = *failed;
+            left.clone().logged(&spec.peer.label);
+            self.also_left(left);
+            e
+        })
+    }
+
     fn start(&self) -> Result<Arc<Child>, HostError> {
         let id = self.inner.id.clone();
         lock(&self.inner.state).status = Status::Starting;
@@ -437,7 +447,7 @@ impl Supervisor {
             .iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
-        let child = match paddock_ipc::launch(&spec, self.inner.services.clone()) {
+        let child = match self.launch(&spec) {
             Ok(c) => Arc::new(c),
             // The plugin speaks another protocol: nobody crashed, somebody must update (the text says who).
             Err(IpcError::Version(m)) => return Err(self.refuse(m)),
