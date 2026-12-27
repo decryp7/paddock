@@ -123,7 +123,7 @@ uses it, results in
   | paddock-dev (ubuntu-latest, 1/3) | 29 in 265 s | 15.3 ms | 261 ms | 0 | 0.56 % | 18 KB/h |
   | paddock-dev (ubuntu-latest, 2/3) | 27 in 217 s | 15.3 ms | 154 ms | 0 | 0.52 % | 20 KB/h |
   | paddock-dev (ubuntu-latest, 3/3) | 23 in 200 s | 18.6 ms | 475 ms | 1 | 0.87 % | 19 KB/h |
-  | crate (windows-latest) | 11 in 83 s | 7.8 ms | 591 ms | 0 | 0.95 % | 21 KB/h |
+  | crate (windows-latest) | 11 in 83 s | 7.8 ms | 591 ms | 0 | 0.96 % | 21 KB/h |
   | paddock-dev (windows-latest) | 49 in 310 s | 9.3 ms | 1798 ms | 0 | 0.98 % | 25 KB/h |
   | crate (macos-latest) | 7 in 62 s | 13.4 ms | 20 ms | 0 | 0.15 % | 18 KB/h |
   | paddock-dev (macos-latest) | 40 in 228 s | 8.6 ms | 65 ms | 0 | 0.21 % | 28 KB/h |

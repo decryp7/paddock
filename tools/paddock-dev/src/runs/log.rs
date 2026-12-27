@@ -764,7 +764,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         };
         rows.push(json!({
             "job": j.name, "ending": ending, "step": j.step, "reason": reason,
-            "errorFound": matches!(j.error, Ok(FirstError::Found(_))), "seenBefore": j.seen_before(), "failedTests": j.failed,
+            "errorFound": matches!(j.error, Ok(FirstError::Cause(_) | FirstError::Failed(_))), "seenBefore": j.seen_before(), "failedTests": j.failed,
             "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": j.programs, "log": j.url, "machines": machines,
         }));
     }

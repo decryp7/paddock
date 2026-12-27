@@ -17,11 +17,13 @@
 //! 5. the `failed (exit N): <command>` wrapper;
 //! 6. the first other `error: ` line: `error: test run failed`.
 //!
+//! Where a form is recognised it is also said whether it names the cause ([`FirstError`]): only that is compared with other failures.
 //! Any other line is never called the error (ER-33). A step without one of these is [`FirstError::NotFound`], with the last line before the
 //! runner's `##[error]Process completed with exit code N.` that says something, of a PowerShell error its words and not the place below them.
 
 use crate::log_text::plain;
 use crate::nextest_log::without_passing_output;
+use paddock_run::exit;
 
 /// One step of a job, as the jobs API lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,18 +117,20 @@ pub fn exit_line(lines: &[String]) -> Option<usize> {
     lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
 }
 
-/// The first error of a failed step, or that its log names none. Only the first can be compared with another failure.
+/// The first error of a failed step, or that its log names none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstError {
-    /// The line that says it.
-    Found(String),
+    /// The line that says why. Only this can be compared with another failure.
+    Cause(String),
+    /// A line that says only that something failed: it is the same whatever the cause was.
+    Failed(String),
     /// No line of the step is known to be an error. The sentence says what there is instead.
     NotFound(String),
 }
 
 impl std::fmt::Display for FirstError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (FirstError::Found(text) | FirstError::NotFound(text)) = self;
+        let (FirstError::Cause(text) | FirstError::Failed(text) | FirstError::NotFound(text)) = self;
         f.write_str(text)
     }
 }
@@ -135,6 +139,23 @@ impl std::fmt::Display for FirstError {
 fn says_what_failed(line: &str) -> bool {
     let more = |said: &str| !said.starts_with("could not compile ") && said != "test run failed";
     line.strip_prefix("error: ").is_some_and(more) || line.starts_with("npm error ") || paddock_run::launch::is_reason(line)
+}
+
+/// Whether `line`, one of [`says_what_failed`] in a step that left with `code`, also says why. npm begins with the script or a code of its own, and
+/// the launcher knows why a command could not start (then it leaves with the shell's codes for that), but not why one hung.
+fn names_the_cause(line: &str, code: Option<&str>) -> bool {
+    // cargo's lines that name a step of its work, and not what was wrong in it.
+    let of_cargo = [
+        "linking with ",
+        "failed to run custom build command",
+        "process didn't exit successfully",
+        "test failed, to rerun pass",
+    ];
+    if let Some(said) = line.strip_prefix("error: ") {
+        return !of_cargo.iter().any(|g| said.starts_with(g));
+    }
+    let no_start = [exit::NOT_FOUND, exit::NOT_RUNNABLE].map(|c| c.to_string());
+    paddock_run::launch::is_reason(line) && code.is_some_and(|c| no_start.iter().any(|n| n == c))
 }
 
 /// Whether a person can read something in `line`: no blank line, and no mark of the CI's format but a warning or a notice with words.
@@ -166,7 +187,8 @@ fn last_said(body: &[String]) -> Option<&String> {
 
 /// The error of one step from its own lines; `None` when they hold neither an error nor the runner's line about its end.
 fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
-    let found = |text: String| Some(FirstError::Found(text));
+    let cause = |text: String| Some(FirstError::Cause(text));
+    let failed = |text: String| Some(FirstError::Failed(text));
     let exit = exit_line(lines);
     let body = &lines[..exit.unwrap_or(lines.len())];
     let own = |wrapper: bool| {
@@ -176,13 +198,18 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
             .find(|t| t.trim_start().starts_with(WRAPPER) == wrapper)
     };
     if let Some(t) = own(false) {
-        return found(clip(t));
+        // `./dev ci run` names the command that failed.
+        return if t.trim_start().starts_with("command failed (") {
+            failed(clip(t))
+        } else {
+            cause(clip(t))
+        };
     }
     if let Some((error, place)) = placed_error(body) {
-        return found(format!("{} at {}", clip(error), clip(place)));
+        return cause(format!("{} at {}", clip(error), clip(place)));
     }
     if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
-        return found(clip(l));
+        return cause(clip(l));
     }
     let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));
     let code = code.map(|c| c.trim_end_matches('.'));
@@ -191,13 +218,14 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
         None => said,
     };
     if let Some(l) = body.iter().find(|l| says_what_failed(l)) {
-        return found(with_code(clip(l)));
+        let said = with_code(clip(l));
+        return if names_the_cause(l, code) { cause(said) } else { failed(said) };
     }
     if let Some(t) = own(true) {
-        return found(clip(t));
+        return failed(clip(t));
     }
     if let Some(l) = body.iter().find(|l| l.starts_with("error: ")) {
-        return found(with_code(clip(l)));
+        return failed(with_code(clip(l)));
     }
     let code = code?;
     Some(FirstError::NotFound(match last_said(printed(body)) {
@@ -206,10 +234,14 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
     }))
 }
 
+/// What the launcher's lines begin with; a test compares it with what the launcher writes.
+const LAUNCHER: &str = "launcher: ";
+
 /// Whether `step` failed because it could not look and says so: its script left with the tool's code for "not measured", and the step's own last
-/// error has these words. The code alone can be another program's.
+/// error has these words. The code alone can be another program's. What the launcher says behind it is not the step's own.
 pub fn not_measured(log: &str, step: &StepSpan) -> bool {
-    let Some(lines) = step_lines(log, step) else { return false };
+    let Some(mut lines) = step_lines(log, step) else { return false };
+    lines.retain(|l| !l.starts_with(LAUNCHER) || paddock_run::launch::is_reason(l));
     let Some(exit) = exit_line(&lines) else { return false };
     let code = format!("{RUNNER_EXIT}{}.", paddock_cli::Exit::NotMeasured as i32);
     annotation(&lines[exit]).is_some_and(|l| l.trim_end() == code)
@@ -458,11 +490,59 @@ mod tests {
         let hung = "launcher: stuck? nothing printed, no processor time, nothing read or written for 900 s; the step is ended with everything it started";
         for reason in [start, hung] {
             let lines = [&header[..], &["   Compiling shop v0.1.0", reason, "::endgroup::"]].concat();
-            let FirstError::Found(said) = read(&lines) else {
+            let (FirstError::Failed(said) | FirstError::Cause(said)) = read(&lines) else {
                 panic!("{reason}")
             };
             assert!(said.starts_with(&reason[..100.min(reason.len())]), "{said}");
         }
+    }
+
+    /// Each form says itself whether it names the cause: what is the same for every fault does not.
+    #[test]
+    fn a_line_that_only_says_that_something_failed_is_not_the_cause() {
+        let s = step("Build", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let read = |lines: &[&str], code: i32| {
+            let exit = format!("##[error]Process completed with exit code {code}.");
+            let log: String = lines
+                .iter()
+                .chain([&&*exit])
+                .map(|l| format!("2026-12-09T01:00:01.0Z {l}\n"))
+                .collect();
+            super::first_error(Some(&log), Some(&s))
+        };
+        for (line, code, cause) in [
+            ("::error::the pin is 1.2.3", 1, true),
+            ("error[E0599]: no method named `x`", 101, true),
+            ("error: no such file `a.toml`", 1, true),
+            ("launcher: cannot run `x`: No such file or directory (os error 2)", 127, true),
+            ("launcher: cannot run `x`: Permission denied (os error 13)", 126, true),
+            (
+                "launcher: stuck? nothing printed; the step is ended with everything it started",
+                81,
+                false,
+            ),
+            ("::error::failed (exit 101): cargo clippy", 101, false),
+            ("::error::command failed (exit 1): npm run test:scripts (in ui)", 1, false),
+            ("npm error code 1", 1, false),
+            ("error: test run failed", 100, false),
+            ("error: could not compile `shop` (lib) due to 1 previous error", 101, false),
+            ("error: test failed, to rerun pass `-p shop --lib`", 101, false),
+            (
+                "error: process didn't exit successfully: `target/debug/shop` (exit status: 1)",
+                1,
+                false,
+            ),
+            ("error: linking with `cc` failed: exit status: 1", 101, false),
+            ("error: failed to run custom build command for `shop v0.1.0 (/a)`", 101, false),
+        ] {
+            match read(&[line], code) {
+                FirstError::Cause(_) => assert!(cause, "{line}"),
+                FirstError::Failed(_) => assert!(!cause, "{line}"),
+                FirstError::NotFound(why) => panic!("{line}: {why}"),
+            }
+        }
+        let placed = ["error: use of a disallowed method `a::b`", "    --> shop/src/cart.rs:13:20"];
+        assert!(matches!(read(&placed, 101), FirstError::Cause(_)));
     }
 
     /// A step that could not look leaves with the tool's own code and says so. Each alone is another thing.
@@ -478,6 +558,17 @@ mod tests {
         assert!(is("::error::check secrets: not measured: no gitleaks", 6));
         assert!(!is("::error::not measured: 2 tests (a b, a c).", 1));
         assert!(!is("curl: (6) could not resolve host", 6));
+        let at = "2026-12-09T01:00:01.0Z";
+        let left = format!("not measured: 2 tests\n{at} launcher: the step left 1 that is ended: ? (6906)");
+        assert!(is(&left, 6), "the launcher speaks after the command");
+        assert!(!is(&left, 1));
+        let hung = "launcher: stuck? nothing printed; the step is ended with everything it started";
+        assert!(!is(&format!("not measured: 2 tests\n{at} {hung}"), 6), "it hung");
+        assert!(
+            paddock_run::launch::is_reason(&hung.replace("launcher: ", LAUNCHER))
+                && !paddock_run::launch::is_reason(&hung[LAUNCHER.len()..]),
+            "the launcher writes these words"
+        );
         assert!(
             !not_measured("2026-12-09T01:00:01.0Z ::error::not measured: x\n", &s),
             "it has no end"

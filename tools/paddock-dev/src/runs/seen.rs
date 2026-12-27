@@ -21,7 +21,7 @@ const NAMED: usize = 5;
 pub struct Failure {
     /// The tests that failed or passed only at another try.
     pub tests: BTreeSet<String>,
-    /// Its first error without its numbers; empty when none was found.
+    /// Its first error without its numbers; empty when none says why.
     pub error: String,
 }
 
@@ -51,22 +51,10 @@ impl Failure {
     pub fn of(log: &str, step: Option<&StepSpan>) -> Failure {
         let found = logfind::read_so_far(log);
         let tests = [found.failed, found.vitest_failed, found.flaky];
-        // A line that says only that a command, a build or a test run failed is the same for every fault.
-        let general = [
-            "failed (exit ",
-            "error: test run failed",
-            "error: could not compile",
-            // They do not say what the linker or the build script missed.
-            "error: linking with ",
-            "error: failed to run custom build command",
-            "npm error code #",
-            "error: aborting due to",
-            "error: process didn't exit successfully",
-        ];
+        // Two steps did not fail the same way because both say that they failed, or because both ended with the same line.
         let first = || match first_error(Some(log), step) {
-            FirstError::Found(e) => Some(without_numbers(&e)).filter(|e| !general.iter().any(|g| e.starts_with(g))),
-            // Two steps that ended with the same line did not fail the same way because of it.
-            FirstError::NotFound(_) => None,
+            FirstError::Cause(e) => Some(without_numbers(&e)),
+            FirstError::Failed(_) | FirstError::NotFound(_) => None,
         };
         Failure {
             tests: tests.into_iter().flatten().collect(),
@@ -219,8 +207,33 @@ mod tests {
         };
         let cargo = "warning: `x` (manifest) generated 1 warning";
         assert_eq!(last(cargo), Failure::default());
-        assert_eq!(last("npm error code 1"), Failure::default());
         assert!(!last(cargo).same(&last(cargo)));
+        // Two faults of npm 11, two steps that hung, and the same command of `./dev ci run` (runs 11855, 11921 and 12411).
+        let npm = |package: &str, said: &str| {
+            last(
+                &[
+                    &format!("{said} is wrong"),
+                    "npm error Lifecycle script `test` failed with error:",
+                    "npm error code 1",
+                    &format!("npm error path /a/{package}"),
+                    &format!("npm error workspace {package}@1.0.0"),
+                    &format!("npm error location /a/{package}"),
+                    "npm error command failed",
+                    &format!("npm error command sh -c echo {said} is wrong && exit 1"),
+                ]
+                .join("\n2026-12-09T01:00:02.0Z "),
+            )
+        };
+        assert!(!npm("cart", "the cart").same(&npm("lamp", "the lamp")));
+        let hung = |secs: u32| {
+            last(&format!(
+                "launcher: stuck? nothing printed, no processor time, nothing read or written for {secs} s; the step is ended with everything it started"
+            ))
+        };
+        assert!(!hung(900).same(&hung(901)));
+        let command =
+            last("::error::command failed (exit 1): npm run test:scripts (in ui) Next step: run `npm run test:scripts` in ui to reproduce");
+        assert!(!command.same(&command), "{command:?}");
         // The control: an error that says what is wrong is recognised.
         let what = "error[E0463]: can't find crate for `duckdb`";
         assert!(of(what).same(&of(what)));

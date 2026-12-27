@@ -718,6 +718,14 @@ fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
                 Read it: https://gitea.invalid/example/paddock/actions/runs/7/jobs/1\n";
     assert!(text.contains(want), "{text}");
     assert!(!of(&mut f, RED_LOG).contains("why it is red is not measured"));
+    // A program hears whether the reason is a line known as an error.
+    let mut known = |log: &str| {
+        f.log(1, log);
+        errors(&mut client(&mut f), RUN, &[]).unwrap().0["failed"][0]["errorFound"].clone()
+    };
+    assert_eq!(known(RED_LOG), true);
+    assert_eq!(known("2026-12-23T10:01:00.0000000Z error: test run failed\n"), true);
+    assert_eq!(known("2026-12-23T10:01:00.0000000Z fine\n"), false);
     // The last line is no reason either, and nobody looks for the same line in earlier runs.
     let last = "2026-12-23T10:01:00.0000000Z warning: `x` (manifest) generated 1 warning\n2026-12-23T10:02:00.0000000Z ##[error]Process completed with exit code 101.\n";
     earlier(&mut f, &[(5, "crate (linux)", last)]);

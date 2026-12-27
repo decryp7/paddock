@@ -34,7 +34,8 @@ Conventional Commits; one semver tag for the whole repo.
   1804); then the first line that says what failed: `error: `, such as a linker's, `npm error `, or the launcher's reason (it cannot run the
   command, or the step hung and was ended). Before, it was the step's last line, for example a warning of cargo about something else. Any other
   last line is no longer called the error: the view says "no error found; it ended with: ..", looks for no earlier run with the same line, and
-  the overview page shows it as not known. Two errors of a linker or of a build script are not called the same failure.
+  the overview page shows it as not known. A line that says only that something failed (npm's, `failed (exit 1): ..`, a linker's or a build
+  script's, a step that hung) is shown, but not called the same failure as another, and "why it is red is not measured" stands below it.
 - `./dev runs log <run> --errors` counts no job that only calls others (`onlyCallOthers` in `--json`): the jobs it calls are in the list
   themselves. `--program` says for the least memory, the programs and the threads, too, how many readings do not have them.
 

@@ -537,7 +537,7 @@ fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> 
             step: j.step.map(|s| p.safe(&s)).ok_or_else(|| "the server lists no failed step".into()),
             error: match j.error {
                 Ok(error) if j.nothing_found => Err(p.safe(&format!("its log names no test and no error that says why ({error})"))),
-                Ok(FirstError::Found(error)) => Ok(p.safe(&error)),
+                Ok(FirstError::Cause(error) | FirstError::Failed(error)) => Ok(p.safe(&error)),
                 Ok(FirstError::NotFound(why)) | Err(why) => Err(p.safe(&why)),
             },
             failed: p.all(&j.failed),
