@@ -63,10 +63,8 @@ impl Note {
     /// `None` for what is no whole note, such as one that is being written.
     fn parse(text: &str) -> Option<Note> {
         let mut parts = text.strip_suffix('\n')?.splitn(5, ' ');
-        // conformance: dropped-error — a note is only for a message, and `None` says that the holder is not known
         let mut number = || parts.next()?.parse::<u64>().ok();
         let (pid, started, since) = (number()?, number()?, number()?);
-        // conformance: dropped-error — as above
         let pid = u32::try_from(pid).ok()?;
         let shared = match parts.next()? {
             "shared" => true,
