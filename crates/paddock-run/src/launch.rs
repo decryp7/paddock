@@ -807,10 +807,12 @@ impl Turn<'_, '_> {
                     self.take_below(told.below);
                     told.root
                 });
+                // clock: matter — the time to end after the stop, and then it is ended
                 self.kill_at = Some(Instant::now() + if passed { GRACE } else { Duration::ZERO });
                 self.target.let_go();
             }
             let now = Instant::now();
+            // clock: matter — the limit that the caller gave the step
             let over = |l: Duration| self.begun.elapsed() >= l + self.target.held();
             if self.by == By::Itself {
                 if self.limit.is_some_and(over) {
@@ -865,6 +867,7 @@ impl Turn<'_, '_> {
             let due = match stop {
                 Ok(Some(signal)) => Some(By::Stop(signal)),
                 // conformance: dropped-error — a question that panicked is not asked again (`hears`), and the limit still holds
+                // clock: matter — the limit that the caller gave the step
                 _ if self.limit.is_some_and(|l| self.begun.elapsed() >= l) => Some(By::Limit),
                 _ => self.judged.get().map(|found| By::Judge(*found)),
             };
@@ -933,6 +936,7 @@ impl Turn<'_, '_> {
 
     /// One line, once the wait for a stop is long enough to be noticed: which programs, for how long still, and what ends it.
     fn say_what_it_waits_for(&mut self, command_runs: bool) {
+        // clock: matter — when a person is told; it ends nothing
         let noticed = self.stopped_at.is_some_and(|at| at.elapsed() >= NOTICED);
         let Some(until) = self.kill_at.filter(|_| noticed && !self.said_waiting) else {
             return;
@@ -1188,6 +1192,7 @@ impl Watch {
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
         paddock_env::nobody_waits(ask.send(question(say)));
         // Longer than the writer's own limit, so that its reason arrives.
+        // clock: matter — the record must not hold the step; no answer in time is said as such
         answer.recv_timeout(most)
     }
 
@@ -1222,10 +1227,12 @@ impl Watch {
         // One that is gone gives no answer, and that is said below.
         paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), say)));
         let most = if silent { AGAIN } else { LAST_LINES * 2 };
+        // clock: matter — the record must not hold the step's end; what is missing is said
         let mut said = answer.recv_timeout(most);
         // Nobody measures files on a disk that is silent for the end.
         // conformance: dropped-error — it stays in `said`, and the match below says it
         if let Ok(None) = said {
+            // clock: matter — the same, with the time to measure what the step made
             said = answer.recv_timeout(LAST_LINES + MADE_TIME);
         }
         match said {
@@ -1337,6 +1344,7 @@ impl Watcher {
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
         let finish = loop {
+            // clock: matter — the next look
             match asked.recv_timeout(wait.time()) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Ask::Last(say)) => {
@@ -1360,6 +1368,7 @@ impl Watcher {
             }
             let begun = Instant::now();
             self.look(&mut tree, &mut looked, wait, false);
+            // clock: matter — how often the machine is measured
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
                 let sample = machine.sample(tree.cpu_micros(), tree.counts());
@@ -1371,6 +1380,7 @@ impl Watcher {
             wait = Wait::after(begun.elapsed());
         };
         let (end, say) = finish;
+        // clock: matter — a fact for the record, which goes without it
         match key.map(|k| k.recv_timeout(LAST_LINES / 2)) {
             Some(Ok(Some(key))) => {
                 self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
@@ -1424,6 +1434,7 @@ impl Watcher {
         self.writer.line(&last);
         if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
             paddock_env::nobody_waits(say.send(None));
+            // clock: matter — numbers for the record, which goes without those that come later
             let until = Instant::now() + MADE_TIME;
             for m in made(until) {
                 let line = Line {
@@ -1524,6 +1535,7 @@ impl Watcher {
         }
         let facts = read::read_facts(&bytes);
         self.writer.lost(facts.lost);
+        // clock: matter — facts for the record; one that comes later is counted as left out
         let until = Instant::now() + LAST_LINES;
         for f in facts.facts {
             let line = f.at_place(self.place.clone());

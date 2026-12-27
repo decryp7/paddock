@@ -111,6 +111,7 @@ impl Beside {
     pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&Gap) + Send + 'static) {
         // Whoever is not there any more says so below.
         paddock_env::nobody_waits(self.end.send(end));
+        // clock: matter — the record must not hold a command that a person typed; what is missing is said
         let why = match self.done.recv_timeout(limit) {
             Ok(Ok(())) => return,
             Ok(Err(why)) => why,
@@ -123,6 +124,7 @@ impl Beside {
             clippy::let_underscore_must_use,
             reason = "`gap` writes a line into a log; when that is late or fails, there is no other place to say it"
         )]
+        // clock: matter — the same for the line that says what is missing
         let _ = on_its_thread(move || gap(&why)).recv_timeout(limit);
     }
 }

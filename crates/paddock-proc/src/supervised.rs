@@ -193,6 +193,7 @@ impl Watcher {
                 let mut last = 0;
                 loop {
                     // pace: how often the memory is looked at; it bounds nothing
+                    // clock: matter — how often it is looked, and it ends nothing
                     match stopped.recv_timeout(cap.every) {
                         Err(RecvTimeoutError::Timeout) => {}
                         // Told to stop, or the Supervised is gone.

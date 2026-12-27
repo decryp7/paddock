@@ -780,6 +780,7 @@ impl Turns {
                 return Some((i, Some(start)));
             }
             // Only heavy rows are left and the static rows have not ended: woken when one does; the timeout only re-reads the stop flag.
+            // clock: matter — how often the stop is looked at
             st = match self.changed.wait_timeout(st, Duration::from_millis(500)) {
                 Ok((g, _)) => g,
                 Err(_) => return None,
@@ -1536,6 +1537,7 @@ impl RealExec {
         let mut last_check = Instant::now();
         while !done.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
+            // clock: matter — how often it is looked, and it ends nothing
             if last_check.elapsed() < WATCH_POLL {
                 continue;
             }

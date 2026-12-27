@@ -270,6 +270,7 @@ impl Once {
                     if stopped() {
                         return Some(Arc::default());
                     }
+                    // clock: matter — how often its own stop is looked at
                     let woken = self.over.wait_timeout(state, OWN_STOP);
                     state = woken.unwrap_or_else(PoisonError::into_inner).0;
                 }

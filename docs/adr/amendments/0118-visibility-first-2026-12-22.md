@@ -175,14 +175,14 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 | 11. The judge: reports in the trial runs, ends when it lands | 8 | a slow healthy program under load: 0 ended |
 | 12. Delete `pre_push/stall.rs` and `history.rs` | 4 | – |
 | 13. The test watcher (836): **not built** (decision 1744 of 25 December 2026) | 18, not spent | none; nextest's 15 minutes stand (C114) |
-| 14. C201 reads product code | 8 | C201, held on `feat/clock-verdict-check` |
+| 14. C201 reads product code (built with roadmap 1807: the tool and six crates; the others with 1731) | 8 | C201 |
 
 About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the independent review added 10. These hours replace WP-5, 6, 8, 9, 11 and 12 of 0118; WP-3, 7, 10,
 15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
 
 **One branch, one landing** (decisions 928, 929; the full version, 921). All steps were planned on `feat/ci-shim`. As built: steps 1 to 3 landed
 with it, steps 4 to 9 with `feat/ci-shim-2`. The program `run` landed as `d5ac22f513` ([its plan](../../plans/run-one-program.md)) with step 10, the sample repository of step 8 and the
-part of step 11 that reports. Open: ending a stuck step, with step 12 (roadmap 1742), and step 14 (with roadmap 1731). Not built: step 13 (decision 1744) and the register of known
+part of step 11 that reports. Open: ending a stuck step, with step 12 (roadmap 1742), and the other crates of step 14 (roadmap 1731). Not built: step 13 (decision 1744) and the register of known
 helpers (decision 1715). The order that was planned:
 
 | Order | Steps | What it proves before the next |

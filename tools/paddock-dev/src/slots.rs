@@ -306,6 +306,7 @@ pub(crate) fn first_line(child: &mut std::process::Child, limit: Duration) -> Op
         let _ = BufReader::new(out).read_line(&mut line);
         let _ = tx.send(line);
     });
+    // clock: matter — the caller's time, and the answer is that nothing was said
     rx.recv_timeout(limit).ok()
 }
 

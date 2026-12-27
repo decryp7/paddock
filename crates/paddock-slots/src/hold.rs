@@ -209,6 +209,7 @@ pub fn acquire_within_preferring<L: SlotLocks>(
     grace: Duration,
     pause: Duration,
 ) -> Result<Option<(SlotId, L::Guard)>, SlotError> {
+    // clock: matter — the caller's time, and the answer is that every slot is taken
     let deadline = Instant::now() + grace;
     loop {
         if let Some(got) = crate::acquire_preferring(locks, max, prefer)? {
@@ -364,6 +365,7 @@ pub fn hold_while(
         token: &token,
         owner,
         poll,
+        // clock: matter — the longest hold, which the caller gave
         until: max_hold.map(|d| Instant::now() + d),
         guard: &guard,
         alive,
@@ -418,6 +420,7 @@ pub fn wait_free(
     timeout: Duration,
     poll: Duration,
 ) -> Result<bool, SlotError> {
+    // clock: matter — the caller's time, and the answer is whether it was free
     let deadline = Instant::now() + timeout;
     loop {
         if locks.try_lock(id)?.is_some() {
@@ -460,6 +463,7 @@ pub fn release(
         return Ok(());
     }
     locks.request_release(id, token)?;
+    // clock: matter — the caller's time for a holder that was asked to let go
     let deadline = Instant::now() + timeout;
     loop {
         if wait_free(locks, id, Duration::ZERO, poll)? {

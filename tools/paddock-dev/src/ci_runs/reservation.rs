@@ -65,6 +65,7 @@ pub fn wait_free(
                 return Ok(Free::Yes { waited });
             }
             Some(holder) => {
+                // clock: matter — the longest wait that a person gave, and the answer names the holder
                 if clock.elapsed() >= max {
                     return Ok(Free::StillHeld { holder });
                 }

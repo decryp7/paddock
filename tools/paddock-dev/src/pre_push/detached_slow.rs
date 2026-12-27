@@ -340,6 +340,7 @@ fn wait_for_own_hold(pid: u32) {
         return;
     }
     let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+    // clock: matter — the push goes on, and says that the run made no hold
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while crate::tool_cache::hold_of_pid(&env, pid).is_none() {
         if std::time::Instant::now() >= deadline {

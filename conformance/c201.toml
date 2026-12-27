@@ -11,6 +11,16 @@ areas = [
   "crates/paddock-chromium/tests/",
   "crates/paddock-run/",
 ]
+# The same for shipped code: what ends a wait after a time says why there (`// clock: matter — <why>`).
+product_areas = [
+  "crates/devkit-roadmap/",
+  "crates/paddock-git/",
+  "crates/paddock-proc/",
+  "crates/paddock-repo-graph/",
+  "crates/paddock-run/",
+  "crates/paddock-slots/",
+  "tools/paddock-dev/",
+]
 # The words that mark a hang bound (the one value a test's wait is bounded by).
 hang_guard = ["HANG_GUARD"]
 fake_clock = ["Clock", "ManualClock", "FakeClock", "ManualPace", "TestSeams", ".advance(", ".wait_for_waiters("]

@@ -69,6 +69,7 @@ impl Limits {
     /// wall clock; it is ended when nothing in its tree moves for [`STALL`], or when it spins for [`SPIN`]. A slow machine never ends it.
     /// Every run has an end all the same ([`Limits::stall`]), unless it goes on printing or reading and writing.
     pub fn hang_guarded() -> Limits {
+        // clock: matter — no time at all
         let mut l = Limits::new(Duration::MAX).stall(STALL);
         l.spin = Some(SPIN);
         l
@@ -728,6 +729,7 @@ fn run_bounded_inner(
                     .map_or(guard, |w| guard.min(w.sample_interval()))
             }
         };
+        // clock: matter — the time that the caller gave, or the next look
         match rx.recv_timeout(wait) {
             Ok(Event::Exit(s, child)) => status = Some((s, child)),
             Ok(Event::Drained) => pipes -= 1,
@@ -743,6 +745,7 @@ fn run_bounded_inner(
             Err(RecvTimeoutError::Timeout) if killed_at.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {
                 let why = match watch.as_mut() {
+                    // clock: matter — the time that the caller gave
                     Some(watch) if started.elapsed() < limits.timeout => {
                         watch.look(started.elapsed(), status.is_some(), seen(), || {
                             root.and_then(seams.look)

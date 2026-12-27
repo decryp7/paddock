@@ -173,6 +173,7 @@ pub fn capture(
     let mut text = format!("# {why}\n# processes: {pids:?}{unknown}\n# stacks: {}\n", stack_tool(os, have));
     let started = std::time::Instant::now();
     for look in looks(os, pids, dir, have) {
+        // clock: matter — a picture for a reader, and a step waits for it
         if started.elapsed() > STACK_CAPTURE_LIMIT {
             text.push_str("\n$ (the capture's own time limit ran out; the remaining looks were not made)\n");
             break;

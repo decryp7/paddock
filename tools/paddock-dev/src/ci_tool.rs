@@ -272,6 +272,7 @@ impl ToolCall {
 
     /// Ends it after this time, however well it gets on: only where the time itself is the matter, with the reason beside the call.
     pub fn timeout(mut self, timeout: Duration) -> ToolCall {
+        // clock: matter — the caller says why
         self.limits = Limits::new(timeout);
         self
     }

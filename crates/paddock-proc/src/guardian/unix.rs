@@ -625,6 +625,7 @@ pub(crate) fn reap_within(child: &mut Child, bound: Duration, what: &str) -> boo
         match child.try_wait() {
             Ok(Some(_)) => return true,
             // pace: how often the handle is looked at; the bound is `bound`
+            // clock: matter — the time to end by itself, and then it is ended
             Ok(None) if began.elapsed() < bound => std::thread::sleep(Duration::from_millis(5)),
             Ok(None) => {
                 log::warn!(
@@ -1115,6 +1116,7 @@ pub(crate) fn serving(ready: std::io::PipeReader, bound: Duration) -> Serving {
         // The owner has stopped waiting after its bound.
         paddock_env::nobody_waits(tx.send(ok));
     });
+    // clock: matter — what comes later is told, and the children are guarded all the same
     match rx.recv_timeout(bound) {
         Ok(true) => Serving::Yes,
         Ok(false) => Serving::Refused,

@@ -32,7 +32,9 @@
 //! the line above; on a function's signature line or in the comment and attribute lines directly above it, it covers the function.
 //! **Exempt:** a line with a hang-guard word (`hang_guard` of the config), a fake-clock word, `Duration::ZERO` and `Duration::MAX`.
 //!
-//! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `hang_guard` (the words that mark a
+//! **Shipped code** in `product_areas` is read by [`product`], with a marker of its own.
+//!
+//! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `product_areas` (the same; default none), `hang_guard` (the words that mark a
 //! hang bound), `fake_clock` (the one list of clock-port words), `real_world_also`, `fix` (the advice a finding carries). No path or name
 //! of one repository is in the code (ER-62). Rust host only.
 
@@ -45,6 +47,8 @@ use paddock_repo_graph::model::os::is_test_file;
 use regex::Regex;
 use std::sync::LazyLock;
 
+mod product;
+
 /// The rule field: the clock rules of decision 852 (number given when the train lands).
 const RULE: u32 = 852;
 
@@ -53,6 +57,9 @@ pub const CONFIG: &str = "conformance/c201.toml";
 
 /// The advice of a finding when the config has no `fix`.
 const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12); a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
+
+/// The advice of a finding in shipped code.
+const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say why beside it: `// clock: matter — <why>`.";
 
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| rx(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\("));
 static DURATION_STRING: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#));
@@ -77,6 +84,8 @@ static MACRO: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Settings {
     /// Path prefixes the check reads; empty means the whole tree.
     pub areas: Vec<String>,
+    /// Path prefixes whose shipped code is read too ([`product`]); empty means none.
+    pub product_areas: Vec<String>,
     /// Words that mark a hang bound; none means no word is one.
     pub hang_guard: Vec<String>,
     /// Words that mark a clock the test drives (replaces the default).
@@ -108,7 +117,7 @@ impl Settings {
         };
         if let Some(k) = table
             .keys()
-            .find(|k| !["areas", "hang_guard", "fake_clock", "real_world_also", "fix"].contains(&k.as_str()))
+            .find(|k| !["areas", "product_areas", "hang_guard", "fake_clock", "real_world_also", "fix"].contains(&k.as_str()))
         {
             return Err(format!("{CONFIG}: unknown key `{k}`"));
         }
@@ -119,6 +128,7 @@ impl Settings {
         };
         Ok(Settings {
             areas: list("areas")?.unwrap_or_default(),
+            product_areas: list("product_areas")?.unwrap_or_default(),
             hang_guard: list("hang_guard")?.unwrap_or_default(),
             fake_clock: list("fake_clock")?,
             real_world_also: list("real_world_also")?.unwrap_or_default(),
@@ -181,14 +191,14 @@ pub enum Rule {
 }
 
 /// Whether line `i` carries a marker: on it, on the line above, or in the comment block directly above.
-fn marked(raw: &[&str], i: usize) -> bool {
-    if MARKER.is_match(raw[i]) || (i > 0 && MARKER.is_match(raw[i - 1])) {
+fn marked(raw: &[&str], i: usize, marker: &Regex) -> bool {
+    if marker.is_match(raw[i]) || (i > 0 && marker.is_match(raw[i - 1])) {
         return true;
     }
     let mut k = i;
     while k > 0 && raw[k - 1].trim_start().starts_with("//") {
         k -= 1;
-        if MARKER.is_match(raw[k]) {
+        if marker.is_match(raw[k]) {
             return true;
         }
     }
@@ -227,12 +237,30 @@ fn opens_block(m: &[&str], j: usize, c: usize) -> bool {
     !(is_type && !control)
 }
 
+/// The bracket depth at the start of each line of the masked text.
+fn depths(m: &[&str]) -> Vec<usize> {
+    let mut d = 0usize;
+    m.iter()
+        .map(|l| {
+            let at_start = d;
+            for c in l.chars() {
+                match c {
+                    '(' | '[' | '{' => d += 1,
+                    ')' | ']' | '}' => d = d.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            at_start
+        })
+        .collect()
+}
+
 /// Whether line `i` is covered by a marker: its own marker (`marked`), or the marker above the first line of the statement it belongs to,
 /// up to the statement's closing `;`. The coverage stops at a `{` that opens a block or a closure body: a marker above
 /// `std::thread::scope(|s| { .. })` or `if big { .. }` covers the head of the statement, not what is inside. `depth[j]` is the bracket depth
 /// at the start of line `j` of the masked text.
-fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
-    if marked(raw, i) {
+fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize, marker: &Regex) -> bool {
+    if marked(raw, i, marker) {
         return true;
     }
     let boundary = |j: usize| {
@@ -258,7 +286,7 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
             break;
         }
     }
-    if !marked(raw, start) {
+    if !marked(raw, start, marker) {
         return false;
     }
     // A block opened between the statement's first line and line `i` that is still open at `i` hides `i` from the marker.
@@ -279,15 +307,15 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
 }
 
 /// A function carries a marker on its own signature line or on the attribute and comment lines directly above it.
-fn fn_marked(raw: &[&str], start: usize) -> bool {
-    if MARKER.is_match(raw[start]) {
+fn fn_marked(raw: &[&str], start: usize, marker: &Regex) -> bool {
+    if marker.is_match(raw[start]) {
         return true;
     }
     let mut i = start;
     while i > 0 {
         let t = raw[i - 1].trim_start();
         if t.starts_with("#[") || t.starts_with("//") {
-            if MARKER.is_match(t) {
+            if marker.is_match(t) {
                 return true;
             }
             i -= 1;
@@ -494,21 +522,13 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
     let test_line = |i: usize| test_file || (!m[i].trim().is_empty() && production[i].trim().is_empty());
     let (printing, asserting) = macro_regions(&masked);
     let mut starts = Vec::with_capacity(n);
-    let mut depth: Vec<usize> = Vec::with_capacity(m.len());
-    let (mut at, mut d) = (0, 0usize);
+    let depth = depths(&m);
+    let mut at = 0;
     for l in &m {
         starts.push(at);
-        depth.push(d);
         at += l.len() + 1;
-        for c in l.chars() {
-            match c {
-                '(' | '[' | '{' => d += 1,
-                ')' | ']' | '}' => d = d.saturating_sub(1),
-                _ => {}
-            }
-        }
     }
-    let marked = |i: usize| covered(&raw, &m, &depth, i);
+    let marked = |i: usize| covered(&raw, &m, &depth, i, &MARKER);
     // The names a literal Duration is bound to in test code of this file.
     let mut names: Vec<(String, usize)> = Vec::new();
     for (i, line) in m.iter().enumerate().take(n) {
@@ -539,7 +559,7 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
             let real_clock = ["Instant::now", "SystemTime::now", "SystemClock", "thread::sleep"]
                 .iter()
                 .any(|w| body.contains(w));
-            !test_line(start) || fn_marked(&raw, start) || (fake.iter().any(|f| has_fake(body, f)) && !real_clock)
+            !test_line(start) || fn_marked(&raw, start, &MARKER) || (fake.iter().any(|f| has_fake(body, f)) && !real_clock)
         })
         .collect();
     let mut active: Vec<bool> = if test_file {
@@ -652,7 +672,7 @@ impl Check for C201 {
     }
 
     fn title(&self) -> &'static str {
-        "no real clock decides a Rust test's verdict: no literal limit, real sleep, elapsed compare or discarded wait"
+        "no real clock decides a Rust test's verdict: no literal limit, real sleep, elapsed compare or discarded wait; shipped code says why a wait ends after a time"
     }
 
     fn scope(&self) -> CheckScope {
@@ -673,11 +693,16 @@ impl Check for C201 {
         let good = "#[test]\nfn t() {\n    let l = Limits { probe: HANG_GUARD, ..quick() };\n    // clock: expires — a peer that never answers\n    let m = Limits { probe: Duration::from_millis(50), ..quick() };\n    clock.advance(Duration::from_secs(5));\n}\n";
         Control {
             files: vec![
-                ("conformance/c201.toml", "hang_guard = [\"HANG_GUARD\"]\n"),
+                (
+                    "conformance/c201.toml",
+                    "hang_guard = [\"HANG_GUARD\"]\nproduct_areas = [\"crates/a/\"]\n",
+                ),
+                ("crates/a/src/wait.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
                 ("crates/a/tests/it/bad.rs", bad),
                 ("crates/b/tests/it/good.rs", good),
             ],
             expect: vec![
+                ("crates/a/src/wait.rs", 2),
                 ("crates/a/tests/it/bad.rs", 3),
                 ("crates/a/tests/it/bad.rs", 4),
                 ("crates/a/tests/it/bad.rs", 5),
@@ -732,6 +757,21 @@ impl Check for C201 {
                     settings.fix.as_deref().unwrap_or(FIX),
                 ));
             }
+        }
+        let product = |f: &str| settings.product_areas.iter().any(|a| f.starts_with(a.as_str()));
+        for f in ctx.files().iter().filter(|f| read(f) && product(f) && !test_file(f)) {
+            let Some(text) = ctx.read(f) else { continue };
+            probes += 1;
+            findings.extend(product::scan(&text).into_iter().map(|line| {
+                Finding::error(
+                    "C201",
+                    RULE,
+                    f,
+                    line,
+                    "a wait ends here after a time: on a slow machine that turns slow into failed",
+                    PRODUCT_FIX,
+                )
+            }));
         }
         CheckOutput {
             findings,

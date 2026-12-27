@@ -69,6 +69,7 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Option<String> {
     for flags in [&["-l", "-i", "-c"][..], &["-l", "-c"][..]] {
         let mut cmd = command(shell);
         cmd.args(flags).arg(&script).env("TERM", "dumb");
+        // clock: matter — a person waits for the window, and without an answer the usual PATH holds
         let out = match run_bounded(cmd, Limits::new(timeout).max_output(64 * 1024)) {
             Ok(out) => out,
             Err(e) => {

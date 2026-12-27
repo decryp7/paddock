@@ -88,6 +88,7 @@ pub fn run_waited_noting(
     let status = loop {
         let left = limits.timeout.saturating_sub(started.elapsed());
         let cancelled = cancel.load(Ordering::SeqCst);
+        // clock: matter — the time that the caller gave, or the next look
         let lost = match rx.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(status) => break status,
             // The waiter sends its word before it ends, so this is never seen. Without it nobody would hear of the program's end.
@@ -116,6 +117,7 @@ pub fn run_waited_noting(
             clippy::let_underscore_untyped,
             reason = "the tree is ended and its exit comes at once; whatever this wait says, the answer is that the run timed out"
         )]
+        // clock: matter — the tree is ended, and the answer no longer depends on it
         let _ = rx.recv_timeout(PIPE_GRACE);
         log::warn!(Tool = name.as_str(), Ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX); "tool.run timed out");
         return Ok(Waited {

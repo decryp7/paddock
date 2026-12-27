@@ -1169,6 +1169,7 @@ pub(crate) fn terminate_by(
         Presence::Running => {}
     }
     if ask(id) {
+        // clock: matter — the time to end after it was asked, and then it is ended
         let end_at = Instant::now() + grace;
         let mut last = None;
         while Instant::now() < end_at {

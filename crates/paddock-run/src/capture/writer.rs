@@ -141,6 +141,7 @@ impl Shared {
                 };
                 let (next, _) = self
                     .moved
+                    // clock: matter — the writer's patience, which starts again with every line written
                     .wait_timeout(q, left)
                     .unwrap_or_else(PoisonError::into_inner);
                 q = next;
@@ -254,6 +255,7 @@ impl Shared {
                 Ok(left) => {
                     let (next, _) = self
                         .moved
+                        // clock: matter — the writer's patience, which starts again with every line written
                         .wait_timeout(q, left)
                         .unwrap_or_else(PoisonError::into_inner);
                     q = next;

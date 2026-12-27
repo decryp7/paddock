@@ -157,6 +157,7 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
 }
 
 fn follow(a: &Args, run: u64, client: &mut Client<'_>, io: &mut Io<'_>, token: &str) -> Result<Report, CliError> {
+    // clock: matter — the longest time that a person gave
     let until = Instant::now() + a.max;
     let mut pause = || {
         let left = until.saturating_duration_since(Instant::now());

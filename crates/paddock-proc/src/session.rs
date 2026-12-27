@@ -351,6 +351,7 @@ impl Session {
             clippy::let_underscore_must_use,
             reason = "Disconnected is the thread's end; Timeout means a process outside the tree still holds the pipe, and the words read so far are what there is"
         )]
+        // clock: matter — the tree is ended, and the words read so far are what there is
         let _ = self.stderr_read.recv_timeout(self.limits.stall);
         self.stderr_tail()
     }
@@ -382,6 +383,7 @@ impl Session {
                     stderr: self.last_words(),
                 });
             }
+            // clock: matter — the next look
             match self.chunks.recv_timeout(watch.sample_interval()) {
                 Ok(c) => {
                     #[cfg(test)]
@@ -456,6 +458,7 @@ impl Session {
     /// ended on its own.
     pub fn finish(mut self) -> bool {
         self.stdin = None;
+        // clock: matter — the time to end by itself once its input is closed, and then it is ended
         let deadline = Instant::now() + FINISH_GRACE;
         while Instant::now() < deadline {
             // conformance: dropped-error — it is asked again until the deadline, and then ended

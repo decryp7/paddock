@@ -127,6 +127,7 @@ impl Disk {
                 TryRecvError::Disconnected => NoAnswer::Stopped,
             });
         }
+        // clock: matter — a disk that does not answer must not hold the command; what is missing is said
         answer.recv_timeout(limit).map_err(|why| match why {
             RecvTimeoutError::Timeout => {
                 state.silent.store(true, Ordering::SeqCst);

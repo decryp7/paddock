@@ -192,6 +192,7 @@ impl Inner {
     fn pause(&self, d: Duration) {
         let guard = lock(&self.cancelled);
         if !*guard {
+            // clock: matter — how often it is looked, and it ends nothing
             drop(self.changed.wait_timeout(guard, d));
         }
     }

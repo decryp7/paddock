@@ -376,6 +376,7 @@ pub struct Walked {
 /// mounted in it, because the delete would empty it. Only folders are asked: in a container a file can have another number than its folder.
 fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64) -> Result<Option<Walked>, String> {
     let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
+    // clock: matter — a walk that takes longer is an error, so nothing is deleted
     let end = Instant::now() + limit;
     let start = dir.symlink_metadata().map_err(|e| unread(dir, e))?;
     if written(&start) >= since {

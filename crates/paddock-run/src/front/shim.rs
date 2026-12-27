@@ -324,6 +324,7 @@ fn waited_for(work: impl FnOnce() + Send + 'static) {
         clippy::let_underscore_must_use,
         reason = "the work writes a line into a log; when it is late or fails there is no other place to say it, because the output belongs to the tool"
     )]
+    // clock: matter — a log must not hold a command that a person typed
     let _ = crate::front::record::on_its_thread(work).recv_timeout(LAST_LINES);
 }
 

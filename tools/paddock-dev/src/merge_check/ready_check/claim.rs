@@ -30,6 +30,7 @@ pub(super) fn claim_wait(cx: &Cx) -> Result<Lane, String> {
             ));
         }
         let say_now = cx.last_said.lock().map(|mut t| {
+            // clock: matter — how often a person is told; it ends nothing
             let due = t.elapsed() >= cx.extras.heartbeat || waited < cx.extras.poll;
             if due {
                 *t = Instant::now();

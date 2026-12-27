@@ -1349,12 +1349,14 @@ pub struct CurlUntil(Instant);
 impl CurlUntil {
     /// From now on, for `most`.
     pub fn after(most: Duration) -> CurlUntil {
+        // clock: matter — the time that the caller gave for the read
         CurlUntil(Instant::now() + most)
     }
 
     fn read<T>(&self, seconds: u32, once: impl Fn(u32) -> Result<T, String>) -> Result<T, String> {
         let until = self.0;
         let mut layer = CurlHttp::retrying();
+        // clock: matter — the time that the caller gave for the read
         layer.time_for = Box::new(move |pause| Instant::now() + pause < until);
         layer.read(|_| {
             let left = until.saturating_duration_since(Instant::now()).as_secs_f64().ceil();

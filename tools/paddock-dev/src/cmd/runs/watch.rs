@@ -61,6 +61,7 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Report {
     let mut look = |view: &mut View| {
         view.local = watcher.look(&runs);
         view.landing = land.as_deref().map_or(Ok(None), watch::landing);
+        // clock: matter — how often the server is asked
         if asked.is_some_and(|t| t.elapsed() < ASK) {
             return;
         }
@@ -81,6 +82,7 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Report {
         return Report::new(view.json(), view.text(now()).join("\n"));
     }
     let terminal = std::io::stdout().is_terminal();
+    // clock: matter — the longest time that a person gave
     let until = Instant::now() + a.max;
     loop {
         let mut text = view.text(now()).join("\n");

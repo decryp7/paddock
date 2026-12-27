@@ -2071,6 +2071,7 @@ fn restart_with_setup(
                 }
                 Idle::Busy => {}
             }
+            // clock: matter — the longest wait that a person gave; the server runs on, and that is said
             if started.elapsed() >= max {
                 return Err(format!(
                     "the server on port {port} was still busy after {} s (a compile runs through it); it is left running. Run `./dev sccache restart` again when the builds are done",
@@ -2094,6 +2095,7 @@ fn restart_with_setup(
             },
         });
         let gone = std::time::Instant::now();
+        // clock: matter — after it the port is asked again, and that answer counts
         while listening(env) && gone.elapsed() < unbind_wait {
             std::thread::sleep(Duration::from_millis(100));
         }

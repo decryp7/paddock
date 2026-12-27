@@ -536,6 +536,7 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
             let what = "A program could not be asked to close, because taskkill did not run";
             paddock_env::known(
                 what,
+                // clock: matter — a hung taskkill must not hold the caller, who hears that nobody was asked
                 crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT)),
             )
             .is_some_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))

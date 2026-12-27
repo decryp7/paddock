@@ -71,6 +71,7 @@ impl Writer {
             // conformance: dropped-error — too late or a writer that has stopped: the room then counts the fact as left out, and the end says why
             && let Ok((share, size)) = self
                 .written
+                // clock: matter — facts for the record; one that comes later is counted as left out
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
         {
             self.room.written(share, size);
@@ -110,6 +111,7 @@ impl Writer {
         let event = self.room.end();
         self.line(&Line { event, ..line });
         drop(self.lines);
+        // clock: matter — the record must not hold the step's end; the answer says that it is late
         self.done.recv_timeout(most).unwrap_or_else(|why| {
             Err(match why {
                 RecvTimeoutError::Timeout => super::late("it was not written", most),

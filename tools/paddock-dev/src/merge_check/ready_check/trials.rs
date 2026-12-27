@@ -45,6 +45,7 @@ pub(super) fn heartbeat(cx: &Cx, finished: &AtomicBool, total: usize, next: &Ato
     let mut since = Instant::now();
     while !finished.load(Ordering::SeqCst) {
         std::thread::sleep(cx.extras.poll.min(cx.extras.heartbeat).max(Duration::from_millis(1)));
+        // clock: matter — how often a person is told; it ends nothing
         if since.elapsed() < cx.extras.heartbeat {
             continue;
         }

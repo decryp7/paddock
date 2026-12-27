@@ -350,6 +350,7 @@ pub fn bounded_marked<T: Send + 'static>(
                 if seen { left } else { left.min(MARK_LOOK) }
             }
         };
+        // clock: matter — the next look; with a mark, the time that its test gave
         match rx.recv_timeout(slice) {
             Ok(r) => break Some(r),
             Err(mpsc::RecvTimeoutError::Disconnected) => break Some(Err("the phase's thread ended without a result".into())),

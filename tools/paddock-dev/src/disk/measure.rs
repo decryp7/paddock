@@ -54,6 +54,7 @@ struct Walk {
 
 /// [`folder_size`] on `threads` threads that share the folders below `dir`: for one large folder that somebody waits for.
 pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
+    // clock: matter — the caller's time, and the size then says that it is not whole
     let deadline = Instant::now() + limit;
     let walk = Mutex::new(Walk {
         todo: vec![dir.to_path_buf()],

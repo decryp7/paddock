@@ -901,3 +901,11 @@ installing a pending update stays outside: it runs after all steps, because a st
 Check: no check yet; one that flags a direct call is still to be built. Main does not meet it yet: `paddock-shell` removes the marker and flushes the notifications
 directly (the flush after the update), Debrief removes its marker after its steps with no limit, and Pitwall and Dyno write to disk in their own handlers. Status:
 in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
+
+NEW-a-time-that-ends-a-wait-says-why. **In our tools and the crates below them a wait ends when the thing ends or when nothing moves any more; a fixed time that ends one says why it is
+the matter, `// clock: matter — <why>`** (ER-12). A slow machine then only takes longer: work never fails because it was slow. What ends when nothing moves needs no reason:
+`Limits::hang_guarded()`, `ToolCall`, `LockWait`, `wait_gone`. A good reason names what the time is: the longest that a person gave, the time to end by itself before it is ended, a
+number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none. A wait that ends without an answer says "not known",
+never "no". Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
+line by line): a time compared as `now > until`, one inside a program's arguments (`curl --max-time`), and whether the reason is a good one. Status: proposed (roadmap 1807, decision of
+27 December 2026).

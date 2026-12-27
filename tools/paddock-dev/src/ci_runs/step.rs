@@ -288,6 +288,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
         }
     });
     let got = gather(files.len(), || {
+        // clock: matter — checksums must not hold the job; one that is missing is said
         answers.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
     });
     let mut out = Vec::new();

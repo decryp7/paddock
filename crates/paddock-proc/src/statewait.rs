@@ -40,6 +40,7 @@ pub fn wait_state(id: ProcessId, max: Duration, pred: impl Fn(RunState) -> bool)
 
 /// Polls `done` until it holds or `max` has passed; whether it held.
 fn poll(max: Duration, done: impl Fn() -> bool) -> bool {
+    // clock: matter — the caller's time, and the answer is whether it was seen
     let end = Instant::now() + max;
     let mut pause = FIRST;
     loop {

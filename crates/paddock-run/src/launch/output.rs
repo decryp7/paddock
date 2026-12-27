@@ -350,6 +350,7 @@ impl Output {
                 *by = By::Stop(signal);
                 return false;
             }
+            // clock: matter — a person has stopped the step and waits
             if stopped && begun.elapsed() >= LAST_OUTPUT {
                 return false;
             }

@@ -69,6 +69,24 @@ fn c201_reads_only_the_configured_areas_and_words() {
     assert_eq!(got, vec![("cleared/tests/a.rs", 4)], "{:?}", r.findings);
 }
 
+/// Shipped code is read where `product_areas` says so; the test code in it is not.
+#[test]
+fn c201_asks_shipped_code_for_the_reason_of_a_time() {
+    let shipped = "fn f() {\n    rx.recv_timeout(LIMIT);\n    // clock: matter — a person gave it\n    rx.recv_timeout(max);\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        rx.recv_timeout(HANG_GUARD);\n    }\n}\n";
+    let tree = tree_of(&[
+        (
+            "conformance/c201.toml",
+            "areas = [\"nothing/\"]\nproduct_areas = [\"tool/\"]\nhang_guard = [\"HANG_GUARD\"]\n",
+        ),
+        ("tool/src/a.rs", shipped),
+        ("elsewhere/src/a.rs", shipped),
+    ]);
+    let r = run_checks(&options(tree.path()), &registry()).unwrap();
+    let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, [("tool/src/a.rs", 2)], "{:?}", r.findings);
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
+}
+
 /// The positive control (ER-33): the host ran the check over its planted tree and saw the probe shapes.
 #[test]
 fn c201_control_sees_the_probe_shapes() {

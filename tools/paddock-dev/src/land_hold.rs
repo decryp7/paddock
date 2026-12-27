@@ -63,6 +63,7 @@ fn take_retrying_seen(path: &Path, branches: &[String], dry_run: bool, wait: std
     let began = std::time::Instant::now();
     loop {
         let taken = take_at(path, branches, dry_run);
+        // clock: matter — the caller's time, and the answer names the holder
         if !matches!(taken, Taken::Other(_)) || began.elapsed() >= wait {
             return taken;
         }

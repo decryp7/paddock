@@ -321,6 +321,7 @@ fn say(line: &str) {
 
 fn sleep_out() {
     let lives = std::env::var(LIVES).map_or(LIFETIME, |s| Duration::from_secs(s.parse().unwrap()));
+    // clock: matter — how long a program of the tests lives
     let until = std::time::Instant::now() + lives;
     let step = match std::env::var_os(PRINTS) {
         Some(_) => Duration::from_millis(100),
@@ -349,6 +350,7 @@ pub fn lived_marker(ready: &std::path::Path) -> std::path::PathBuf {
 #[test]
 fn a_child_does_not_write_into_the_coverage_of_the_tests() {
     let told = |c: Command| {
+        // clock: matter — the guard of a test
         let out = crate::run_bounded(c, crate::Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
         let text = out.stdout().text().unwrap();
         let of_profile = |l: &&str| l.starts_with("LLVM_PROFILE_FILE=");
@@ -511,6 +513,7 @@ fn helper_main() {
 /// bound reads as "not gone", a false failure and never an action on another process; macOS and Linux hand out pids in sequence,
 /// so that needs the whole pid space to wrap within the hang guard.
 pub(crate) fn is_gone(pid: u32) -> bool {
+    // clock: matter — the guard of a test
     let end_at = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
     while crate::presence(pid) != crate::Presence::Gone {
