@@ -385,6 +385,11 @@ jobs:
 
       - uses: ./.gitea/actions/host-tools
 
+      # The pinned gitleaks for the tests of `./dev check secrets`: without it they look at nothing (roadmap 1826).
+      - uses: ./.gitea/actions/gitleaks
+        with:
+          only-fetch: true
+
       # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
       # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
       - name: Lockfile is current

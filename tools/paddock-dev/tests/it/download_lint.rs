@@ -89,21 +89,13 @@ fn a_retry_assignment_in_source_code_is_not_a_curl_setting() {
 fn the_lint_finds_the_flag_in_a_whole_file_and_the_tree_has_none() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // The control on a real file's old text: ci-image/fetch-verified.sh as it was before 3091485e45 held `--retry 3 --retry-delay 2`.
-    match paddock_dev::git::Git::new(&root).bytes(&["show", "3091485e45^:ci-image/fetch-verified.sh"]) {
-        Ok(old) => assert_eq!(
-            String::from_utf8_lossy(&old)
-                .lines()
-                .filter(|l| passes_retry("ci-image/fetch-verified.sh", l))
-                .count(),
-            1,
-            "the control must see the old line"
-        ),
-        Err(e) => paddock_testkit::not_measured::record(
-            env!("CARGO_PKG_NAME"),
-            &format!("the control file's old text is not in this clone: {e:?}"),
-            "fetch the full history (`git fetch --unshallow`)",
-        ),
-    }
+    // The text is kept here, because a CI clone has old commits but not every old file.
+    let old = include_str!("../fixtures/download-lint/fetch-verified-before-3091485e45.txt");
+    assert_eq!(
+        old.lines().filter(|l| passes_retry("ci-image/fetch-verified.sh", l)).count(),
+        1,
+        "the control must see the old line"
+    );
     let files = paddock_dev::git::Git::new(&root).paths(&["ls-files", "-z"]);
     let Ok(files) = files else {
         paddock_testkit::not_measured::record(env!("CARGO_PKG_NAME"), "git ls-files failed", "run the test inside a checkout");

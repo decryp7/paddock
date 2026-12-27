@@ -1009,16 +1009,11 @@ fn the_host_runner_pairs_the_os_with_its_own_architecture() {
 }
 
 /// The explicit no-pin parity case, on a real runner pairing: Windows on arm64 has no release in the table, so on an arm64 host
-/// both sides warn before the tool cache and put nothing on PATH. (On an x86_64 host Windows has a pin, and this case cannot be made
-/// there: it says so.)
+/// both sides warn before the tool cache and put nothing on PATH. On an x86_64 host Windows has a pin, so the case
+/// does not exist there and neither does the test; the macOS runner, an arm64 host, runs it.
+#[cfg(not(target_arch = "x86_64"))]
 #[test]
 fn a_runner_without_a_pinned_release_is_the_same_warning_in_both() {
-    if paddock_dev::ci_setup_rust::pin_for("Windows", std::env::consts::ARCH).is_some() {
-        paddock_testkit::not_measured!(
-            "this host's architecture has a pinned release for Windows",
-            "run it on an arm64 host"
-        );
-    }
     let r = Runner::new(None);
     let win = [("RUNNER_OS", "Windows"), ("PADDOCK_CI_ASSUME_WINDOWS", "1")];
     let rs = r.rust(&LOCAL, &win);

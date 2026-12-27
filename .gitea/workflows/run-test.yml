@@ -94,6 +94,9 @@ jobs:
         if: runner.os == 'Linux'
         with:
           persist-credentials: false
+          # The tests of paddock-dev compare lists with the merge base, so they get what ci.yml's job has: every commit and listing here, and
+          # below the few old files they read. The others need this commit alone.
+          fetch-depth: ${{ inputs.workspace == 'tools/paddock-dev' && '0' || '1' }}
           filter: blob:none
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -146,6 +149,11 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
 
+      - uses: ./.gitea/actions/old-versions
+        if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' }}
+        with:
+          base: origin/main
+
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
         with:
@@ -168,6 +176,12 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
+
+      # The pinned gitleaks for the tests of `./dev check secrets`: without it they look at nothing (roadmap 1826).
+      - uses: ./.gitea/actions/gitleaks
+        if: ${{ inputs.workspace == 'tools/paddock-dev' }}
+        with:
+          only-fetch: true
 
       # An installer job runs it between setup-rust and its build.
       - uses: ./.gitea/actions/build-env
