@@ -211,6 +211,9 @@ fn worktree_ready_never_runs_a_start_entry() {
         fn write_stamp(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn forget_stamp(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn run_setup(&self, _: &str) -> Result<(), String> {
             panic!("a start entry has no setup to run")
         }

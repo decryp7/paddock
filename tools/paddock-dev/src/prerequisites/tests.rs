@@ -129,6 +129,13 @@ impl Host for Fake {
         self.stamps.lock().unwrap().insert(id.to_string(), key.to_string());
         Ok(())
     }
+    fn forget_stamp(&self, id: &str) -> Result<(), String> {
+        if self.unread.lock().unwrap().contains("stamps") {
+            return Err("permission denied".into());
+        }
+        self.stamps.lock().unwrap().remove(id);
+        Ok(())
+    }
     fn run_setup(&self, command: &str) -> Result<(), String> {
         self.setups.lock().unwrap().push(command.to_string());
         if self.failing.lock().unwrap().contains(command) {
@@ -537,6 +544,9 @@ fn the_real_key_follows_a_files_bytes_and_a_folders_committed_tree() {
     assert_eq!(host.stamp("x"), None);
     host.write_stamp("x", "abc").unwrap();
     assert_eq!(host.stamp("x").as_deref(), Some("abc"));
+    host.forget_stamp("x").unwrap();
+    host.forget_stamp("x").unwrap();
+    assert_eq!(host.stamp("x"), None);
 }
 
 #[test]
@@ -620,4 +630,31 @@ fn a_stop_ends_the_set_up_that_runs_and_starts_no_other() {
 
     let _held = lock(&host.state, &NOT_STOPPED, &|_| {}).unwrap();
     assert!(lock(&host.state, &stop, &|_| {}).is_err());
+}
+
+/// A set-up for another lockfile that ended half way has replaced what the last good one left, so the old key proves nothing any more.
+#[test]
+fn a_set_up_that_did_not_end_well_leaves_no_record_of_the_one_before() {
+    let host = Fake::new();
+    let set_key = |k: &str| *host.key.lock().unwrap() = k.into();
+    assert_eq!(go(&host, &["base"])[0].verdict, Verdict::Prepared);
+    set_key("k2");
+    host.failing.lock().unwrap().insert("./dev make base".into());
+    assert!(matches!(go(&host, &["base"])[0].verdict, Verdict::Failed(_)));
+    set_key("k1");
+    host.failing.lock().unwrap().clear();
+    assert_eq!(go(&host, &["base"])[0].verdict, Verdict::Prepared, "the old key again");
+    assert_eq!(go(&host, &["base"])[0].verdict, Verdict::Current, "control");
+
+    // A record that can't be removed: the set-up isn't started, so the record stays true.
+    set_key("k2");
+    host.unread.lock().unwrap().insert("stamps".into());
+    let before = host.setups().len();
+    let lines = go(&host, &["base"]);
+    assert!(
+        matches!(&lines[0].verdict, Verdict::Failed(w) if w.contains("was not started") && w.contains("permission denied")),
+        "{:?}",
+        lines[0].verdict
+    );
+    assert_eq!(host.setups().len(), before);
 }

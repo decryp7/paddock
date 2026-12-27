@@ -12,7 +12,6 @@
 use super::run;
 use serde_json::json;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 /// What making a worktree ready said.
 pub struct Made {
@@ -38,19 +37,17 @@ pub struct RealReady;
 impl Readiness for RealReady {
     fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
         let log = |l: &str| eprintln!("{l}");
-        Ok(
-            super::ready_in(root, needs, true, &AtomicBool::new(false), &log)?.map(|(reg, lines)| Made {
-                text: run::render(&reg, &lines, "error"),
-                exit: run::exit_of(&lines),
-                data: json!(
-                    lines
-                        .iter()
-                        .map(|l| json!({"id": l.id, "ready": l.verdict.is_ready()}))
-                        .collect::<Vec<_>>()
-                ),
-                not_ready: lines.iter().filter(|l| !l.verdict.is_ready()).map(|l| l.id.clone()).collect(),
-            }),
-        )
+        Ok(super::ready_in(root, needs, true, &log)?.map(|(reg, lines)| Made {
+            text: run::render(&reg, &lines, "error"),
+            exit: run::exit_of(&lines),
+            data: json!(
+                lines
+                    .iter()
+                    .map(|l| json!({"id": l.id, "ready": l.verdict.is_ready()}))
+                    .collect::<Vec<_>>()
+            ),
+            not_ready: lines.iter().filter(|l| !l.verdict.is_ready()).map(|l| l.id.clone()).collect(),
+        }))
     }
 }
 

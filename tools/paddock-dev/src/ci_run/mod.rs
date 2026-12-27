@@ -160,8 +160,7 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).
 pub fn run(args: &RunArgs, records: FindRecords<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let stop = Arc::new(AtomicBool::new(false));
-    crate::stop_signals::stop_on_signals(&stop);
+    let stop = crate::stop_signals::stop_flag();
     run_with(args, &env, &stop, records, out, err)
 }
 

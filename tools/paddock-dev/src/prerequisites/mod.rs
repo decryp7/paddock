@@ -28,7 +28,6 @@ use run::{Host, Verdict};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -214,6 +213,13 @@ impl Host for Real<'_> {
         std::fs::write(self.stamp_file(id), format!("{key}\n")).map_err(|e| format!("cannot write the stamp of {id}: {e}"))
     }
 
+    fn forget_stamp(&self, id: &str) -> Result<(), String> {
+        match std::fs::remove_file(self.stamp_file(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     fn run_setup(&self, command: &str) -> Result<(), String> {
         if self.stop.load(Ordering::SeqCst) {
             return Err(format!("not started, because this command was {STOPPED}"));
@@ -243,14 +249,8 @@ impl Host for Real<'_> {
 
 /// Makes ready, in the worktree at `root` and for real, the eager entries (when `eager`) and the entries `extra` names, with what they
 /// require, in register order and once each. `Ok(None)`: the tree declares no register (another repository, a fixture), so there is
-/// nothing to prepare. `stop` ends it.
-pub fn ready_in(
-    root: &Path,
-    extra: &[String],
-    eager: bool,
-    stop: &AtomicBool,
-    log: &dyn Fn(&str),
-) -> Result<Option<(Registry, Vec<run::Line>)>, String> {
+/// nothing to prepare. A stop (Ctrl+C) ends the set-up that runs: left behind it would go on waiting and then write into the worktree.
+pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) -> Result<Option<(Registry, Vec<run::Line>)>, String> {
     let Some(reg) = registry::load(root)? else {
         return Ok(None);
     };
@@ -261,22 +261,16 @@ pub fn ready_in(
         }
     }
     let state = state_dir(root)?;
-    let host = Real {
-        root: root.to_path_buf(),
-        state: state.clone(),
-        stop,
-        log,
-    };
-    let lines = ready_locked(&reg, &ids, &host, &state, stop, log)?;
+    let lines = crate::stop_signals::while_heard(|stop| {
+        let host = Real {
+            root: root.to_path_buf(),
+            state: state.clone(),
+            stop,
+            log,
+        };
+        ready_locked(&reg, &ids, &host, &state, stop, log)
+    })?;
     Ok(Some((reg, lines)))
-}
-
-/// The flag that Ctrl+C or SIGTERM sets from now on. Without it this process would end and leave the set-up behind, which goes on waiting and
-/// then writes into the worktree.
-fn stopped_by_a_person() -> Arc<AtomicBool> {
-    let stop = Arc::default();
-    crate::stop_signals::stop_on_signals(&stop);
-    stop
 }
 
 /// What `worktree add` appends to its report: the eager prerequisites made in the new worktree at `root`. A failure is a warning with
@@ -284,7 +278,7 @@ fn stopped_by_a_person() -> Arc<AtomicBool> {
 /// declares no register.
 pub fn ready_note(root: &Path) -> String {
     let log = |l: &str| eprintln!("{l}");
-    match ready_in(root, &[], true, &stopped_by_a_person(), &log) {
+    match ready_in(root, &[], true, &log) {
         Ok(None) => String::new(),
         Ok(Some((reg, lines))) => format!("\n{}", run::render(&reg, &lines, "warning").join("\n")),
         Err(e) => format!(
@@ -301,7 +295,7 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
     let log = |l: &str| eprintln!("{l}");
     let started = Instant::now();
     // No `--needs`: the eager entries, what `worktree add` makes. With it: exactly what it names (and what those require).
-    let Some((reg, lines)) = ready_in(&root, &a.needs, a.needs.is_empty(), &stopped_by_a_person(), &log).map_err(|e| {
+    let Some((reg, lines)) = ready_in(&root, &a.needs, a.needs.is_empty(), &log).map_err(|e| {
         CliError::failure(format!("::error::worktree ready: {e}")).with_hint("Fix what it names; the register is docs/prerequisites.toml.")
     })?
     else {
@@ -329,7 +323,11 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
             "seconds": l.took.as_secs_f64(),
         })).collect::<Vec<_>>(),
     });
-    Ok(Report::new(data, text.join("\n")).with_exit(run::exit_of(&lines)))
+    Ok(Report::new(data, text.join("\n")).with_exit(if crate::stop_signals::came() {
+        paddock_cli::Exit::Interrupted
+    } else {
+        run::exit_of(&lines)
+    }))
 }
 
 #[cfg(test)]

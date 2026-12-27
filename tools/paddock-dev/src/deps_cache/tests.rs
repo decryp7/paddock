@@ -468,3 +468,36 @@ fn clone_tree_keeps_links_and_refuses_nothing_it_can_copy() {
     assert!(clone_tree(d.path(), &d.path().join("missing"), &d.path().join("dest2")).is_err());
     assert!(!d.path().join("dest2").try_exists().unwrap());
 }
+
+/// A ui build for other sources that ended half way has replaced what the last good one left, so the old sources need a build too.
+#[test]
+fn a_ui_build_that_did_not_end_well_leaves_no_stamp_of_the_one_before() {
+    use paddock_testkit::{Actions, StandIn};
+    let (d, tree, bin) = trees();
+    for (rel, text) in [
+        ("package-lock.json", "{}"),
+        ("ui/dist/.source-hash", "dist1"),
+        ("ui/projects/paddock-ui/css/.source-hash", "css1"),
+        ("ui/projects/paddock-ui/css/tokens.css", ""),
+    ] {
+        let file = tree.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
+    let sources = |hashes: &str| {
+        StandIn::new(&bin, "node")
+            .stdout(hashes)
+            .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
+            .install()
+            .unwrap();
+    };
+    StandIn::new(&bin, "npm").exit(1).install().unwrap();
+    let cache = cache(d.path());
+    sources("dist1\ncss1\n");
+    assert_eq!(build_ui(&tree, &cache, &env).unwrap().0, Fetched::Hit, "control");
+    sources("dist2\ncss2\n");
+    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
+    sources("dist1\ncss1\n");
+    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
+}

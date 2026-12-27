@@ -286,7 +286,12 @@ fn require_locked(w: &WorktreeInfo, k: &str) -> Result<(), CliError> {
 /// `git worktree add` of one path both succeeding in 5 of 30 runs). A reservation counts as long as the
 /// program that made it is not proven gone.
 pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report, CliError> {
-    add_with(repo, caller, req, &crate::prerequisites::ready_note)
+    let report = add_with(repo, caller, req, &crate::prerequisites::ready_note)?;
+    Ok(if crate::stop_signals::came() {
+        report.with_exit(paddock_cli::Exit::Interrupted)
+    } else {
+        report
+    })
 }
 
 /// [`add`] with the step that makes the new worktree ready given (the tests hand a stand-in; the real one is

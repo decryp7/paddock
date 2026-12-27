@@ -476,12 +476,10 @@ mod tests;
 
 /// A file that a complete `npm ci` always leaves (npm's hidden lockfile).
 const NODE_MARKERS: Markers<'static> = &["node_modules/.package-lock.json"];
-/// Files a complete `ui` build always leaves: the dist stamp and the generated css (`source-hash.ts` writes both).
-const UI_MARKERS: Markers<'static> = &[
-    "ui/dist/.source-hash",
-    "ui/projects/paddock-ui/css/.source-hash",
-    "ui/projects/paddock-ui/css/tokens.css",
-];
+/// Files a complete `ui` build always leaves: the two stamps and the generated css.
+const UI_MARKERS: Markers<'static> = &[UI_STAMPS[0], UI_STAMPS[1], "ui/projects/paddock-ui/css/tokens.css"];
+/// The sources that `ui/dist` and the css were built from (`source-hash.ts` writes both).
+const UI_STAMPS: [&str; 2] = ["ui/dist/.source-hash", "ui/projects/paddock-ui/css/.source-hash"];
 /// The folders a `ui` build makes.
 const UI_ROOTS: [&str; 2] = ["ui/dist", "ui/projects/paddock-ui/css"];
 
@@ -741,12 +739,21 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
     let deps = npm_name(root, env)?;
     let (dist, css) = source_hashes(root, env)?;
     let name = ui_key(&dist, &css, &deps, &other_inputs(root));
-    if stamp_is(root, "ui/dist/.source-hash", &dist)
-        && stamp_is(root, "ui/projects/paddock-ui/css/.source-hash", &css)
+    if stamp_is(root, UI_STAMPS[0], &dist)
+        && stamp_is(root, UI_STAMPS[1], &css)
         // One that cannot be looked at is not taken as built: it is fetched or built again.
         && matches!(there(root.join("ui/projects/paddock-ui/css/tokens.css").metadata()), There::Yes(m) if m.is_file())
     {
         return Ok((Fetched::Hit, name));
+    }
+    // A build or a copy that ends half way leaves files that no stamp describes, not even the old one.
+    for stamp in UI_STAMPS {
+        match std::fs::remove_file(root.join(stamp)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("the ui build was not started, because {stamp} cannot be removed: {e}"));
+            }
+            _ => {}
+        }
     }
     let how = cache.fetch(&name, UI_MARKERS, root, || {
         eprintln!("deps: no cached ui build for {name}: running npm run build -w ui (once; the next worktree clones it)");

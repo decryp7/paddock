@@ -469,8 +469,7 @@ pub fn command(a: &TestSetupArgs) -> Result<Report, CliError> {
         target,
     };
     let started = std::time::Instant::now();
-    let stop = Arc::default();
-    crate::stop_signals::stop_on_signals(&stop);
+    let stop = crate::stop_signals::stop_flag();
     let steps = Real {
         root: worktree,
         env,

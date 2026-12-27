@@ -540,8 +540,7 @@ fn command_in(
     // The hook's GIT_DIR names the pushing worktree; the gates run in another (crate::git_env).
     let env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
     let accept = accepted_ids(&args.accept_not_measured, &env);
-    let stop = Arc::new(AtomicBool::new(false));
-    crate::stop_signals::stop_on_signals(&stop);
+    let stop = crate::stop_signals::stop_flag();
     let state = state_dir(&root);
     let pushes = if args.refs_from_stdin {
         match parse_push(stdin) {

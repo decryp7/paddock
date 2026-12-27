@@ -160,7 +160,7 @@ fn a_stop_signal_ends_ready_and_add_with_the_set_up_that_they_started() {
         )
         .install()
         .unwrap();
-    let stopped = |cwd: &std::path::Path, args: &[&str]| {
+    let stopped = |signal: &str, cwd: &std::path::Path, args: &[&str]| {
         let mut cmd = fx.cmd(cwd, args);
         cmd.path_first(&bin)
             .stdout(std::process::Stdio::piped())
@@ -169,7 +169,7 @@ fn a_stop_signal_ends_ready_and_add_with_the_set_up_that_they_started() {
         let setup: u32 = paddock_testkit::wait_for("the set-up to run", || std::fs::read_to_string(&started).ok()?.parse().ok());
         let setup = paddock_proc::ProcessId::of(setup).unwrap();
         let sent = paddock_testkit::TestCommand::new("kill")
-            .args(["-TERM", &child.id().to_string()])
+            .args([signal, &child.id().to_string()])
             .output()
             .unwrap();
         assert!(sent.status.success());
@@ -179,14 +179,18 @@ fn a_stop_signal_ends_ready_and_add_with_the_set_up_that_they_started() {
         (out.status.code(), String::from_utf8_lossy(&out.stderr).to_string())
     };
     // The worktree is made; only the set-up is missing, and that is said.
-    let (code, said) = stopped(&fx.primary, &["worktree", "add", "w1", "--base", "origin/main", "--owner", "a:b"]);
+    let (code, said) = stopped(
+        "-TERM",
+        &fx.primary,
+        &["worktree", "add", "w1", "--base", "origin/main", "--owner", "a:b"],
+    );
     assert!(
-        code == Some(0) && said.contains("ready: demo FAILED: `npm run wait` was stopped"),
+        code == Some(130) && said.contains("ready: demo FAILED: `npm run wait` was stopped"),
         "{code:?} {said}"
     );
-    let (code, said) = stopped(&fx.path("w1"), &["worktree", "ready"]);
+    let (code, said) = stopped("-HUP", &fx.path("w1"), &["worktree", "ready"]);
     assert!(
-        code == Some(1) && said.contains("ready: demo FAILED: `npm run wait` was stopped"),
+        code == Some(130) && said.contains("ready: demo FAILED: `npm run wait` was stopped"),
         "{code:?} {said}"
     );
 }

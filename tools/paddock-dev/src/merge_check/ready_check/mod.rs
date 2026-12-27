@@ -58,8 +58,8 @@ use scratch::Lane;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The most branches checked at once. Each lane holds one scratch checkout and one running `check --pre-push`, so this bounds disk

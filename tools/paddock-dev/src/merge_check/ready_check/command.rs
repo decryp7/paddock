@@ -1,6 +1,6 @@
 // Extracted from mod.rs (user decision 417): one file per concern, so a change edits one place.
 use super::{
-    Arc, AtomicBool, AtomicUsize, CliError, Cx, Duration, Extras, Git, Instant, Item, Look, MAX_LANES, Mutex, Options, Ordering, Path,
+    AtomicBool, AtomicUsize, CliError, Cx, Duration, Extras, Git, Instant, Item, Look, MAX_LANES, Mutex, Options, Ordering, Path,
     Readiness, RealStarter, Repo, Report, Spawns, StaticGates, Value, Verdict, branch, branches_open, claim_wait, heartbeat, json,
     member_rule54, ops, report, scratch, start_trials, static_rows, sync_member, token_warning,
 };
@@ -30,8 +30,7 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
         return Err(CliError::usage("merge ready-check needs at least one branch.")
             .with_hint("Name the queued branches, or pass --list <file> with one per line."));
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    crate::stop_signals::stop_on_signals(&stop);
+    let stop = crate::stop_signals::stop_flag();
     let lane_wait = crate::wait::parse_duration(opts.max)
         .map_err(|e| CliError::usage(format!("--max {:?} is not a duration: {e}.", opts.max)).with_hint("Give one such as 30m or 2h."))?;
     let rows = static_rows::Real;

@@ -14,6 +14,8 @@ pub trait Host {
     fn stamp(&self, id: &str) -> Option<String>;
     /// Records the key a good setup of `id` saw.
     fn write_stamp(&self, id: &str, key: &str) -> Result<(), String>;
+    /// Forgets that key: a setup is about to replace what it left. Nothing to forget is fine.
+    fn forget_stamp(&self, id: &str) -> Result<(), String>;
     /// Runs `command` (a `./dev` command or an `npm run` script) from the worktree root; `Err` is why it failed.
     fn run_setup(&self, command: &str) -> Result<(), String>;
     /// Runs a machine tool's check command; its output, or why it could not run.
@@ -111,6 +113,15 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
             let same = e.keys.is_empty() || host.stamp(&e.id).as_deref() == Some(key.as_str());
             if there && same {
                 return Verdict::Current;
+            }
+            // A setup that ends half way leaves files that no key describes, not even the old one.
+            if !e.keys.is_empty()
+                && let Err(why) = host.forget_stamp(&e.id)
+            {
+                return Verdict::Failed(format!(
+                    "`{}` was not started, because the record of the last good one stays: {why}",
+                    e.setup
+                ));
             }
             match host.run_setup(&e.setup) {
                 Err(why) => Verdict::Failed(why),
