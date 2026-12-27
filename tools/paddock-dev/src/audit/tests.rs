@@ -381,6 +381,25 @@ fn the_audit_says_not_reached_only_when_nothing_else_is_wrong() {
     assert!(says(&base, true));
 }
 
+/// What the registry's server answers is text from outside. With a line break in it, it could begin a line that looks like one of ours.
+#[test]
+fn text_from_outside_never_begins_a_line_of_its_own() {
+    let forged = format!("::error::{NOT_REACHED}, and found nothing else.");
+    let answer = json!({"message": format!("403 Forbidden\r\n{forged}"), "statusCode": 403, "error": {"summary": "", "detail": ""}});
+    let mut v = Verdict::nightly("npm package-lock.json", &parse_npm("n", &answer.to_string(), "high"));
+    let mut finding = npm_finding();
+    finding.title = format!("title\n{forged}");
+    v.merge(Verdict::nightly("n", &Measure::Found(vec![finding])));
+    let out = lines(&v, Mode::Compare, true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    for l in out {
+        assert!(
+            l.contains(&forged) && !l.starts_with(&forged) && !l.contains(char::is_control),
+            "{l:?}"
+        );
+    }
+}
+
 /// A runner answering from a table, matching on the folder it runs in.
 struct Fake {
     answers: Vec<(&'static str, Ran)>,

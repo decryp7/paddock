@@ -261,7 +261,8 @@ fn npm_path(vulns: &BTreeMap<&str, &Value>, package: &str) -> String {
 
 /// Whether an error answer of `npm audit --json` is about the registry, read from its fields and never from its words (npm 11, tried on
 /// 28 December 2026): an answer of the server has its `statusCode`, a request that got none has a `message` and an `error` without a `code` or
-/// text, and an error of npm's own (no lockfile: `ENOLOCK`) has a `code`.
+/// text, and an error of npm's own (no lockfile: `ENOLOCK`) has a `code`. npm gives the second shape for an unknown host, a wrong protocol and a page
+/// of HTML too: such a mistake costs a landing one rerun, then it is red.
 fn npm_was_not_reached(answer: &Value) -> bool {
     if let Some(status) = answer.get("statusCode") {
         return status.as_u64().is_some_and(|s| s >= 500);

@@ -164,17 +164,58 @@ fn without_a_list_no_cargo_deny_starts_and_each_cargo_lock_is_not_measured() {
     assert!(deny.0.lock().unwrap().is_empty());
 }
 
+/// A registry that can't be reached: npm's answer then (npm 11.19.1, 28 December 2026).
+struct NpmAway;
+
+impl Runner for NpmAway {
+    fn run(&self, _: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
+        assert_eq!(argv[0], "npm");
+        Ran {
+            code: Some(1),
+            stdout: r#"{"message": "connect ECONNREFUSED 127.0.0.1:9", "error": {"summary": "", "detail": ""}}"#.into(),
+            stderr: String::new(),
+        }
+    }
+}
+
+/// From the failed fetch to the line that a landing reads, through the call that the program makes: only a server that was not reached gives it.
+#[test]
+fn a_run_ends_with_the_line_for_a_landing_only_when_the_list_was_not_reached() {
+    let line = |r: Report| r.text.lines().any(|l| l.starts_with(&format!("::error::{NOT_REACHED}")));
+    let cargo = workspaces(2);
+    let with = |why: Unmeasured| run(&Deny::default(), cargo.path(), &npm(), true, &|| Err(why.clone()), None).unwrap();
+    assert!(line(with(Unmeasured::not_reached("no answer"))));
+    assert!(!line(with("the list is too old".into())));
+    // The same for npm's registry.
+    let one = repository(&[("scripts/npm-audit-allow.json", r#"{"allow":[]}"#), ("package-lock.json", "{}\n")]);
+    assert!(line(
+        run(&NpmAway, one.path(), &npm(), true, &|| panic!("no list is needed"), None).unwrap()
+    ));
+}
+
+/// A git that did not start says nothing about the server.
+#[test]
+fn a_git_that_does_not_start_is_no_server_that_was_not_reached() {
+    let under = tempfile::tempdir().unwrap();
+    let pause = |_| panic!("a second try changes nothing");
+    let git = |_: &[&str]| Err("git is not available on this computer".to_string());
+    let why = fetch(&git, under.path(), "https://git.example/x", super::now().unwrap(), &pause)
+        .err()
+        .unwrap();
+    assert!(!why.not_reached && why.why.contains("git is not available"), "{why}");
+}
+
 /// A git whose first `fail` clones can't connect.
-fn flaky(fail: usize, clones: &Cell<usize>) -> impl Fn(&[&str]) -> Ran + '_ {
+fn flaky(fail: usize, clones: &Cell<usize>) -> impl Fn(&[&str]) -> Result<Ran, String> + '_ {
     move |args| {
         if args[0] == "clone" {
             clones.set(clones.get() + 1);
             if clones.get() <= fail {
-                return Ran {
+                return Ok(Ran {
                     code: Some(128),
                     stdout: String::new(),
                     stderr: "fatal: Failed to connect to the server".into(),
-                };
+                });
             }
         }
         super::git(args)
@@ -301,6 +342,26 @@ fn a_list_older_than_eight_days_is_no_list() {
             assert!(why.contains(&url(source.path())), "{why}");
         }
     }
+}
+
+/// The function that the program calls gives the age check this machine's time.
+#[test]
+fn a_run_compares_the_list_with_the_time_of_this_machine() {
+    let list = list_with_a_hole_in(CRATE);
+    let old = "2020-01-01T00:00:00Z";
+    let out = TestCommand::new("git")
+        .arg("-C")
+        .arg(list.path())
+        .args(["commit", "-q", "--amend", "--no-edit"])
+        .env("GIT_COMMITTER_DATE", old)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let root = tempfile::tempdir().unwrap();
+    let why = fetched_as_in_a_run(root.path(), list.path(), "")
+        .err()
+        .expect("a list of 2020 is refused");
+    assert!(why.why.contains("days old (newest commit 2020-01-01"), "{why}");
 }
 
 /// `--root .`: cargo-deny starts its git in another folder, so a relative path to the copy would lead nowhere. Unix only: on Windows the folder for tests

@@ -231,11 +231,13 @@ fn said(run: Result<paddock_proc::Output, paddock_proc::RunError>) -> Ran {
     }
 }
 
-/// The git that fetches the advisory list.
-fn git(args: &[&str]) -> Ran {
+/// The git that fetches the advisory list; `Err` when it did not start or could not be waited for.
+fn git(args: &[&str]) -> Result<Ran, String> {
     let mut cmd = crate::git_env::git();
     cmd.args(args);
-    said(run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)))
+    run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24))
+        .map(|o| ran_of(&o))
+        .map_err(|e| format!("the advisory list was not fetched: {e}"))
 }
 
 /// The pause between two tries, so that the server gets time to come back.

@@ -2,6 +2,7 @@
 //! `inputs.txt` list, the slot commands with the real binary, the CI kit's `ci isolation` over it and the `./dev` wrapper.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod append_merge;
+mod audit_address;
 mod audit_npm;
 mod benchmarks_merge;
 mod browser_tests_in_ci;

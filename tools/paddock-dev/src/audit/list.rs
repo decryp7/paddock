@@ -30,8 +30,8 @@ pub const OLDEST: SignedDuration = SignedDuration::from_hours(8 * 24);
 /// How far the date of the newest entry may lie ahead of this machine's clock.
 const AHEAD: SignedDuration = SignedDuration::from_hours(24);
 
-/// Starts one git and says what it answered; the real one, or a test's that counts and fails.
-pub type Git<'a> = dyn Fn(&[&str]) -> Ran + 'a;
+/// Starts one git and says what it answered, or why it did not start; the real one, or a test's that counts and fails.
+pub type Git<'a> = dyn Fn(&[&str]) -> Result<Ran, String> + 'a;
 
 /// The one copy of the list. Its folder goes when this value goes.
 pub struct List {
@@ -137,7 +137,7 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: 
         let to = copy
             .to_str()
             .ok_or_else(|| format!("the path {} is not UTF-8, so git can't be given it", copy.display()))?;
-        let ran = git(&["clone", "--quiet", "--bare", "--depth", "1", "--branch", BRANCH, "--", address, to]);
+        let ran = git(&["clone", "--quiet", "--bare", "--depth", "1", "--branch", BRANCH, "--", address, to])?;
         if ran.code == Some(0) {
             let entries = entries(git, to)?;
             if entries == 0 {
@@ -160,6 +160,7 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: 
             pause(*d);
         }
     }
+    // git ends with 128 for a server that is away, and for a wrong address and a missing branch too: such a mistake costs a landing one rerun, then it is red.
     Err(Unmeasured::not_reached(format!(
         "the advisory list could not be fetched from {address} in {} tries; git said: {failed}",
         PAUSES.len() + 1
@@ -168,7 +169,7 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: 
 
 /// When the newest commit of the copy was made.
 fn newest(git: &Git<'_>, copy: &str) -> Result<Timestamp, String> {
-    let ran = git(&["--git-dir", copy, "show", "-s", "--format=%cI", "HEAD"]);
+    let ran = git(&["--git-dir", copy, "show", "-s", "--format=%cI", "HEAD"])?;
     let date = ran.stdout.trim();
     date.parse()
         .map_err(|e| format!("the date of the fetched advisory list can't be read ({date:?}: {e})"))
@@ -176,7 +177,7 @@ fn newest(git: &Git<'_>, copy: &str) -> Result<Timestamp, String> {
 
 /// The entries of the copy: the files cargo-deny reads.
 fn entries(git: &Git<'_>, copy: &str) -> Result<usize, String> {
-    let ran = git(&["--git-dir", copy, "ls-tree", "-r", "-z", "--name-only", "HEAD", "crates/"]);
+    let ran = git(&["--git-dir", copy, "ls-tree", "-r", "-z", "--name-only", "HEAD", "crates/"])?;
     if ran.code != Some(0) {
         return Err(format!(
             "the fetched advisory list can't be read; git said: {}",

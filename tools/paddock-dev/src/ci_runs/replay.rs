@@ -1694,10 +1694,11 @@ fn an_audit_that_did_not_reach_its_server_is_rerun_alone_by_its_own_line() {
     let raw = std::fs::read_to_string(dir_of(AUDIT_SHAPE).join(format!("log-{}.txt", job.id))).unwrap();
     let end = "audit: 10 lockfile(s)";
     assert_eq!(raw.matches(end).count(), 1);
-    let line = format!(
-        "::error::{}, and found nothing else. Next step: run this job again, once.\n2026-12-26T13:55:15.7006979Z {end}",
-        crate::audit::NOT_REACHED
-    );
+    // The lines that the audit itself makes from such a verdict, with the runner's timestamp before each.
+    let away = crate::audit::Measure::NotMeasured(crate::audit::Unmeasured::not_reached("no answer"));
+    let verdict = crate::audit::Verdict::nightly("cargo crates/Cargo.lock", &away);
+    let line = crate::audit::lines(&verdict, crate::audit::Mode::Compare, true).join("\n2026-12-26T13:55:15.7006979Z ");
+    let line = format!("{line}\n2026-12-26T13:55:15.7006979Z {end}");
     let mut f = serve(AUDIT_SHAPE);
     f.log(job.id, &raw.replace(end, &line));
     let today = read(&mut f);

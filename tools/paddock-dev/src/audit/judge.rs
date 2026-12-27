@@ -252,5 +252,7 @@ pub fn lines(v: &Verdict, mode: Mode, enforce: bool) -> Vec<String> {
             "::error::{NOT_REACHED}, and found nothing else. Next step: run this job again, once."
         ));
     }
-    out
+    // A title, a path or the answer of a server comes from outside: with a line break in it, it could begin a line that is read as ours.
+    let one_line = |l: String| l.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    out.into_iter().map(one_line).collect()
 }

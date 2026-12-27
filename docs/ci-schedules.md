@@ -206,9 +206,9 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
 
 **The switch.** `--enforce` is passed when the repository variable `PADDOCK_AUDIT_ENFORCE` is `1` (Gitea: repository settings, Actions,
 variables). It is `1` (read on the server 2026-12-23; nightly run 11736 was red in `audit`), so both jobs block, `audit` and `generators`
-are in `mark`'s needs (decision 932 of 2026-12-23), and there is no first-green record to wait for. The plain audit steps (`cargo deny
-check` in the crates, tauri and paddock-dev jobs, `npm audit` in debrief.yml) stay as they are; they move to `./dev audit compare` (one job
-per question, no copied logic) in the change that removes the variable.
+are in `mark`'s needs (decision 932 of 2026-12-23), and there is no first-green record to wait for. The plain `cargo deny check` steps of
+ci.yml (the crates, the apps and paddock-dev) leave the advisories to `quick` in every run that has that job, and ask for them themselves in any
+other and for a tag. `npm audit` in debrief.yml still asks by itself; it moves to `./dev audit compare` in the change that removes the variable.
 
 **The push hook (`./dev check --pre-push`).** Its `pitwall-deny` row runs `cargo deny` for licences, bans and sources on every push, and the
 `advisories` check only when the push changes a `Cargo.lock`, a `Cargo.toml` or the `deny.toml` the workspace depends on (its own, or a

@@ -1920,6 +1920,26 @@ mod tests {
         }
     }
 
+    /// The same for the audit that did not reach its server (roadmap 1815). Its result record says "failure", which is true and not in the way.
+    #[test]
+    fn an_earlier_attempts_audit_without_its_server_is_accepted_once_that_jobs_rerun_passed_and_not_otherwise() {
+        let audit = super::super::infra::AUDIT_STEP;
+        let log = format!(
+            "2026-12-26T13:55:15.7Z ::error::{}, and found nothing else.\n",
+            crate::audit::NOT_REACHED
+        );
+        let at = "2026-12-26T13:55:01Z";
+        let job = json!({"id": 11, "name": "ui", "conclusion": "failure",
+            "steps": [{"name": audit, "number": 1, "conclusion": "failure", "started_at": at, "completed_at": at}]});
+        for (later, green) in [("success", true), ("failure", false), ("skipped", false)] {
+            let mut f = rerun_of_ui(job.clone(), Some(Ok(&log)));
+            serve_record(&mut f, API, 7, &ui_record("failure", &[(audit, "failure")]));
+            deciding(&mut f, json!({"id": 12, "name": "ui", "conclusion": later, "steps": []}));
+            let v = ask(&mut f);
+            assert_eq!(v == Verdict::Green { run: 5 }, green, "{later}: {v:?}");
+        }
+    }
+
     /// Run 5's own job list (its deciding attempt): the plan and conformance jobs [`server`] serves, and `ui` when it is not null.
     fn deciding(f: &mut Fake, ui: serde_json::Value) {
         let mut jobs = vec![
