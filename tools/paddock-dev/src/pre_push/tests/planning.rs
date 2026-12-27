@@ -953,3 +953,17 @@ fn a_push_plans_the_secret_search_and_c99() {
         "{planned:?}"
     );
 }
+
+#[test]
+fn a_count_without_an_answer_is_an_error() {
+    let failed = crate::git::GitError {
+        args: "rev-list --count a..b".into(),
+        stderr: "was ended, because it did not get on".into(),
+    };
+    assert_eq!(super::super::count_of(Ok("3\n".into())).unwrap(), 3);
+    assert_eq!(super::super::count_of(Ok("0\n".into())).unwrap(), 0);
+    for said in [Err(failed), Ok(String::new()), Ok("many".into())] {
+        let why = super::super::count_of(said).unwrap_err().to_string();
+        assert!(why.contains("is not known"), "{why}");
+    }
+}

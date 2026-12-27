@@ -2120,6 +2120,16 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     .with_exit(exit)
 }
 
+/// The number that `git rev-list --count` printed. Without one the run ends: how many commits there are is not known, and that is not zero.
+fn count_of(said: Result<String, crate::git::GitError>) -> Result<u32, CliError> {
+    let not_known = |why: String| {
+        CliError::failure(format!("How many commits the change has is not known: {why}."))
+            .with_hint("Run it again. If it says the same, run `git rev-list --count <base>..HEAD` by hand to see why.")
+    };
+    let text = said.map_err(|e| not_known(e.to_string()))?;
+    text.trim().parse().map_err(|_| not_known(format!("git counted {:?}", text.trim())))
+}
+
 /// The change, notes for the header and the pushed commits beyond the first. Without pushed refs: files since the merge base
 /// (committed, modified, untracked) and the range to HEAD. With them: the files and range of the first pushed commit only (the run
 /// checks that commit in a worktree of its own, so a dirty tree is not part of it).
@@ -2142,14 +2152,10 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
                 ))
             })
     };
-    let count = |mb: &str, tip: &str| {
-        git_text(root, &["rev-list", "--count", &format!("{mb}..{tip}")])
-            .and_then(|t| t.trim().parse::<u32>().ok())
-            .unwrap_or(0)
-    };
     // File names through the shared reader (`git::Git`): NUL-separated, never quoted, both names of a move
     // (`--no-renames`), so a file moved out of a workspace still plans that workspace and a non-ASCII path is the real one.
     let reader = crate::git::Git::new(root);
+    let count = |mb: &str, tip: &str| count_of(reader.text(&["rev-list", "--count", &format!("{mb}..{tip}")]));
     let names = |args: &[&str]| {
         reader
             .paths(args)
@@ -2186,7 +2192,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb, tip])?);
         changed.extend(commit_files(&mb, tip)?);
         moved = reader.moves(&[&mb, tip]).map_or(true, |m| !m.is_empty());
-        if count(&mb, tip) > 0 {
+        if count(&mb, tip)? > 0 {
             ranges.push(format!("{mb}..{tip}"));
         }
         let dirty = lines(git_text(root, &["status", "--porcelain"]));
@@ -2214,7 +2220,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             changed.extend(files.iter().cloned());
             base_known = false;
         }
-        if count(&mb, "HEAD") > 0 {
+        if count(&mb, "HEAD")? > 0 {
             ranges.push(format!("{mb}..HEAD"));
         }
     }
