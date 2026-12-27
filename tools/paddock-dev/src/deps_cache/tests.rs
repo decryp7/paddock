@@ -27,6 +27,11 @@ fn never() -> Result<Vec<String>, String> {
     panic!("a hit must not build")
 }
 
+/// The records of `worktree ready` lie in the git folder of the tree.
+fn git_repo(tree: &Path) {
+    crate::git::Git::new(tree).text(&["init", "-q"]).unwrap();
+}
+
 fn trees() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let a = d.path().join("a");
@@ -469,6 +474,39 @@ fn clone_tree_keeps_links_and_refuses_nothing_it_can_copy() {
     assert!(!d.path().join("dest2").try_exists().unwrap());
 }
 
+/// `deps` started by hand replaces what `worktree ready` made, so what `ready` recorded about it goes first, whatever comes after.
+#[test]
+fn a_set_up_by_hand_leaves_no_record_of_the_one_that_ready_made() {
+    use paddock_testkit::{Actions, StandIn};
+    let (d, tree, bin) = trees();
+    git_repo(&tree);
+    std::fs::write(tree.join("package-lock.json"), "{}").unwrap();
+    let state = tree.join(".git/paddock-ready");
+    std::fs::create_dir_all(&state).unwrap();
+    let (node, ui) = (state.join("node-modules.key"), state.join("ui-dist.key"));
+    for stamp in [&node, &ui] {
+        std::fs::write(stamp, "key\n").unwrap();
+    }
+    let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
+    StandIn::new(&bin, "node")
+        .stdout("dist\ncss\n")
+        .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
+        .install()
+        .unwrap();
+    StandIn::new(&bin, "npm").exit(1).install().unwrap();
+    let cache = cache(d.path());
+
+    assert!(install(&tree, &cache, &env).unwrap_err().contains("npm ci failed"));
+    assert!(!node.try_exists().unwrap() && ui.try_exists().unwrap());
+    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
+    assert!(!ui.try_exists().unwrap());
+
+    // A record that can't be removed: nothing is started, so it stays true.
+    std::fs::create_dir(&node).unwrap();
+    let why = install(&tree, &cache, &env).unwrap_err();
+    assert!(why.contains("not started") && why.contains("node-modules"), "{why}");
+}
+
 /// A ui build for other sources that ended half way has replaced what the last good one left, so the old sources need a build too.
 #[test]
 fn a_ui_build_that_did_not_end_well_leaves_no_stamp_of_the_one_before() {
@@ -484,6 +522,7 @@ fn a_ui_build_that_did_not_end_well_leaves_no_stamp_of_the_one_before() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     }
+    git_repo(&tree);
     let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
     let sources = |hashes: &str| {
         StandIn::new(&bin, "node")

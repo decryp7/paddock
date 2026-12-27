@@ -156,8 +156,28 @@ struct Real<'a> {
 
 impl Real<'_> {
     fn stamp_file(&self, id: &str) -> PathBuf {
-        self.state.join(format!("{id}.key"))
+        stamp_file(&self.state, id)
     }
+}
+
+fn stamp_file(state: &Path, id: &str) -> PathBuf {
+    state.join(format!("{id}.key"))
+}
+
+/// Forgets in `state` which key the last good setup of `id` saw. Nothing to forget is fine.
+fn forget_in(state: &Path, id: &str) -> Result<(), String> {
+    match std::fs::remove_file(stamp_file(state, id)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// For a command that a person can start by hand and that replaces what `id` provides in the worktree at `root`: call it first. What
+/// lies there afterwards, whole or half, is not what `ready` recorded.
+pub fn forget(root: &Path, id: &str) -> Result<(), String> {
+    state_dir(root)
+        .and_then(|state| forget_in(&state, id))
+        .map_err(|why| format!("not started, because the record of the last good {id} stays: {why}"))
 }
 
 /// The text a failed command leaves: the tail of its stderr, else of its stdout.
@@ -214,10 +234,7 @@ impl Host for Real<'_> {
     }
 
     fn forget_stamp(&self, id: &str) -> Result<(), String> {
-        match std::fs::remove_file(self.stamp_file(id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+        forget_in(&self.state, id)
     }
 
     fn run_setup(&self, command: &str) -> Result<(), String> {

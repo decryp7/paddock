@@ -480,6 +480,9 @@ const NODE_MARKERS: Markers<'static> = &["node_modules/.package-lock.json"];
 const UI_MARKERS: Markers<'static> = &[UI_STAMPS[0], UI_STAMPS[1], "ui/projects/paddock-ui/css/tokens.css"];
 /// The sources that `ui/dist` and the css were built from (`source-hash.ts` writes both).
 const UI_STAMPS: [&str; 2] = ["ui/dist/.source-hash", "ui/projects/paddock-ui/css/.source-hash"];
+/// What docs/prerequisites.toml calls the two things made here.
+const NODE_ID: &str = "node-modules";
+const UI_ID: &str = "ui-dist";
 /// The folders a `ui` build makes.
 const UI_ROOTS: [&str; 2] = ["ui/dist", "ui/projects/paddock-ui/css"];
 
@@ -669,6 +672,7 @@ fn join_rel(base: &str, seg: &str) -> String {
 /// `node_modules`: a hit clones it, a miss runs `npm ci` in `root` and stores the result.
 pub fn install(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Result<(Fetched, String), String> {
     let name = npm_name(root, env)?;
+    crate::prerequisites::forget(root, NODE_ID)?;
     let how = cache.fetch(&name, NODE_MARKERS, root, || {
         eprintln!("deps: no cached node_modules for {name}: running npm ci (once; the next worktree clones it)");
         let ran = tool("npm", root)
@@ -746,6 +750,7 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
     {
         return Ok((Fetched::Hit, name));
     }
+    crate::prerequisites::forget(root, UI_ID)?;
     // A build or a copy that ends half way leaves files that no stamp describes, not even the old one.
     for stamp in UI_STAMPS {
         match std::fs::remove_file(root.join(stamp)) {
