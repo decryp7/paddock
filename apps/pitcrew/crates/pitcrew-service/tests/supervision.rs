@@ -168,7 +168,9 @@ impl Harness {
         let canonical = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
         let me = std::process::id();
         let inside = paddock_proc::processes_inside(&[self.root.clone(), canonical]);
-        for id in inside.expect("the process table can be read") {
+        // This runs in a `Drop`: a second panic would end the whole test program.
+        assert!(inside.is_some() || std::thread::panicking(), "the process table could not be read");
+        for id in inside.unwrap_or_default() {
             if id.pid() != me {
                 paddock_proc::kill_tree(id);
             }
