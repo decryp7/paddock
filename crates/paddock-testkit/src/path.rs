@@ -9,6 +9,7 @@
 
 use paddock_env::winpath;
 use paddock_env::{Os, There, there};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Whether a file is at `path` (a link is followed). A look that fails is no answer: it panics with its cause, so that a test which
@@ -119,6 +120,67 @@ pub fn under(base: impl AsRef<Path>, rel: &str) -> PathBuf {
         .fold(base.as_ref().to_path_buf(), |p, c| p.join(c))
 }
 
+/// Every file below `dir`, in the order of their paths, for a look at a folder that another program works in: a file or folder that is gone
+/// before it is read is left out, and `dir` itself may not be there yet. Every other error is a fault, so a folder that can't be read
+/// never looks empty. A link is a file here and is not followed.
+///
+/// # Errors
+///
+/// What could not be read, with its path.
+pub fn files_below(dir: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.as_ref().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Some(entries) = unless_gone(&folder, std::fs::read_dir(&folder))? else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = unless_gone(&folder, entry)? else {
+                continue;
+            };
+            let path = entry.path();
+            match unless_gone(&path, entry.file_type())? {
+                Some(kind) if kind.is_dir() => folders.push(path),
+                Some(_) => found.push(path),
+                None => {}
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The files of [`files_below`] with what they hold; one that is gone before it is read is left out too.
+///
+/// # Errors
+///
+/// What could not be read, with its path.
+pub fn contents_below(dir: impl AsRef<Path>) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    contents_of(files_below(dir)?)
+}
+
+fn contents_of(files: Vec<PathBuf>) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut all = Vec::new();
+    for file in files {
+        if let Some(bytes) = unless_gone(&file, std::fs::read(&file))? {
+            all.push((file, bytes));
+        }
+    }
+    Ok(all)
+}
+
+/// `None` when there is nothing at `path` any more; every other error names the path.
+fn unless_gone<T>(path: &Path, looked: io::Result<T>) -> io::Result<Option<T>> {
+    match looked {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("cannot read {}: {e}", path.display()),
+        )),
+    }
+}
+
 /// An absolute path on `os` made of `parts`, one folder name each: the drive root `C:\` on Windows, `/` elsewhere. For a test that
 /// needs an invented absolute folder and no real one (a path validator, a pure function of path text): a Unix literal such as `"/srv/dt"`
 /// is not absolute on Windows (no drive), so a test that passes one to `is_absolute` or `dev_targets_of` fails only there. No parts is the
@@ -170,4 +232,49 @@ macro_rules! assert_same_path {
             );
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_gone_before_it_is_read_is_left_out() {
+        let d = crate::tempdir();
+        assert!(files_below(d.path().join("not-yet")).unwrap().is_empty());
+        std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+        let (one, two) = (d.path().join("a/b/one"), d.path().join("two"));
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(&two, "2").unwrap();
+        let listed = files_below(d.path()).unwrap();
+        assert_eq!(listed, [one.clone(), two.clone()]);
+        std::fs::remove_file(&one).unwrap();
+        assert_eq!(contents_of(listed).unwrap(), [(two, b"2".to_vec())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_can_not_be_read_is_an_error_and_never_an_empty_folder() {
+        let d = crate::tempdir();
+        let folder = d.path().join("shut");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("file");
+        std::fs::write(&file, "x").unwrap();
+        {
+            let _shut = crate::shut_folder(&folder, 0o000);
+            if std::fs::read_dir(&folder).is_ok() {
+                crate::not_measured!(
+                    "this account may read every folder",
+                    "run it as a normal user"
+                );
+            }
+            let why = files_below(d.path()).unwrap_err();
+            assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+            assert!(why.to_string().contains("shut"), "{why}");
+        }
+        let _shut = crate::shut_folder(&file, 0o000);
+        let why = contents_below(d.path()).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        assert!(why.to_string().contains("file"), "{why}");
+    }
 }
