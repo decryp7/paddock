@@ -21,6 +21,7 @@ const ARGS_ENV: &str = "FAKE_BROWSER_ARGS_FILE";
 /// the wrong binary can never open the app's windows on the desktop.
 pub use crate::FAKE_CHILD_ENV as CHILD_ENV;
 const MODE_ENV: &str = "FAKE_BROWSER_MODE";
+const NO_PAGE: &str = "no-page";
 const TABS_ENV: &str = "FAKE_BROWSER_TABS";
 const CTL_ENV: &str = "FAKE_BROWSER_CTL";
 const CALLS_ENV: &str = "FAKE_BROWSER_CALLS";
@@ -77,6 +78,8 @@ pub enum Mode {
     Obey,
     /// Answers and keeps running, like a hung browser.
     IgnoreClose,
+    /// Starts, and drops the connection when it is asked for its pages: a browser that never gets to a page.
+    NoPage,
 }
 
 /// An installed fake: the executable to launch and the files it writes.
@@ -148,7 +151,11 @@ impl FakeBrowser {
         let url_file = dir.join("url.txt");
         let ctl_file = dir.join("ctl.txt");
         let calls_file = dir.join("calls.txt");
-        let mode = if mode == Mode::Obey { "obey" } else { "ignore" };
+        let mode = match mode {
+            Mode::Obey => "obey",
+            Mode::IgnoreClose => "ignore",
+            Mode::NoPage => NO_PAGE,
+        };
         let dyld: Vec<(String, String)> = DYLD_VARS
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -341,6 +348,9 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         };
         let method = req["method"].as_str().unwrap_or("");
         record_call(method);
+        if method == "Target.getTargets" && std::env::var(MODE_ENV).as_deref() == Ok(NO_PAGE) {
+            return;
+        }
         let url = || std::fs::read_to_string(url_file).unwrap_or_else(|_| "about:blank".into());
         let on_page = req.get("sessionId").is_some() || method == "Target.getTargetInfo";
         let mut reply = if closed && on_page {

@@ -113,6 +113,11 @@ impl KeptHold {
     }
 }
 
+/// What a person reads in Settings, and when clearing is refused, while [`KeptUser::MayStillRun`]. Debrief doesn't look for this browser after a
+/// restart, so ending it stands first.
+const MAY_STILL_RUN: &str = "An AI browser could not be ended and may still use the research profile, so research uses a throwaway profile for now. \
+     Restart the computer, or end that browser yourself and then restart Debrief. After that the research profile can be used and cleared again.";
+
 /// Who uses the kept research profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeptUser {
@@ -161,9 +166,10 @@ pub struct ProfileStatus {
     /// Its size now (0 when it does not exist).
     pub size_bytes: u64,
     pub max_bytes: u64,
-    /// A browser uses it now: it cannot be cleared.
+    /// A window's browser uses it now: it cannot be cleared until that window is closed.
     pub in_use: bool,
-    /// Why it was not used last time (damaged, too large), until it is fine again or cleared.
+    /// Why it was not used last time (damaged, too large), until it is fine again or cleared; or that a browser which could not be ended may
+    /// still use it.
     pub problem: Option<String>,
 }
 
@@ -511,12 +517,16 @@ impl Renderers {
     pub fn kept_profile_status(&self) -> ProfileStatus {
         let kept = crate::sync::read(&self.inner.kept).clone();
         let default_max = super::profile::DEFAULT_MAX_BYTES;
+        let user = crate::sync::lock(&self.inner.kept_user).clone();
         ProfileStatus {
             keep: kept.as_ref().is_some_and(|k| k.keep),
             size_bytes: kept.as_ref().map_or(0, |k| super::profile::size(&k.dir)),
             max_bytes: kept.as_ref().map_or(default_max, |k| k.max_bytes),
-            in_use: crate::sync::lock(&self.inner.kept_user).is_some(),
-            problem: crate::sync::lock(&self.inner.kept_problem).clone(),
+            in_use: matches!(user, Some(KeptUser::Window(_))),
+            problem: match user {
+                Some(KeptUser::MayStillRun) => Some(MAY_STILL_RUN.into()),
+                _ => crate::sync::lock(&self.inner.kept_problem).clone(),
+            },
         }
     }
 
@@ -530,11 +540,7 @@ impl Renderers {
                 KeptUser::Window(_) => {
                     "The research profile is in use by the AI browser. Close its window (or wait for the research to finish), then clear it."
                 }
-                // Debrief doesn't look for this browser after a restart, so ending it stands first.
-                KeptUser::MayStillRun => {
-                    "The AI browser of an earlier research could not be ended and may still use the research profile. Restart the computer (or \
-                     end that browser yourself, then restart Debrief), then clear the profile."
-                }
+                KeptUser::MayStillRun => MAY_STILL_RUN,
             }
             .into());
         }
@@ -752,8 +758,12 @@ impl Renderers {
                 if let Some(hold) = kept.take() {
                     hold.release(&left, "not started");
                 }
+                let next = match left {
+                    Leftover::Nobody => "Clear it in Settings ▸ Web browser to start a fresh one.",
+                    _ => MAY_STILL_RUN,
+                };
                 note = self.problem(format!(
-                    "The browser did not start with the research profile ({e}), so this research used a throwaway profile. Clear it in Settings ▸ Web browser to start a fresh one."
+                    "The browser did not start with the research profile ({e}), so this research used a throwaway profile. {next}"
                 ));
                 let throwaway = LaunchOptions {
                     profile: self.throwaway()?,
