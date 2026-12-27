@@ -1910,7 +1910,7 @@ test('the plan job guard keeps CI green under the documented C100 rollback (--wa
 // Two fuzz dirs with the same lock hash (or none) must not restore each other's caches: both keys name the fuzz dir.
 test('app-fuzz.yml writes new inputs to the cached corpus and keys its caches by fuzz dir', () => {
   const text = read(join(WORKFLOWS, 'app-fuzz.yml'));
-  const run = text.match(/cargo fuzz run "\$target" (\S+) (\S+) --/);
+  const run = text.match(/cargo "\+\$FUZZ_TOOLCHAIN" fuzz run "\$target" (\S+) (\S+) --/);
   assert.ok(run, 'the fuzz run step is found');
   assert.equal(run[1], '"corpus/$target"', 'the first corpus folder is the cached one (libFuzzer writes new inputs there)');
   const keys = [...text.matchAll(/^\s+(?:key|restore-keys): (.*)$/gm)].map((m) => m[1]);
