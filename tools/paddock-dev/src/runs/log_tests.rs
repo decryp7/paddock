@@ -182,15 +182,15 @@ fn record(cut: Option<usize>) -> String {
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
     }
     for (free, disk, threads, answer) in [
-        (9, 40, Ok(7), Ok(DiskAnswer::NotYet(12_000_000))),
-        (3, 50, Err(Unread::Failed), Err(Unread::NoLook)),
+        (9, Ok(40 << 30), Ok(7), Ok(DiskAnswer::NotYet(12_000_000))),
+        (3, Err(Unread::NoLook), Err(Unread::Failed), Err(Unread::NoLook)),
     ] {
         let sample = Sample {
             cores_busy: Ok(Hundredths(100)),
             free_bytes: Ok(free << 30),
             pressure: Err(Unread::NotOffered),
             other_cores: Ok(Hundredths(0)),
-            disk_free_bytes: Ok(disk << 30),
+            disk_free_bytes: disk,
             step_programs: Ok(3),
             step_threads: threads,
             all_programs: Err(Unread::NotOffered),
@@ -643,7 +643,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; longest answer of the record's disk none after 12.0s (not measured in 1 of 2 readings); at most: programs 3, their threads 7, threads of the machine 900\n\
+        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB (not measured in 1 of 2 readings); longest answer of the record's disk none after 12.0s (not measured in 1 of 2 readings); at most: programs 3, their threads 7, threads of the machine 900\n\
         \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";
