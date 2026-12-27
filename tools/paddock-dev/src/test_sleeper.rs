@@ -16,8 +16,13 @@ const LIFETIME: Duration = Duration::from_secs(120);
 
 /// The shell words that start the helper in the background of a script, its output discarded (the file is the report).
 pub(crate) fn shell_command() -> String {
+    format!("{} >/dev/null 2>&1", this_test_alone(TEST))
+}
+
+/// The shell words that run `test` of this test binary alone, as a program of its own.
+pub(crate) fn this_test_alone(test: &str) -> String {
     let exe = std::env::current_exe().expect("the test binary has a path");
-    format!("'{}' --exact {TEST} --nocapture >/dev/null 2>&1", exe.display())
+    format!("'{}' --exact {test} --nocapture", exe.display())
 }
 
 /// The identity the helper reported to `file`: `None` until the file is complete.

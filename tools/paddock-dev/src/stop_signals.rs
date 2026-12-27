@@ -152,6 +152,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stop_that_the_starter_ignores_stays_ignored() {
+        use crate::test_sleeper::this_test_alone;
         use paddock_testkit::TestCommand;
         use std::io::{BufRead, BufReader, Read};
         use std::process::Stdio;
@@ -159,9 +160,8 @@ mod tests {
             let mut child = TestCommand::new("/bin/sh")
                 .args([
                     "-c",
-                    &format!("{before} exec \"$0\" --exact stop_signals::tests::listening_child --nocapture"),
+                    &format!("{before} exec {}", this_test_alone("stop_signals::tests::listening_child")),
                 ])
-                .arg(std::env::current_exe().unwrap())
                 .env(CHILD, "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
