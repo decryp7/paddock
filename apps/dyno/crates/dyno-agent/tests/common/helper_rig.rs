@@ -415,6 +415,9 @@ impl HelperInstaller for NeverInstall {
     fn uninstall(&mut self) -> Result<(), String> {
         Err("the rig installs nothing".into())
     }
+    fn may_be_registered(&self) -> bool {
+        false
+    }
 }
 
 /// A centre over `transport` (what `Shared.helper` is in the rig).

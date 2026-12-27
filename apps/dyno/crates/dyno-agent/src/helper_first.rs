@@ -874,6 +874,9 @@ pub(crate) mod testkit {
         fn uninstall(&mut self) -> Result<(), String> {
             Err("no".into())
         }
+        fn may_be_registered(&self) -> bool {
+            false
+        }
     }
 
     pub(crate) type TestCentre = HelperCentre<Box<dyn HelperTransport>>;

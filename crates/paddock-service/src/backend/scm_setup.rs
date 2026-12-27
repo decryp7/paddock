@@ -2,13 +2,25 @@
 //! ([`set_up_again`]) is now the same as a new one ([`difference`]). Pure text, read where the Service Control Manager keeps it, in the
 //! registry: one question, and its names and numbers don't depend on the display language as those of `sc qc` do.
 
+use super::{Start, Switch};
 use crate::hardening::SDDL_DURING_UPDATE;
 use crate::render::{ScmConfig, sc_commands};
 use crate::spec::WindowsStart;
 use std::collections::BTreeMap;
 
-/// `SERVICE_WIN32_OWN_PROCESS`, `SERVICE_AUTO_START` and `SERVICE_ERROR_NORMAL`: what `sc create` gives a service.
-const NEW: [(&str, u64); 3] = [("Type", 0x10), ("Start", 2), ("ErrorControl", 1)];
+/// `SERVICE_WIN32_OWN_PROCESS` and `SERVICE_ERROR_NORMAL`: what `sc create` gives a service.
+const NEW: [(&str, u64); 2] = [("Type", 0x10), ("ErrorControl", 1)];
+
+/// The start kinds that a person can choose for a service: `SERVICE_AUTO_START`, `SERVICE_DEMAND_START` and `SERVICE_DISABLED`. The others are
+/// for drivers.
+pub(crate) fn start_kind(number: Option<u64>) -> Option<Start> {
+    match number? {
+        2 => Some(Start::On),
+        3 => Some(Start::Manual),
+        4 => Some(Start::Off),
+        _ => None,
+    }
+}
 
 /// The values that this copy judges, as `sc` writes them. Windows doesn't mind capitals in their names, and services have both
 /// `DelayedAutostart` and `DelayedAutoStart`.
@@ -44,37 +56,37 @@ pub(super) fn same_rights(rights: &str, ours: &str) -> bool {
 }
 
 /// The key that holds the service.
-pub(super) fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}")
 }
 
 /// The `sc` calls that give a service that is there the state of a new one. `sc config` changes only what it is given, so every property that
 /// `sc create` sets by itself is given here. What these calls can't set back, [`difference`] finds. Two things neither of them sees, and only an
 /// administrator could have changed: the owner of the service, and the rights on its key in the registry. The access list stays the one of an
-/// update until the read-back is good: nobody starts a service that may have to be deleted.
-pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
+/// update until the read-back is good: nobody starts a service that may have to be deleted. With [`Switch::Leave`] `start=` isn't given, so
+/// Windows keeps what the person chose.
+pub(super) fn set_up_again(c: &ScmConfig, switch: Switch) -> Vec<Vec<String>> {
     let own = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut config = own(&["config", &c.name, "type=", "own"]);
+    if switch == Switch::TurnOn {
+        config.extend(own(&["start=", c.start.sc_word()]));
+    }
+    config.extend(own(&[
+        "error=",
+        "normal",
+        "binPath=",
+        &c.command_line,
+        // No other service.
+        "depend=",
+        "/",
+        "obj=",
+        "LocalSystem",
+        "DisplayName=",
+        &c.display_name,
+    ]));
     let mut calls = vec![
         own(&["sdset", &c.name, SDDL_DURING_UPDATE]),
-        own(&[
-            "config",
-            &c.name,
-            "type=",
-            "own",
-            "start=",
-            c.start.sc_word(),
-            "error=",
-            "normal",
-            "binPath=",
-            &c.command_line,
-            // No other service.
-            "depend=",
-            "/",
-            "obj=",
-            "LocalSystem",
-            "DisplayName=",
-            &c.display_name,
-        ]),
+        config,
         own(&["sidtype", &c.name, "none"]),
     ];
     if c.description.is_empty() {
@@ -97,8 +109,8 @@ pub(super) fn set_up_again(c: &ScmConfig) -> Vec<Vec<String>> {
 /// What became of a service that was set up again.
 #[derive(Debug)]
 pub(super) enum SetUp {
-    /// It reads back like a new one.
-    AsNew,
+    /// It reads back like a new one, with this start kind.
+    AsNew(Start),
     /// It can't be made like a new one.
     Differs(Differs),
     /// Anything else, and why: a step failed and its property is still the old one, or the service could not be read in full.
@@ -108,12 +120,20 @@ pub(super) enum SetUp {
 /// The proof that a service that was there before may be deleted: every step of the set-up succeeded, the service was read back in full, and it
 /// is not like a new one. Only [`judged`] makes one, and the one place that deletes in an update takes it.
 #[derive(Debug)]
-pub(super) struct Differs(String);
+pub(super) struct Differs {
+    why: String,
+    start: Option<Start>,
+}
 
 impl Differs {
     /// The first difference.
     pub(super) fn why(&self) -> &str {
-        &self.0
+        &self.why
+    }
+
+    /// The start kind that it has, if it is one that a person can choose.
+    pub(super) fn start(&self) -> Option<Start> {
+        self.start
     }
 }
 
@@ -122,6 +142,7 @@ pub(super) fn judged(
     failed: &[String],
     read: Result<(&str, &str), String>,
     c: &ScmConfig,
+    switch: Switch,
 ) -> SetUp {
     let (registry, rights) = match read {
         Ok(read) => read,
@@ -130,10 +151,16 @@ pub(super) fn judged(
     if !read_in_full(registry, &c.name) || aces(rights).is_none() {
         return SetUp::NotKnown("what Windows says about it could not be read in full".into());
     }
-    match difference(registry, rights, c) {
-        None => SetUp::AsNew,
-        Some(why) if failed.is_empty() => SetUp::Differs(Differs(why)),
-        Some(why) => SetUp::NotKnown(format!("{}; {why}", failed.join("; "))),
+    let start = start_kind(entries(registry).0.get("Start").and_then(|v| number(v)));
+    let why = match (difference(registry, rights, c, switch), start) {
+        (None, Some(start)) => return SetUp::AsNew(start),
+        (None, None) => "Start is not one that a person can choose".into(),
+        (Some(why), _) => why,
+    };
+    if failed.is_empty() {
+        SetUp::Differs(Differs { why, start })
+    } else {
+        SetUp::NotKnown(format!("{}; {why}", failed.join("; ")))
     }
 }
 
@@ -149,8 +176,9 @@ fn read_in_full(registry: &str, name: &str) -> bool {
 
 /// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list, which is still the
 /// one of an update. `registry` is what `reg query` prints for [`key`], `rights` what `sc sdshow` prints. A value that a new service doesn't
-/// have is a difference too, whatever it means.
-fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
+/// have is a difference too, whatever it means. With [`Switch::Leave`] the start kind and its delay are the person's: the Services window changes
+/// both.
+fn difference(registry: &str, rights: &str, c: &ScmConfig, switch: Switch) -> Option<String> {
     let (values, keys) = entries(registry);
     let number = |name: &str| values.get(name).map_or(Some(0), |v| number(v));
     let text = |name: &str| values.get(name).copied().unwrap_or_default();
@@ -165,10 +193,15 @@ fn difference(registry: &str, rights: &str, c: &ScmConfig) -> Option<String> {
     privileges.dedup();
     let delayed = u64::from(c.start == WindowsStart::Delayed);
     let same = |name: &str| match name {
-        "Type" | "Start" | "ErrorControl" => NEW
+        "Start" => match (start_kind(number(name)), switch) {
+            (Some(Start::On), _) => true,
+            (Some(Start::Manual | Start::Off), Switch::Leave) => true,
+            (Some(Start::Manual | Start::Off), Switch::TurnOn) | (None, _) => false,
+        },
+        "Type" | "ErrorControl" => NEW
             .iter()
             .any(|(n, new)| *n == name && number(name) == Some(*new)),
-        "DelayedAutostart" => number(name) == Some(delayed),
+        "DelayedAutostart" => switch == Switch::Leave || number(name) == Some(delayed),
         "ServiceSidType" => number(name) == Some(0),
         "FailureActionsOnNonCrashFailures" => number(name) == Some(1),
         "ImagePath" => text(name).eq_ignore_ascii_case(c.command_line.trim()),
@@ -227,7 +260,7 @@ fn entries(registry: &str) -> (BTreeMap<&str, &str>, Vec<&str>) {
     (values, below.map(|k| &k[k.len() - last(k)..]).collect())
 }
 
-fn number(data: &str) -> Option<u64> {
+pub(crate) fn number(data: &str) -> Option<u64> {
     let data = data.trim();
     match data.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok(),
@@ -324,6 +357,7 @@ mod tests {
             ],
             sddl: Some("D:(A;;CCLCSW;;;SY)(A;;LCRP;;;IU)".into()),
             start: WindowsStart::Delayed,
+            switch: Start::On,
         }
     }
 
@@ -334,17 +368,20 @@ mod tests {
 
     #[test]
     fn a_service_that_was_just_made_has_no_difference() {
-        assert_eq!(difference(REGISTRY, RIGHTS, &config()), None);
+        assert_eq!(
+            difference(REGISTRY, RIGHTS, &config(), Switch::TurnOn),
+            None
+        );
         // An empty value that `sc config` may leave.
         let more = REGISTRY.replace(
             "    Start  ",
             "    DependOnService    REG_MULTI_SZ    \r\n    FailureCommand    REG_SZ    \r\n    Start  ",
         );
-        assert_eq!(difference(&more, RIGHTS, &config()), None);
+        assert_eq!(difference(&more, RIGHTS, &config(), Switch::TurnOn), None);
         // Real services have it in both spellings.
         let other = REGISTRY.replace("DelayedAutostart", "DelayedAutoStart");
         assert_ne!(other, REGISTRY);
-        assert_eq!(difference(&other, RIGHTS, &config()), None);
+        assert_eq!(difference(&other, RIGHTS, &config(), Switch::TurnOn), None);
     }
 
     /// Each line of the good text is missing once, and damaged once: every one of them counts.
@@ -356,7 +393,7 @@ mod tests {
             let name = line.trim_start().split("    ").next().unwrap();
             for other in [String::new(), format!("{line}9")] {
                 let changed = REGISTRY.replacen(line, &other, 1);
-                let why = difference(&changed, RIGHTS, &config());
+                let why = difference(&changed, RIGHTS, &config(), Switch::TurnOn);
                 assert!(
                     why.as_ref().is_some_and(|w| w.starts_with(name)),
                     "{name}: {why:?}"
@@ -364,8 +401,54 @@ mod tests {
             }
         }
         for odd in ["", "ERROR: Access is denied.", "HKEY_LOCAL_MACHINE\\X"] {
-            assert!(difference(odd, RIGHTS, &config()).is_some(), "{odd}");
+            assert!(
+                difference(odd, RIGHTS, &config(), Switch::TurnOn).is_some(),
+                "{odd}"
+            );
         }
+    }
+
+    /// The person can choose three start kinds. A kind for a driver, or none, is a difference whatever was asked for.
+    #[test]
+    fn the_start_kind_is_the_persons_unless_the_caller_turns_it_on() {
+        let judge = |start: &str, delay: &str, switch| {
+            let text = REGISTRY
+                .replace("Start    REG_DWORD    0x2", start)
+                .replace("    DelayedAutostart    REG_DWORD    0x1\r\n", delay);
+            match judged(&[], Ok((&text, RIGHTS)), &config(), switch) {
+                SetUp::AsNew(start) => (true, Some(start)),
+                SetUp::Differs(proof) => (false, proof.start()),
+                SetUp::NotKnown(why) => panic!("{why}"),
+            }
+        };
+        let late = "    DelayedAutostart    REG_DWORD    0x1\r\n";
+        for (number, kind) in [
+            ("0x0", None),
+            ("0x1", None),
+            ("0x2", Some(Start::On)),
+            ("0x3", Some(Start::Manual)),
+            ("0x4", Some(Start::Off)),
+            ("0x5", None),
+        ] {
+            let start = format!("Start    REG_DWORD    {number}");
+            assert_eq!(judge(&start, late, Switch::Leave), (kind.is_some(), kind));
+            assert_eq!(judge(&start, "", Switch::Leave), (kind.is_some(), kind));
+            let on = kind == Some(Start::On);
+            assert_eq!(judge(&start, late, Switch::TurnOn), (on, kind));
+            assert_eq!(judge(&start, "", Switch::TurnOn), (false, kind));
+        }
+        let none = "Group    REG_SZ    Base";
+        assert_eq!(judge(none, late, Switch::Leave), (false, None));
+    }
+
+    /// An update that leaves the switch alone never names it.
+    #[test]
+    fn only_turning_on_writes_the_start_kind() {
+        let writes = |switch| {
+            let calls = set_up_again(&config(), switch);
+            calls.iter().flatten().any(|word| word == "start=")
+        };
+        assert!(writes(Switch::TurnOn) && !writes(Switch::Leave));
     }
 
     /// Only every step done, everything read, and a difference: together they make the proof that deletes.
@@ -377,8 +460,9 @@ mod tests {
             failed,
             Ok((registry, rights)),
             &config(),
+            Switch::TurnOn,
         ) {
-            SetUp::AsNew => "as new",
+            SetUp::AsNew(_) => "as new",
             SetUp::Differs(_) => "differs",
             SetUp::NotKnown(_) => "not known",
         };
@@ -396,7 +480,7 @@ mod tests {
         // The rest of a value with a line break: this service is set back in place, and its next update is judged like any other.
         let broken = REGISTRY.replace("    Start", "of two lines\r\n    Start");
         assert_eq!(judge(&[], &broken, RIGHTS), "as new");
-        let unread = judged(&[], Err("sc sdshow: 5".into()), &config());
+        let unread = judged(&[], Err("sc sdshow: 5".into()), &config(), Switch::TurnOn);
         assert!(matches!(unread, SetUp::NotKnown(why) if why.contains("sdshow")));
     }
 
@@ -431,14 +515,17 @@ mod tests {
             "D:(A)",
             "",
         ] {
-            assert!(difference(REGISTRY, odd, &config()).is_some(), "{odd}");
+            assert!(
+                difference(REGISTRY, odd, &config(), Switch::TurnOn).is_some(),
+                "{odd}"
+            );
         }
         // Not known what they were.
         let c = ScmConfig {
             sddl: None,
             ..config()
         };
-        assert!(difference(REGISTRY, RIGHTS, &c).is_some());
+        assert!(difference(REGISTRY, RIGHTS, &c, Switch::TurnOn).is_some());
     }
 
     /// The rights that the entries of a service's access list name (Microsoft, "ACE Strings").
