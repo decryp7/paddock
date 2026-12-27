@@ -116,4 +116,4 @@ pub(crate) fn await_answer(pending: &Pending<'_>, method: &str, life: &mut dyn L
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
