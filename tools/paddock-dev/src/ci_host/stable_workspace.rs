@@ -801,8 +801,10 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let pid_file = sc.dir.path().join("below.pid");
         let mark_file = sc.dir.path().join("hang-mark");
+        let slept = sc.dir.path().join("slept-to-the-end");
         paddock_testkit::StandIn::new(&bin, "sleeper")
             .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
+            .writes(&slept, "")
             .install()
             .unwrap();
         paddock_testkit::StandIn::new(&bin, "git")
@@ -829,7 +831,8 @@ mod tests {
         let ops: Arc<dyn Ops> = Arc::new(NoMove(RealOps {
             env: sc.env.clone(),
             windows: false,
-            git_limit: Duration::from_secs(60),
+            // After the general limit, which bounds the time to the mark: the git's own limit is not what ends it.
+            git_limit: crate::ci_host::phase::HUNG_TEST_GENERAL_LIMIT * 2,
         }));
         let mut out = Vec::new();
         let mark = ClockMark {
@@ -854,6 +857,7 @@ mod tests {
             "the program below the abandoned phase's git ({}) still runs: {out}",
             below.pid()
         );
+        crate::ci_host::phase::assert_nobody_slept_to_the_end(&slept);
     }
 
     #[test]

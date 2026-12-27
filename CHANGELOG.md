@@ -13,7 +13,8 @@ Conventional Commits; one semver tag for the whole repo.
 - "No sccache server answered" is no longer read as a cache without hits: the client prints counters of 0 by itself then. The stats step of CI,
   setup-rust, the checks of the local server and the launcher `./dev` say that nobody answered, or that it is not known and why.
 - A CI step that gives up on one of its phases waits until the phase's programs have ended, however slow the machine is. Before, it said "still
-  running" after 10 s. It gives up only when no more of them have ended for 5 minutes, and says then that their end is not known.
+  running" after 10 s. It gives up only when no more of them have ended for 5 minutes. It then says which one still runs, which one could
+  not be looked at, and when a list of programs could not be read.
 
 ### Developer tool: `./dev ci run-test` names the tests that could not look (roadmap 1784)
 

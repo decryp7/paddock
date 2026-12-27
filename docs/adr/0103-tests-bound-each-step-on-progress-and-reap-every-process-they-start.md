@@ -364,10 +364,12 @@ command before the hang taking longer than the phase's own limit"); it is closed
 needed 13.7 s to end, and a test was red. The general limit of the hung-phase tests, 20 s, had the same fault: a slow machine could reach it.
 
 - The wait ends when the programs are known to have ended, by identity. It gives up only when no more of them have ended for
-  `paddock_proc::STALL` (5 minutes), counted look by look with `HangWatch`. The answer is then "not known whether it has ended", a warning as
-  before: it never turns a job red.
-- `HUNG_TEST_GENERAL_LIMIT` is `STALL` too, so 5 minutes where this record says 20 s. The stand-ins that hang sleep twice as long
-  (`HUNG_TEST_HANG`), so none ends by itself.
+  `paddock_proc::STALL` (5 minutes), counted look by look with `HangWatch`. It then warns, as before, and never turns
+  a job red. The warning says "still runs" only when the last look saw the program, and else that it could not be looked at. It also says
+  when a list of programs could not be read, so that others may still run.
+- `HUNG_TEST_GENERAL_LIMIT` is `STALL` too, so 5 minutes where this record says 20 s. The stand-ins that hang sleep 60 s
+  (`HUNG_TEST_HANG`; `paddock_testkit` allows at most 120 s). One can end by itself when the phase does not get its turn for a minute after
+  the mark: the step's log then says "done", and a test that asks whether a program was ended finds the trace it left.
 - Unchanged: a phase's own limit in the product is still a clock (`kept-clone` 15 minutes, `stable-workspace` 5 minutes).
 
 ## Incident while building it
