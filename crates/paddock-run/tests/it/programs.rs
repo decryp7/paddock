@@ -291,6 +291,7 @@ fn samples() -> [(&'static str, String); 5] {
             step_threads: Ok(41),
             all_programs: Err(Unread::NotOffered),
             all_threads: Ok(1_412),
+            disk_answer: Ok(DiskAnswer::After(4_200)),
         }),
     );
     for fact in [hit, miss, service] {
@@ -423,6 +424,7 @@ fn samples() -> [(&'static str, String); 5] {
             step_threads: Err(Unread::Failed),
             all_programs: Ok(170),
             all_threads: Ok(2_900),
+            disk_answer: Ok(DiskAnswer::NotYet(12_000_000)),
         }),
     );
     windows.fact(FactLine {
@@ -450,6 +452,10 @@ fn samples() -> [(&'static str, String); 5] {
             crash.clone(),
         ),
     );
+    windows.fact(FactLine {
+        at: at(9.5),
+        fact: Fact::Cut(Cut::MayMissLast),
+    });
     let windows = windows
         .close(10.0, end(Left::Code(1), Outcome::Failed, 10_000, crash))
         .to_string();
@@ -473,6 +479,13 @@ fn the_samples_are_written_by_the_functions_of_a_launcher() {
             .join(format!("tests/fixtures/programs/{name}.clef"));
         paddock_testkit::golden::assert_golden(&path, &text);
     }
+}
+
+/// A sample as a later version would write it.
+fn later(text: &str) -> String {
+    let new = text.replace(&format!("\"V\":{V},"), &format!("\"V\":{},", V + 1));
+    assert_ne!(new, text);
+    new
 }
 
 /// Line `n` (from 0) of a sample with `change` made to its object.
@@ -582,14 +595,16 @@ fn an_unknown_key_event_or_word_is_refused_by_name() {
 #[test]
 fn a_later_version_refuses_the_whole_file_naming_all() {
     let two = changed(LINUX, 7, |o| {
-        o.insert("V".into(), json!(3));
-        // Version 3 may hold anything: the version is judged first.
+        o.insert("V".into(), json!(V + 1));
+        // A later version may hold anything: the version is judged first.
         o.insert("New".into(), json!(true));
     });
-    assert_eq!(refused(&two), Refusal::Version(3));
+    assert_eq!(refused(&two), Refusal::Version(V + 1));
     let e = read(&LINUX.replacen(LINUX.lines().nth(7).unwrap(), &two, 1)).unwrap_err();
     assert!(
-        e.contains("line 8") && e.contains("version 3") && e.contains("knows 1 to 2"),
+        e.contains("line 8")
+            && e.contains(&format!("version {}", V + 1))
+            && e.contains(&format!("knows 1 to {V}")),
         "{e}"
     );
     let none = changed(LINUX, 0, |o| drop(o.remove("V")));
@@ -638,6 +653,39 @@ fn who_is_left_of_an_ended_step_reads_back_and_nobody_is_refused() {
         FactLine::parse(nobody.as_bytes()),
         Err(Refusal::Value("Programs"))
     );
+}
+
+/// The output of a step is whole, or a line says in what way it is not.
+#[test]
+fn what_is_missing_of_the_output_reads_back() {
+    for cut in Cut::ALL {
+        let told = FactLine {
+            at: at(1.0),
+            fact: Fact::Cut(*cut),
+        };
+        assert_eq!(FactLine::parse(told.text().as_bytes()), Ok(told));
+    }
+}
+
+/// The disk's time and whether it is an answer come together or not at all: a time alone could pass for an answer that never came.
+#[test]
+fn the_time_of_the_disk_needs_the_word_whether_it_answered() {
+    let sample = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        Line::parse(changed(LINUX, 2, change).as_bytes()).map(|l| match l.event {
+            Event::Sample(s) => s.disk_answer,
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(sample(&|_| ()), Ok(Ok(DiskAnswer::After(4_200))));
+    let open = sample(&|o| drop(o.insert("DiskAnswered".into(), json!(false))));
+    assert_eq!(open, Ok(Ok(DiskAnswer::NotYet(4_200))));
+    let bare = sample(&|o| drop(o.remove("DiskAnswered")));
+    assert_eq!(bare, Err(Refusal::Missing("DiskAnswered")));
+    let none = sample(&|o| {
+        o.insert("DiskAnswerMicros".into(), Value::Null);
+        o.insert("DiskAnswerMicrosWhy".into(), json!("not allowed"));
+    });
+    assert_eq!(none, Err(Refusal::UnknownKey("DiskAnswered".into())));
 }
 
 #[test]
@@ -1166,7 +1214,7 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
         .unwrap()
         .set_len(MAX_BYTES as u64 + 1)
         .unwrap();
-    std::fs::write(file(3), LINUX.replace("\"V\":2", "\"V\":3")).unwrap();
+    std::fs::write(file(3), later(LINUX)).unwrap();
     std::fs::create_dir(file(4)).unwrap();
     // One that is gone is not called something else.
     let gone = paddock_run::programs::read::file_bytes(&file(6)).unwrap_err();
@@ -1182,7 +1230,7 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
     let says = [
         "the file is empty",
         "more than",
-        "version 3",
+        &format!("version {}", V + 1),
         "not a file",
         "no usable span",
         "no usable span",
@@ -1452,7 +1500,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
 
     let placed = LINUX.lines().nth(3).unwrap();
     let start = LINUX.lines().next().unwrap();
-    let three = changed(FACTS, 0, |o| drop(o.insert("V".into(), json!(3))));
+    let three = changed(FACTS, 0, |o| drop(o.insert("V".into(), json!(V + 1))));
     let Facts {
         facts,
         refused,
@@ -1465,7 +1513,8 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         "{refused:?}"
     );
     assert!(
-        refused[2].contains("version 3") && refused[2].contains("knows 1 to 2"),
+        refused[2].contains(&format!("version {}", V + 1))
+            && refused[2].contains(&format!("knows 1 to {V}")),
         "{refused:?}"
     );
 }
@@ -1588,6 +1637,39 @@ fn a_file_of_version_1_still_reads() {
         drop(o.insert("Purpose".into(), Value::Null))
     });
     assert_eq!(refused(&mixed), Refusal::UnknownKey("Purpose".into()));
+}
+
+/// The same for version 2 (until the end of December 2026): only what version 3 brought is not there.
+#[test]
+fn a_file_of_version_2_still_reads() {
+    let files = [
+        (include_str!("../fixtures/programs/v2/linux.clef"), LINUX),
+        (
+            include_str!("../fixtures/programs/v2/linux-second.clef"),
+            SECOND,
+        ),
+        (include_str!("../fixtures/programs/v2/macos.clef"), MACOS),
+        (
+            include_str!("../fixtures/programs/v2/windows.clef"),
+            WINDOWS,
+        ),
+    ];
+    for (old, new) in files {
+        let mut want = step(new);
+        want.lines
+            .retain(|l| !matches!(l.event, Event::Fact(Fact::Cut(_))));
+        for l in &mut want.lines {
+            if let Event::Sample(s) = &mut l.event {
+                s.disk_answer = Err(Unread::NotOffered);
+            }
+        }
+        assert_eq!(step(old), want);
+    }
+    // A key of version 3 has no place in a line of version 2.
+    let mixed = changed(files[0].0, 2, |o| {
+        drop(o.insert("DiskAnswered".into(), json!(true)))
+    });
+    assert_eq!(refused(&mixed), Refusal::UnknownKey("DiskAnswered".into()));
 }
 
 /// What the environment says of a run: a value that is no id is left out, and a secret in the words is hidden.

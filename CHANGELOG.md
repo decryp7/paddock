@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The record of a run says how long the disk took to answer (roadmap 1830)
+
+- `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until
+  the disk has it. Each reading of the machine holds the longest answer since the one before (`DiskAnswerMicros`), or how long there has been none
+  (`DiskAnswered` is false). Nobody waits for that thread: a disk that hangs holds up neither the readings nor a stop nor the step's end.
+- New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so.
+- The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
+  a record of version 3 and names both versions.
+- `./dev runs log <run> --program` shows the longest answer of the disk of each step.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in

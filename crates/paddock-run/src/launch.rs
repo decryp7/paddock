@@ -13,6 +13,7 @@
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
+//! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test: neither the readings nor a stop nor the step's end; the system itself may keep this process until the disk answers |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
@@ -25,6 +26,7 @@
 //! 0.1 s; a slower one comes every ten seconds. A look is as long as the tree is large. The record is written on a thread of its own.
 
 mod builds;
+mod disk;
 mod judge;
 mod local;
 mod machine;
@@ -37,10 +39,11 @@ use crate::exit;
 use crate::hang::{HangWatch, Verdict};
 use crate::mask::Secrets;
 use crate::programs::{
-    About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
-    Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
-    Start, StillRuns, Title, Unread, Used, Work, file_of, read,
+    About, AnswerWord, Cut, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
+    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
+    Service, Span, Start, StillRuns, Title, Unread, Used, Work, file_of, read,
 };
+use disk::Disk;
 pub use judge::{Finding, Limits};
 use judge::{Since, Wait};
 use local::Local;
@@ -462,7 +465,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             "the system did not say whether the command had ended: {why}"
         ));
     }
-    if let Some(why) = output.cut() {
+    let lost = output.cut();
+    if let Some(why) = &lost {
         tell(&format!(
             "a part of what this step printed is lost, and its own result says nothing of it: {why}"
         ));
@@ -479,6 +483,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         facts.extend(Service::waited_for(LOG, target.held(), AnswerWord::Ok).map(Fact::Service));
         let (fact, still) = recorded_of(leftover);
         facts.extend(fact);
+        facts.extend(cut_of(lost.is_some(), held.is_some()).map(Fact::Cut));
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -523,6 +528,15 @@ const LOG: &str = "run-log";
 /// Somebody held the pipe of the step's output when the launcher stopped reading it. On Windows that can also be a helper whose own output is
 /// closed: it inherits the command's output with the other handles.
 const HELD_OPEN: &str = "The step's output was still held open when the step was over, so its last lines may be missing here";
+
+/// What the record says of the output that is not there: a loss that is known counts more than one that may be.
+fn cut_of(lost: bool, held: bool) -> Option<Cut> {
+    match (lost, held) {
+        (true, _) => Some(Cut::Lost),
+        (false, true) => Some(Cut::MayMissLast),
+        (false, false) => None,
+    }
+}
 
 /// Ends the step's tree and what it left outside of it (`left`), and says who still runs.
 fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
@@ -1381,6 +1395,9 @@ impl Watcher {
         )
         .judged_by(self.judge);
         let mut machine = Machine::new(self.folder.clone());
+        // Beside the record, in the folder of this run.
+        let test = format!("disk-{}.tmp", self.place.span.as_str());
+        let disk = Disk::start(self.facts.with_file_name(test), self.sample);
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
@@ -1412,7 +1429,7 @@ impl Watcher {
             // clock: matter — how often the machine is measured; it ends nothing
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
-                let sample = machine.sample(tree.cpu_micros(), tree.counts());
+                let sample = machine.sample(tree.cpu_micros(), tree.counts(), disk.read());
                 self.line(SystemClock.now_micros(), Event::Sample(sample));
             }
             if let Some(local) = &mut self.local {
@@ -1421,6 +1438,10 @@ impl Watcher {
             wait = Wait::after(begun.elapsed());
         };
         let (end, say) = finish;
+        if let Some(why) = disk.end() {
+            let what = "how long the disk takes to answer is not known for a part of this step";
+            say_to(&*self.printed.target, &format!("{what}: {why}"));
+        }
         // clock: matter — a fact for the record, which goes without it
         match key.map(|k| k.recv_timeout(LAST_LINES / 2)) {
             Some(Ok(Some(key))) => {

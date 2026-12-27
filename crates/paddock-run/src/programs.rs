@@ -34,9 +34,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// The format version, the key `V` of every line.
-pub const V: u64 = 2;
-/// The versions a reader takes. Version 1 (until December 2026) is read as long as a record of it can be there: 14 days after the tool that
-/// writes 2 has landed.
+pub const V: u64 = 3;
+/// The versions a reader takes. An older one is read as long as a record of it can be there: 14 days after the tool that writes the next one
+/// has landed. 2 brought the run, the machine and more counts; 3 brought the disk's answer and `cut`.
 pub const READ: std::ops::RangeInclusive<u64> = 1..=V;
 /// The most a reader takes into memory of one file: a guard against a broken file, far above any record.
 pub const MAX_BYTES: usize = 256 << 20;
@@ -176,6 +176,8 @@ words! {
         StillRunning = "still running",
         /// The part that would read it is switched off.
         SwitchedOff = "switched off",
+        /// No look has ended since the line before.
+        NoLook = "no look since the line before",
         /// The reading itself failed.
         Failed = "reading failed",
     }
@@ -845,6 +847,18 @@ pub struct Sample {
     pub all_programs: Reading<u64>,
     /// See `all_programs`.
     pub all_threads: Reading<u64>,
+    /// How long the disk of the record took to take in a small file; since version 3.
+    pub disk_answer: Reading<DiskAnswer>,
+}
+
+/// The answer of the disk to a small file that is written and flushed, the longest one since the line before. The time holds what the
+/// writer waited for a processor too, so a full machine makes it longer. In a line: `DiskAnswerMicros`, and `DiskAnswered` beside a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskAnswer {
+    /// It came after this many microseconds.
+    After(u64),
+    /// None yet, for this many microseconds.
+    NotYet(u64),
 }
 
 /// One result that was asked for by its key.
@@ -939,6 +953,18 @@ pub enum Fact {
     /// `leftover`: who still runs of a step that was ended. `Err` when it could not be found out; nothing is written when nobody is left.
     /// Each program that could be named has its own end too ([`Outcome::NotEnded`]).
     Leftover(Reading<StillRuns>),
+    /// `cut`: the step's output is not whole, or may not be.
+    Cut(Cut),
+}
+
+words! {
+    /// What is known of the output that is not there (`Output`).
+    Cut {
+        /// Somebody still held the output open when the launcher stopped reading it.
+        MayMissLast = "its last lines may be missing",
+        /// A piece could not be read or written.
+        Lost = "a part is lost",
+    }
 }
 
 /// The programs of a step that was ended and that still run.
@@ -1052,7 +1078,7 @@ pub enum Event {
     ProgramEnd(End),
     /// `sample`.
     Sample(Sample),
-    /// `reuse`, `service`, `build` or `output`.
+    /// What a tool or the launcher says of the step's work ([`Fact::word`]).
     Fact(Fact),
     /// `record.end`: the last line of a file ([`Room::end`]).
     RecordEnd {
@@ -1102,6 +1128,14 @@ impl Line {
                 o.reading("StepThreads", s.step_threads);
                 o.reading("AllPrograms", s.all_programs);
                 o.reading("AllThreads", s.all_threads);
+                let micros = s.disk_answer.map(|a| match a {
+                    DiskAnswer::After(micros) | DiskAnswer::NotYet(micros) => micros,
+                });
+                o.reading("DiskAnswerMicros", micros);
+                // conformance: dropped-error — the reading above writes it down
+                if let Ok(answer) = s.disk_answer {
+                    o.flag("DiskAnswered", matches!(answer, DiskAnswer::After(_)));
+                }
             }
             Event::Fact(f) => f.write(&mut o),
             Event::RecordEnd { lines, dropped } => {
@@ -1152,6 +1186,11 @@ impl Line {
                 step_threads: k.reading_since(2, "StepThreads")?,
                 all_programs: k.reading_since(2, "AllPrograms")?,
                 all_threads: k.reading_since(2, "AllThreads")?,
+                disk_answer: match k.reading_since(3, "DiskAnswerMicros")? {
+                    Err(why) => Err(why),
+                    Ok(micros) if k.flag("DiskAnswered")? => Ok(DiskAnswer::After(micros)),
+                    Ok(micros) => Ok(DiskAnswer::NotYet(micros)),
+                },
             }),
             "record.end" => Event::RecordEnd {
                 lines: k.num("Lines")?,
@@ -1303,6 +1342,7 @@ impl Fact {
             Fact::Build(_) => "build",
             Fact::Output(_) => "output",
             Fact::Leftover(_) => "leftover",
+            Fact::Cut(_) => "cut",
         }
     }
 
@@ -1358,6 +1398,7 @@ impl Fact {
                     o.flag("OthersUnknown", still.others_unknown);
                 }
             }
+            Fact::Cut(cut) => o.text("Output", cut.word()),
         }
     }
 
@@ -1414,6 +1455,7 @@ impl Fact {
                 }))),
                 Err(why) => Ok(Fact::Leftover(Err(why))),
             },
+            "cut" => Ok(Fact::Cut(k.typed("Output", Cut::of)?)),
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }

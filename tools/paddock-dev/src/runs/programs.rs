@@ -8,7 +8,7 @@ use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
 use paddock_cli::outcome::Measured;
 use paddock_run::programs::read::{Gap, RunRecord};
-use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
+use paddock_run::programs::{About, DiskAnswer, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -133,6 +133,28 @@ pub struct Tight {
     pub threads: Option<u64>,
     /// The most threads of the whole machine at once.
     pub all_threads: Option<u64>,
+    /// The longest the disk of the record needed for a small file.
+    pub disk_answer: Option<DiskAnswer>,
+}
+
+/// How long the disk took to answer: `12 s`, or that it has not yet.
+pub(super) fn disk_text(answer: DiskAnswer) -> String {
+    let long = |micros: u64| match micros / 1000 {
+        0 => "under 1 ms".into(),
+        ms @ 1..100 => format!("{ms} ms"),
+        ms => time(ms),
+    };
+    match answer {
+        DiskAnswer::After(micros) => long(micros),
+        DiskAnswer::NotYet(micros) => format!("none after {}", long(micros)),
+    }
+}
+
+/// The time of an answer, or the time without one.
+pub(super) fn disk_micros(answer: DiskAnswer) -> u64 {
+    match answer {
+        DiskAnswer::After(micros) | DiskAnswer::NotYet(micros) => micros,
+    }
 }
 
 impl Tight {
@@ -147,6 +169,8 @@ impl Tight {
                 programs: most(t.programs, s.step_programs),
                 threads: most(t.threads, s.step_threads),
                 all_threads: most(t.all_threads, s.all_threads),
+                // conformance: dropped-error — of a value that no reading has, the line says that it is not measured
+                disk_answer: t.disk_answer.into_iter().chain(s.disk_answer.ok()).max_by_key(|a| disk_micros(*a)),
             })
         })
     }
@@ -155,9 +179,10 @@ impl Tight {
         let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
         let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
         format!(
-            "least memory free {}, least disk free {}; at most: programs {}, their threads {}, threads of the machine {}",
+            "least memory free {}, least disk free {}; longest answer of the disk {}; at most: programs {}, their threads {}, threads of the machine {}",
             room(self.memory),
             room(self.disk),
+            self.disk_answer.map_or_else(|| "not measured".into(), disk_text),
             count(self.programs),
             count(self.threads),
             count(self.all_threads)
@@ -494,7 +519,8 @@ impl JobPrograms {
                 "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
                 "machine": s.machine.map(|m| json!({
                     "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
-                    "mostThreadsOfTheMachine": m.all_threads,
+                    "mostThreadsOfTheMachine": m.all_threads, "longestDiskAnswerMicros": m.disk_answer.map(disk_micros),
+                    "diskAnswered": m.disk_answer.map(|a| matches!(a, DiskAnswer::After(_))),
                 })),
                 "end": s.end.as_ref().map(|e| json!({
                     "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),

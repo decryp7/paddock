@@ -750,12 +750,17 @@ fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
 
 /// The same while they are written: the file of a step is there before its first line is, and then holds nothing yet.
 fn steps_so_far(folder: &Path, trace: &str) -> Vec<StepRecord> {
-    let mut files = std::fs::read_dir(folder.join(trace)).unwrap();
+    let files = std::fs::read_dir(folder.join(trace)).unwrap();
+    let paths = files.map(|f| f.unwrap().path());
+    // Only the records: the file that tests the disk comes and goes meanwhile.
+    let mut records = paths.filter(|p| {
+        p.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("programs-")
+    });
     // Asked at the file itself: on Windows the folder's list learns the size of an open file late.
-    let begun = |f: std::io::Result<std::fs::DirEntry>| {
-        std::fs::metadata(f.unwrap().path()).unwrap().len() > 0
-    };
-    if files.all(begun) {
+    if records.all(|p| std::fs::metadata(p).unwrap().len() > 0) {
         steps(folder, trace)
     } else {
         Vec::new()
@@ -797,6 +802,7 @@ fn a_long_step_gets_back_the_room_of_each_line_that_is_on_the_disk() {
         step_threads: Ok(1),
         all_programs: Err(Unread::NotOffered),
         all_threads: Ok(1),
+        disk_answer: Ok(crate::programs::DiskAnswer::After(1)),
     };
     let line = a_line("one", Event::Sample(sample));
     let size = line.text().len() + 1;
@@ -831,6 +837,7 @@ fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         step_threads: Ok(1),
         all_programs: Err(Unread::NotOffered),
         all_threads: Ok(1),
+        disk_answer: Ok(crate::programs::DiskAnswer::After(1)),
     };
     for _ in 0..20_000 {
         writer.line(&a_line("one", Event::Sample(sample)));
@@ -1260,11 +1267,11 @@ fn launched_to(
     let ended = run(step, Some(record), &mut stop).unwrap_or_else(|e| match e {
         NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
     });
-    let left: Vec<PathBuf> = std::fs::read_dir(dir.path().join("ci-1-1-job"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(left.len(), 1, "the facts file is taken away: {left:?}");
+    // The last test of the disk may still be on its way; on Windows its file has its name until then.
+    paddock_testkit::wait::wait_until("the record alone, without the facts file", || {
+        let left = std::fs::read_dir(dir.path().join("ci-1-1-job")).unwrap();
+        left.count() == 1
+    });
     let mut all = steps(dir.path(), "ci-1-1-job");
     assert_eq!(all.len(), 1);
     let step = all.remove(0);
@@ -1379,6 +1386,15 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     });
 }
 
+/// What a record says of the output that is not there.
+fn cuts(of: &StepRecord) -> Vec<Cut> {
+    let cut = |l: &Line| match &l.event {
+        Event::Fact(Fact::Cut(cut)) => Some(*cut),
+        _ => None,
+    };
+    of.lines.iter().filter_map(cut).collect()
+}
+
 /// A helper that still has the step's output can hold back the command's last lines, so the log says it, beside the helper's name.
 #[test]
 fn an_output_that_is_still_held_open_at_the_end_is_said() {
@@ -1402,6 +1418,9 @@ fn an_output_that_is_still_held_open_at_the_end_is_said() {
             held,
             "{said}"
         );
+        // The record says it too, for whoever has no log.
+        let want: &[Cut] = if held { &[Cut::MayMissLast] } else { &[] };
+        assert_eq!(cuts(&r), want, "{what}");
     }
 }
 
@@ -2322,6 +2341,8 @@ fn output_that_could_not_be_passed_on_is_said() {
             is_said,
             "{kind:?}: {said}"
         );
+        let want: &[Cut] = if is_said { &[Cut::Lost] } else { &[] };
+        assert_eq!(cuts(&steps(dir.path(), "one")[0]), want, "{kind:?}");
     }
 }
 
@@ -3201,4 +3222,45 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
     let (said, ended, end) = still_step(lock, Some(limits), Some(line));
     assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
     assert!(said.contains("the judge only reports"), "{said}");
+}
+
+/// A disk that does not answer: the readings go on and say so, and neither a stop nor the end of the step waits for it.
+#[test]
+fn a_disk_that_hangs_holds_up_no_reading_no_stop_and_no_end() {
+    use crate::programs::DiskAnswer;
+    let dir = tempfile::tempdir().unwrap();
+    let goes_on = disk::tests::hang(dir.path());
+    let mut record = plain_record(dir.path(), "hangs");
+    // clock: data — how often a sample is taken; the test waits for the samples themselves
+    record.sample = Duration::from_millis(20);
+    let step = Step::new(me("sleep"), "cc", title("build"), Work::Test);
+    let samples = |of: &StepRecord| -> Vec<u64> {
+        let open = |l: &Line| match &l.event {
+            Event::Sample(s) => match s.disk_answer {
+                Ok(DiskAnswer::NotYet(micros)) => Some(micros),
+                _ => None,
+            },
+            _ => None,
+        };
+        of.lines.iter().filter_map(open).collect()
+    };
+    // Stopped once two readings say that there is no answer yet.
+    let mut stop = || {
+        let seen = steps_so_far(dir.path(), "hangs");
+        (seen.first().is_some_and(|s| samples(s).len() >= 2)).then_some(15)
+    };
+    let Ok(ended) = run(step, Some(record), &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    assert!(disk::tests::is_met(dir.path()), "the disk was asked");
+    let record = steps(dir.path(), "hangs").remove(0);
+    assert!(record.whole(), "{:?}", record.why);
+    let without = samples(&record);
+    assert!(
+        without.is_sorted() && without[0] < without[1],
+        "{without:?}"
+    );
+    // It hung until here.
+    drop(goes_on);
 }

@@ -8,8 +8,8 @@ use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
 use paddock_run::capture::{Keep, RunEnd, RunLog};
 use paddock_run::programs::{
-    About, End, Event, Host, Hundredths, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Sample, Span, Start, Title, Unread,
-    Used, Version, Work,
+    About, DiskAnswer, End, Event, Host, Hundredths, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Sample, Span, Start,
+    Title, Unread, Used, Version, Work,
 };
 use serde_json::{Value, json};
 
@@ -181,7 +181,10 @@ fn record(cut: Option<usize>) -> String {
         events.push((below(pid), Event::ProgramStart(start("rustc", pid))));
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
     }
-    for (free, disk, threads) in [(9, 40, Ok(7)), (3, 50, Err(Unread::Failed))] {
+    for (free, disk, threads, answer) in [
+        (9, 40, Ok(7), DiskAnswer::NotYet(12_000_000)),
+        (3, 50, Err(Unread::Failed), DiskAnswer::After(4_000)),
+    ] {
         let sample = Sample {
             cores_busy: Ok(Hundredths(100)),
             free_bytes: Ok(free << 30),
@@ -192,6 +195,7 @@ fn record(cut: Option<usize>) -> String {
             step_threads: threads,
             all_programs: Err(Unread::NotOffered),
             all_threads: Ok(900),
+            disk_answer: Ok(answer),
         };
         events.push((place.clone(), Event::Sample(sample)));
     }
@@ -441,7 +445,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; at most: programs 3, their threads 7, threads of the machine 900\n\
+        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; longest answer of the disk none after 12.0s; at most: programs 3, their threads 7, threads of the machine 900\n\
         \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";

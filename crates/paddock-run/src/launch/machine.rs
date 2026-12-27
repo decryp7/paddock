@@ -1,7 +1,7 @@
 //! The machine at one moment, for a line `sample`.
 
 use crate::machine::{LoadSource, SysLoad};
-use crate::programs::{Host, Hundredths, Reading, Sample, Unread, Version};
+use crate::programs::{DiskAnswer, Host, Hundredths, Reading, Sample, Unread, Version};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -64,11 +64,13 @@ impl Machine {
         }
     }
 
-    /// The sample since the last one; `step` is what the step's programs have used so far, `programs` and `threads` how many of them run now.
+    /// The sample since the last one; `step` is what the step's programs have used so far, `programs` and `threads` how many of them run now,
+    /// `disk_answer` what [`super::disk::Disk::read`] says.
     pub fn sample(
         &mut self,
         step: u64,
         (programs, threads): (Reading<u64>, Reading<u64>),
+        disk_answer: Reading<DiskAnswer>,
     ) -> Sample {
         let before = std::mem::replace(&mut self.before, Counts::now(step));
         let now = &self.before;
@@ -104,6 +106,7 @@ impl Machine {
             step_threads: threads,
             all_programs: all.0.ok_or(Unread::NotOffered),
             all_threads: all.1.ok_or(Unread::NotOffered),
+            disk_answer,
         }
     }
 }
@@ -192,7 +195,8 @@ mod tests {
     fn a_sample_is_within_the_machine() {
         let mut m = Machine::new(std::env::temp_dir());
         let s = paddock_testkit::wait::wait_for("the processors' first reading", || {
-            Some(m.sample(0, (Ok(2), Err(Unread::Failed)))).filter(|s| s.cores_busy.is_ok())
+            Some(m.sample(0, (Ok(2), Err(Unread::Failed)), Err(Unread::NoLook)))
+                .filter(|s| s.cores_busy.is_ok())
         });
         let most = Hundredths(cores().unwrap() * 100);
         assert!(s.cores_busy.is_ok_and(|b| b <= most), "{s:?}");

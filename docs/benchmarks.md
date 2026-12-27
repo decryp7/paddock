@@ -101,6 +101,21 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
+
+- **Commit:** a program of its own, written before the code on 4c828ee225; it does what `answers` in `crates/paddock-run/src/launch/disk.rs` does.
+- **Machine:** Mac mini M4 Pro, 14 cores; the disk of the worktrees, 73 % full.
+- **Command:** 60 times: make a file, write 4096 bytes, flush, delete. `sync_data` is the full flush of macOS (`F_FULLFSYNC`).
+- **Runs:** 60 writes each; two rounds.
+- **Numbers:**
+
+  | Flush | Median | Longest | Processor time of one | One every 5 s, of one processor |
+  |---|---|---|---|---|
+  | `sync_data` | 3.5 to 3.6 ms | 4.1 to 31.9 ms | 1.1 to 1.45 ms | 0.022 to 0.029 % |
+  | `fsync` | 1.3 to 1.4 ms | not kept | 1.0 to 1.3 ms | 0.021 to 0.026 % |
+
+- **Notes:** Linux and Windows are not measured.
+
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
 - **Commit:** in CI d41e86747c (trial 12423, merged as 6c174bc5bd); on the Mac, with and without `--windows`, 43df922283.
