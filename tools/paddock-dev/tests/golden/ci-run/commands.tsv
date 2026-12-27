@@ -40,9 +40,12 @@ app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
 app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .
 app	pitwall	ubuntu-latest		npm run build -w ui
+app	pitwall	ubuntu-latest	apps/pitwall	../../dev coverage-profiles target/llvm-cov-target
 app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
 app	pitwall	ubuntu-latest	apps/pitwall	bash scripts/ci/privacy-check.sh
-app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest -p pitwall-core --profile ci --summary-only --fail-under-lines 99
+app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov clean --workspace
+app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest -p pitwall-core --profile ci --no-report
+app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99
 app	pitwall	ubuntu-latest	apps/pitwall	node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
 app	pitwall	ubuntu-latest	apps/pitwall	node scripts/ci/check-icons.mjs
 app	pitwall	ubuntu-latest	apps/pitwall/app	../../../dev audit npm
@@ -184,13 +187,16 @@ job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	crates			trap 'rm -rf "$copy"' EXIT
 job	crates		crates	../dev coverage-gate lcov.info 90
+job	crates		crates	../dev coverage-profiles target/llvm-cov-target
 job	crates		crates	bash ../dev ci guardian-as-user
 job	crates		crates	cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags
 job	crates		crates	cargo fmt --all --check
 job	crates		crates	cargo hakari generate --diff
 job	crates		crates	cargo hakari manage-deps --dry-run
 job	crates		crates	cargo hakari verify
-job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
+job	crates		crates	cargo llvm-cov clean --workspace
+job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --no-report
+job	crates		crates	cargo llvm-cov report --failure-mode all --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	tools			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"

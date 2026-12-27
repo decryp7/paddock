@@ -152,7 +152,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   tools/paddock-dev and the other tools, conformance and its tests, the member audits, the gates register, commit-lint) always
   run, and so do the generators that write into an app's folder (its `Cargo.lock`, Dyno's wire fixtures), because generated files
   stay current (ER-40). A set that cannot be read, or that names an unknown app, runs every row and breaks the `active-apps` row.
-  `./dev check --pre-push --all-apps` runs every app's rows (for a release, or for the person bringing an app back; it also skips
+  `./dev check --pre-push --all-apps --set all` runs every app's rows, the host tests too (for a release, or for the person bringing an app back; it also skips
   the known-commit shortcut). The nightly is still the full check.
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").

@@ -6184,3 +6184,16 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Rule:** the look that finds the command ended is the last one, for the record and for the judge. One decision is not made from two looks at different
   times.
 - **Check:** `a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice` and `the_watcher_waits_for_the_end_without_a_look`.
+
+## One cut coverage profile failed the measurement of all crates (2026-12-27, roadmap 1823; ER-21, ER-28)
+
+- **Seen:** the nightly 12570 was red with "no profile can be merged" although every test had passed. Run 9011 had shown the same; it was repaired
+  for one test only (65b99021d3).
+- **Cause:** a program writes its profile when it ends. The chain test of `paddock-proc` ends its programs in that moment, and a file that is cut
+  there fails the merge of all 7500 (48 of 120 runs of the test left one; none of 120 when the children wrote no profile).
+  An empty file fails nothing: the merge skips it without a word, so it has to be counted too.
+- **Repair:** the children made by `testchild` write no profile. Other programs, also ones that `paddock-proc`'s tests start without it, can
+  still leave a cut one, so the report leaves out what can't be read, and `./dev coverage-profiles` says before that what it was. More than
+  10 is "not measured".
+- **What nobody can count:** a program that is ended before it begins to write leaves no file.
+- **Rule:** a test that ends a program by force starts it with `LLVM_PROFILE_FILE` set to `/dev/null` (`NUL` on Windows).

@@ -21,6 +21,9 @@ impl Lookups for NoLookups {
     fn landing(&self, _: &str) -> Landing {
         Landing::NotHeld("not looked up here".into())
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        Err("not looked up here".into())
+    }
 }
 
 /// The id of the pre-push record of `head` against `base`, when it has a green one.

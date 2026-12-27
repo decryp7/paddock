@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Coverage: one cut profile no longer fails the whole measurement (roadmap 1823)
+
+- `paddock-proc`: the children made by `testchild` write no coverage profile. Most tests end such a child, and one that was ended while it
+  wrote left a cut file.
+- New command `./dev coverage-profiles <folder>`: names each damaged profile, and each empty one, which the merge skips without a word. It always
+  prints one line with the counts. More than 10, no whole profile, or an answer that is not known is "not measured", exit 6.
+- The coverage of `crates/` and of Pitwall runs the tests without a report, then this command, then `cargo llvm-cov report --failure-mode all`.
+  The minimum of 90 % and Pitwall's 99 % are as before.
+
+### Developer tool: a push starts only what it needs (roadmap 1800 and 1810)
+
+- A `git push` that sends nothing says so in one line and starts no tool. Input from git that was cut or can't be read is refused.
+- `./dev check --pre-push` by hand does what a developer's push does: the fast rows, and it names the host tests it left out. The full gate is
+  `--set all`. Before, both ran every host test of what the branch had changed.
+- A push of a red proof (`measure/*`) is checked by main's tool, never by the branch's own, which may have guards taken out. Only rows that start
+  nothing of the checked tree run; the output names the others. Such a branch is pushed alone. New: `./dev hooks main-tool`.
+- After this lands, run `./dev hooks install` once in a checkout of `origin/main`. Until then the older hook starts the branch's
+  own tool, which refuses a red proof only when the branch already holds this change.
+- The hash of another commit's tool (`./dev land`, `./dev hooks install`, a red proof) takes that commit's compiler pin and cargo configuration, no longer those
+  of the checkout that asks.
+
 ### Shared crates: the life cycle of a service (roadmap 1806)
 
 - `paddock-service`, Windows: two installers at once no longer delete each other's service. The one that comes second is told that another

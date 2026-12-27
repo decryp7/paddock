@@ -76,6 +76,7 @@ modules = [
     "secrets",
     "download",
     "coverage_gate",
+    "coverage_profiles",
     "svg_drift",
     "debrief_test_setup",
     "deny_policy",

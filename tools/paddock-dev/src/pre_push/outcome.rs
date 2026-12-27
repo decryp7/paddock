@@ -122,6 +122,13 @@ pub fn gate_push() -> Outcome {
     ))
 }
 
+/// The outcome of a push for which git named no ref: nothing is sent, so not applicable, never a pass.
+pub fn empty_push() -> Outcome {
+    Outcome::NotApplicable(Reason::new(
+        "git named no ref, so the push sends nothing and there was nothing to check",
+    ))
+}
+
 /// The outcome of a push that only deletes refs (git's local sha is all zeros): no commit is sent, so not applicable, never a pass.
 pub fn delete_only_push() -> Outcome {
     Outcome::NotApplicable(Reason::new(

@@ -80,6 +80,7 @@ pub mod ci_tool;
 pub mod cmd;
 pub mod cmd_scan;
 pub mod coverage_gate;
+pub mod coverage_profiles;
 pub mod curl_config;
 pub mod deny_policy;
 pub mod disk;

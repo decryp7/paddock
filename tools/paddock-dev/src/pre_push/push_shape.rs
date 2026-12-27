@@ -6,12 +6,17 @@
 //!
 //! | shape | gate | main guard | skipped rows |
 //! |---|---|---|---|
+//! | `Nothing` (git named no ref) | none | no | all |
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | only the rows CI does not run for their reach | yes | the rest ([`rows::runs_at_main_push`]) |
-//! | `Scratch` (`sync/*`, `trial/sync/*`, `measure/*` only) | fast rows | no | [`rows::scratch_leaves`] |
+//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
+//! | `RedProof` (`measure/*` only) | rows that only read, with main's tool (`proof_guard`) | no | all but [`rows::runs_on_red_proof`] |
 //! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows | no | [`rows::is_slow`] (CI runs them) |
-//! | `Branch` (anything else: a person's run, an unreadable line, a tag, a mix) | full | no | none |
+//! | `Branch` (anything else: an unreadable line, a tag, a mix) | full | no | none |
+//!
+//! A run by hand (`./dev check --pre-push`, no lines) is a `Developer` one, and a `Branch` one when it says itself which rows it wants
+//! ([`by_hand`]; roadmap 1800): the full gate is `--set all`.
 //!
 //! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
 //! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
@@ -35,11 +40,11 @@ use super::gates::Planned;
 use super::main_guard::MAIN_REF;
 use super::skip::{NotHere, SkipReason};
 use crate::gate_rows as rows;
+use crate::trailers::MEASURE_PREFIX;
 
 /// The remote refs that get the fast rows only: the ones `./dev merge sync-member` creates for the integrator's trial (the sync tip and
-/// the trial of it), and measurement branches (`measure/*`, decision 939 of 2026-12-23), which never land
-/// ([`crate::trailers::measurement_refusal`]).
-pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/", crate::trailers::MEASURE_PREFIX];
+/// the trial of it).
+pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
 
 /// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
 /// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
@@ -53,6 +58,8 @@ const RESERVATION_PREFIXES: &[&str] = &["refs/paddock/check-ids/", "refs/paddock
 /// The kind of a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
+    /// Sends and deletes nothing: git named no ref.
+    Nothing,
     /// Only creates or deletes reservation refs (check ids, port claims) that hold a blob.
     Reservation,
     /// Only deletes refs; these are the remote refs.
@@ -61,6 +68,8 @@ pub enum Shape {
     Main,
     /// Sends commits only to scratch refs ([`SCRATCH_PREFIXES`]).
     Scratch,
+    /// Sends commits only to measurement branches ([`MEASURE_PREFIX`], decision 939), which never land and may have guards taken out.
+    RedProof,
     /// Sends commits only to `gate/*` refs ([`GATE_PREFIX`]): the tool's own push for a remote gate job; no gate runs.
     Gate,
     /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows only; the host tests are CI's (decision 550).
@@ -91,9 +100,9 @@ impl Shape {
     /// The shape's rule: the one table.
     pub fn rule(&self) -> Rule {
         let (gate, main_guard, skip_slow) = match self {
-            Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false),
+            Shape::Nothing | Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false),
             Shape::Main => (true, true, true),
-            Shape::Scratch => (true, false, true),
+            Shape::Scratch | Shape::RedProof => (true, false, true),
             Shape::Developer => (true, false, true),
             Shape::Branch => (true, false, false),
         };
@@ -105,9 +114,32 @@ impl Shape {
     }
 }
 
-/// The shape of the push in git's lines. `is_blob` says whether a sha is a blob (a reservation holds one). No line at all (a person's
-/// run, no stdin) is a `Branch`: the full gate.
+/// Why git's lines are not all there, so that nothing can be said of the push; `None` when they are. No line at all is an answer: the push
+/// sends nothing.
+pub fn cut(input: &str) -> Option<&'static str> {
+    if input.is_empty() {
+        None
+    } else if !input.ends_with('\n') {
+        Some("the last line of git's pre-push input was cut")
+    } else if input.trim().is_empty() {
+        Some("git's pre-push input holds empty lines and no ref")
+    } else {
+        None
+    }
+}
+
+/// The shape of a run by hand: what a developer's push runs, or what the run asks for itself (`names_its_rows`: `--set`, `--only`,
+/// `--member-gate`).
+pub fn by_hand(names_its_rows: bool) -> Shape {
+    if names_its_rows { Shape::Branch } else { Shape::Developer }
+}
+
+/// The shape of the push in git's lines. `is_blob` says whether a sha is a blob (a reservation holds one). Lines that say nothing are a
+/// `Branch`: the full gate.
 pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
+    if input.is_empty() {
+        return Shape::Nothing;
+    }
     let mut lines = Vec::new();
     let mut unreadable = false;
     for l in input.lines().filter(|l| !l.trim().is_empty()) {
@@ -148,13 +180,21 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     {
         return Shape::Scratch;
     }
+    if lines
+        .iter()
+        .filter(|(_, _, del)| !*del)
+        .all(|(_, r, _)| r.starts_with(MEASURE_PREFIX))
+    {
+        return Shape::RedProof;
+    }
     // A branch of `refs/heads/` that is not scratch, on every commit line (a tag, a reservation ref that holds a commit or a scratch
     // ref beside a branch is the full gate: fail closed, ER-33).
     let sends: Vec<&str> = lines.iter().filter(|(_, _, del)| !*del).map(|(_, r, _)| *r).collect();
     if !sends.is_empty()
-        && sends
-            .iter()
-            .all(|r| r.starts_with("refs/heads/") && !r.starts_with(GATE_PREFIX) && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
+        && sends.iter().all(|r| {
+            let own = [GATE_PREFIX, MEASURE_PREFIX].iter().chain(SCRATCH_PREFIXES);
+            r.starts_with("refs/heads/") && !own.into_iter().any(|p| r.starts_with(p))
+        })
     {
         return Shape::Developer;
     }
@@ -204,6 +244,30 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
 /// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names CI.
 pub fn skip_for_developer(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, detached_row, NotHere::DeveloperPush)
+}
+
+/// [`skip_for_scratch`] for a red proof: every row that may start something of the checked tree, with the line that names them.
+pub fn skip_for_red_proof(planned: Vec<Planned>) -> (Vec<Planned>, String) {
+    let (planned, _) = skip_rows(planned, |id| !rows::runs_on_red_proof(id), NotHere::RedProof);
+    let left_out: Vec<&str> = planned
+        .iter()
+        .filter_map(|p| match p {
+            Planned::Skip {
+                id,
+                reason: SkipReason::NotHere(NotHere::RedProof),
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let line = format!(
+        "red proof (measure/*): NOT run here: {}. They start something of the checked tree, whose guards may be taken out. Run them on a CI machine: ./dev ci run-test. This run leaves no pass record",
+        if left_out.is_empty() {
+            "nothing".to_string()
+        } else {
+            left_out.join(", ")
+        }
+    );
+    (planned, line)
 }
 
 /// The one line a developer's push prints for the host tests it left to CI: each workspace whose tests did NOT run here and the command
@@ -401,9 +465,9 @@ mod tests {
             ),
             (
                 String::new(),
-                Shape::Branch,
+                Shape::Nothing,
                 Rule {
-                    gate: true,
+                    gate: false,
                     main_guard: false,
                     skip_slow: false,
                 },
@@ -564,16 +628,27 @@ mod tests {
 mod measure_tests {
     use super::*;
 
-    /// Decision 939: a push of a measurement branch runs the fast rows only and leaves no pass record; beside a normal branch it does not.
+    /// Decision 939, amended on 27 December 2026 (roadmap 1810): a push of measurement branches only runs the rows that read, and a new row
+    /// joins them only when somebody marks it. Every other push runs a new row without a mark.
     #[test]
-    fn a_push_of_measurement_branches_only_is_a_scratch_push() {
+    fn a_push_of_measurement_branches_only_is_a_red_proof() {
         let line = |r: &str| format!("refs/heads/x {} {r} {}\n", "1".repeat(40), "0".repeat(40));
         let shape = classify(&line("refs/heads/measure/load"), &|_| false);
-        assert_eq!(shape, Shape::Scratch);
+        assert_eq!(shape, Shape::RedProof);
         assert!(shape.rule().gate && shape.rule().skip_slow && !shape.rule().leaves_record());
         let mixed = classify(&format!("{}{}", line("refs/heads/measure/load"), line("refs/heads/fix/x")), &|_| {
             false
         });
-        assert_ne!(mixed, Shape::Scratch);
+        assert_eq!(mixed, Shape::Branch);
+
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || vec![gate("secrets"), gate("a-new-row"), gate("clippy crates")];
+        let ran = |out: Vec<Planned>| out.iter().map(|p| matches!(p, Planned::Run(_))).collect::<Vec<_>>();
+        let (proof, line) = skip_for_red_proof(plan());
+        assert_eq!(ran(proof), [true, false, false]);
+        assert!(line.contains("NOT run here: a-new-row, clippy crates."), "{line}");
+        assert_eq!(ran(skip_for_scratch(plan()).0), [true, true, true]);
+        assert_eq!(ran(skip_for_developer(plan()).0), [true, true, true]);
     }
 }

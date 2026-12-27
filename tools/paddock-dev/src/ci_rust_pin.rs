@@ -4,6 +4,7 @@
 //! is therefore never built with a floating stable, whatever the job's environment says (`RUSTUP_TOOLCHAIN` outranks the file).
 
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
+use crate::input_hash::channel_of;
 use crate::log_text::error_line;
 use clap::Args;
 use paddock_cli::{CliError, Report};
@@ -18,12 +19,6 @@ pub struct RustPinArgs {
     /// The folder with `rust-toolchain.toml` (default: this checkout's root).
     #[arg(long)]
     pub root: Option<PathBuf>,
-}
-
-/// The `channel` of a `rust-toolchain.toml`'s text.
-pub fn channel_of(text: &str) -> Option<String> {
-    let t: toml::Table = text.parse().ok()?;
-    t.get("toolchain")?.get("channel")?.as_str().map(str::to_string)
 }
 
 /// Whether a channel names one release (`1.100.0`), not a moving one.

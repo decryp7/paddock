@@ -145,6 +145,9 @@ mod tests {
         fn landing(&self, _: &str) -> Landing {
             self.0.clone()
         }
+        fn mains_tool(&self) -> Result<(), String> {
+            Err("not used by the guard".into())
+        }
     }
 
     /// main: one-two; `side` forks from one (so two is not its ancestor).

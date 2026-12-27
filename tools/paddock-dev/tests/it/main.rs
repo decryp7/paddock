@@ -70,6 +70,7 @@ mod command_rules;
 mod conformance_js_cases;
 mod contracts;
 mod coverage_gate;
+mod coverage_profiles;
 mod deny_flags;
 mod dev_bin;
 mod dev_kit_steps;
