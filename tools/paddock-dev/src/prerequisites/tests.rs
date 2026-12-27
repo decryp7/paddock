@@ -8,6 +8,7 @@ use super::{lock, ready_locked};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A register of invented entries, one of each kind: a keyed eager one, a dependent on-demand one, a self-checking one and a machine tool.
 const REG: &str = r#"
@@ -436,7 +437,7 @@ fn a_second_preparer_waits_for_the_lock_then_finds_everything_current() {
         let runs: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
-                    let lines = ready_locked(&r, &ids(&["base", "built"]), h, s, &|_| {}).unwrap();
+                    let lines = ready_locked(&r, &ids(&["base", "built"]), h, s, &AtomicBool::new(false), &|_| {}).unwrap();
                     lines.iter().filter(|l| l.verdict == Verdict::Prepared).count()
                 })
             })
@@ -451,7 +452,7 @@ fn a_second_preparer_waits_for_the_lock_then_finds_everything_current() {
 #[test]
 fn the_worktrees_lock_has_one_holder_that_names_itself() {
     let d = tempfile::tempdir().unwrap();
-    let held = lock(d.path(), &|_| {}).unwrap();
+    let held = lock(d.path(), &NOT_STOPPED, &|_| {}).unwrap();
     let file = d.path().join("ready.lock");
     let another = || {
         paddock_proc::waiting_lock::LockWait::new(&file, "another")
@@ -487,10 +488,13 @@ fn git_in(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+static NOT_STOPPED: AtomicBool = AtomicBool::new(false);
+
 fn real_host(root: &Path) -> super::Real<'static> {
     super::Real {
         root: root.to_path_buf(),
         state: root.join("state"),
+        stop: &NOT_STOPPED,
         log: &|_| {},
     }
 }
@@ -585,8 +589,35 @@ fn what_a_set_up_says_is_heard_while_it_runs_and_again_when_it_fails() {
             }
         };
         let cmd = paddock_proc::command(deps.program());
-        let ran = super::run_followed(cmd, &d.path().join("set-up.log"), "`deps`", &log);
+        let ran = super::run_followed(cmd, &d.path().join("set-up.log"), "`deps`", &AtomicBool::new(false), &log);
         assert_eq!(ran.is_ok(), ends, "{ran:?}");
         assert!(ends || ran.as_ref().is_err_and(|e| e.contains("held by pid 7")), "{ran:?}");
     }
+}
+
+/// A person's stop ends the set-up that runs with what it started, starts no other, and ends the wait for the worktree's lock.
+#[test]
+fn a_stop_ends_the_set_up_that_runs_and_starts_no_other() {
+    use paddock_testkit::{Actions, StandIn};
+    let d = tempfile::tempdir().unwrap();
+    let actions = Actions::new().stderr("here").sleeps(std::time::Duration::from_secs(50));
+    let deps = StandIn::new(d.path(), "deps").answers(actions).install().unwrap();
+    let stop = AtomicBool::new(false);
+    let log = |_: &str| stop.store(true, Ordering::SeqCst);
+    let cmd = paddock_proc::command(deps.program());
+    let ran = super::run_followed(cmd, &d.path().join("set-up.log"), "`deps`", &stop, &log);
+    assert_eq!(ran.unwrap_err(), "`deps` was stopped (Ctrl+C or a stop signal)");
+
+    let host = super::Real {
+        root: d.path().to_path_buf(),
+        state: d.path().join("state"),
+        stop: &stop,
+        log: &|_| {},
+    };
+    let next = host.run_setup("./dev --version").unwrap_err();
+    assert!(next.starts_with("not started, because this command was stopped"), "{next}");
+    assert!(!host.state.join("set-up.log").try_exists().unwrap());
+
+    let _held = lock(&host.state, &NOT_STOPPED, &|_| {}).unwrap();
+    assert!(lock(&host.state, &stop, &|_| {}).is_err());
 }

@@ -28,12 +28,17 @@ use run::{Host, Verdict};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Most output of a command kept (the tail names a failure).
 const OUTPUT_CAP: usize = 64 * 1024;
 /// The folder below the worktree's git dir that holds the lock and the stamps.
 const STATE: &str = "paddock-ready";
+
+/// How a command ended that a person stopped.
+const STOPPED: &str = "stopped (Ctrl+C or a stop signal)";
 
 /// Arguments of `dev worktree ready`.
 #[derive(Args, Debug)]
@@ -52,10 +57,11 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir.trim()).join(STATE))
 }
 
-/// Takes the lock of `dir`; `log` hears whom it waits for.
-pub fn lock(dir: &Path, log: &dyn Fn(&str)) -> Result<NamedLock, String> {
+/// Takes the lock of `dir`; `log` hears whom it waits for, and `stop` ends the wait.
+pub fn lock(dir: &Path, stop: &AtomicBool, log: &dyn Fn(&str)) -> Result<NamedLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     LockWait::new(&dir.join("ready.lock"), "./dev worktree ready")
+        .until(&|| stop.load(Ordering::SeqCst))
         .take(&mut |line| log(line))
         .map_err(|e| e.to_string())
 }
@@ -84,9 +90,9 @@ impl Follow {
 }
 
 /// Runs `cmd`, which writes into `file`, and hands each of its lines to `log` as it comes: a set-up that waits for another one's lock says there
-/// for whom. The caller holds the worktree's lock, so the file has one writer.
-fn run_followed(cmd: std::process::Command, file: &Path, what: &str, log: &dyn Fn(&str)) -> Result<(), String> {
-    use paddock_proc::{Outcome, Sink, run_waited};
+/// for whom. The caller holds the worktree's lock, so the file has one writer. `stop` ends `cmd` and what it started.
+fn run_followed(cmd: std::process::Command, file: &Path, what: &str, stop: &AtomicBool, log: &dyn Fn(&str)) -> Result<(), String> {
+    use paddock_proc::{Outcome, Sink, run_waited_noting};
     let made = std::fs::File::create(file).and_then(|_| std::fs::File::open(file));
     let file_read = made.map_err(|e| format!("cannot make {}: {e}", file.display()))?;
     let mut follow = Follow {
@@ -96,7 +102,7 @@ fn run_followed(cmd: std::process::Command, file: &Path, what: &str, log: &dyn F
     let unread = |e: std::io::Error| log(&format!("ready: what {what} says cannot be read: {e}"));
     let ran = std::thread::scope(|s| {
         // `deps` has ends of its own, and one that waits says so every minute.
-        let run = s.spawn(|| run_waited(cmd, crate::ci_tool::build_limits(), Sink::File(file.to_path_buf())));
+        let run = s.spawn(|| run_waited_noting(cmd, crate::ci_tool::build_limits(), Sink::File(file.to_path_buf()), stop, &|_| {}));
         while !run.is_finished() {
             // pace: a person reads along
             std::thread::sleep(Duration::from_millis(100));
@@ -115,6 +121,7 @@ fn run_followed(cmd: std::process::Command, file: &Path, what: &str, log: &dyn F
         .map_err(|e| format!("cannot start {what}: {e}"))?;
     let said = || crate::ci_tool::read_tail(file, 600).trim().to_string();
     match ran.outcome {
+        _ if ran.cancelled => Err(format!("{what} was {STOPPED}")),
         Outcome::Exited(s) if s.success() => Ok(()),
         Outcome::Exited(s) => Err(format!("{what} ended with {s}: {}", said())),
         Outcome::TimedOut | Outcome::OutputCap => Err(format!(
@@ -125,9 +132,16 @@ fn run_followed(cmd: std::process::Command, file: &Path, what: &str, log: &dyn F
     }
 }
 
-/// Makes what `ids` reach ready under the worktree's lock with `host`.
-pub fn ready_locked(reg: &Registry, ids: &[String], host: &dyn Host, state: &Path, log: &dyn Fn(&str)) -> Result<Vec<run::Line>, String> {
-    let _held = lock(state, log)?;
+/// Makes what `ids` reach ready under the worktree's lock with `host`; `stop` ends the wait for that lock.
+pub fn ready_locked(
+    reg: &Registry,
+    ids: &[String],
+    host: &dyn Host,
+    state: &Path,
+    stop: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<Vec<run::Line>, String> {
+    let _held = lock(state, stop, log)?;
     run::ready(reg, ids, host, log)
 }
 
@@ -135,6 +149,8 @@ pub fn ready_locked(reg: &Registry, ids: &[String], host: &dyn Host, state: &Pat
 struct Real<'a> {
     root: PathBuf,
     state: PathBuf,
+    /// Set when a person stops the command: the set-up that runs is ended, and none is started any more.
+    stop: &'a AtomicBool,
     /// Hears what a set-up prints.
     log: &'a dyn Fn(&str),
 }
@@ -199,6 +215,9 @@ impl Host for Real<'_> {
     }
 
     fn run_setup(&self, command: &str) -> Result<(), String> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(format!("not started, because this command was {STOPPED}"));
+        }
         let mut words = command.split_whitespace();
         let program = match words.next() {
             // This binary, not the worktree's `./dev` script: the script may first build paddock-dev for a tree that has none yet.
@@ -209,7 +228,7 @@ impl Host for Real<'_> {
         let mut cmd = paddock_proc::command(&program);
         cmd.args(words).current_dir(&self.root);
         std::fs::create_dir_all(&self.state).map_err(|e| format!("cannot make {}: {e}", self.state.display()))?;
-        run_followed(cmd, &self.state.join("set-up.log"), &format!("`{command}`"), self.log)
+        run_followed(cmd, &self.state.join("set-up.log"), &format!("`{command}`"), self.stop, self.log)
     }
 
     fn probe(&self, argv: &[String]) -> Result<String, String> {
@@ -224,8 +243,14 @@ impl Host for Real<'_> {
 
 /// Makes ready, in the worktree at `root` and for real, the eager entries (when `eager`) and the entries `extra` names, with what they
 /// require, in register order and once each. `Ok(None)`: the tree declares no register (another repository, a fixture), so there is
-/// nothing to prepare.
-pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) -> Result<Option<(Registry, Vec<run::Line>)>, String> {
+/// nothing to prepare. `stop` ends it.
+pub fn ready_in(
+    root: &Path,
+    extra: &[String],
+    eager: bool,
+    stop: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<Option<(Registry, Vec<run::Line>)>, String> {
     let Some(reg) = registry::load(root)? else {
         return Ok(None);
     };
@@ -239,10 +264,19 @@ pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) 
     let host = Real {
         root: root.to_path_buf(),
         state: state.clone(),
+        stop,
         log,
     };
-    let lines = ready_locked(&reg, &ids, &host, &state, log)?;
+    let lines = ready_locked(&reg, &ids, &host, &state, stop, log)?;
     Ok(Some((reg, lines)))
+}
+
+/// The flag that Ctrl+C or SIGTERM sets from now on. Without it this process would end and leave the set-up behind, which goes on waiting and
+/// then writes into the worktree.
+fn stopped_by_a_person() -> Arc<AtomicBool> {
+    let stop = Arc::default();
+    crate::stop_signals::stop_on_signals(&stop);
+    stop
 }
 
 /// What `worktree add` appends to its report: the eager prerequisites made in the new worktree at `root`. A failure is a warning with
@@ -250,7 +284,7 @@ pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) 
 /// declares no register.
 pub fn ready_note(root: &Path) -> String {
     let log = |l: &str| eprintln!("{l}");
-    match ready_in(root, &[], true, &log) {
+    match ready_in(root, &[], true, &stopped_by_a_person(), &log) {
         Ok(None) => String::new(),
         Ok(Some((reg, lines))) => format!("\n{}", run::render(&reg, &lines, "warning").join("\n")),
         Err(e) => format!(
@@ -267,7 +301,7 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
     let log = |l: &str| eprintln!("{l}");
     let started = Instant::now();
     // No `--needs`: the eager entries, what `worktree add` makes. With it: exactly what it names (and what those require).
-    let Some((reg, lines)) = ready_in(&root, &a.needs, a.needs.is_empty(), &log).map_err(|e| {
+    let Some((reg, lines)) = ready_in(&root, &a.needs, a.needs.is_empty(), &stopped_by_a_person(), &log).map_err(|e| {
         CliError::failure(format!("::error::worktree ready: {e}")).with_hint("Fix what it names; the register is docs/prerequisites.toml.")
     })?
     else {
@@ -316,6 +350,7 @@ pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
     let host = Real {
         root: root.to_path_buf(),
         state,
+        stop: &AtomicBool::new(false),
         log: &|_| {},
     };
     reg.entries
@@ -336,6 +371,7 @@ pub(crate) fn write_current_stamps(root: &Path, reg: &Registry, only: &[&str]) -
     let host = Real {
         root: root.to_path_buf(),
         state: state_dir(root)?,
+        stop: &AtomicBool::new(false),
         log: &|_| {},
     };
     for e in reg.entries.iter().filter(|e| !e.keys.is_empty() && only.contains(&e.id.as_str())) {

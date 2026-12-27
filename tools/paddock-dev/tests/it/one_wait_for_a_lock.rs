@@ -1,6 +1,9 @@
 //! Whoever waits for a file lock does it with `paddock_proc::waiting_lock` (roadmap 1807). A loop of its own had an end of its own, from 15 s to
 //! 90 minutes, and most did not say whom they waited for. The locks here guard what is replaced or deleted, so a file that loses its call
 //! turns this red too.
+//!
+//! It reads the shipped code of `tools/paddock-dev/src`, `crates/devkit-roadmap/src` and `crates/paddock-run/src/front`, no other folder. It goes
+//! by file: a second wait in a file that is listed, and one that goes, are not seen as long as another one stays in it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
