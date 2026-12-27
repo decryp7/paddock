@@ -175,6 +175,38 @@ fn a_wait_has_an_end_and_says_so() {
     assert_eq!(end(holder).0, Some(0));
 }
 
+/// The next step of that message names the process that holds the lock. The command is run here as the message prints it.
+#[cfg(windows)]
+#[test]
+fn the_command_in_the_message_finds_the_holder() {
+    let sides = sides!();
+    let lock = Lock::new();
+    let holder = lock.holder(&sides[0], "true");
+    let (_, _, err) = end(lock.run(&sides[1], "0", "echo in"));
+    let command = err
+        .split_once("in PowerShell: ")
+        .and_then(|(_, rest)| rest.split_once("), then run ./dev"))
+        .expect(&err)
+        .0;
+    let found = || {
+        let out = TestCommand::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let rows = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            .count();
+        (rows, text)
+    };
+    let (rows, text) = found();
+    assert_eq!(rows, 1, "`{command}` printed: {text}");
+    assert_eq!(end(holder).0, Some(0));
+    let (rows, text) = found();
+    assert_eq!(rows, 0, "nobody holds it any more: {text}");
+}
+
 /// "Another run holds it" is the only answer that is waited out. A lock that cannot be asked for is not a free one.
 #[test]
 fn a_lock_that_cannot_be_asked_for_ends_the_run_and_the_command_does_not_run() {

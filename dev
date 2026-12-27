@@ -703,7 +703,10 @@ under_lock_pl='
     print STDERR "dev: another run is $what on this host; waiting for it (lock $file, at most $most s).\n" unless defined $since;
     $since = time unless defined $since;
     if (time - $since >= $most) {
-      my $who = $^O eq "msys" || $^O eq "cygwin" ? "in PowerShell: Get-CimInstance Win32_Process | Where-Object Name -eq perl.exe | Select-Object ProcessId, CommandLine" : "lsof $file";
+      (my $name = $file) =~ s{.*[/\\]}{};
+      my $who = $^O eq "msys" || $^O eq "cygwin"
+        ? "in PowerShell: Get-CimInstance Win32_Process | Where-Object Name -eq perl.exe | Where-Object CommandLine -like \"*$name*\" | Select-Object ProcessId, CreationDate"
+        : "lsof $file";
       print STDERR "::error::./dev waited $most s for the lock $file. Next step: see which process holds it ($who), then run ./dev again.\n";
       exit 75;
     }
