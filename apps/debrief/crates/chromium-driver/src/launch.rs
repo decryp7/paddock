@@ -7,7 +7,7 @@ use crate::discover::{Browser, Flavor};
 use crate::page::Page;
 use crate::{Error, Result};
 use paddock_proc::Supervised;
-use paddock_proc::{ExitInfo, Liveness, Pace, Patience, ProcessId, StallReport, StartProbe, StartState, StartWatch, Watched};
+use paddock_proc::{ExitInfo, Leftover, Liveness, Pace, Patience, ProcessId, StallReport, StartProbe, StartState, StartWatch, Watched};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -328,7 +328,7 @@ impl Chromium {
         let temp = match browser_temp(&dir) {
             Ok(t) => t,
             Err(e) => {
-                cleanup(&dir, throwaway);
+                cleanup(&dir, throwaway, &Leftover::Nobody);
                 return Err(Error::Launch(format!("the browser's temp folder could not be created: {e}")));
             }
         };
@@ -342,7 +342,7 @@ impl Chromium {
         let mut process = match Supervised::spawn(cmd) {
             Ok(p) => p,
             Err(e) => {
-                cleanup(&dir, throwaway);
+                cleanup(&dir, throwaway, &Leftover::Nobody);
                 return Err(Error::Launch(e.to_string()));
             }
         };
@@ -376,8 +376,8 @@ impl Chromium {
             }
             Err(e) => {
                 alive.store(false, Ordering::Release);
-                process.kill().logged("the browser");
-                cleanup(&dir, throwaway);
+                let left = end_browser(&mut process);
+                cleanup(&dir, throwaway, &left);
                 Err(e)
             }
         }
@@ -482,22 +482,27 @@ impl Chromium {
             log::warn!("The browser did not quit within {grace:?} after Browser.close and is ended");
         }
         // Whatever is left of the process tree (helpers, or the browser itself when it ignored the request) ends now.
-        self.proc().kill().logged("the browser");
-        cleanup(&self.dir, self.throwaway);
+        let left = end_browser(&mut self.proc());
+        cleanup(&self.dir, self.throwaway, &left);
         exited
     }
 
     /// Ends the browser at once.
     pub fn kill(&mut self) {
+        self.end().logged("the browser");
+    }
+
+    /// [`Chromium::kill`], and who is left.
+    fn end(&mut self) -> Leftover {
         self.alive.store(false, Ordering::Release);
-        self.proc().kill().logged("the browser");
+        end_browser(&mut self.proc())
     }
 }
 
 impl Drop for Chromium {
     fn drop(&mut self) {
-        self.kill();
-        cleanup(&self.dir, self.throwaway);
+        let left = self.end();
+        cleanup(&self.dir, self.throwaway, &left);
     }
 }
 
@@ -522,8 +527,24 @@ fn watchdog(alive: Arc<AtomicBool>, timed_out: Arc<AtomicBool>, id: Option<Proce
     });
 }
 
-fn cleanup(dir: &Path, throwaway: bool) {
-    if throwaway {
+/// Ends the browser's tree now, and says who is left of it.
+fn end_browser(process: &mut Supervised) -> Leftover {
+    let left = process.kill();
+    #[cfg(test)]
+    let left = match tests::STAYS.get() {
+        true => Leftover::NotKnown("a test says so".into()),
+        false => left,
+    };
+    left
+}
+
+/// Removes a throwaway profile when nobody is `left` who may still use it. Debrief's sweep at a later start removes one that stays, a day after
+/// it was made and once this process is gone; it doesn't ask whether the browser still runs.
+fn cleanup(dir: &Path, throwaway: bool, left: &Leftover) {
+    if *left != Leftover::Nobody {
+        left.clone()
+            .logged(&format!("The browser (its profile {} stays for now)", dir.display()));
+    } else if throwaway {
         // Chrome may still be flushing for a moment after it was killed.
         for _ in 0..5 {
             if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
@@ -685,6 +706,11 @@ fn connect(
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
+        pub(super) static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// Default options with throwaway profiles below `base`.
     #[cfg(unix)]
     fn opts_in(base: &Path) -> LaunchOptions {
@@ -757,8 +783,8 @@ mod tests {
         let throwaway = unique_dir(base.path()).unwrap();
         let kept = base.path().join("kept");
         std::fs::create_dir(&kept).unwrap();
-        cleanup(&throwaway, true);
-        cleanup(&kept, false);
+        cleanup(&throwaway, true, &Leftover::Nobody);
+        cleanup(&kept, false, &Leftover::Nobody);
         assert!(!throwaway.exists());
         assert!(kept.exists());
     }
@@ -1190,6 +1216,31 @@ mod tests {
     /// The bound of a wait that should still be running: the browser is alive and only late.
     #[cfg(unix)]
     const STILL_WAITING: Duration = Duration::from_secs(40);
+
+    /// The profile is asked about at each end: a close, the drop after it, and a start that fails.
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_of_a_browser_that_may_still_run_stays() {
+        let (d, _fake, mut b) = launch_fake(crate::fake::Mode::Obey, 1);
+        let dir = b.dir.clone();
+        STAYS.set(true);
+        b.close_gracefully(Duration::from_secs(10));
+        assert!(dir.try_exists().unwrap(), "after the close");
+        drop(b);
+        assert!(dir.try_exists().unwrap(), "after the drop");
+        let exe = Browser {
+            flavor: crate::discover::Flavor::Chromium,
+            path: "/usr/bin/true".into(),
+        };
+        let left_by_a_failed_start = || {
+            let base = tempfile::tempdir_in(d.path()).unwrap();
+            assert!(Chromium::launch(&exe, &opts_in(base.path())).is_err());
+            std::fs::read_dir(base.path().join("profiles")).unwrap().count()
+        };
+        assert_eq!(left_by_a_failed_start(), 1);
+        STAYS.set(false);
+        assert_eq!(left_by_a_failed_start(), 0, "nobody was left of that one");
+    }
 
     /// Runs `op` on another thread while the fake holds the answer to `held` (after `hold`), and checks that `op` is still
     /// waiting `past` after the fake received the command; then releases the answer and returns `op`'s result. A fixed
