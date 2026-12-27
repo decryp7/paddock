@@ -609,36 +609,67 @@ pub mod probe {
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
 
-    #[cfg(unix)]
-    extern "C" fn crashed(sig: libc::c_int) {
-        // A stack that can't be read ends here, not in a hang.
-        unsafe { libc::alarm(20) };
-        unsafe { libc::signal(sig, libc::SIG_DFL) };
-        let mut names = Vec::new();
-        if let Ok(all) = std::fs::read_dir("/proc/self/task") {
-            for t in all.flatten() {
-                names.push(
-                    std::fs::read_to_string(t.path().join("comm"))
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string(),
-                );
-            }
+    /// Signal, address, thread and stack with nothing that allocates: the heap may be what is broken.
+    #[cfg(target_os = "linux")]
+    extern "C" fn crashed(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        use std::io::Write as _;
+        // SAFETY: only async-signal-safe calls; `backtrace` was called once in `arm`, so it loads nothing here.
+        unsafe {
+            libc::alarm(20);
+            libc::signal(sig, libc::SIG_DFL);
+            let mut name = [0u8; 16];
+            libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+            let mut line = [0u8; 160];
+            let mut out = &mut line[..];
+            let _ = write!(
+                out,
+                "PROBE signal {sig} address {:p} exit begun {} thread ",
+                (*info).si_addr(),
+                super::down()
+            );
+            let left = out.len();
+            libc::write(2, line.as_ptr().cast(), line.len() - left);
+            libc::write(2, name.as_ptr().cast(), libc::strnlen(name.as_ptr().cast(), 16));
+            libc::write(2, c"\nPROBE stack\n".as_ptr().cast(), 13);
+            let mut frames = [std::ptr::null_mut(); 96];
+            let n = libc::backtrace(frames.as_mut_ptr(), 96);
+            libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
+            libc::write(2, c"PROBE stack end\n".as_ptr().cast(), 16);
+            libc::raise(sig);
         }
-        let me = std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default();
-        eprintln!(
-            "PROBE signal {sig} on thread {:?}, exit begun: {}; threads {names:?}",
-            me.trim(),
-            super::down()
-        );
-        eprintln!("PROBE stack\n{}", std::backtrace::Backtrace::force_capture());
-        unsafe { libc::raise(sig) };
     }
 
     pub fn arm() {
-        #[cfg(unix)]
-        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
-            unsafe { libc::signal(sig, crashed as *const () as libc::sighandler_t) };
+        #[cfg(target_os = "linux")]
+        // SAFETY: a plain `sigaction` with a handler of the right form.
+        unsafe {
+            let mut first = [std::ptr::null_mut(); 1];
+            libc::backtrace(first.as_mut_ptr(), 1);
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = crashed as *const () as usize;
+            action.sa_flags = libc::SA_SIGINFO;
+            for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
+                libc::sigaction(sig, &action, std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// The frames of our own program as function and line (`addr2line`), when the machine has it.
+    fn named(text: &str) -> String {
+        let exe = std::env::current_exe().unwrap();
+        let at: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("debrief_app_lib"))
+            .filter_map(|l| Some(l.split_once("(+")?.1.split_once(')')?.0))
+            .collect();
+        let named = debrief_core::process::quiet_command("addr2line")
+            .args(["-Cfipe"])
+            .arg(exe)
+            .args(&at)
+            .output();
+        match named {
+            Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+            Err(e) => format!("addr2line did not start: {e}"),
         }
     }
 
@@ -671,7 +702,10 @@ pub mod probe {
                                 .skip(text[..text.floor_char_boundary(from)].chars().count())
                                 .take(9000)
                                 .collect();
-                            println!("PROBE copy {n} ({variant}) ended with {status}\n{part}");
+                            println!(
+                                "PROBE copy {n} ({variant}) ended with {status}\n{part}\nPROBE named\n{}PROBE end",
+                                named(&part)
+                            );
                         }
                     }
                 });

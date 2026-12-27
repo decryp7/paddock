@@ -1017,10 +1017,7 @@ mod tests {
 
     #[test]
     fn probe_crowd() {
-        debrief_store_duck::probe::crowd(
-            "lifecycle::tests::probe_copy",
-            &["as-it-is", "no-sleeping-job", "no-live-tail", "store"],
-        );
+        debrief_store_duck::probe::crowd("lifecycle::tests::probe_copy", &["as-it-is", "no-sleeping-job", "store"]);
     }
 
     /// PROBE: the store of [`quitting`] and its threads, without the Tauri app.
