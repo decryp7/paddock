@@ -10,7 +10,7 @@
 )]
 
 use crate::port::{Output, RunError, System, heard};
-use paddock_env::{EnvError, RepeatedFailure, There, there};
+use paddock_env::{RepeatedFailure, There, there};
 use paddock_proc::{Limits, Outcome};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -92,20 +92,6 @@ pub(crate) fn said(program: &str, out: &paddock_proc::Output) -> Result<Output, 
     )
 }
 
-/// The error of a write with the kind that the system gave, so a caller can tell missing rights from a full disk.
-fn with_its_kind(e: EnvError) -> std::io::Error {
-    let kind = match &e {
-        EnvError::Io { source, .. } => source.kind(),
-        EnvError::InvalidApp(_)
-        | EnvError::NoHome(_)
-        | EnvError::NewerVersion { .. }
-        | EnvError::ReadOnly { .. }
-        | EnvError::NotAnObject
-        | EnvError::Serialize(_) => std::io::ErrorKind::Other,
-    };
-    std::io::Error::new(kind, e)
-}
-
 impl System for RealSystem {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {
         let resolved = crate::privileged::system_tool(program).map_err(|e| {
@@ -143,11 +129,11 @@ impl System for RealSystem {
     }
 
     fn write(&mut self, path: &Path, text: &str) -> std::io::Result<()> {
-        paddock_env::write_atomic(path, text.as_bytes(), false).map_err(with_its_kind)
+        paddock_env::write_atomic(path, text.as_bytes(), false).map_err(std::io::Error::from)
     }
 
     fn write_private(&mut self, path: &Path, text: &str) -> std::io::Result<()> {
-        paddock_env::write_atomic(path, text.as_bytes(), true).map_err(with_its_kind)
+        paddock_env::write_atomic(path, text.as_bytes(), true).map_err(std::io::Error::from)
     }
 
     fn remove(&mut self, path: &Path) -> std::io::Result<()> {

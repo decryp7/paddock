@@ -6255,7 +6255,7 @@ And a removed unit file was taken for a service that doesn't run.
 **What we learned.**
 - When an answer has a third case, give it a name in the type at once. A number, a `bool` or a text beside it is forgotten by the next caller.
 - A text at the end of a chain says only what the value holds. When it isn't known, leave the sentence out and let the cause speak.
-- An error that is wrapped keeps its kind: `io::Error::new(source.kind(), e)`, not `io::Error::other(e)`, when somebody decides on it.
+- An error that is wrapped keeps its kind: `.map_err(std::io::Error::from)` (paddock-env has the conversion), not `io::Error::other(e)`, when somebody decides on it.
 - The file of a service says how it starts, not whether it runs. Ask the service manager.
 
 **Enforced by:** the types `Answer` and `CanStart`, whose callers match every case, and the tests of each place. No check finds a new `bool` for three
