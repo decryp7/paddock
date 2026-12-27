@@ -756,6 +756,8 @@ impl Scope {
             members: found,
             not_known,
         } = members(&rows, &unit);
+        #[cfg(all(test, unix))]
+        let not_known = tests::STRANGER.get().map_or(not_known, |id| vec![id]);
         if found.is_empty() {
             return (reports, not_known, left);
         }
@@ -1062,6 +1064,27 @@ mod tests {
             assert_eq!(folder.try_exists().unwrap(), named.is_some(), "{summary:?}");
             assert_eq!(summary.reports[0].how, how);
         }
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        /// The leader of a group in which somebody runs, and who has its number can't be read.
+        pub(super) static STRANGER: std::cell::Cell<Option<ProcessId>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_stays_while_it_is_not_known_whose_a_group_is() {
+        let base = tempfile::tempdir().unwrap();
+        let scope = Scope::new("stranger", base.path()).unwrap();
+        let folder = scope.folder().to_path_buf();
+        let _held = scope.start(child(Mode::Sleep)).unwrap();
+        STRANGER.set(own_id());
+        let summary = scope.finish();
+        STRANGER.set(None);
+        assert_eq!(summary.not_known, own_id().into_iter().collect::<Vec<_>>());
+        assert_eq!(summary.not_looked, None, "nothing else keeps it");
+        assert!(folder.try_exists().unwrap());
     }
 
     #[cfg(unix)]
