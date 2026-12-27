@@ -741,6 +741,11 @@ fn a_last_line_that_is_no_error_does_not_stand_as_one() {
         error.as_str().starts_with("no error found; it ended with: the cleaner was here"),
         "{error}"
     );
+    // The control: a line that says only that the tests failed is an error all the same, beside the test's name.
+    let log = log.map(|l| l.replace("the cleaner was here", "error: test run failed"));
+    w.red_job(9007, "crates", &log_of(&log.each_ref().map(String::as_str)));
+    let error = w.facts().errors[&9007].clone().unwrap().jobs.remove(0).error.unwrap();
+    assert!(error.as_str().starts_with("error: test run failed"), "{error}");
 }
 
 #[test]
