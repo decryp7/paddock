@@ -6274,5 +6274,5 @@ failed start, the next start of the app, "Clear" in Settings.
 - A record of something that stays is forgotten only when the thing is gone.
 - When a refusal has a new reason, look at what the window shows in that state. Debrief had the right text, and the button that leads to it was switched off.
 
-**Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change reaches. No check finds a new place that deletes without
+**Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change repaired. No check finds a new place that deletes without
 asking; what is still open is in roadmap 1839.
