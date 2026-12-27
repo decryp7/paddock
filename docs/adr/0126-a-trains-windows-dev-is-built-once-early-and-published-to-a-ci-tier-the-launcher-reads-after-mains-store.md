@@ -19,6 +19,16 @@
   (WP-1), the CI tier's store and writer (WP-2), the launcher's read of it (WP-3). A user step is a prerequisite of WP-2 (an organisation,
   a bot token and a secret; agents never write secrets).
 
+## Proposed amendment, 27 December 2026 (roadmap 1778): the host build lock is Windows' own
+
+This text counts on one build per host: whoever comes second waits "on the host build lock" (Measured, Context, Options, Decision 1 and 7). On Windows
+that did not hold. Git's Unix layer keeps a `flock` in a list of its own copy of Git, and since the action `git-private` each job may use a copy of its
+own. Two jobs held the lock at once and built the same tool twice (run 12351; measured in run 12361). The lock is now made with Cygwin's
+`F_LCK_MANDATORY`, so Windows keeps it and it holds between copies. Then the text above is right again as it stands.
+
+- **Failure:** "another run holds it" is waited out, at most 60 minutes. Every other error ends the run; nothing is built without the lock.
+- **Checked by:** `tools/paddock-dev/tests/it/dev_lock.rs`, on Windows with the holder and the waiter in different copies of Git.
+
 ## Measured
 
 From the Windows legs entry (`fix/windows-leg-time`, 13a0a0a5f) and the critical-path entry of 2026-11-29 in

@@ -8,9 +8,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
   the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
+- `./dev`, Windows: two runs never install a compiler at the same time any more. Before, a waiting run could take over from one that was still at work.
+- `./dev`, when it has waited too long for a lock, names the process that holds it, or says that it isn't known.
 - `./dev` says when a build waits for another one's folder, and for how long. Without a folder for the lock it builds nothing.
 - `./dev ci run-test` runs its job with main's published tool, also on a branch that changes the tool: the job no longer builds a second one first.
   The log and the result say whose tool ran. `--own-tool` takes the branch's own; a `measure/*` branch can't, and without main's tool it isn't started.
+- A `measure/*` branch starts no tool of its own in any CI job: `./dev` ends there before it builds or starts one, and `./dev ci dispatch` refuses such a
+  branch. This stops a mistake, not a person: a branch brings its own workflow file.
 - `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
   `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
 - `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.
