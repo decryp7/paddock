@@ -70,7 +70,7 @@ impl Leftover {
     }
 
     /// The answer by a new look at those it names. What was not known stays so.
-    pub(crate) fn again(self) -> Leftover {
+    pub fn again(self) -> Leftover {
         let (ids, others) = self.parts();
         Leftover::of(&ids).and(Leftover::made(Vec::new(), others))
     }

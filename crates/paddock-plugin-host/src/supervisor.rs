@@ -19,7 +19,7 @@ use crate::output::OutputSink;
 use crate::services::{HostServices, RunningTask};
 use crate::status::Status;
 use paddock_guard::{CallError, Failure, Guard};
-use paddock_ipc::{Child, ChildSpec, IpcError, Json, codes};
+use paddock_ipc::{Child, ChildSpec, IpcError, Json, Leftover, codes};
 use paddock_jobs::time::{Backoff, Retry};
 use paddock_plugin_api::compat::check_described;
 use paddock_plugin_api::extension::Contract;
@@ -53,6 +53,8 @@ struct State {
     described: Option<Described>,
     enabled: bool,
     settings: Option<Value>,
+    /// Who was left of its processes that were ended.
+    left: Leftover,
 }
 
 struct Inner {
@@ -102,6 +104,7 @@ impl Supervisor {
             described: None,
             enabled: installed.record.enabled,
             settings: None,
+            left: Leftover::Nobody,
         };
         Supervisor {
             inner: Arc::new(Inner {
@@ -203,9 +206,8 @@ impl Supervisor {
 
     /// Stops the process politely (closes its lifeline, then ends its tree). Not a fault.
     pub fn stop(&self) {
-        let child = self.take_child();
-        if let Some(child) = child {
-            child.stop(self.inner.cfg.stop_grace);
+        if let Some(child) = self.take_child() {
+            self.end_child(&child, self.inner.cfg.stop_grace);
         }
         self.inner.services.process_ended();
         let mut st = lock(&self.inner.state);
@@ -214,13 +216,43 @@ impl Supervisor {
         }
     }
 
+    /// [`Supervisor::stop`], and who is left of all its processes so far: its files must stay while it isn't known that nobody is.
+    pub(crate) fn end(&self) -> Leftover {
+        self.stop();
+        let left = std::mem::replace(&mut lock(&self.inner.state).left, Leftover::Nobody);
+        self.also_left(left.again());
+        lock(&self.inner.state).left.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_left(&self) {
+        lock(&self.inner.state).left = Leftover::Nobody;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> Arc<HostConfig> {
+        self.inner.cfg.clone()
+    }
+
+    /// `left` belongs to it, too, for example the processes of the version before.
+    pub(crate) fn also_left(&self, left: Leftover) {
+        let mut st = lock(&self.inner.state);
+        st.left = st.left.clone().and(left);
+    }
+
+    fn end_child(&self, child: &Child, grace: Duration) {
+        let left = child.end(grace);
+        left.clone().logged(&format!("plugin {}", self.inner.id));
+        self.also_left(left);
+    }
+
     fn take_child(&self) -> Option<Arc<Child>> {
         lock(&self.inner.state).child.take()
     }
 
     fn end_process(&self) {
         if let Some(child) = self.take_child() {
-            child.kill();
+            self.end_child(&child, Duration::ZERO);
         }
         self.inner.services.process_ended();
     }
@@ -421,12 +453,12 @@ impl Supervisor {
         let described = match self.describe_child(&child) {
             Ok(d) => d,
             Err(e) => {
-                child.kill();
+                self.end_child(&child, Duration::ZERO);
                 return Err(e);
             }
         };
         if let Err(r) = check_described(&self.inner.manifest, &described) {
-            child.kill();
+            self.end_child(&child, Duration::ZERO);
             return Err(self.refuse(r.to_string()));
         }
         let settings = lock(&self.inner.state).settings.clone();
@@ -986,7 +1018,7 @@ impl<C: Contract> Remote<C> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::installed::InstallRecord;
     use paddock_guard::{Quarantine, QuarantinePolicy};
@@ -996,7 +1028,7 @@ mod tests {
     use paddock_view::{Node, SCHEMA};
 
     /// The supervisor, its quarantine and the folder its outputs go to (kept by the caller for the whole test: it is removed on drop).
-    fn supervisor() -> (Supervisor, Arc<Quarantine>, tempfile::TempDir) {
+    pub(crate) fn supervisor() -> (Supervisor, Arc<Quarantine>, tempfile::TempDir) {
         let manifest = Manifest::parse(
             "format = 1\n[plugin]\nid = \"net.example.p\"\nname = \"P\"\nversion = \"1.0.0\"\npublisher = \"E\"\nprotocol = \"2.0\"\nbinary = \"p\"\ntargets = [\"x86_64-unknown-linux-gnu\"]\n",
         )

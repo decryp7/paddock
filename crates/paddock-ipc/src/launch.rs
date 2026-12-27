@@ -21,8 +21,8 @@ use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline};
 use paddock_proc::{
-    Cpu, KEPT_ENV, Liveness, MemoryCap, Patience, Reading, StartJudge, StartState, Supervised,
-    liveness_of, tree_cpu,
+    Cpu, KEPT_ENV, Leftover, Liveness, MemoryCap, Patience, Reading, StartJudge, StartState,
+    Supervised, liveness_of, tree_cpu,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -207,8 +207,14 @@ impl Child {
         lock(&self.stdin).take();
     }
 
-    /// Closes the connection and the lifeline, gives it `grace` to exit, then ends its tree. Idempotent.
+    /// Closes the connection and the lifeline, gives it `grace` to exit, then ends its tree. Idempotent. Who is left only gets into the log:
+    /// whoever deletes something afterwards that the child used takes [`Child::end`].
     pub fn stop(&self, grace: Duration) {
+        self.end(grace).logged("a child process");
+    }
+
+    /// [`Child::stop`], and who is left.
+    pub fn end(&self, grace: Duration) -> Leftover {
         self.peer.close();
         self.close_stdin();
         let end = Instant::now().checked_add(grace);
@@ -216,7 +222,7 @@ impl Child {
         while process.is_running() && end.is_some_and(|e| Instant::now() < e) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        process.kill().logged("a child process");
+        process.kill()
     }
 
     /// Ends its tree now.

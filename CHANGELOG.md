@@ -30,6 +30,7 @@ Conventional Commits; one semver tag for the whole repo.
   lost and the error was "could not be written". A user's own agent still gets the text with the file, because administrator rights are no help there.
 - `paddock-service`, Windows (breaking): when a step gave no answer and it isn't known whether the users can still start the service, the error no
   longer goes on with "only an administrator can start it". `End::Kept` carries a `CanStart` (as before, administrators, not known) in place of a `bool`.
+- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` stops it and answers with an error that says what to do.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
