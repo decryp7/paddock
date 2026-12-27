@@ -1205,11 +1205,11 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
 // Mac use too: a local run that died made a CI job fail with leaks it did not cause, and the CI tests wrote there too.
 
 /**
- * Runs conformance/ci/job-tmpdir.sh (the one implementation: the job-tmpdir action and job-isolation's acquire and release
- * call it) in a fake runner folder. The socket base goes under a scratch folder (PADDOCK_SOCKET_ROOT), never the real /tmp.
+ * Runs conformance/ci/job-tmpdir.sh (the job-tmpdir action calls it) in a fake runner folder. The socket base goes under a scratch
+ * folder (PADDOCK_SOCKET_ROOT), never the real /tmp.
  */
 function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(makeTempDir('paddock-job-tmpdir-')), extra = {} } = {}) {
-  if (mode !== 'sweep') mkdirSync(join(root, 'runner-temp'), { recursive: true });
+  mkdirSync(join(root, 'runner-temp'), { recursive: true });
   mkdirSync(join(root, 'sockets'), { recursive: true });
   const envFile = join(root, 'github-env');
   if (!existsSync(envFile)) writeFileSync(envFile, '');
@@ -1287,7 +1287,7 @@ function fakeDiskutil(root, internal) {
   return bin;
 }
 
-test('job-tmpdir: on macOS an external work volume gets the job folder on the internal disk, logged with its reason, removed and swept', () => {
+test('job-tmpdir: on macOS an external work volume gets the job folder on the internal disk, logged with its reason, and removed', () => {
   const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
   const bin = fakeDiskutil(root, 'false');
   const internal = join(root, 'internal-tmp');
@@ -1309,15 +1309,6 @@ test('job-tmpdir: on macOS an external work volume gets the job folder on the in
   assert.equal(rm.status, 0, rm.stderr);
   assert.ok(!existsSync(want), 'the internal job folder goes at the end of the job');
   assert.ok(existsSync(runnerTemp), 'the runner folder is the runner\'s');
-  // sweep: a job killed before its remove, runner folder gone
-  const killed = runJobTmpdir('setup', { root, extra });
-  assert.equal(killed.status, 0, killed.stderr);
-  rmSync(runnerTemp, { recursive: true });
-  const sw = runJobTmpdir('sweep', { root, extra });
-  assert.equal(sw.status, 0, sw.stderr);
-  assert.ok(!existsSync(want), 'swept when the runner folder is gone');
-  assert.match(sw.stderr, /removed the internal job folder/);
-  assert.equal(readdirSync(internal).length, 0, 'the owner file goes too');
 });
 
 test('job-tmpdir: on macOS an internal volume keeps the runner folder, on other systems the check never runs', () => {
@@ -1354,49 +1345,6 @@ test('job-tmpdir: a socket folder that is a link, has another name or is outside
   }
   assert.ok(existsSync(join(elsewhere, 'keep')), 'nothing behind the link was removed');
   assert.ok(existsSync(join(sockets, 'other-name')));
-});
-
-test('job-tmpdir: sweep removes the socket folders of jobs whose folder is gone, and only those', () => {
-  const live = runJobTmpdir('setup');
-  const sockets = join(live.root, 'sockets');
-  const liveBase = live.exported.PADDOCK_SOCKET_BASE;
-  const dead = join(sockets, 'pd-deadjob1');
-  mkdirSync(dead, { mode: 0o700 });
-  writeFileSync(join(dead, '.owner'), `${join(live.root, 'work', 'gone', 'tmp')}\n`);
-  const noOwner = join(sockets, 'pd-noowner');
-  mkdirSync(noOwner, { mode: 0o700 });
-  const r = runJobTmpdir('sweep', { root: live.root });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(!existsSync(dead), 'its job folder is gone: removed');
-  assert.ok(existsSync(liveBase), 'a running job\'s folder stays');
-  assert.ok(existsSync(noOwner), 'no .owner: not ours to judge, kept');
-});
-
-test('job-tmpdir: sweep keeps the folders of a job whose folder cannot be looked at, and says so', () => {
-  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
-  const internal = join(root, 'internal-tmp');
-  // No user can look at a name this long, root neither.
-  const owner = join(root, 'x'.repeat(300), 'tmp');
-  const socket = join(root, 'sockets', 'pd-lockedjob');
-  const folder = join(internal, 'abc');
-  mkdirSync(folder, { recursive: true });
-  mkdirSync(socket, { recursive: true, mode: 0o700 });
-  const owned = (by) => {
-    writeFileSync(join(socket, '.owner'), `${by}\n`);
-    writeFileSync(join(internal, 'abc.owner'), `${by}\n`);
-  };
-  owned(owner);
-  const extra = { PADDOCK_INTERNAL_TMP_ROOT: internal };
-  const r = runJobTmpdir('sweep', { root, extra });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(existsSync(socket) && existsSync(folder) && existsSync(join(internal, 'abc.owner')), r.stderr);
-  assert.equal(r.stderr.match(/whether it is gone is not known \(File name too long\)/g)?.length, 2, r.stderr);
-  // A file stands where a folder on the way was: nothing can be below it, so the job folder is gone.
-  writeFileSync(join(root, 'file'), '');
-  owned(join(root, 'file', 'tmp'));
-  const gone = runJobTmpdir('sweep', { root, extra });
-  assert.equal(gone.status, 0, gone.stderr);
-  assert.ok(!existsSync(socket) && !existsSync(folder), gone.stderr);
 });
 
 /** The jobs of every workflow with the OS they run on: 'container' (a Linux container), 'host' (macOS or Windows) or 'none'. */

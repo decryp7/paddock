@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The job's own temp folder and socket folder: the one implementation (ER-22). The job-tmpdir action runs it in a job without
-# job-isolation (a Linux container); job-isolation's acquire and release run it on the host runners. Nothing else sets TMPDIR,
+# The job's own temp folder and socket folder, before `./dev` is there: the job-tmpdir action runs it as the first step of a job
+# without job-isolation and of build-jobs. On the host runners job-isolation does the same with `./dev ci isolation tmpdir`
+# (tools/paddock-dev/src/ci_isolation/tmpdir.rs), which also removes what killed jobs left. No other script or workflow sets TMPDIR,
 # TMP or TEMP (conformance/test/ci-actions.test.mjs).
 #
 #   job-tmpdir.sh setup    PADDOCK_JOB_TEMP and TMPDIR (TMP and TEMP on Windows) = the runner's per-job folder, $RUNNER_TEMP,
@@ -15,9 +16,6 @@
 #                          Access of the runner does not help (docs/lessons.md). The script logs the folder and the reason.
 #   job-tmpdir.sh remove   removes $PADDOCK_SOCKET_BASE (the runner removes its own folder), after the same check, and the
 #                          internal job folder (the runner does not know it).
-#   job-tmpdir.sh sweep    removes the pd-* folders under the root whose owner folder is gone (a job killed before its
-#                          remove), and the internal job folders (and their .owner files) whose runner folder is gone;
-#                          job-isolation's acquire runs it.
 #
 # The folder check: a real folder (not a link), owned by this user, directly under the root and named pd-*. Anything else
 # fails. Why the script exists: on a host runner the default temp folder is the runner user's own, which the developers' and
@@ -162,50 +160,11 @@ cmd_remove() {
   rm -rf "$base"
 }
 
-# is_gone <path>: whether the system says that nothing has this name. A path that cannot be looked at (a refused look, a lost grant for
-# the volume) is not gone: the job may run, so its folder stays, and one line says so. `[ -e ]` says "no" to both.
-is_gone() {
-  local said
-  if said="$(LC_ALL=C ls -d -- "$1" 2>&1 >/dev/null)"; then return 1; fi
-  case "$said" in
-    *": No such file or directory" | *": Not a directory") return 0 ;;
-  esac
-  echo "::warning::job-tmpdir: kept what belongs to $1: whether it is gone is not known (${said##*: }). Next: let the runner's user read it, or delete it by hand when no job runs" >&2
-  return 1
-}
-
-cmd_sweep() {
-  [ "${RUNNER_OS:-}" != Windows ] || return 0
-  local b owner iroot f d
-  iroot="$(internal_root)"
-  for f in "$iroot"/*.owner; do
-    [ -f "$f" ] || continue
-    owner="$(head -n 1 "$f")"
-    d="${f%.owner}"
-    if [ -n "$owner" ] && is_gone "$owner"; then
-      if [ -d "$d" ] && [ ! -L "$d" ]; then rm -rf "$d"; fi
-      rm -f "$f"
-      echo "job-tmpdir: removed the internal job folder $d (the runner folder $owner is gone)" >&2
-    fi
-  done
-  for b in "$root"/pd-*; do
-    ours "$b" || continue
-    [ -f "$b/.owner" ] || continue
-    owner="$(head -n 1 "$b/.owner")"
-    if [ -n "$owner" ] && is_gone "$owner"; then
-      stop_sccache_in "$b"
-      rm -rf "$b"
-      echo "job-tmpdir: removed $b (the job folder $owner is gone)" >&2
-    fi
-  done
-}
-
 case "$mode" in
   setup) cmd_setup ;;
   remove) cmd_remove ;;
-  sweep) cmd_sweep ;;
   *)
-    echo "::error::job-tmpdir: usage: job-tmpdir.sh setup, remove or sweep, not $mode" >&2
+    echo "::error::job-tmpdir: usage: job-tmpdir.sh setup or remove, not $mode" >&2
     exit 1
     ;;
 esac
