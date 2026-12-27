@@ -27,6 +27,11 @@ const CALLS_ENV: &str = "FAKE_BROWSER_CALLS";
 /// How often the fake looks at its control file and at its sockets.
 const TICK: Duration = Duration::from_millis(10);
 
+thread_local! {
+    /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
+    pub static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What the user does to the fake browser ([`FakeBrowser::act`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserAction {

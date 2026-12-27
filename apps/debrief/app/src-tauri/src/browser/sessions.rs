@@ -8,6 +8,7 @@ use super::renderer::{failed, ACCENT};
 use chromium_driver::launch::{LaunchOptions, Profile};
 use chromium_driver::{Chromium, Page, WindowBounds};
 use debrief_ai::browser::BrowserError;
+use paddock_proc::Leftover;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,15 +82,54 @@ pub struct Session {
     last_url: Mutex<Option<String>>,
     /// Why this browser got a throwaway profile although the kept one is on (told once; see [`Session::profile_note`]).
     profile_note: Option<String>,
-    /// This browser uses the kept research profile; released as soon as Debrief ends the browser ([`Session::close`],
+    /// This browser uses the kept research profile; released as soon as Debrief has ended the browser ([`Session::close`],
     /// [`Session::kill`]), not when the last holder lets go of the session: the watcher holds it for a moment on every
-    /// tick. Otherwise released when the session is dropped (after `chromium`).
+    /// tick. See [`KeptHold::release`] for a browser that can't be ended.
     kept: Mutex<Option<KeptHold>>,
 }
 
 /// The kept research profile is in use by a window's browser until this is dropped (then the listeners hear it); the
-/// second field is that window's label, for the log.
+/// second field is that window's label, for the log. Whoever ended a browser on it calls [`KeptHold::release`].
 struct KeptHold(std::sync::Weak<Inner>, String);
+
+impl KeptHold {
+    /// The browser on the profile was ended, and `left` says who is left of it. Unless that is nobody, the profile stays in use until
+    /// Debrief ends: the next browser gets a throwaway one, and the kept one can't be cleared.
+    fn release(self, left: &Leftover, how: &str) {
+        if *left == Leftover::Nobody {
+            log::info!("The research profile is free again: the AI browser of {} was {how}", self.1);
+            return;
+        }
+        log::warn!(
+            "The research profile stays in use until Debrief is restarted: the AI browser of {} may still run",
+            self.1
+        );
+        if let Some(inner) = self.0.upgrade() {
+            *crate::sync::lock(&inner.kept_user) = Some(KeptUser::MayStillRun);
+            inner.profile_changed();
+        }
+        // Its drop would free the profile. A browser never gets the profile again, so this happens once at most.
+        std::mem::forget(self);
+    }
+}
+
+/// Who uses the kept research profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeptUser {
+    /// The browser of this window.
+    Window(String),
+    /// A browser that Debrief gave up on.
+    MayStillRun,
+}
+
+impl std::fmt::Display for KeptUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeptUser::Window(owner) => write!(f, "the AI browser of {owner}"),
+            KeptUser::MayStillRun => f.write_str("an AI browser that could not be ended"),
+        }
+    }
+}
 
 impl Drop for KeptHold {
     fn drop(&mut self) {
@@ -150,22 +190,21 @@ impl Session {
     }
 
     fn kill(&self) {
-        crate::sync::lock(&self.chromium).kill();
-        self.release_kept("killed");
+        let left = crate::sync::lock(&self.chromium).kill();
+        self.release_kept(&left, "killed");
     }
 
     /// Closes the browser (gracefully, then by force) and removes its throwaway profile.
     fn close(&self, grace: Duration) {
-        crate::sync::lock(&self.chromium).close_gracefully(grace);
-        self.release_kept("closed");
+        let (_, left) = crate::sync::lock(&self.chromium).close_gracefully(grace);
+        self.release_kept(&left, "closed");
     }
 
-    /// The browser is ended: the kept research profile is free (the listeners hear it; no lock of ours is held then).
-    fn release_kept(&self, how: &str) {
+    /// The browser was ended: the kept research profile is free, if nobody is `left` (the listeners hear it; no lock of ours is held then).
+    fn release_kept(&self, left: &Leftover, how: &str) {
         let hold = crate::sync::lock(&self.kept).take();
         if let Some(hold) = hold {
-            log::info!("The research profile is free again: the AI browser of {} was {how}", hold.1);
-            drop(hold);
+            hold.release(left, how);
         }
     }
 
@@ -336,8 +375,8 @@ struct Inner {
     /// The folder of throwaway profiles, in Debrief's own local folder (none: no folder, no throwaway browser; never the
     /// shared temp folder).
     throwaway_base: RwLock<Option<PathBuf>>,
-    /// The window whose browser uses the kept profile now (one browser per profile; others get a throwaway one).
-    kept_user: Mutex<Option<String>>,
+    /// Whose browser uses the kept profile now (one browser per profile; others get a throwaway one).
+    kept_user: Mutex<Option<KeptUser>>,
     /// Why the kept profile was not used last time, until it is fine again or cleared.
     kept_problem: Mutex<Option<String>>,
     /// Reasons already told (each is told once, until the profile is cleared).
@@ -485,12 +524,19 @@ impl Renderers {
     pub fn clear_kept_profile(&self) -> Result<(), String> {
         // Held while clearing: no browser can take the profile meanwhile.
         let user = crate::sync::lock(&self.inner.kept_user);
-        if let Some(owner) = user.as_deref() {
-            log::info!("The research profile was not cleared: the AI browser of {owner} uses it");
-            return Err(
-                "The research profile is in use by the AI browser. Close its window (or wait for the research to finish), then clear it."
-                    .into(),
-            );
+        if let Some(user) = user.as_ref() {
+            log::info!("The research profile was not cleared: {user} uses it");
+            return Err(match user {
+                KeptUser::Window(_) => {
+                    "The research profile is in use by the AI browser. Close its window (or wait for the research to finish), then clear it."
+                }
+                // Debrief doesn't look for this browser after a restart, so ending it stands first.
+                KeptUser::MayStillRun => {
+                    "The AI browser of an earlier research could not be ended and may still use the research profile. Restart the computer (or \
+                     end that browser yourself, then restart Debrief), then clear the profile."
+                }
+            }
+            .into());
         }
         if let Some(k) = crate::sync::read(&self.inner.kept).as_ref() {
             super::profile::clear(&k.dir)?;
@@ -510,14 +556,14 @@ impl Renderers {
             return Ok((self.throwaway()?, None, None));
         };
         let mut user = crate::sync::lock(&self.inner.kept_user);
-        if let Some(other) = user.as_deref() {
+        if let Some(other) = user.as_ref() {
             // One browser per profile: Chrome locks it. Research runs one at a time, so this is another window's chat.
-            log::info!("The research profile is in use by the AI browser of {other}; the one of {owner} gets a throwaway profile");
+            log::info!("The research profile is in use by {other}; the one of {owner} gets a throwaway profile");
             return Ok((self.throwaway()?, None, None));
         }
         match super::profile::check(&kept.dir, kept.max_bytes) {
             super::profile::Check::Usable => {
-                *user = Some(owner.to_string());
+                *user = Some(KeptUser::Window(owner.to_string()));
                 drop(user);
                 *crate::sync::lock(&self.inner.kept_problem) = None;
                 self.inner.profile_changed();
@@ -699,11 +745,13 @@ impl Renderers {
             answers: *crate::sync::read(&self.inner.answers),
             ..LaunchOptions::default()
         };
-        let chromium = match Chromium::launch(&exe, &opts) {
+        let mut chromium = match Chromium::launch(&exe, &opts) {
             Ok(c) => c,
-            Err(e) if kept.is_some() => {
+            Err((e, left)) if kept.is_some() => {
                 // The kept profile would not start (damaged in a way the checks did not see): a throwaway one this time.
-                kept = None;
+                if let Some(hold) = kept.take() {
+                    hold.release(&left, "not started");
+                }
                 note = self.problem(format!(
                     "The browser did not start with the research profile ({e}), so this research used a throwaway profile. Clear it in Settings ▸ Web browser to start a fresh one."
                 ));
@@ -712,11 +760,20 @@ impl Renderers {
                     disk_cache_bytes: None,
                     ..opts
                 };
-                Chromium::launch(&exe, &throwaway).map_err(failed)?
+                Chromium::launch(&exe, &throwaway).map_err(|(e, _)| failed(e))?
             }
-            Err(e) => return Err(failed(e)),
+            Err((e, _)) => return Err(failed(e)),
         };
-        let page = chromium.start_page().map_err(failed)?;
+        let page = match chromium.start_page() {
+            Ok(page) => page,
+            Err(e) => {
+                let left = chromium.kill();
+                if let Some(hold) = kept {
+                    hold.release(&left, "killed");
+                }
+                return Err(failed(e));
+            }
+        };
         Ok(Arc::new(Session {
             chromium: Mutex::new(chromium),
             page,

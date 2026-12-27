@@ -124,7 +124,7 @@ fn renders_a_scripted_page_and_leaves_nothing_behind() {
     // The browser closes the way a user would close it, and its throwaway profile goes with it.
 
     // Stop ends the process; the throwaway profile is removed on drop.
-    b.kill();
+    assert_eq!(b.kill(), paddock_proc::Leftover::Nobody);
     assert!(!b.is_running());
     wait_exit(browser, "the stopped browser");
     drop(b);

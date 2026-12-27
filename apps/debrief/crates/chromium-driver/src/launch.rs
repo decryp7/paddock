@@ -299,26 +299,28 @@ fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
 
 /// Removes the `DevToolsActivePort` an earlier browser left in `dir`, so the wait for the new one reads only the new file. It
 /// judges no process: `dir` is a throwaway folder this launch just made, or the kept profile, which the caller holds for the
-/// whole launch (`KeptHold`: one browser per profile, so no live browser owns the file).
+/// whole launch and for as long as a browser on it may still run (`KeptHold`: one browser per profile, so no live browser owns the file).
 fn clear_port_file(dir: &Path) {
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
 }
 
 impl Chromium {
-    pub fn launch(exe: &Browser, opts: &LaunchOptions) -> Result<Chromium> {
+    /// On a failure also who is left of the browser: a caller that lends it a kept profile must know.
+    pub fn launch(exe: &Browser, opts: &LaunchOptions) -> std::result::Result<Chromium, (Error, Leftover)> {
         Self::launch_with(exe, opts, Sandbox::from_environment())
     }
 
     /// [`Chromium::launch`] with the sandbox decision made by the caller (tests run the root branch on any OS).
-    fn launch_with(exe: &Browser, opts: &LaunchOptions, sandbox: Sandbox) -> Result<Chromium> {
+    fn launch_with(exe: &Browser, opts: &LaunchOptions, sandbox: Sandbox) -> std::result::Result<Chromium, (Error, Leftover)> {
+        let nobody = |e| (e, Leftover::Nobody);
         let (dir, throwaway) = match &opts.profile {
             Profile::Throwaway(base) => (
-                unique_dir(base).map_err(|e| Error::Launch(format!("the profile folder could not be created: {e}")))?,
+                unique_dir(base).map_err(|e| nobody(Error::Launch(format!("the profile folder could not be created: {e}"))))?,
                 true,
             ),
             Profile::Persistent(p) => (p.clone(), false),
         };
-        std::fs::create_dir_all(&dir).map_err(|e| Error::Launch(format!("the profile folder could not be created: {e}")))?;
+        std::fs::create_dir_all(&dir).map_err(|e| nobody(Error::Launch(format!("the profile folder could not be created: {e}"))))?;
         clear_port_file(&dir);
         if let Some(c) = opts.accent {
             if let Err(e) = write_theme(&dir, c) {
@@ -329,7 +331,9 @@ impl Chromium {
             Ok(t) => t,
             Err(e) => {
                 cleanup(&dir, throwaway, &Leftover::Nobody);
-                return Err(Error::Launch(format!("the browser's temp folder could not be created: {e}")));
+                return Err(nobody(Error::Launch(format!(
+                    "the browser's temp folder could not be created: {e}"
+                ))));
             }
         };
         // The one constructor, as paddock-chromium launches it: counted for budget tests.
@@ -343,7 +347,7 @@ impl Chromium {
             Ok(p) => p,
             Err(e) => {
                 cleanup(&dir, throwaway, &Leftover::Nobody);
-                return Err(Error::Launch(e.to_string()));
+                return Err(nobody(Error::Launch(e.to_string())));
             }
         };
         // The lifetime watchdog runs from the spawn, so it is also the last-resort cap of a start that never ends.
@@ -378,7 +382,7 @@ impl Chromium {
                 alive.store(false, Ordering::Release);
                 let left = end_browser(&mut process);
                 cleanup(&dir, throwaway, &left);
-                Err(e)
+                Err((e, left))
             }
         }
     }
@@ -468,8 +472,8 @@ impl Chromium {
     }
 
     /// Closes the browser the way a user would (`Browser.close`), waits up to `grace` for it to exit, ends it by force
-    /// when it does not, and removes a throwaway profile. Returns true when it exited by itself.
-    pub fn close_gracefully(&mut self, grace: Duration) -> bool {
+    /// when it does not, and removes a throwaway profile. Returns whether it exited by itself, and who is left of it.
+    pub fn close_gracefully(&mut self, grace: Duration) -> (bool, Leftover) {
         self.alive.store(false, Ordering::Release);
         let _ = self.conn.call(None, "Browser.close", json!({}), grace.min(Duration::from_secs(2)));
         let end = Instant::now() + grace;
@@ -484,16 +488,11 @@ impl Chromium {
         // Whatever is left of the process tree (helpers, or the browser itself when it ignored the request) ends now.
         let left = end_browser(&mut self.proc());
         cleanup(&self.dir, self.throwaway, &left);
-        exited
+        (exited, left)
     }
 
-    /// Ends the browser at once.
-    pub fn kill(&mut self) {
-        self.end().logged("the browser");
-    }
-
-    /// [`Chromium::kill`], and who is left.
-    fn end(&mut self) -> Leftover {
+    /// Ends the browser at once, and says who is left of it.
+    pub fn kill(&mut self) -> Leftover {
         self.alive.store(false, Ordering::Release);
         end_browser(&mut self.proc())
     }
@@ -501,7 +500,7 @@ impl Chromium {
 
 impl Drop for Chromium {
     fn drop(&mut self) {
-        let left = self.end();
+        let left = self.kill();
         cleanup(&self.dir, self.throwaway, &left);
     }
 }
@@ -530,8 +529,8 @@ fn watchdog(alive: Arc<AtomicBool>, timed_out: Arc<AtomicBool>, id: Option<Proce
 /// Ends the browser's tree now, and says who is left of it.
 fn end_browser(process: &mut Supervised) -> Leftover {
     let left = process.kill();
-    #[cfg(test)]
-    let left = match tests::STAYS.get() {
+    #[cfg(any(test, feature = "test-support"))]
+    let left = match crate::fake::STAYS.get() {
         true => Leftover::NotKnown("a test says so".into()),
         false => left,
     };
@@ -542,8 +541,8 @@ fn end_browser(process: &mut Supervised) -> Leftover {
 /// it was made and once this process is gone; it doesn't ask whether the browser still runs.
 fn cleanup(dir: &Path, throwaway: bool, left: &Leftover) {
     if *left != Leftover::Nobody {
-        left.clone()
-            .logged(&format!("The browser (its profile {} stays for now)", dir.display()));
+        let stays = format!("The browser (its profile {} stays for now)", dir.display());
+        left.clone().logged(if throwaway { &stays } else { "The browser" });
     } else if throwaway {
         // Chrome may still be flushing for a moment after it was killed.
         for _ in 0..5 {
@@ -706,11 +705,6 @@ fn connect(
 mod tests {
     use super::*;
 
-    thread_local! {
-        /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
-        pub(super) static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
     /// Default options with throwaway profiles below `base`.
     #[cfg(unix)]
     fn opts_in(base: &Path) -> LaunchOptions {
@@ -746,7 +740,7 @@ mod tests {
                 .program()
                 .to_path_buf(),
         };
-        let e = Chromium::launch(&exe, &opts_in(base.path())).err().unwrap().to_string();
+        let e = Chromium::launch(&exe, &opts_in(base.path())).err().unwrap().0.to_string();
         let seen = std::fs::read_to_string(&seen)
             .unwrap_or_else(|_| panic!("the stand-in did not get to write its record (no temp folder?): {e}"));
         assert!(!e.contains("nonexistent"), "the temp folder did not exist: {e}");
@@ -799,7 +793,7 @@ mod tests {
         let e = Chromium::launch(&browser, &LaunchOptions::default())
             .err()
             .expect("no folder, no launch");
-        assert!(matches!(&e, Error::Launch(m) if m.contains("no folder was given")), "{e:?}");
+        assert!(matches!(&e.0, Error::Launch(m) if m.contains("no folder was given")), "{e:?}");
     }
 
     #[test]
@@ -1059,7 +1053,7 @@ mod tests {
         let e = Chromium::launch(&browser, &opts_in(base.path()))
             .err()
             .expect("a dead browser fails");
-        assert!(matches!(&e, Error::Launch(m) if m.contains("exited")), "{e:?}");
+        assert!(matches!(&e.0, Error::Launch(m) if m.contains("exited")), "{e:?}");
     }
 
     /// A process that stays alive doing nothing: a browser that never answers.
@@ -1143,7 +1137,7 @@ mod tests {
             ..opts_in(base.path())
         };
         let e = Chromium::launch(&browser, &opts).err().expect("the watchdog ends the start");
-        assert!(matches!(&e, Error::Launch(m) if m.contains("time limit")), "{e:?}");
+        assert!(matches!(&e.0, Error::Launch(m) if m.contains("time limit")), "{e:?}");
     }
 
     /// The probe reads the CPU time of the browser's tree by its identity, and it grows while the browser works.
@@ -1221,10 +1215,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_profile_of_a_browser_that_may_still_run_stays() {
+        use crate::fake::STAYS;
         let (d, _fake, mut b) = launch_fake(crate::fake::Mode::Obey, 1);
         let dir = b.dir.clone();
         STAYS.set(true);
-        b.close_gracefully(Duration::from_secs(10));
+        assert_ne!(b.close_gracefully(Duration::from_secs(10)).1, Leftover::Nobody);
         assert!(dir.try_exists().unwrap(), "after the close");
         drop(b);
         assert!(dir.try_exists().unwrap(), "after the drop");
@@ -1234,7 +1229,8 @@ mod tests {
         };
         let left_by_a_failed_start = || {
             let base = tempfile::tempdir_in(d.path()).unwrap();
-            assert!(Chromium::launch(&exe, &opts_in(base.path())).is_err());
+            let (_, left) = Chromium::launch(&exe, &opts_in(base.path())).err().expect("no browser");
+            assert_eq!(left == Leftover::Nobody, !STAYS.get());
             std::fs::read_dir(base.path().join("profiles")).unwrap().count()
         };
         assert_eq!(left_by_a_failed_start(), 1);
@@ -1421,7 +1417,7 @@ mod tests {
         let (dir, pid) = (b.profile_dir().to_path_buf(), b.pid().unwrap());
         assert!(dir.exists());
         // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-        assert!(b.close_gracefully(Duration::from_secs(40)), "it exited by itself");
+        assert!(b.close_gracefully(Duration::from_secs(40)).0, "it exited by itself");
         assert!(!dir.exists(), "the throwaway profile is gone");
         assert!(
             paddock_proc::presence(pid) == paddock_proc::Presence::Gone,
@@ -1435,7 +1431,7 @@ mod tests {
         let (_d, _fake, mut b) = launch_fake(crate::fake::Mode::IgnoreClose, 1);
         let dir = b.profile_dir().to_path_buf();
         let start = Instant::now();
-        assert!(!b.close_gracefully(Duration::from_millis(400)), "it had to be ended by force");
+        assert!(!b.close_gracefully(Duration::from_millis(400)).0, "it had to be ended by force");
         assert!(start.elapsed() < Duration::from_secs(5), "bounded");
         assert!(!b.is_running());
         assert!(!dir.exists());
@@ -1471,7 +1467,7 @@ mod tests {
             "the start page stays last: {args:?}"
         );
         assert_eq!(args.iter().filter(|a| *a == "about:blank").count(), 1, "{args:?}");
-        b.kill();
+        assert_eq!(b.kill(), Leftover::Nobody);
     }
 
     #[cfg(unix)]
@@ -1495,7 +1491,7 @@ mod tests {
         assert!(args.contains(&"--disk-cache-size=1234".to_string()), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some("about:blank"), "the start page stays last");
         // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-        assert!(b.close_gracefully(Duration::from_secs(40)));
+        assert!(b.close_gracefully(Duration::from_secs(40)).0);
         assert!(kept.is_dir(), "a kept profile is not removed");
     }
 
@@ -1591,7 +1587,7 @@ mod tests {
         fake.act(crate::fake::UserAction::DropConnection).unwrap();
         assert_eq!(wait_gone(&mut b, &p), Gone::Disconnected);
         assert!(matches!(p.evaluate("1"), Err(Error::Closed)));
-        b.kill();
+        assert_eq!(b.kill(), Leftover::Nobody);
     }
 
     #[test]
@@ -1601,6 +1597,6 @@ mod tests {
             path: "/nonexistent/chrome".into(),
         };
         let e = Chromium::launch(&exe, &LaunchOptions::default()).err().unwrap();
-        assert!(matches!(e, Error::Launch(_)));
+        assert!(matches!(e.0, Error::Launch(_)));
     }
 }
