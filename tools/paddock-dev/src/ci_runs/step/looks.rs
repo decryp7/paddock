@@ -72,7 +72,8 @@ impl Looks {
 }
 
 /// The line of a step with `--must-look` whose tests did not all look, from a job's log. Such a job is not measured, whatever else its tests
-/// say: a FLAKY test in it must not make it a job that may land.
+/// say: a FLAKY test in it must not make it a job that may land. Its limit: such a line that a test printed counts too. It is asked only about a
+/// job that failed, so that can hold back a landing and never let one through.
 pub(crate) fn said_in(log: &str) -> Option<String> {
     crate::plan_since::errors(log).into_iter().find(|line| line.starts_with(SAID))
 }
@@ -95,8 +96,9 @@ pub(crate) struct Blinds {
     pub not_known: Vec<String>,
 }
 
-/// The tests that could not look, of all steps of a job's log. Only the step's own words count: behind the sum of its tests, where no test
-/// prints any more, or as the last words of a step that ran none and left as "not measured" (`ci run-test` collects in a step of its own).
+/// The tests that could not look, of all steps of a job's log. Only the step's own words count: behind the sum of its tests, or as the last
+/// words of a step that ran none and left as "not measured" (`ci run-test` collects in a step of its own). nextest shows what a failed test
+/// printed a second time behind the sum, so the place alone does not tell; [`Blinds::take`] asks for the lines that only the step writes.
 pub(crate) fn blinds(log: &str) -> Blinds {
     #[derive(PartialEq)]
     enum At {
@@ -122,7 +124,6 @@ pub(crate) fn blinds(log: &str) -> Blinds {
         } else if line.starts_with("::group::Run ") {
             at = At::Outside;
             named.clear();
-        } else if at == At::Running {
         } else if NAMES.iter().any(|n| line.starts_with(n)) {
             named.push(line);
         } else if let Some(said) = said_at(&line, "::error::").or_else(|| said_at(&line, "::warning::")) {
@@ -159,8 +160,9 @@ fn said_at<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 impl Blinds {
-    /// Takes the tests of the closing line `said`. The line counts them, names them, and each has a line of its own in `named`; where one of the
-    /// three is missing, the line is not whole.
+    /// Takes the tests of the closing line `said`. The step counts them, names them, and writes a line of its own for each, which is in `named`.
+    /// The runner takes the indent of a test's output only from a command (`::error::`), so a test cannot write such a line. Where a test has
+    /// none, somebody else wrote the closing line, or a part of the log is missing: then it is not known.
     fn take(&mut self, said: &str, named: &[String]) {
         // The form is `not_measured::Read::summary`'s.
         static CLOSING: LazyLock<Regex> = LazyLock::new(|| {
@@ -179,13 +181,18 @@ impl Blinds {
                 .push(format!("its closing line counts {} tests and names {}", &c[1], names.len()));
         }
         for test in names {
-            let why = named
+            let own = named
                 .iter()
                 .find_map(|l| NAMES.iter().find_map(|n| l.strip_prefix(n)?.strip_prefix(test)?.strip_prefix(": ")));
-            self.tests.push(Blind {
-                test: test.into(),
-                why: why.unwrap_or("its reason is not in the log").into(),
-            });
+            match own {
+                Some(why) => self.tests.push(Blind {
+                    test: test.into(),
+                    why: why.into(),
+                }),
+                None => self.not_known.push(format!(
+                    "a line names {test} as one that could not look, but not the way a step does"
+                )),
+            }
         }
     }
 }
@@ -302,6 +309,23 @@ mod tests {
         let closing: Vec<&str> = closing.iter().map(String::as_str).collect();
         let inside = [&[STARTS][..], &closing, &[SUM]].concat();
         assert_eq!(blinds(&log(&[&inside], WHOLE)), Blinds::default());
+        // A test that runs nextest itself prints its first line and its sum, four places further in.
+        let nested = [
+            STARTS,
+            "        Starting 3 tests across 1 binary",
+            "         Summary [   0.100s] 3 tests run: 3 passed, 0 skipped",
+        ];
+        let nested = [&nested[..], &closing, &[SUM]].concat();
+        assert_eq!(blinds(&log(&[&nested], WHOLE)), Blinds::default());
+        // nextest shows a failed test's output again behind the sum, four places in; the runner takes the indent from the command only.
+        let again: Vec<String> = closing
+            .iter()
+            .map(|l| if l.starts_with("::") { (*l).into() } else { format!("    {l}") })
+            .collect();
+        let behind: Vec<&str> = [STARTS, SUM].into_iter().chain(again.iter().map(String::as_str)).collect();
+        let read = blinds(&log(&[&behind], WHOLE));
+        assert!(read.tests.is_empty(), "{read:?}");
+        assert!(read.not_known[0].contains("not the way a step does"), "{read:?}");
         // Nor is one that a program printed in a step without tests, unless the step ended with it, and as "not measured".
         let exit = |code: i32| format!("##[error]Process completed with exit code {code}.");
         for (end, tests) in [("more", 0), (&*exit(6), 2), (&*exit(1), 0)] {
@@ -327,15 +351,19 @@ mod tests {
             (read.tests.len(), read.not_known.join("; "))
         };
         assert_eq!(
-            odd("::warning::not measured: 3 tests (parts a, parts b); such"),
-            (2, "its closing line counts 3 tests and names 2".into())
+            odd("::warning::not measured: 2 tests (parts a); such"),
+            (1, "its closing line counts 2 tests and names 1".into())
         );
         assert_eq!(
             odd("::warning::not measured: 1 tests (parts a); 2 line(s) of the not-measured file could not be read; such"),
             (1, "a test was ended while it said that it could not look".into())
         );
         let unnamed = blinds(&log(&[&[STARTS, SUM, "::warning::not measured: 1 tests (parts a); such"]], WHOLE));
-        assert_eq!(unnamed.tests[0].why, "its reason is not in the log");
+        assert!(unnamed.tests.is_empty());
+        assert_eq!(
+            unnamed.not_known,
+            ["a line names parts a as one that could not look, but not the way a step does"]
+        );
     }
 
     #[test]

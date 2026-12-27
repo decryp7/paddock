@@ -12,10 +12,12 @@
 //! 2. the first error that a compiler or a linter gives with its place (`error: ..`, and below it ` --> src/a.rs:3:5`), with the place: cargo
 //!    goes on after it, and its last line can be a warning (run 12445);
 //! 3. the last rustc `error[E....]:` line;
-//! 4. the `failed (exit N): <command>` wrapper;
-//! 5. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
-//!    (of a PowerShell error its words, not the place below them);
-//! 6. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
+//! 4. the first line that begins with `error: ` and says more than that something failed (a linker's error or a build script's has no place);
+//! 5. the `failed (exit N): <command>` wrapper;
+//! 6. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
+//!    (of a PowerShell error its words, not the place below them). What the launcher says about the programs it ended is passed over, and a
+//!    warning is called one: `no error found; it ended with a warning: ..`;
+//! 7. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
 
 use crate::log_text::plain;
 use crate::nextest_log::without_passing_output;
@@ -93,7 +95,9 @@ pub fn placed_error(lines: &[String]) -> Option<(&str, &str)> {
     lines.iter().enumerate().find_map(|(at, l)| {
         let error = l.trim_start();
         let starts = error.starts_with("error: ") || error.starts_with("error[");
-        let below = starts.then(|| lines[at + 1..].iter().take(2))?;
+        // A warning that begins below the error has a place of its own.
+        let others = |l: &&String| !l.starts_with("warning") && !l.starts_with("error");
+        let below = starts.then(|| lines[at + 1..].iter().take(2).take_while(others))?;
         Some((error, below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
     })
 }
@@ -110,7 +114,49 @@ pub fn exit_line(lines: &[String]) -> Option<usize> {
     lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
 }
 
-/// The last thing a step said. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the words are taken.
+/// Whether `line` is an error of cargo or one of its tools that says what failed. These two say only that something did.
+fn plain_error(line: &str) -> bool {
+    line.strip_prefix("error: ")
+        .is_some_and(|said| !said.starts_with("could not compile ") && said != "test run failed")
+}
+
+/// The last thing a step said, in words: what the launcher says after the command is not among it, and a warning is no error.
+fn ended_with(body: &[String]) -> Option<String> {
+    // The lines of a warning, with those that belong to it: they are indented, or say how to help.
+    let mut within = false;
+    let warnings: Vec<bool> = body
+        .iter()
+        .map(|l| {
+            let more = l.trim().is_empty() || l.starts_with(' ') || l.starts_with("help: ") || l.starts_with("note: ") || l.contains(" | ");
+            within = l.starts_with("warning: ") || (within && more);
+            within
+        })
+        .collect();
+    let own = |at: &usize| !warnings[*at] && !body[*at].starts_with("launcher: ");
+    let warned = warnings.iter().rposition(|w| *w);
+    let warned = warned.and_then(|last| body[..=last].iter().rev().find_map(|l| l.strip_prefix("warning: ")));
+    let said: Vec<String> = (0..body.len()).filter(own).map(|at| body[at].clone()).collect();
+    let last = last_said(&said).map(|l| clip(l));
+    match (last, warned) {
+        (Some(last), None) => Some(last),
+        (Some(last), Some(_)) if last.starts_with("error: ") || !ends_in(&warnings, body) => Some(last),
+        (Some(last), Some(warning)) => Some(format!(
+            "no error found; it ended with a warning: {}, and before that: {last}",
+            clip(warning)
+        )),
+        (None, Some(warning)) => Some(format!("no error found; it ended with a warning: {}", clip(warning))),
+        // Only the launcher spoke.
+        (None, None) => last_said(body).map(|l| format!("no error found; it ended with: {}", clip(l))),
+    }
+}
+
+/// Whether the last line that is neither empty nor the launcher's is one of a warning.
+fn ends_in(warnings: &[bool], body: &[String]) -> bool {
+    let last = body.iter().rposition(|l| !l.trim().is_empty() && !l.starts_with("launcher: "));
+    last.is_some_and(|at| warnings[at])
+}
+
+/// The last line of `body`. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the words are taken.
 fn last_said(body: &[String]) -> Option<&String> {
     let last = body.iter().rposition(|l| !l.trim().is_empty())?;
     let powershell = body[last].trim_start().starts_with("+ FullyQualifiedErrorId");
@@ -138,17 +184,21 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
     if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
         return Some(clip(l));
     }
+    let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));
+    let code = code.map(|c| c.trim_end_matches('.'));
+    let with_code = |said: String| match code {
+        Some(code) => format!("{said} (step {step:?} exited with code {code})"),
+        None => said,
+    };
+    if let Some(l) = body.iter().find(|l| plain_error(l)) {
+        return Some(with_code(clip(l)));
+    }
     if let Some(t) = own(true) {
         return Some(clip(t));
     }
-    let code = lines[exit?]
-        .trim_start()
-        .trim_start_matches("##[error]")
-        .strip_prefix(RUNNER_EXIT)?
-        .trim_end_matches('.')
-        .to_string();
-    Some(match last_said(body) {
-        Some(last) => format!("{} (step {step:?} exited with code {code})", clip(last)),
+    let code = code?;
+    Some(match ended_with(body) {
+        Some(last) => with_code(last),
         None => format!("step {step:?} exited with code {code} and printed nothing"),
     })
 }
@@ -293,7 +343,62 @@ mod tests {
         );
         // A warning's place is none of an error above it.
         let far = ["error: something", "", "", "    --> shop/src/cart.rs:1:1", "the last word", exit];
-        assert_eq!(shown(&far), "the last word (step \"Clippy\" exited with code 101)");
+        assert_eq!(shown(&far), "error: something (step \"Clippy\" exited with code 101)");
+    }
+
+    /// A linker's error and a build script's have no place. And where there is no error, the last line is not called one.
+    #[test]
+    fn an_error_without_a_place_is_found_and_a_warning_is_not_called_one() {
+        let s = step("Build", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let shown = |lines: &[&str]| {
+            let exit = "##[error]Process completed with exit code 101.";
+            let log: String = lines
+                .iter()
+                .chain([&exit])
+                .map(|l| format!("2026-12-09T01:00:01.0Z {l}\n"))
+                .collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let warning = [
+            "warning: unused import: `a`",
+            " --> src/a.rs:1:5",
+            "  |",
+            "1 | use a;",
+            "help: remove it",
+        ];
+        let count = "error: could not compile `shop` (bin \"shop\") due to 1 previous error";
+        for error in [
+            "error: linking with `cc` failed: exit status: 1",
+            "error: failed to run custom build command for `shop v0.1.0 (/a)`",
+        ] {
+            let log = [&[error, "  = note: ld: library not found"][..], &[count], &warning].concat();
+            let want = format!("{error} (step \"Build\" exited with code 101)");
+            assert_eq!(shown(&log), want);
+            // The tool's line about the command says less.
+            assert_eq!(shown(&[&log[..], &["::error::failed (exit 101): cargo build"]].concat()), want);
+        }
+        let end = " (step \"Build\" exited with code 101)";
+        // Run 12452.
+        let launcher = "launcher: the step left 1 that is ended: ? (6906)";
+        let red = "error: test run failed";
+        assert_eq!(shown(&["fine", red, launcher]), format!("{red}{end}"));
+        assert_eq!(
+            shown(&[count, "warning: build failed, waiting for other jobs to finish..."]),
+            format!("{count}{end}")
+        );
+        assert_eq!(
+            shown(&[&warning[..], &["warning: `x` (manifest) generated 1 warning"]].concat()),
+            format!("no error found; it ended with a warning: `x` (manifest) generated 1 warning{end}")
+        );
+        assert_eq!(
+            shown(&[&["cannot open a.toml"][..], &warning].concat()),
+            format!("no error found; it ended with a warning: unused import: `a`, and before that: cannot open a.toml{end}")
+        );
+        assert_eq!(
+            shown(&[&warning[..], &["cannot open a.toml"]].concat()),
+            format!("cannot open a.toml{end}")
+        );
+        assert_eq!(shown(&[launcher]), format!("no error found; it ended with: {launcher}{end}"));
     }
 
     /// A step that could not look leaves with the tool's own code and says so. Each alone is another thing.

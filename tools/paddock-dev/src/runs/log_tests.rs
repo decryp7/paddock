@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, red_jobs, warnings_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, machines_not_known, programs_of, red_jobs, warnings_of};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -291,7 +291,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert_eq!(
         text,
-        "run 7: 1 of 4 jobs failed, 0 not measured, 0 not known, 1 cancelled, 1 did not run, 0 not finished\n\
+        "run 7: 1 of 4 jobs failed, 1 passed, 0 not measured, 0 not known, 1 cancelled, 1 did not run, 0 not finished\n\
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
@@ -334,7 +334,7 @@ fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say(
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert_eq!(
         text,
-        "run 7: 0 of 3 jobs failed, 0 not measured, 0 not known, 0 cancelled, 0 did not run, 0 not finished\n\
+        "run 7: 0 of 3 jobs failed, 3 passed, 0 not measured, 0 not known, 0 cancelled, 0 did not run, 0 not finished\n\
          Nothing failed. 1 test could not look. Of 2 jobs it is not known whether every test could look.\n\
          \n\
          crate (linux): 1 test could not look\n\
@@ -357,6 +357,17 @@ fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say(
     assert!(text.contains("\nNothing failed.\n"), "{text}");
 }
 
+/// A run whose jobs were all left out, or that has none, is not one in which nothing failed.
+#[test]
+fn a_run_without_a_job_that_ran_is_not_called_good() {
+    let mut f = Fake::default();
+    for jobs in [vec![], vec![job(4, "apps", "skipped", json!([]))]] {
+        serve(&mut f, "success", &jobs);
+        let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+        assert!(text.contains("\nNo job ran, so nothing is known.\n"), "{text}");
+    }
+}
+
 /// Each way to end that is no pass has its own word. The server knows only "failure" for the first two.
 #[test]
 fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed() {
@@ -372,7 +383,7 @@ fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed()
     f.log(3, &log_of(&["fine", OVER]));
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(
-        text.starts_with("run 7: 1 of 3 jobs failed, 1 not measured, 1 not known, 0 cancelled"),
+        text.starts_with("run 7: 1 of 3 jobs failed, 0 passed, 1 not measured, 1 not known, 0 cancelled"),
         "{text}"
     );
     assert!(
@@ -413,7 +424,10 @@ fn recorded_runs_say_not_measured_and_not_known() {
         errors(&mut client(&mut f), run, &[]).unwrap().1
     };
     let text = of(GREEN_BLIND_SHAPE, 12730);
-    assert!(text.starts_with("run 12730: 0 of 20 jobs failed, 0 not measured"), "{text}");
+    assert!(
+        text.starts_with("run 12730: 0 of 20 jobs failed, 19 passed, 0 not measured"),
+        "{text}"
+    );
     assert!(text.contains("\nNothing failed. 17 tests could not look.\n"), "{text}");
     let jobs: Vec<&str> = text
         .lines()
@@ -428,11 +442,13 @@ fn recorded_runs_say_not_measured_and_not_known() {
     let why = "\n  paddock-run shim::a_front_that_gets_no_helper_leaves_a_line_too: root is under no limit of processes. Next: ";
     assert!(text.contains(why) && !text.contains("its reason is not in the log"), "{text}");
     let text = of(RUN_TEST_BLIND_SHAPE, 12634);
-    assert!(text.starts_with("run 12634: 0 of 1 jobs failed, 1 not measured"), "{text}");
-    assert!(text.contains("but not every job was measured. 2 tests could not look.\n"), "{text}");
-    // The recording is older than the lines with the reasons.
     assert!(
-        text.contains("::eviction_passes_by_an_entry_that_cannot_be_removed: its reason is not in the log"),
+        text.starts_with("run 12634: 0 of 1 jobs failed, 0 passed, 1 not measured"),
+        "{text}"
+    );
+    assert!(text.contains("but not every job was measured. 2 tests could not look.\n"), "{text}");
+    assert!(
+        text.contains("::eviction_passes_by_an_entry_that_cannot_be_removed: root may remove it (next: run it as another user)"),
         "{text}"
     );
     let text = of("cut-log-success", 9510);
@@ -451,6 +467,9 @@ fn a_failed_try_without_a_time_of_day_is_looked_up_at_no_machine() {
     let red = |log: &str| super::log::red_tests(log, &failed, &Default::default()).len();
     assert_eq!(red(&format!("2026-12-26T09:16:44.0000000Z {line}\n")), 1);
     assert_eq!(red(&format!("{line}\n")), 0);
+    // nextest names it again behind its sum; that is no try.
+    let again = format!("2026-12-26T09:16:44.0000000Z {line}\n2026-12-26T09:20:00.0000000Z {line}\n");
+    assert_eq!(red(&again), 1);
 }
 
 /// The lines of run 11815, the paths shortened.
@@ -493,6 +512,29 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         json!(["shop::it network::a_refused_connection"])
     );
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
+    let asked = |f: &Fake| f.requested().iter().any(|url| url.contains("job-record-docs"));
+    assert!(asked(&f), "the control of the test below");
+    let red = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
+    let [(lines, value)] = &machines_not_known(&red, "no answer")[..] else {
+        panic!()
+    };
+    assert_eq!(lines, &["how the machines were is not known: no answer"]);
+    assert_eq!(value["notKnown"], "no answer");
+}
+
+/// Every record of the run is read for the machines, which takes seconds, so only when a test failed.
+#[test]
+fn without_a_failed_test_no_record_is_read_for_the_machines() {
+    let mut f = red_run();
+    errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(
+        !f.requested().iter().any(|url| url.contains("job-record-docs")),
+        "{:?}",
+        f.requested()
+    );
+    // Nor is anything said of machines nobody asked about.
+    let red = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
+    assert_eq!(machines_not_known(&red, "no answer"), [(Vec::new(), json!([]))]);
 }
 
 /// Run 12029: the view said "names neither a failed test nor an error" over a log that names two failed tests (24 of the 46 newest red runs

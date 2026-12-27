@@ -57,6 +57,9 @@ impl Failure {
             "failed (exit ",
             "error: test run failed",
             "error: could not compile",
+            // They do not say what the linker or the build script missed.
+            "error: linking with ",
+            "error: failed to run custom build command",
             "error: aborting due to",
             "error: process didn't exit successfully",
         ];

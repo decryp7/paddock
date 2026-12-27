@@ -608,6 +608,15 @@ fn machines_at_red(
     Ok(red.iter().map(|j| machines::at_red(&on, &j.name, &j.red_at)).collect())
 }
 
+/// What stands in the place of [`machines_at_red`] when the records cannot be asked for. A job without a failed test has no moment to ask about.
+pub(super) fn machines_not_known(red: &[RedJob], why: &str) -> Vec<(Vec<String>, Value)> {
+    let of = |j: &RedJob| match j.red_at.is_empty() {
+        true => (Vec::new(), json!([])),
+        false => (vec![format!("how the machines were is not known: {why}")], json!({"notKnown": why})),
+    };
+    red.iter().map(of).collect()
+}
+
 /// [`red_jobs`] as `runs log --errors` prints it.
 pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value, String), String> {
     let (
@@ -623,10 +632,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     let machines = match machines_at_red(c, run, &all, records, &red) {
         Ok(machines) => machines,
         // Why the run is red is known all the same.
-        Err(why) => {
-            let line = format!("how the machines were is not known: {why}");
-            red.iter().map(|_| (vec![line.clone()], json!({"notKnown": why}))).collect()
-        }
+        Err(why) => machines_not_known(&red, &why),
     };
     let of = chosen(&all, |j| &j.name, wanted)?;
     let passed: Vec<&TimedJob> = of
@@ -641,15 +647,17 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     let blind = count(&|e| *e == Ending::NotMeasured);
     let unknown = count(&|e| matches!(e, Ending::NotKnown(_)));
     let mut text = vec![format!(
-        "run {run}: {failed} of {jobs} jobs failed, {blind} not measured, {unknown} not known, {cancelled} cancelled, {left_out} did not run, \
-         {going} not finished"
+        "run {run}: {failed} of {jobs} jobs failed, {} passed, {blind} not measured, {unknown} not known, {cancelled} cancelled, \
+         {left_out} did not run, {going} not finished",
+        passed.len()
     )];
     let (could_not, blind_text) = blind_lines(&blinds);
-    let none_failed = match (failed, going, blind + unknown + cancelled) {
+    let none_failed = match (failed, going, blind + unknown + cancelled, passed.len()) {
         (1.., ..) => None,
-        (0, 1.., _) => Some("Nothing has failed so far."),
-        (0, 0, 1..) => Some("No job is known to have failed, but not every job was measured."),
-        (0, 0, 0) => Some("Nothing failed."),
+        (0, 1.., ..) => Some("Nothing has failed so far."),
+        (0, 0, 1.., _) => Some("No job is known to have failed, but not every job was measured."),
+        (0, 0, 0, 0) => Some("No job ran, so nothing is known."),
+        (0, 0, 0, 1..) => Some("Nothing failed."),
     };
     text.extend(none_failed.map(|none| std::iter::once(none.to_string()).chain(could_not).collect::<Vec<_>>().join(" ")));
     let mut rows = Vec::new();
@@ -718,7 +726,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         })
         .collect();
     let value = json!({
-        "run": run, "jobs": jobs, "cancelled": cancelled, "didNotRun": left_out, "notFinished": going, "failed": failed,
+        "run": run, "jobs": jobs, "passed": passed.len(), "cancelled": cancelled, "didNotRun": left_out, "notFinished": going, "failed": failed,
         "notMeasuredOrNotKnown": others, "tests": blinds,
     });
     Ok((value, text.join("\n")))

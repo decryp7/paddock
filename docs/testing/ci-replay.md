@@ -112,7 +112,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `run-test-counts-11224` | 11224 | a `--stress 20` run of 10 paddock-dev tests on the Linux runner (padded counters `[ 1/20]`; an earlier reader counted 11 of 20) | green; 20 passed, 0 not run for each of the 10 tests, counted from `junit.xml`, with no difference from the log (`run_test::reconcile`) |
 | `run-test-new-stress20` | 11407, 11406 | `ci run-test --new` at its default of 20: one new test, `x20`, on Linux and on Windows | green; the results file lists the one test 20 times under one name (no stress suffix) and the log counts 20 passes of it |
 | `run-test-masked-names` | 12188 | two tests on Linux whose names hold a word that is a secret of the runner: the log shows `***`, the results file the names | green, two tests |
-| `run-test-could-not-look` | 12634 | 20 tests on Linux that nextest passed; two of them say that they could not look, because root may read every folder (roadmap 1784) | not measured: "18 passed, not measured: 2 tests" with their names |
+| `run-test-could-not-look` | 12634 | 20 tests on Linux that nextest passed; two of them say that they could not look, because root may read every folder; its log was recorded again on 28 December 2026 for the lines with their reasons (roadmap 1784) | not measured: "18 passed, not measured: 2 tests" with their names |
 
 ## Test result files (user decision 398, 2026-12-13)
 

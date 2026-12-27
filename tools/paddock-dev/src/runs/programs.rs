@@ -131,6 +131,14 @@ impl StepView {
     }
 }
 
+#[cfg(test)]
+impl JobPrograms {
+    /// Nothing of a step is here.
+    pub(super) fn lose_a_step(&mut self) {
+        self.unrecorded.push(Gap::Unrecorded("a step".into()));
+    }
+}
+
 /// The tightest a machine was while a step ran. A number that was read for no sample is `None`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tight {
@@ -138,6 +146,8 @@ pub struct Tight {
     pub memory: Option<u64>,
     /// The least room on the disk of the step's folder.
     pub disk: Option<u64>,
+    /// How many readings do not say it: while the disk does not answer, none does.
+    pub without_disk: usize,
     /// The most programs of the step at once.
     pub programs: Option<u64>,
     /// The most threads of the step at once.
@@ -146,6 +156,15 @@ pub struct Tight {
     pub all_threads: Option<u64>,
     /// The longest the disk of the record needed for a small file.
     pub disk_answer: DiskAnswers,
+}
+
+/// ` (not measured in 119 of 120 readings)` behind a number that only some readings have. Empty when all have it, or none: then there is no
+/// number.
+pub(super) fn partly(without: usize, readings: usize) -> String {
+    if without == 0 || without == readings {
+        return String::new();
+    }
+    format!(" (not measured in {without} of {readings} readings)")
 }
 
 /// The longest answer of the record's disk in some readings, and how many of them have none.
@@ -167,9 +186,7 @@ impl DiskAnswers {
 
     /// ` (not measured in 119 of 120 readings)`; empty when every reading has one, or none: then the caller says "not measured".
     pub(super) fn gaps(&self) -> String {
-        let some = self.without > 0 && self.longest.is_some();
-        let text = || format!(" (not measured in {} of {} readings)", self.without, self.readings);
-        some.then(text).unwrap_or_default()
+        partly(self.without, self.readings)
     }
 
     /// Its keys for a program.
@@ -213,6 +230,7 @@ impl Tight {
             Some(Tight {
                 memory: least(t.memory, s.free_bytes),
                 disk: least(t.disk, s.disk_free_bytes),
+                without_disk: t.without_disk + usize::from(s.disk_free_bytes.is_err()),
                 programs: most(t.programs, s.step_programs),
                 threads: most(t.threads, s.step_threads),
                 all_threads: most(t.all_threads, s.all_threads),
@@ -225,9 +243,10 @@ impl Tight {
         let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
         let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
         format!(
-            "least memory free {}, least disk free {}; longest answer of the record's disk {}{}; at most: programs {}, their threads {}, threads of the machine {}",
+            "least memory free {}, least disk free {}{}; longest answer of the record's disk {}{}; at most: programs {}, their threads {}, threads of the machine {}",
             room(self.memory),
             room(self.disk),
+            partly(self.without_disk, self.disk_answer.readings),
             self.disk_answer.longest.map_or_else(|| "not measured".into(), disk_text),
             self.disk_answer.gaps(),
             count(self.programs),
@@ -428,6 +447,11 @@ impl StepView {
         self.gaps.is_empty()
     }
 
+    /// Whether lines of its record are missing: a reading can be among them.
+    pub(super) fn lines_missing(&self) -> bool {
+        self.gaps.iter().any(|g| !matches!(g, Gap::EndUnread))
+    }
+
     /// The tightest its machine was; `None` when the step was over before the first reading.
     fn tight(&self) -> Option<Tight> {
         Tight::of(self.readings.iter().map(|(_, s)| s))
@@ -517,6 +541,11 @@ impl JobPrograms {
         self.unrecorded.iter().chain(self.steps.iter().flat_map(|s| &s.gaps))
     }
 
+    /// Whether a step or a file of it is not here at all.
+    pub(super) fn lacks_a_step(&self) -> bool {
+        !self.unrecorded.is_empty()
+    }
+
     /// Whether all of the job's steps are here, each with all of its record. A sum over the steps of a job that is not whole leaves out
     /// work without a word.
     pub fn whole(&self) -> bool {
@@ -587,7 +616,7 @@ impl JobPrograms {
                 "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": cut(&s.gaps).map(Gap::why),
                 "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
                 "machine": s.tight().map(|m| json!({
-                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
+                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "readingsWithoutDiskFree": m.without_disk, "mostPrograms": m.programs, "mostThreads": m.threads,
                     "mostThreadsOfTheMachine": m.all_threads, "disk": m.disk_answer.json(),
                 })),
                 "end": s.end.as_ref().map(|e| json!({
