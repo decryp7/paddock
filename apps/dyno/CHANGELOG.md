@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start.
 - An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
 - When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source DynoHelper. The helper writes it there, without the names of accounts.
 - A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.

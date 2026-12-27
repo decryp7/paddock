@@ -14,7 +14,7 @@ use dyno_core::bench::unit::{self, UnitRecord};
 use dyno_core::bench::wire::{liveness, parse_line, Line, Liveness, PhaseProgress, WireError, MAX_LINE, MAX_LINES};
 use dyno_core::bench::{BenchKind, BenchStatus};
 use paddock_bench::Clock;
-use paddock_proc::Supervised;
+use paddock_proc::{Leftover, Supervised};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -88,8 +88,8 @@ pub enum Msg {
 pub trait ChildProcess {
     /// The next message, waiting up to `wait`.
     fn next(&mut self, wait: Duration) -> Msg;
-    /// Ends the child and everything it started, and reaps it. Idempotent.
-    fn end(&mut self);
+    /// Ends the child and everything it started, and reaps it; who is left. Idempotent.
+    fn end(&mut self) -> Leftover;
     /// How it ended, for the failure text and the log: the exit code and the tail of stderr.
     fn exit_note(&mut self) -> String;
 }
@@ -113,7 +113,7 @@ pub fn drive(child: &mut dyn ChildProcess, events: &dyn ChildEvents, clock: &dyn
     let mut result = None;
     loop {
         if let Some(stop) = events.stop() {
-            child.end();
+            child.end().logged("the benchmark");
             return stopped(&stop, kind);
         }
         match child.next(TICK) {
@@ -123,7 +123,7 @@ pub fn drive(child: &mut dyn ChildProcess, events: &dyn ChildEvents, clock: &dyn
                     lines += 1;
                 }
                 if lines > MAX_LINES {
-                    child.end();
+                    child.end().logged("the benchmark");
                     return BenchStatus::Failed {
                         reason: format!("The benchmark runner wrote more than {MAX_LINES} lines and was stopped."),
                     };
@@ -141,7 +141,7 @@ pub fn drive(child: &mut dyn ChildProcess, events: &dyn ChildEvents, clock: &dyn
                 }
             }
             Msg::Line(Err(e)) => {
-                child.end();
+                child.end().logged("the benchmark");
                 log::warn!("dyno-agent: benchmark {}: refused a line from the runner: {e}", kind.name());
                 return BenchStatus::Failed {
                     reason: format!("The benchmark runner sent something Dyno could not read ({e})."),
@@ -161,7 +161,7 @@ pub fn drive(child: &mut dyn ChildProcess, events: &dyn ChildEvents, clock: &dyn
         }
     }
     let note = {
-        child.end();
+        child.end().logged("the benchmark");
         child.exit_note()
     };
     match result {
@@ -228,52 +228,55 @@ pub trait UnitHandle: Send {
 }
 
 impl ProcessChild {
-    /// Starts `cmd`. The caller set the arguments; the pipes and the supervision are set here.
+    /// Starts `cmd`. The caller set the arguments; the pipes and the supervision are set here. An error says who is left, too.
     ///
     /// // rule 52 exception: ADR 0030. The child is deliberately NOT lowered (no `lower_priority`): a benchmark's result is
     /// the speed of the machine, and a lowered thread measures the scheduler. Only after a click, never scheduled.
-    pub fn spawn(mut cmd: std::process::Command, unit: Option<Box<dyn UnitHandle>>) -> std::io::Result<ProcessChild> {
+    pub fn spawn(mut cmd: std::process::Command, unit: Option<Box<dyn UnitHandle>>) -> Result<ProcessChild, (std::io::Error, Leftover)> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut sup = Supervised::spawn(cmd)?;
+        let mut sup = Supervised::spawn(cmd).map_err(|e| (e, Leftover::Nobody))?;
         let stdout = sup.take_stdout();
         let stderr_pipe = sup.take_stderr();
         let stdin = sup.take_stdin();
         let (tx, rx) = mpsc::channel();
         let tail = Arc::new(Tail::default());
         if let Some(out) = stdout {
-            std::thread::Builder::new().name("dyno-bench-read".into()).spawn(move || {
-                let mut reader = std::io::BufReader::new(out);
-                let mut buf = Vec::with_capacity(512);
-                let mut n = 0_usize;
-                loop {
-                    match read_line(&mut reader, &mut buf) {
-                        Ok(None) | Err(_) => break,
-                        Ok(Some(Err(()))) => {
-                            n += 1;
-                            // silent: the receiver is gone when the bench was abandoned; nobody reads the line
-                            #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-                            let _ = tx.send(Msg::Line(Err(WireError {
-                                line: n,
-                                reason: format!("longer than {MAX_LINE} bytes"),
-                            })));
-                            break;
-                        }
-                        Ok(Some(Ok(()))) => {
-                            n += 1;
-                            let text = String::from_utf8_lossy(&buf).into_owned();
-                            if text.trim().is_empty() {
-                                continue;
+            std::thread::Builder::new()
+                .name("dyno-bench-read".into())
+                .spawn(move || {
+                    let mut reader = std::io::BufReader::new(out);
+                    let mut buf = Vec::with_capacity(512);
+                    let mut n = 0_usize;
+                    loop {
+                        match read_line(&mut reader, &mut buf) {
+                            Ok(None) | Err(_) => break,
+                            Ok(Some(Err(()))) => {
+                                n += 1;
+                                // silent: the receiver is gone when the bench was abandoned; nobody reads the line
+                                #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+                                let _ = tx.send(Msg::Line(Err(WireError {
+                                    line: n,
+                                    reason: format!("longer than {MAX_LINE} bytes"),
+                                })));
+                                break;
                             }
-                            if tx.send(Msg::Line(parse_line(&text, n))).is_err() {
-                                return;
+                            Ok(Some(Ok(()))) => {
+                                n += 1;
+                                let text = String::from_utf8_lossy(&buf).into_owned();
+                                if text.trim().is_empty() {
+                                    continue;
+                                }
+                                if tx.send(Msg::Line(parse_line(&text, n))).is_err() {
+                                    return;
+                                }
                             }
                         }
                     }
-                }
-                // silent: the receiver is gone when the bench was abandoned; nobody waits for the end
-                #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-                let _ = tx.send(Msg::Eof);
-            })?;
+                    // silent: the receiver is gone when the bench was abandoned; nobody waits for the end
+                    #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+                    let _ = tx.send(Msg::Eof);
+                })
+                .map_err(|e| (e, sup.kill()))?;
         } else {
             // silent: the receiver is gone when the bench was abandoned; nobody waits for the end
             #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
@@ -281,15 +284,18 @@ impl ProcessChild {
         }
         if let Some(mut err) = stderr_pipe {
             let tail = tail.clone();
-            std::thread::Builder::new().name("dyno-bench-stderr".into()).spawn(move || {
-                let mut chunk = [0_u8; 1024];
-                while let Ok(n) = err.read(&mut chunk) {
-                    if n == 0 {
-                        break;
+            std::thread::Builder::new()
+                .name("dyno-bench-stderr".into())
+                .spawn(move || {
+                    let mut chunk = [0_u8; 1024];
+                    while let Ok(n) = err.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                        tail.push(&chunk[..n]);
                     }
-                    tail.push(&chunk[..n]);
-                }
-            })?;
+                })
+                .map_err(|e| (e, sup.kill()))?;
         }
         Ok(ProcessChild {
             sup,
@@ -327,12 +333,13 @@ impl ChildProcess for ProcessChild {
         }
     }
 
-    fn end(&mut self) {
-        if let Some(u) = self.unit.as_mut() {
+    fn end(&mut self) -> Leftover {
+        if let Some(mut u) = self.unit.take() {
             u.stop();
         }
         self.stdin = None;
-        self.sup.kill().logged("the benchmark");
+        // On Linux with a user session the child is `systemd-run`: this speaks of that one, and the unit's own processes were stopped above.
+        self.sup.kill()
     }
 
     fn exit_note(&mut self) -> String {
@@ -431,8 +438,9 @@ mod tests {
             }
         }
 
-        fn end(&mut self) {
+        fn end(&mut self) -> Leftover {
             self.ended = true;
+            Leftover::Nobody
         }
 
         fn exit_note(&mut self) -> String {

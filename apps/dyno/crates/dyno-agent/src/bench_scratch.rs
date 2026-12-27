@@ -1,9 +1,10 @@
 //! The disk test's scratch folder (ADR 0030 section 1): made by the agent inside a folder Dyno owns (the temp folder for the
 //! system drive, `<mount>/.dyno-bench-<run>` for another drive), recorded with its identity before the child starts, and removed
-//! when the kind ends, whatever the child did. If the agent itself dies mid-run, the next start removes a folder only when the
+//! when the kind ends, whatever the child did, unless the child may still run. If the agent itself dies mid-run, the next start removes a folder only when the
 //! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
+use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -112,6 +113,15 @@ impl ScratchFolder {
     /// The folder.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The end of a run: removes the folder when nobody is `left` of the runner. Else it and its record stay, and the agent removes it at its
+    /// next start ([`cleanup_leftovers`]), without asking whether the runner has ended by then.
+    pub fn remove_unless_used(self, left: Leftover) {
+        if left != Leftover::Nobody {
+            left.logged("the benchmark (its scratch folder stays until the agent's next start)");
+            std::mem::forget(self);
+        }
     }
 }
 

@@ -98,7 +98,7 @@ fn a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_noth
         .to_path_buf();
     let records = dir.path().join("bench-units.json");
     let launcher = ProcessLauncher::with_units(&runner, &records);
-    let status = launcher.run(&request(&format!("t1-{}", std::process::id())), &Never);
+    let (status, _) = launcher.run(&request(&format!("t1-{}", std::process::id())), &Never);
     let BenchStatus::Unavailable { reason } = status else {
         panic!("{status:?}")
     };
@@ -142,7 +142,7 @@ fn cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left() {
         seen: AtomicBool::new(false),
         cancelled_at: Mutex::new(None),
     };
-    let status = launcher.run(&request(&run), &events);
+    let (status, _) = launcher.run(&request(&run), &events);
     let took = events.cancelled_at.lock().unwrap().expect("it cancelled").elapsed();
     assert!(
         matches!(status, BenchStatus::Stopped { ref reason } if reason == "Cancelled."),
