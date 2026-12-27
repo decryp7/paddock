@@ -926,12 +926,13 @@ pub fn descendants_of_all(roots: &[ProcessId]) -> Option<Vec<ProcessId>> {
 }
 
 /// Asks one process (not its group, which may contain the caller) to stop: SIGTERM, or a close request on Windows. Only
-/// while its pid still belongs to it. Returns whether the request was delivered.
+/// while its pid still belongs to it. Returns whether the request was, or may have been, delivered ([`ask_outcome`]).
 pub fn ask(id: ProcessId) -> bool {
     ask_outcome(id) == Ending::Ended
 }
 
-/// [`ask`] with what it found: `Ended` when the request was delivered, `Refused` when the process is the one named but the OS
+/// [`ask`] with what it found: `Ended` when the request was delivered, or may have been (Windows: the `taskkill` that sends it hung and was
+/// ended before it said so; the program then gets its time to end by itself, like one that was asked), `Refused` when the process is the one named but the OS
 /// did not take the request (Windows: a console process without a window cannot be closed politely; the caller may
 /// [`end`] it), `Gone` or `NotOurs` when nothing was sent because the pid is free or was handed on.
 pub fn ask_outcome(id: ProcessId) -> Ending {
@@ -2459,6 +2460,39 @@ mod tests {
         };
         assert_eq!(
             terminate_by(id, Duration::from_secs(5), &look, &|_| true),
+            Terminated::Gracefully
+        );
+    }
+
+    /// Only `taskkill`'s own exit code says that a program was not asked. After one that we ended it may have been, so it gets its grace.
+    #[test]
+    fn a_program_that_may_have_been_asked_to_close_gets_its_grace() {
+        use crate::Outcome;
+        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        for (taskkill, asked) in [
+            (Outcome::fake_exit(0), true),
+            (Outcome::fake_exit(128), false),
+            (Outcome::TimedOut, true),
+            (Outcome::OutputCap, true),
+        ] {
+            assert_eq!(
+                crate::sys::may_have_been_asked(&taskkill),
+                asked,
+                "{taskkill:?}"
+            );
+        }
+        let looks = std::cell::Cell::new(0);
+        let look = |_: ProcessId| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                Presence::Running
+            } else {
+                Presence::Gone
+            }
+        };
+        let ask = |_: ProcessId| crate::sys::may_have_been_asked(&Outcome::TimedOut);
+        assert_eq!(
+            terminate_by(id, Duration::from_secs(5), &look, &ask),
             Terminated::Gracefully
         );
     }

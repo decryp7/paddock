@@ -518,9 +518,15 @@ pub fn pid_exists(_pid: u32) -> Exists {
     Exists::Refused
 }
 
-/// How long one `taskkill` may take.
-#[cfg(windows)]
-const TASKKILL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Whether the program may have got the close request, from the end of the `taskkill` that sent it. Its own exit code says yes or no. One
+/// that we ended said neither: the request can have been delivered before, so the program gets its time to end by itself.
+#[cfg(any(windows, test))]
+pub(crate) fn may_have_been_asked(taskkill: &crate::Outcome) -> bool {
+    match taskkill {
+        crate::Outcome::Exited(status) => status.success(),
+        crate::Outcome::TimedOut | crate::Outcome::OutputCap => true,
+    }
+}
 
 /// `taskkill.exe` by its absolute path in the system folder (never found through `PATH`, which a user can change).
 #[cfg(windows)]
@@ -535,7 +541,7 @@ fn taskkill_exe() -> std::path::PathBuf {
 /// A close request to `id` alone (`taskkill` without `/T` or `/F`: never a tree, whose members `taskkill` would find by
 /// parent pids that may have been handed on). A handle with `SYNCHRONIZE` is held across the `taskkill` call, after its
 /// creation time was checked: while it is open the process object, and so its pid, cannot be handed on, so the request
-/// reaches `id` or nobody. Returns who held the pid and whether the request was delivered.
+/// reaches `id` or nobody. Returns who held the pid and whether the request was, or may have been, delivered.
 #[cfg(windows)]
 pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -556,15 +562,11 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
         let sent = found == crate::Holder::Same && {
             let mut cmd = crate::command(taskkill_exe());
             cmd.args(["/PID", &id.pid().to_string()]);
-            // Bounded: a hung `taskkill` must not hold the caller (and the handle) for ever. A non-zero exit is the
-            // refusal: a console process without a window "can only be terminated forcefully".
+            // One that hangs is ended and must not hold the caller (and the handle) for ever. A non-zero exit is the refusal: a
+            // console process without a window "can only be terminated forcefully".
             let what = "A program could not be asked to close, because taskkill did not run";
-            paddock_env::known(
-                what,
-                // clock: matter — a hung taskkill must not hold the caller, who hears that nobody was asked
-                crate::run_bounded(cmd, crate::Limits::new(TASKKILL_LIMIT)),
-            )
-            .is_some_and(|o| matches!(o.outcome, crate::Outcome::Exited(s) if s.success()))
+            paddock_env::known(what, crate::run_bounded(cmd, crate::Limits::hang_guarded()))
+                .is_some_and(|o| may_have_been_asked(&o.outcome))
         };
         CloseHandle(h);
         (found, sent)
