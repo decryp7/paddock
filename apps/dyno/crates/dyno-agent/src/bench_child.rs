@@ -338,7 +338,7 @@ impl ChildProcess for ProcessChild {
             u.stop();
         }
         self.stdin = None;
-        // On Linux with a user session the child is `systemd-run`: this speaks of that one, and the unit's own processes were stopped above.
+        // On Linux with a user session the child is `systemd-run`: this speaks of that one, and the unit's own processes were only told to stop above.
         self.sup.kill()
     }
 
