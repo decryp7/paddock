@@ -907,5 +907,7 @@ the matter, `// clock: matter — <why>`** (ER-12). A slow machine then only tak
 `Limits::hang_guarded()`, `ToolCall`, `LockWait`, `wait_gone`. A good reason names what the time is: the longest that a person gave, the time to end by itself before it is ended, a
 number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none. A wait that ends without an answer says "not known",
 never "no". Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
-line by line): a time compared as `now > until`, one inside a program's arguments (`curl --max-time`), and whether the reason is a good one. Status: proposed (roadmap 1807, decision of
+line by line): a time compared as `now > until`, one inside a program's arguments (`curl --max-time`),
+`Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
+the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
 27 December 2026).

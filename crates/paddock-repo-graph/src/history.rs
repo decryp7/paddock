@@ -148,6 +148,10 @@ impl History for GitHistory {
     fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, GraphError> {
         check_rev(rev)?;
         let out = self.git(&["show", &format!("{rev}:{path}")])?;
+        // A git that we ended did not say that the file is absent.
+        if let Some(why) = out.unfinished() {
+            return Err(GraphError::History(format!("git show {why}")));
+        }
         out.success().then(|| whole(&out)).transpose()
     }
 
@@ -225,6 +229,23 @@ mod tests {
             let why = result.expect("it is an error").to_string();
             assert!(why.contains("left behind"), "{why}");
         }
+    }
+
+    /// Only git's own end says that the file is absent.
+    #[cfg(all(unix, feature = "git-history"))]
+    #[test]
+    fn a_git_that_was_ended_does_not_say_that_a_file_is_absent() {
+        let t = tempfile::tempdir().unwrap();
+        let git = t.path().join("git");
+        let answer = |script: &str| {
+            paddock_testkit::exe::write_program(&git, script).unwrap();
+            // clock: expires — the git that hangs says nothing for longer than this
+            let limit = std::time::Duration::from_secs(1);
+            let h = GitHistory::new(t.path()).stall(limit).with_program(&git);
+            h.file_at("a", "b")
+        };
+        assert!(answer("#!/bin/sh\nexec sleep 30\n").is_err());
+        assert_eq!(answer("#!/bin/sh\nexit 128\n").unwrap(), None);
     }
 
     #[test]

@@ -729,7 +729,7 @@ fn run_bounded_inner(
                     .map_or(guard, |w| guard.min(w.sample_interval()))
             }
         };
-        // clock: matter — a time that the caller gave and says why; or the next look, which ends nothing
+        // clock: matter — a time that the caller gave (C201 asks it for the reason, where it reads the caller); or the next look, which ends nothing
         match rx.recv_timeout(wait) {
             Ok(Event::Exit(s, child)) => status = Some((s, child)),
             Ok(Event::Drained) => pipes -= 1,
@@ -745,7 +745,7 @@ fn run_bounded_inner(
             Err(RecvTimeoutError::Timeout) if killed_at.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {
                 let why = match watch.as_mut() {
-                    // clock: matter — a time that the caller gave and says why
+                    // clock: matter — a time that the caller gave
                     Some(watch) if started.elapsed() < limits.timeout => {
                         watch.look(started.elapsed(), status.is_some(), seen(), || {
                             root.and_then(seams.look)

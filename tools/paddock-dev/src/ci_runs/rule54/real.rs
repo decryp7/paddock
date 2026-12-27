@@ -19,6 +19,7 @@ use std::time::Duration;
 const INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
+// clock: matter — the answer is then that it is not known whether the rerun started
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
@@ -291,7 +292,7 @@ pub fn rerun_failed_jobs(
         Outcome::Done { .. } => Ok(()),
         Outcome::Failed { detail, .. } => Err(detail),
         Outcome::TimedOut { last, .. } => Err(format!(
-            "the rerun did not start within {}: {last}",
+            "whether the rerun started is not known, the server did not show it within {}: {last}",
             crate::wait::fmt_duration(RERUN_START_MAX)
         )),
         Outcome::Broken { error, .. } => Err(error),

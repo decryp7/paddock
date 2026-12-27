@@ -51,13 +51,13 @@ end by the table above now. Three kinds of call differ:
 - **A build** (cargo, npm, a generator, a check in another worktree) may be silent for 30 minutes, as a step of `./dev run`, and has no spin
   (`ci_tool::build_limits`).
 - **A server that says nothing.** git and curl give up a connection on which less than 1 byte a second came for 5 minutes, and say so themselves
-  (`git_env::SILENT_SERVER`; `download.rs`). A download has no total time any more. npm has the same 5 minutes as its own default
+  (`git_env::NEVER_WAITS`; `download.rs`). A download has no total time any more. npm has the same 5 minutes as its own default
   (`fetch-timeout`, read from npm 11.19.1).
 - **The time is the matter:** a caller's `--max`, a number that is only shown, a cache that is left out when it is slow. These keep a fixed time,
   with the reason beside it (`// clock: matter — ...`).
 
 **A push that was cut** can have reached the server. The queue's, the trial's and the landing's push ask `git ls-remote` then: the commit is there, so the
-push is done; it is not there; or that is not known, and the message says how to look.
+push is done; it is not there yet, and can still arrive; or that is not known. In the last two cases the message says to look again before the next push.
 
 **A phase of `kept-clone` or `stable-workspace`** ends when nothing of it moves for its limit (15 and 5 minutes). Before, it ended after that time, whatever it
 did. While a program of the phase runs, the guard of that program judges it. Between programs the phase is alive as long as this process uses the processor

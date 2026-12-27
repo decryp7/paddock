@@ -92,9 +92,10 @@ impl OwnerMap {
         }
     }
 
-    /// A live reservation for `path`: its program is not proven gone.
-    pub fn is_pending(&self, path: &str) -> bool {
-        self.pending.iter().any(|(k, by)| same_path(k, path) && !by.has_ended())
+    /// The program that holds a live reservation for `path`: it is not proven gone.
+    pub fn pending_by(&self, path: &str) -> Option<ProcessId> {
+        let mut of_path = self.pending.iter().filter(|(k, _)| same_path(k, path));
+        of_path.find_map(|(_, by)| (!by.has_ended()).then_some(*by))
     }
 
     /// Every live reservation.
@@ -107,7 +108,7 @@ impl OwnerMap {
 
     /// Reserves `path` for the `add` that the program `by` runs; `false` when another reservation is alive.
     pub fn reserve(&mut self, path: &str, by: ProcessId) -> bool {
-        if self.is_pending(path) {
+        if self.pending_by(path).is_some() {
             return false;
         }
         self.pending.retain(|k, _| !same_path(k, path));
@@ -174,7 +175,8 @@ impl OwnerMap {
                 },
             );
         }
-        // A bare number is a reservation of a tool before 2026-12-27, which counted for 10 minutes.
+        // A bare number is a reservation of a tool before 2026-12-27, which counted for 10 minutes. While old and
+        // new tools run side by side, each drops the other's reservations when it writes; then only git stops two `add` of one path.
         let by = |v: &Value| parse_session(v.as_str()?);
         let pending = v
             .get("pending")
@@ -388,11 +390,11 @@ mod tests {
         let gone = parse_session(&format!("{}@1", me.pid())).unwrap();
         let mut m = OwnerMap::default();
         assert!(m.reserve("/w/a", me));
-        assert!(m.is_pending("/w/a"));
+        assert!(m.pending_by("/w/a").is_some());
         assert!(!m.reserve("/w/a", me));
         m.unreserve("/w/a");
         assert!(m.reserve("/w/a", gone), "nobody has it any more");
-        assert!(!m.is_pending("/w/a"), "a crashed add");
+        assert!(!m.pending_by("/w/a").is_some(), "a crashed add");
         assert!(m.reserve("/w/b", me));
         assert_eq!(m.pending_paths(), ["/w/b"]);
         assert!(m.reserve("/w/a", me));
@@ -403,9 +405,9 @@ mod tests {
         let (_d, s) = store();
         let me = ProcessId::of(std::process::id()).unwrap();
         s.update(|m| m.reserve("/w/a", me)).unwrap();
-        assert!(s.read().unwrap().is_pending("/w/a"));
+        assert!(s.read().unwrap().pending_by("/w/a").is_some());
         std::fs::write(s.file(), r#"{"version":1,"owners":{},"pending":{"/w/a":5}}"#).unwrap();
-        assert!(!s.read().unwrap().is_pending("/w/a"), "an older tool's");
+        assert!(!s.read().unwrap().pending_by("/w/a").is_some(), "an older tool's");
         std::fs::write(s.file(), r#"{"version":1,"owners":{}}"#).unwrap();
         assert!(s.read().unwrap().is_empty());
     }

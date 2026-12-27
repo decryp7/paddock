@@ -273,7 +273,8 @@ impl CargoCli {
     pub fn new(root: impl Into<std::path::PathBuf>) -> CargoCli {
         CargoCli {
             root: root.into(),
-            // It waits as long for the lock of another cargo as a build may be silent, and computes as long as it likes.
+            // It waits as long for the lock of another cargo as a build may be silent. One that only computes is ended
+            // after 60 minutes without output, reads or writes.
             limits: paddock_proc::Limits {
                 spin: None,
                 ..paddock_proc::Limits::hang_guarded()

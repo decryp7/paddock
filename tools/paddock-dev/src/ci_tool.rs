@@ -65,7 +65,8 @@ pub const NETWORK_ENV: &[&str] = &[
 /// How long nothing of a program that compiles or installs may move before it is ended: the `step_silence_min` of docs/runs.toml.
 pub const BUILD_STALL: Duration = Duration::from_secs(30 * 60);
 
-/// The limits of a program that compiles or installs: [`BUILD_STALL`], and no end for one that only computes (a long link prints nothing).
+/// The limits of a program that compiles or installs: [`BUILD_STALL`], and no spin (a long link prints nothing): one that
+/// only computes is ended after 60 minutes without output, reads or writes.
 pub fn build_limits() -> Limits {
     Limits {
         spin: None,
@@ -272,7 +273,7 @@ impl ToolCall {
 
     /// Ends it after this time, however well it gets on: only where the time itself is the matter, with the reason beside the call.
     pub fn timeout(mut self, timeout: Duration) -> ToolCall {
-        // clock: matter — the caller says why
+        // clock: matter — the caller says why; C201 asks each one in shipped code of the tool
         self.limits = Limits::new(timeout);
         self
     }
@@ -347,7 +348,7 @@ impl ToolCall {
             cmd.current_dir(dir);
         }
         if self.program == "git" {
-            cmd.envs(crate::git_env::SILENT_SERVER);
+            cmd.envs(crate::git_env::NEVER_WAITS);
         }
         for (k, v) in self.child_env(parent) {
             cmd.env(k, v);

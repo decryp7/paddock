@@ -136,9 +136,10 @@ fn git(env: &Env, dir: &Path, args: &[&str]) -> Result<(Option<i32>, String, Str
             let (stdout, stderr) = crate::git::answer(&out)?;
             Ok((s.code(), stdout, tail_text(&stderr, STDERR_TAIL)))
         }
-        _ => Err(out
-            .not_known()
-            .map_or_else(|| "git did not finish in time".to_string(), |why| format!("git {why}"))),
+        _ => Err(out.not_known().map_or_else(
+            || "git was ended, because it did not get on".to_string(),
+            |why| format!("git {why}"),
+        )),
     }
 }
 

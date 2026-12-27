@@ -215,7 +215,7 @@ pub struct GitTrain {
     pub answers: AnswersFn,
     /// The planner; [`run_planner`] outside the tests.
     pub planner: PlannerFn,
-    /// When a git command is ended: when nothing of it moves, also at a silent server ([`crate::git_env::SILENT_SERVER`]).
+    /// When a git command is ended: when nothing of it moves, also at a silent server ([`crate::git_env::NEVER_WAITS`]).
     pub limits: paddock_proc::Limits,
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
     /// the member gate: they try again on their next turn) sends the push at once, as before.

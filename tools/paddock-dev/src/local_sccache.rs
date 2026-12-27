@@ -2095,7 +2095,7 @@ fn restart_with_setup(
             },
         });
         let gone = std::time::Instant::now();
-        // clock: matter — after it the port is asked again, and that answer counts
+        // clock: matter — a stop that failed ends nothing, so its end can't be waited for; the message says that it may still be ending
         while listening(env) && gone.elapsed() < unbind_wait {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -2106,7 +2106,8 @@ fn restart_with_setup(
             && (look.listener_id)(port_n) == st.before
         {
             return Err(format!(
-                "the server on port {port} did not end after its stop ({}); the same process still listens ({}) and is left as it is. Next: end that process yourself, then run `./dev sccache restart` again",
+                "the server on port {port} did not end after its stop within {} ({}). Whether it is still ending is not known; the same process still listens ({}) and is left as it is. Next: run `./dev sccache restart` again in a minute. Only when it says the same then, end that process yourself first",
+                crate::wait::fmt_duration(unbind_wait),
                 st.note,
                 st.before.map_or_else(String::new, |id| format!("{id:?}"))
             ));

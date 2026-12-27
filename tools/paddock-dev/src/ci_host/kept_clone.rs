@@ -772,7 +772,7 @@ fn link_work_folder(kc: &Kc, ws: &Path, stable: &Path) -> Result<(), String> {
 enum Soft {
     /// It failed with this message.
     Failed(String),
-    /// It did not finish in time (the warning is already printed).
+    /// It did not get on and was ended (the warning is already printed).
     Hung,
 }
 use Soft::{Failed, Hung};

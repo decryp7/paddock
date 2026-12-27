@@ -106,6 +106,12 @@ pub fn pinned_unsupported() -> Option<&'static str> {
 }
 
 #[cfg(not(windows))]
+fn root_not_known(why: &str) -> CliError {
+    CliError::failure(format!("The worktree root is not known: {why}."))
+        .with_hint("Look at `git config --local --get paddock.worktreeRoot`, then run this again.")
+}
+
+#[cfg(not(windows))]
 fn pinned_worktree_root(from: &Path) -> Result<Option<PathBuf>, CliError> {
     let mut cmd = crate::git_env::git();
     paddock_env::clear_env(&mut cmd, &[]);
@@ -114,12 +120,15 @@ fn pinned_worktree_root(from: &Path) -> Result<Option<PathBuf>, CliError> {
     let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 16);
     let out = match paddock_proc::run_bounded(cmd, limits) {
         Ok(out) if out.success() => out,
-        Ok(_) | Err(_) => return Ok(None),
+        // Exit 1 is git's "nobody set it". Every other end is no answer.
+        Ok(out) if matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1)) => return Ok(None),
+        Ok(out) => {
+            let words = out.stderr().last_words();
+            return Err(root_not_known(out.unfinished().unwrap_or(words.trim())));
+        }
+        Err(e) => return Err(root_not_known(&format!("git cannot be run: {e}"))),
     };
-    let v = out.stdout().text().map_err(|cut| {
-        CliError::failure(format!("The worktree root is not known: {cut}."))
-            .with_hint("Look at `git config --local --get paddock.worktreeRoot`, then run this again.")
-    })?;
+    let v = out.stdout().text().map_err(|cut| root_not_known(&cut.to_string()))?;
     let v = v.trim();
     Ok((!v.is_empty()).then(|| PathBuf::from(v)))
 }
@@ -320,6 +329,22 @@ pub(crate) fn test_abs(unix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only git's exit 1 says that nobody set the root; a git that fails (here a folder that is not there) says nothing.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_git_that_fails_is_not_a_root_that_nobody_set() {
+        let t = tempfile::tempdir().unwrap();
+        let why = pinned_worktree_root(&t.path().join("gone")).unwrap_err().to_string();
+        assert!(why.contains("The worktree root is not known"), "{why}");
+        let made = paddock_testkit::TestCommand::new("git")
+            .args(["init", "-q"])
+            .arg(t.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(pinned_worktree_root(t.path()).unwrap(), None);
+    }
     use crate::worktree::git::git_at;
 
     use super::test_abs as abs;

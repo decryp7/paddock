@@ -79,7 +79,8 @@ pub fn run_waited_noting(
         .stall
         .map(|stall| RunWatch::new(stall, limits.spin, SILENT));
     let mut looked = Duration::ZERO;
-    // What an inherited output gets can't be counted. The program needs processor time for it, and that is seen.
+    // What an inherited output gets can't be counted. The program needs processor time for it, and that is seen: it is
+    // alive. But one that only prints there, and reads and writes no file, is silent for this look, and ends after 60 minutes.
     let bytes = || match written.as_ref().map(std::fs::File::metadata) {
         Some(Ok(file)) => file.len(),
         // The tree is looked at then, as for an inherited output
@@ -88,7 +89,7 @@ pub fn run_waited_noting(
     let status = loop {
         let left = limits.timeout.saturating_sub(started.elapsed());
         let cancelled = cancel.load(Ordering::SeqCst);
-        // clock: matter — a time that the caller gave and says why; or the next look, which ends nothing
+        // clock: matter — a time that the caller gave (C201 asks it for the reason, where it reads the caller); or the next look, which ends nothing
         let lost = match rx.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(status) => break status,
             // The waiter sends its word before it ends, so this is never seen. Without it nobody would hear of the program's end.

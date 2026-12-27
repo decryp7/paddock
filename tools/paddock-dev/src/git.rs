@@ -15,10 +15,21 @@ const MAX_OUTPUT: usize = 1 << 28;
 
 /// What a push that did not end well did after all. A push can be cut after the server took it, so the server is asked first (`has`: what
 /// `git ls-remote origin <reference>` prints) and nobody just pushes again. `failed` says how the push ended, `want` is the commit.
+///
+/// Only the line of `reference` itself counts, because a warning of git can stand before it. Another commit there, or none, is how it is at
+/// this moment: the server can still finish a push whose git was ended or gave up.
 pub fn push_settled(failed: &str, reference: &str, want: &str, has: Result<String, String>) -> Result<(), String> {
-    match has.as_deref().map(|text| text.split_whitespace().next()) {
+    let of_ref = |line: &str| {
+        line.split_once('\t')
+            .filter(|(_, r)| r.trim() == reference)
+            .map(|(id, _)| id.trim().to_string())
+    };
+    match has.map(|text| text.lines().find_map(of_ref)) {
         Ok(Some(there)) if there == want => Ok(()),
-        Ok(there) => Err(format!("{failed} (the server has {} at {reference})", there.unwrap_or("nothing"))),
+        Ok(there) => Err(format!(
+            "{failed} (the server has {} at {reference} now; a push that was cut can still arrive, so look with `git ls-remote origin {reference}` before you push again)",
+            there.as_deref().unwrap_or("nothing")
+        )),
         Err(why) => Err(format!(
             "{failed}; whether the server took it is not known ({why}). Look with `git ls-remote origin {reference}` before you push again"
         )),
@@ -673,10 +684,13 @@ mod tests {
     fn a_push_that_was_cut_is_judged_by_what_the_server_has() {
         let settled = |has| push_settled("git push timed out", "refs/heads/x", "abc", has);
         assert_eq!(settled(Ok("abc\trefs/heads/x\n".into())), Ok(()));
+        // A warning before the answer, and a longer name that ends the same.
+        let warned = "warning: redirecting to https://x/\n123\trefs/a/refs/heads/x\nabc\trefs/heads/x\n";
+        assert_eq!(settled(Ok(warned.into())), Ok(()));
         for (has, says) in [
             (
                 Ok("def\trefs/heads/x\n".to_string()),
-                "git push timed out (the server has def at refs/heads/x)",
+                "git push timed out (the server has def at refs/heads/x now; a push that was cut can still arrive",
             ),
             (Ok(String::new()), "the server has nothing at refs/heads/x"),
             (

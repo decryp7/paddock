@@ -237,6 +237,7 @@ pub(crate) fn plain_of(dir: &str) -> &str {
 }
 
 /// The longest the timeout guard may take to report its port.
+// clock: matter — without its port the job goes on with its local cache alone, and only takes longer
 const GUARD_START: Duration = Duration::from_secs(5);
 
 /// The timeout guard that was started.

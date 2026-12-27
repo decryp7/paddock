@@ -17,13 +17,20 @@ pub use paddock_repo_graph::GIT_REPO_VARS as REPO_VARS;
 pub fn git() -> Command {
     let mut cmd = paddock_proc::command("git");
     remove_from(&mut cmd);
-    cmd.envs(SILENT_SERVER);
+    cmd.envs(NEVER_WAITS);
     cmd
 }
 
-/// Makes git end a transfer in which not one byte came for five minutes (`paddock_proc::STALL`). A git that waits for a silent server uses no
+/// What keeps every git of ours from waiting for somebody: no question for a name or a password (nobody would see it, and git says itself
+/// what is missing), and the end of a silent server.
+///
+/// It makes git end a transfer in which not one byte came for five minutes (`paddock_proc::STALL`). A git that waits for a silent server uses no
 /// processor time worth the name, so this is what tells it from one that works.
-pub const SILENT_SERVER: [(&str, &str); 2] = [("GIT_HTTP_LOW_SPEED_LIMIT", "1"), ("GIT_HTTP_LOW_SPEED_TIME", "300")];
+pub const NEVER_WAITS: [(&str, &str); 3] = [
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_HTTP_LOW_SPEED_LIMIT", "1"),
+    ("GIT_HTTP_LOW_SPEED_TIME", "300"),
+];
 
 /// Removes them from one child's environment.
 pub fn remove_from(cmd: &mut Command) {
@@ -108,19 +115,19 @@ mod tests {
         assert_eq!(keys, ["GIT_EDITOR", "PATH"]);
     }
 
-    /// Both ways to start git end at a silent server, after as long as any program may stand still.
+    /// Both ways to start git ask nobody for a password, and end at a silent server after as long as any program may stand still.
     #[test]
-    fn every_git_gives_up_a_silent_server() {
-        assert_eq!(SILENT_SERVER[1].1, paddock_proc::STALL.as_secs().to_string());
+    fn every_git_asks_nobody_and_gives_up_a_silent_server() {
+        assert_eq!(NEVER_WAITS[2].1, paddock_proc::STALL.as_secs().to_string());
         let none = HashMap::new();
         for cmd in [git(), crate::ci_tool::ToolCall::new("git").command(&none)] {
-            for (name, value) in SILENT_SERVER {
+            for (name, value) in NEVER_WAITS {
                 let set = cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v);
                 assert_eq!(set, Some(std::ffi::OsStr::new(value)), "{name}");
             }
         }
         let other = crate::ci_tool::ToolCall::new("npm").command(&none);
-        assert!(!other.get_envs().any(|(k, _)| k == SILENT_SERVER[0].0));
+        assert!(!other.get_envs().any(|(k, _)| k == NEVER_WAITS[0].0));
     }
 
     #[test]

@@ -431,7 +431,7 @@ impl Shell<'_> {
         let start = Instant::now();
         let program = cmd.get_program().to_string_lossy().into_owned();
         let step = Step {
-            // clock: matter — the last end of a line in CI, below the job's own; a silent one is found by the judge of its record
+            // clock: matter — the last net of a line, 3 hours or what the caller gave: a job of CI ends before it, and a silent line is found by the judge of its record
             limit: Some(Duration::from_secs(self.max_secs)),
             ..Step::new(cmd, program, title, work)
         };

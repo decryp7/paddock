@@ -355,9 +355,12 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                         .with_hint("Pick a new name; the coordinator frees an old entry with `./dev worktree reassign`."),
                 );
             }
-            if map.is_pending(&k) {
-                return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
-                    .with_hint("Pick another name, or run it again once that command has finished."));
+            if let Some(by) = map.pending_by(&k) {
+                return Err(CliError::refused(format!(
+                    "{k} is being made by another `worktree add` right now (process {}).",
+                    by.pid()
+                ))
+                .with_hint("Pick another name, or run it again once that command has finished."));
             }
             check_nesting(repo, &k, map)?;
             if Path::new(&k).symlink_metadata().is_ok() {
