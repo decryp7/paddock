@@ -182,14 +182,27 @@ impl Systemd {
         }
     }
 
-    /// Writes the unit file and tells systemd; a packaged one is dpkg's. Whether another text was there, or may have been.
+    /// Writes the unit file and tells systemd; a packaged one is dpkg's. Whether an old program may still run from the unit.
     fn write_unit(&mut self) -> Result<bool, RegisterError> {
         if self.packaged {
             return Ok(false);
         }
         let text = self.definition();
-        let replaces = match there(self.sys.read(&self.unit_path)) {
-            There::No => false,
+        let old_may_run = match there(self.sys.read(&self.unit_path)) {
+            // Removed before, and perhaps its job never ended: only systemd can say it, and only before the new file is there.
+            There::No => {
+                let runs = self.activity();
+                // One that isn't known counts as running: `register` starts the service anyway, so a restart is the safe answer.
+                let may_run = match &runs {
+                    Ok(UnitActivity::Inactive | UnitActivity::Failed) => false,
+                    Ok(UnitActivity::Active | UnitActivity::Changing | UnitActivity::Unknown)
+                    | Err(_) => true,
+                };
+                if may_run {
+                    log::warn!(unit:% = self.unit_path.display(), runs:? = runs; "systemd: the unit has no file, and it runs or may run an old program; the service is restarted");
+                }
+                may_run
+            }
             There::Yes(old) => old != text,
             // What it said is not known, so an old program may run from it: the restart that follows is the safe answer.
             There::NotKnown(why) => {
@@ -201,7 +214,7 @@ impl Systemd {
             .write(&self.unit_path, &text)
             .map_err(|e| not_written(&self.unit_path, &e))?;
         self.checked(&["daemon-reload"])?;
-        Ok(replaces)
+        Ok(old_may_run)
     }
 
     /// An update that leaves the switch alone: never `enable`, and a unit that is off isn't started.
@@ -352,12 +365,12 @@ impl Backend for Systemd {
     }
 
     fn register(&mut self) -> Result<Inspection, RegisterError> {
-        let replaces = self.write_unit()?;
+        let old_may_run = self.write_unit()?;
         let unit = self.spec.unit_file_name();
         let mut late = self.started(&["enable", "--now", &unit])?;
-        // A unit that was there with another text keeps running its old program after `enable --now`: restart it, so the
-        // new version runs (registering over a running service is the one step that replaces it).
-        if replaces {
+        // A unit that runs keeps its old program after `enable --now`: restart it, so the new version runs (registering over a running
+        // service is the one step that replaces it).
+        if old_may_run {
             late = self.started(&["restart", &unit])?.or(late);
         }
         self.read_back(late, false)

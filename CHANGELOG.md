@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Services: each answer says what is true (roadmap 1822)
+
+- `paddock-service`, Linux: a unit whose file was removed while its program went on is restarted when it is registered again. Before, `enable --now` left the
+  old program running, and the install said that all was well. A unit that `systemctl is-active` calls inactive or failed is only started, as before.
+
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
 - `paddock-proc`, Linux: the end of a program whose programs keep starting one another could signal nobody and say that nobody was left, while they went
