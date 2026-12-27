@@ -841,7 +841,7 @@ impl Supervised {
     }
 
     /// Whether the child was told to end and hasn't, as far as this knows.
-    fn gave_up(&self) -> bool {
+    pub(crate) fn gave_up(&self) -> bool {
         self.left.is_some() && self.child.is_some()
     }
 
@@ -1039,7 +1039,7 @@ fn may_run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testchild::{Mode, child, lines};
     use std::io::{BufRead, BufReader, Read};

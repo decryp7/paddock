@@ -12,6 +12,7 @@ Conventional Commits; one semver tag for the whole repo.
   normally can still take these 5 minutes; before, it hung for good.
 - New: `Supervised::kill_saying`, where the caller hears whom it waits for, and `Terminated::ToldToEnd`: told to end, not known whether it has.
 - Asking `kill` a second time no longer says that nobody is left when a helper was left the first time.
+- The folder of a `Scope` stays when one of its programs may still run. Before, it was deleted under that program. The log names the folder.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
