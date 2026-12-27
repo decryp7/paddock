@@ -84,6 +84,9 @@ jobs:
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
       STRESS: ${{ inputs.stress }}
+      # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml and debrief.yml (ignored when not root).
+      PADDOCK_BROWSER_NO_SANDBOX: "1"
+      DEBRIEF_BROWSER_NO_SANDBOX: "1"
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
       # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
@@ -189,6 +192,14 @@ jobs:
           fi
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR${PADDOCK_CI_SLOT:+, kept by slot $PADDOCK_CI_SLOT for every job}"
 
+      # Debrief links the DuckDB that its fetch-libduckdb.sh pins; the image holds an older one, and a host none.
+      - name: libduckdb
+        if: ${{ success() && inputs.workspace == 'apps/debrief' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash scripts/ci/libduckdb-env.sh
+
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
         id: tests
@@ -207,9 +218,11 @@ jobs:
           # A report of an earlier run on this host must never be taken for this run's: remove it first.
           rm -f target/nextest/ci/junit.xml
           set -o pipefail
+          # Debrief's tests run on a virtual display, as in debrief.yml.
+          wrap=(); case "$WORKSPACE:$RUNNER_OS" in apps/debrief:Linux) wrap=(xvfb-run -a);; esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`

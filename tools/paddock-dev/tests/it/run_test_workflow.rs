@@ -217,6 +217,30 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
     ),
 ];
 
+/// Roadmap 1784: Debrief's tests find in run-test what its own CI gives them. Without the step they linked the image's DuckDB, another
+/// one than Debrief pins (run 12409: `async_threads` is unknown to it), and on Windows none (run 12410).
+#[test]
+fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
+    let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
+    let job = &doc["jobs"]["run-test"];
+    for name in ["PADDOCK_BROWSER_NO_SANDBOX", "DEBRIEF_BROWSER_NO_SANDBOX"] {
+        assert_eq!(job["env"][name].as_str(), Some("1"), "{name}");
+    }
+    let steps = job["steps"].as_vec().unwrap();
+    let at = |what: &str| steps.iter().position(|s| s["run"].as_str().is_some_and(|r| r.contains(what)));
+    // The one place that knows the version, as debrief.yml calls it.
+    let (library, tests) = (at("scripts/ci/libduckdb-env.sh"), at("cargo nextest run").unwrap());
+    let library = library.expect("no step puts Debrief's libduckdb on the paths");
+    assert!(library < tests, "the library comes before the tests");
+    let when = steps[library]["if"].as_str().unwrap_or_default();
+    assert!(when.contains("inputs.workspace == 'apps/debrief'"), "{when}");
+    let own = read_real(".gitea/workflows/debrief.yml");
+    let theirs = step_script(&own, Some("rust-test"), "libduckdb").unwrap();
+    assert_eq!(steps[library]["run"].as_str(), Some(theirs.as_str()), "the same command as Debrief's own CI");
+    let script = steps[tests]["run"].as_str().unwrap();
+    assert!(script.contains("apps/debrief:Linux) wrap=(xvfb-run -a)"), "a display, as in debrief.yml: {script}");
+}
+
 /// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
 const BUILD_FLAGS: [&str; 7] = [
     "--all-features",
