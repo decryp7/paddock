@@ -170,6 +170,8 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
         with:
+          # llvm-profdata, for a test of paddock-dev (roadmap 1826). The Linux image has it; the Mac's toolchain is its user's own.
+          components: ${{ runner.os == 'Windows' && inputs.workspace == 'tools/paddock-dev' && 'llvm-tools' || '' }}
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}

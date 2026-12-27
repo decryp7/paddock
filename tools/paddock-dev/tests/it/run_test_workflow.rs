@@ -292,6 +292,25 @@ fn a_test_that_could_not_look_is_asked_for_and_read() {
     }
 }
 
+/// A complete run of paddock-dev is green only when every test looked. The Mac's toolchain lacks llvm-tools, so there one can't.
+#[test]
+fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
+    let ci = read_real(".gitea/workflows/ci.yml");
+    let tests = step_script(&ci, Some("paddock-dev"), "Tests").unwrap();
+    assert!(
+        tests.contains("must=(--must-look); if [ \"$RUNNER_OS\" = macOS ]; then must=(); fi"),
+        "{tests}"
+    );
+    assert!(tests.contains("--kind test ${must[@]+\"${must[@]}\"} -- "), "{tests}");
+    for text in [&ci, &workflow()] {
+        let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
+        assert!(
+            components.contains("runner.os == 'Windows' && ") && components.contains("llvm-tools' || '"),
+            "{components}"
+        );
+    }
+}
+
 /// In both places paddock-dev's tests run on Linux as root without the right to pass over file rights, in the same words. Whether the
 /// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]

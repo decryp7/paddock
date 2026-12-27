@@ -576,6 +576,7 @@ Options:
       --name <NAME>  The step's name in the record; without one the record says that it has none. The command never stands in its place
       --kind <KIND>  What the step is for: setup, compile, test, check, installer or other [default: other]
       --made <MADE>  A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
+      --must-look    Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
   -h, --help         Print help
 
 === ci stable-workspace

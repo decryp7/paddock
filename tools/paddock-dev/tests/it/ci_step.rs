@@ -127,6 +127,63 @@ fn a_windows_crash_code_is_kept_whole() {
 }
 
 #[test]
+fn a_step_names_the_tests_that_could_not_look_and_is_not_measured_when_all_must() {
+    let job = Job::new();
+    std::fs::create_dir(job.dir.path().join("temp")).unwrap();
+    let blind = r#"printf '{"test":"t::a","package":"parts","reason":"no gauge","next":"install one"}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#;
+    let gone = r#"rm "$PADDOCK_NOT_MEASURED_FILE""#;
+    let failed = format!("{blind}; exit 100");
+    for (script, must, want, said) in [
+        ("exit 0", true, 0, ""),
+        (blind, true, 6, "::error::not measured: 1 tests (parts t::a)"),
+        (gone, true, 6, "it is gone"),
+        (
+            failed.as_str(),
+            true,
+            100,
+            "could not look: parts t::a: no gauge. Next: install one",
+        ),
+        (blind, false, 0, "::warning::not measured: 1 tests (parts t::a)"),
+    ] {
+        for recorded in [true, false] {
+            // Without a record and without the need for an answer the command stands in the step's place, and nobody reads the file.
+            if !recorded && !must && cfg!(unix) {
+                continue;
+            }
+            let mut args = vec!["--kind", "test"];
+            args.extend(must.then_some("--must-look"));
+            args.extend(["--", "bash", "-c", script]);
+            let mut step = job.step(recorded, &args);
+            let out = step.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(want), "{script} recorded {recorded}: {err}");
+            assert!(
+                err.contains(said) && (!said.is_empty() || !err.contains("not measured")),
+                "{script} recorded {recorded}: {err}"
+            );
+        }
+    }
+}
+
+/// `run-test` names the file itself, and a later step of its job reads it.
+#[test]
+fn a_file_that_the_job_names_is_left_to_the_job() {
+    let job = Job::new();
+    let file = job.dir.path().join("named");
+    let script = r#"printf '{"test":"a","reason":"no gauge"}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#;
+    for (must, want) in [(false, 0), (true, 6)] {
+        let mut args = vec!["--kind", "test"];
+        args.extend(must.then_some("--must-look"));
+        args.extend(["--", "bash", "-c", script]);
+        let mut step = job.step(true, &args);
+        let out = step.env("PADDOCK_NOT_MEASURED_FILE", &file).output().unwrap();
+        assert_eq!(out.status.code(), Some(want), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr).contains("not measured"), must, "{}", text(&out.stderr));
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
+}
+
+#[test]
 fn arguments_and_output_pass_unchanged() {
     let job = Job::new();
     let odd = ["a  b", "q\"uo'te", "", "*", "$HOME", "--name", "-- x", "\u{e4}"];
