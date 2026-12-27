@@ -356,18 +356,17 @@ pub fn trace(get: &dyn Fn(&str) -> Option<String>) -> Result<Id, String> {
 /// What a step's result would be kept under if whole steps were reused: the checked out tree, the step, its command, its folder and the
 /// system. Nothing is reused by it; two runs with one key say what a reuse would have saved.
 fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<Reuse> {
-    let out = crate::git_env::git()
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--verify", "HEAD^{tree}"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let tree = match crate::git::Git::new(root).object_id("HEAD^{tree}") {
+        Ok(tree) => tree?,
+        Err(why) => {
+            crate::log_text::eline(&format!("::warning::the tree this step ran on is not known: {why}"));
+            return None;
+        }
+    };
     let mut h = Sha256::new();
     let folder = dir.strip_prefix(root).unwrap_or(dir).to_string_lossy();
     let system = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let tree = String::from_utf8_lossy(&out.stdout);
-    let parts = [tree.trim(), title.as_str(), &system, &folder];
+    let parts = [tree.as_str(), title.as_str(), &system, &folder];
     // Each part with its length, so that two lists never read as one.
     for part in parts.into_iter().chain(argv.iter().map(String::as_str)) {
         h.update(part.len().to_le_bytes());

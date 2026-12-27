@@ -76,6 +76,7 @@ mod tests {
     fn ran(stdout: &str) -> Result<Ran, String> {
         Ok(Ran {
             success: true,
+            code: Some(0),
             how: "exit 0".into(),
             gave_up: false,
             stdout: Ok(stdout.into()),
@@ -118,6 +119,7 @@ mod tests {
             (
                 Ok(Ran {
                     success: false,
+                    code: Some(2),
                     how: "exit 2".into(),
                     gave_up: false,
                     stdout: Ok(String::new()),
@@ -131,6 +133,7 @@ mod tests {
             (
                 Ok(Ran {
                     success: true,
+                    code: Some(0),
                     how: "exit 0".into(),
                     gave_up: false,
                     stdout: Err("cut off".into()),

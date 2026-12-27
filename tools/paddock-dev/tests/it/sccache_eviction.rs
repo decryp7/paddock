@@ -193,6 +193,7 @@ impl Cache {
             let out = self.command("sccache").arg(sccache_answer::QUESTION).args(more).output();
             out.map_err(|e| e.to_string()).map(|out| Ran {
                 success: out.status.success(),
+                code: out.status.code(),
                 how: out.status.to_string(),
                 gave_up: false,
                 stdout: String::from_utf8(out.stdout).map_err(|e| e.to_string()),

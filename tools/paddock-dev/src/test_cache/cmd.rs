@@ -12,13 +12,21 @@ use super::config::{Config, Mode};
 use super::key::{RunnerClass, Target};
 use super::store::{FsStore, Lookup, Record, Store};
 use super::{Candidate, Decision, decide, read_allowed, write_allowed};
-use crate::git::git_text;
+use crate::git::Git;
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
 use paddock_repo_graph::GitHistory;
 use std::path::{Path, PathBuf};
+
+/// The commit a record names, for whoever reads it; empty when it is not known.
+fn head_of(root: &Path) -> String {
+    Git::new(root).known_commit("HEAD").unwrap_or_else(|why| {
+        crate::log_text::eline(&format!("::warning::the test record names no commit: {why}"));
+        String::new()
+    })
+}
 
 /// Arguments of `ci test-cache`.
 #[derive(Args)]
@@ -465,7 +473,7 @@ pub(super) fn run_with(
                             job: String::new(),
                             attempt: 0,
                             git_ref: env("GITHUB_REF").unwrap_or_default(),
-                            commit: git_text(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string(),
+                            commit: head_of(root),
                             tests,
                             secs: ran_secs,
                             at: now(),
@@ -845,7 +853,7 @@ fn record(
         job: env_get(PADDOCK_JOB_NAME.name).unwrap_or_default().trim().to_string(),
         attempt: env_get(PADDOCK_RUN_ATTEMPT.name).and_then(|v| v.trim().parse().ok()).unwrap_or(0),
         git_ref: env_get("GITHUB_REF").unwrap_or_default(),
-        commit: git_text(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string(),
+        commit: head_of(root),
         at: now(),
         os_build: os_build(),
     };

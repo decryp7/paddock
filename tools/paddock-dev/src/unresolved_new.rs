@@ -201,17 +201,18 @@ fn world_unresolved(
 /// which gives the unresolved references of the model at a revision (the planner's own, [`world_unresolved`]).
 pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result<Vec<Unresolved>, String>) -> Result<Report, CliError> {
     let (a, b) = ends(range)?;
-    let merge_base = Real.run("git", &["merge-base", a, b], root, None).map(|s| s.trim().to_string());
-    let tip = Real
-        .run("git", &["rev-parse", "--verify", b], root, None)
-        .map(|s| s.trim().to_string());
+    let git = crate::git::Git::new(root);
+    let merge_base = git
+        .merge_base(a, b)
+        .and_then(|found| found.ok_or_else(|| format!("{a} and {b} have no common commit")));
+    let tip = git.known_commit(b);
     let (base_side, tip_side) = (
-        merge_base.as_ref().map_err(|e| e.to_string()).and_then(|r| read_side(r)),
-        tip.as_ref().map_err(|e| e.to_string()).and_then(|r| read_side(r)),
+        merge_base.as_ref().map_err(Clone::clone).and_then(|r| read_side(r)),
+        tip.as_ref().map_err(Clone::clone).and_then(|r| read_side(r)),
     );
     // The renames of the range, one call: a file that only moved keeps what the base knew of it. Unreadable: not measured.
     let renames: Result<BTreeMap<String, String>, String> = match (&merge_base, &tip) {
-        (Ok(m), Ok(t)) => crate::git::Git::new(root)
+        (Ok(m), Ok(t)) => git
             .moves(&[m.as_str(), t.as_str()])
             .map(|v| {
                 v.into_iter()

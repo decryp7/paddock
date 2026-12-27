@@ -49,7 +49,7 @@
 use super::exec::Row;
 use super::gates::Gate;
 use crate::gate_rows::{Reads, reads_of};
-use crate::git::git_text;
+use crate::git::Git;
 use crate::input_hash::is_hashed_var;
 use crate::input_hash::{digest, hex};
 use paddock_ci_config::settings::{PADDOCK_BASE_REF, PADDOCK_NO_REUSE};
@@ -423,25 +423,21 @@ impl Reuse {
     fn whole_lines(&self, merge_base: bool) -> Result<Vec<String>, String> {
         let cell = if merge_base { &self.whole_tree } else { &self.whole };
         cell.get_or_init(|| {
-            let dirty = git_text(&self.root, &["status", "--porcelain", "--untracked-files=all"]).ok_or("git status failed")?;
+            let git = Git::new(&self.root);
+            let dirty = git.text(&["status", "--porcelain", "--untracked-files=all"])?;
             if !dirty.trim().is_empty() {
                 return Err("the tree has uncommitted changes".to_string());
             }
-            let tree = git_text(&self.root, &["rev-parse", "HEAD^{tree}"]).ok_or("git rev-parse HEAD^{tree} failed")?;
+            let tree = git.object_id("HEAD^{tree}")?.ok_or("there is no HEAD commit")?;
             let base_ref = &self.base_ref;
             // A row that reads the base's files keys on the base's tip; one that does not, on the merge base only.
             let (label, base) = if merge_base {
-                (
-                    "merge-base",
-                    git_text(&self.root, &["merge-base", "HEAD", base_ref]).map_or_else(|| "absent".to_string(), |t| t.trim().to_string()),
-                )
+                let has_base = git.commit_id(base_ref)?.is_some();
+                ("merge-base", if has_base { git.merge_base("HEAD", base_ref)? } else { None })
             } else {
-                (
-                    "base",
-                    git_text(&self.root, &["rev-parse", "--verify", "--quiet", &format!("{base_ref}^{{commit}}")])
-                        .map_or_else(|| "absent".to_string(), |t| t.trim().to_string()),
-                )
+                ("base", git.commit_id(base_ref)?)
             };
+            let base = base.unwrap_or_else(|| "absent".to_string());
             let mut lines = vec![
                 format!("tree {}", tree.trim()),
                 format!("{label} {base_ref} {base}"),
@@ -459,13 +455,14 @@ impl Reuse {
         let list: Vec<&str> = paths.iter().map(String::as_str).collect();
         let mut st = vec!["status", "--porcelain", "--untracked-files=all", "--"];
         st.extend(&list);
-        let dirty = git_text(&self.root, &st).ok_or("git status failed")?;
+        let git = Git::new(&self.root);
+        let dirty = git.text(&st)?;
         if let Some(first) = dirty.lines().find(|l| !l.trim().is_empty()) {
             return Err(format!("an input has uncommitted changes ({})", first.trim()));
         }
         let mut ls = vec!["ls-tree", "HEAD", "--"];
         ls.extend(&list);
-        let out = git_text(&self.root, &ls).ok_or("git ls-tree failed")?;
+        let out = git.text(&ls)?;
         // `<mode> <type> <id>\t<path>`: a folder is listed by its tree id, which covers everything below it.
         let mut lines: Vec<String> = Vec::new();
         let mut found = BTreeSet::new();

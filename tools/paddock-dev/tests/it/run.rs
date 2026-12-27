@@ -116,7 +116,7 @@ fn typed_step(installed: bool) -> (String, String) {
     let d = tempfile::tempdir().unwrap();
     let repo = d.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    paddock_dev::git::git_text(&repo, &["init", "-q"]).unwrap();
+    paddock_dev::git::Git::new(&repo).text(&["init", "-q"]).unwrap();
     let order = d.path().join("order").display().to_string();
     let at = d
         .path()

@@ -469,13 +469,6 @@ impl<'a> Git<'a> {
         })
     }
 
-    /// Runs git for a yes/no question (`rev-parse --verify --quiet`): exit 0 is true, any other status false.
-    pub fn succeeds(&self, args: &[&str]) -> Result<bool, GitError> {
-        let out = self.exec(args)?;
-        whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
-        Ok(out.success())
-    }
-
     /// Standard output as text (lossy UTF-8).
     pub fn text(&self, args: &[&str]) -> Result<String, GitError> {
         self.bytes(args).map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -573,6 +566,11 @@ impl<'a> Git<'a> {
         self.asked(|run| git_ask::merge_base(run, a, b))
     }
 
+    /// Those of `commits` that are in the history of no other of them.
+    pub fn independent(&self, commits: &[&str]) -> Result<Vec<String>, String> {
+        self.asked(|run| git_ask::independent(run, commits))
+    }
+
     /// The branch that is checked out, or `None` for a detached HEAD.
     pub fn branch(&self) -> Result<Option<String>, String> {
         self.asked(git_ask::branch)
@@ -583,6 +581,11 @@ impl<'a> Git<'a> {
         self.asked(|run| git_ask::setting(run, from, key))
     }
 
+    /// Every value of the setting `key`, one a line.
+    pub fn settings(&self, from: &[&str], key: &str) -> Result<String, String> {
+        self.asked(|run| git_ask::settings(run, from, key))
+    }
+
     /// Whether git ignores `path`.
     pub fn ignores(&self, path: &str) -> Result<bool, String> {
         self.asked(|run| git_ask::ignores(run, path))
@@ -590,7 +593,7 @@ impl<'a> Git<'a> {
 
     /// Whether this clone is shallow (its history is cut, so parents may be missing).
     pub fn is_shallow(&self) -> Result<bool, String> {
-        Ok(self.text(&["rev-parse", "--is-shallow-repository"])?.trim() == "true")
+        self.asked(git_ask::is_cut)
     }
 
     /// Every file of `rev` with its blob id.
@@ -673,8 +676,8 @@ fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bo
     cmd
 }
 
-/// Runs `git -C root args` through [`Git`] and returns standard output when git succeeded, `None` on any failure (for a caller whose
-/// answer to "git could not tell" is the same as to "no").
+/// What git printed, or `None` when it failed. Only for tests: a program tells "no" from "git could not say" ([`git_ask`]).
+#[cfg(test)]
 pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
     Git::new(root).text(args).ok()
 }
@@ -687,10 +690,20 @@ pub fn state_dir(root: &Path) -> PathBuf {
     if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
         return own;
     }
-    git_text(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .map(|t| PathBuf::from(t.trim()))
-        .unwrap_or_else(|| root.join(".git"))
-        .join("paddock-pre-push")
+    let common = Git::new(root).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let common = common.map_or_else(
+        |why| {
+            let git = root.join(".git");
+            crate::log_text::eline(&format!(
+                "::warning::the git folder of {} is taken to be {}: {why}",
+                root.display(),
+                git.display()
+            ));
+            git
+        },
+        |t| PathBuf::from(t.trim()),
+    );
+    common.join("paddock-pre-push")
 }
 
 /// The folder a state-folder setting names (`PADDOCK_PREPUSH_STATE`, `PADDOCK_WAIT_STATE`: test-only rows of the settings register), when

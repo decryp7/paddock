@@ -75,9 +75,7 @@ fn remerged_line(subject: &str, trailers: &str) -> Option<String> {
 
 /// `Some(full sha)` of `name`, `None` when this clone has no such commit.
 fn resolve(git: &Git, name: &str) -> Result<Option<String>, String> {
-    let out = git.bytes_or_none(&["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])?;
-    let id = String::from_utf8_lossy(&out).trim().to_string();
-    Ok((!id.is_empty()).then_some(id))
+    git.commit_id(name)
 }
 
 /// The base of the train whose head is `head` and whose name is `target_name`.
@@ -123,13 +121,9 @@ pub fn base_of(git: &Git, head: &str, target_name: &str) -> Result<Base, String>
     if git.is_ancestor(head, &main)?.known()? {
         return Ok(Base::NotATrain);
     }
-    // Exit 1 of `merge-base` (no common commit) is an answer, not a failure.
-    let sha = String::from_utf8_lossy(&git.bytes_or_none(&["merge-base", head, &main])?)
-        .trim()
-        .to_string();
-    if sha.is_empty() {
+    let Some(sha) = git.merge_base(head, &main)? else {
         return Ok(Base::Unknown("the train and origin/main share no commit".into()));
-    }
+    };
     Ok(Base::Commit { sha, line: "main".into() })
 }
 

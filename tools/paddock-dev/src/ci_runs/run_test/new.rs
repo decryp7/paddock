@@ -265,9 +265,8 @@ fn bare(path: &str) -> &str {
 
 /// The commit the branch left `base` at: the diff is taken from there, never from today's `base`, which may hold other people's tests.
 pub fn fork_point(git: &Git, base: &str, head: &str) -> Result<String, String> {
-    git.text(&["merge-base", base, head])
-        .map(|s| s.trim().to_string())
-        .map_err(|e| format!("no merge base of {base} and {head}: {e}"))
+    git.merge_base(base, head)?
+        .ok_or_else(|| format!("{base} and {head} have no common commit"))
 }
 
 /// A changed Rust file: where it runs and its test paths at the base and at the head.
@@ -584,14 +583,9 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
         .trim()
         .to_string();
     let pushed = git
-        .text(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/origin/{branch}^{{commit}}"),
-        ])
-        .unwrap_or_default();
-    if pushed.trim() != head {
+        .commit_id(&format!("refs/remotes/origin/{branch}"))
+        .map_err(|why| not_measured(why, "Run `git status` in the branch's checkout."))?;
+    if pushed.as_deref() != Some(head.as_str()) {
         return Err(not_measured(
             format!(
                 "origin/{branch} is not the checkout's HEAD ({}): the run tests the pushed commit",

@@ -43,9 +43,8 @@ fn member_name(git: &Git, member: Option<&str>) -> Result<String, String> {
     if let Some(m) = member {
         return Ok(m.to_string());
     }
-    git.text(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|b| b.trim().to_string())
-        .map_err(|e| e.explain("HEAD is not on a branch, so the member's name is unknown"))
+    git.branch()?
+        .ok_or_else(|| "HEAD is not on a branch, so the member's name is unknown".to_string())
 }
 
 /// The member's commit through the one resolver (decision 364: origin's pushed head, never a local copy), against what this sync is
@@ -189,19 +188,15 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         super::member::refuse_flat_sync_ref(m)?;
     }
     let name = member_name(&git, member).map_err(|e| step(e, "check out the member's branch, or pass --member <branch>"))?;
-    let train_tip = git
-        .text(&["rev-parse", "--verify", &format!("{train}^{{commit}}")])
-        .map(|t| t.trim().to_string())
-        .map_err(|e| {
-            step(
-                e.to_string(),
-                "run `git fetch origin` and give the train's full ref, for example origin/train/<date>-<n>",
-            )
-        })?;
+    let train_tip = git.known_commit(train).map_err(|e| {
+        step(
+            e,
+            "run `git fetch origin` and give the train's full ref, for example origin/train/<date>-<n>",
+        )
+    })?;
     let head = git
-        .text(&["rev-parse", "--verify", "HEAD^{commit}"])
-        .map(|t| t.trim().to_string())
-        .map_err(|e| step(e.to_string(), "run it inside the member's worktree"))?;
+        .known_commit("HEAD")
+        .map_err(|e| step(e, "run it inside the member's worktree"))?;
     // After `git merge <train>` the train is in HEAD and `member..train` is empty: read from the train merge's first parent, the
     // member's pre-merge tip, and leave out what a later commit of HEAD already re-applied.
     let (basis, after) = if git
@@ -275,13 +270,10 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         Vec::new()
     };
     for given in opts.relands {
-        let full = git
-            .text(&["rev-parse", "--verify", &format!("{given}^{{commit}}")])
-            .map(|t| t.trim().to_string())
-            .map_err(|e| {
-                CliError::usage(format!("--reland {given} is not a commit: {e}"))
-                    .with_hint("Give the revert commit the train made of the member's merge (a sha the list above names).")
-            })?;
+        let full = git.known_commit(given).map_err(|e| {
+            CliError::usage(format!("--reland {given} is not a commit: {e}"))
+                .with_hint("Give the revert commit the train made of the member's merge (a sha the list above names).")
+        })?;
         if !relands.contains(&full) {
             relands.push(full);
         }
@@ -295,16 +287,8 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             // The member's fork point from main: the merge base of its pre-merge tip and the train. Main's side of the overlap is
             // `fork..train`, the member's is the sync tip's change against the train (`check --pre-push --base`).
             let fork = git
-                .text(&["merge-base", &basis, &train_tip])
-                .map(|t| t.trim().to_string())
-                .map_err(|e| e.to_string())
-                .and_then(|t| {
-                    if t.is_empty() {
-                        Err("git printed no merge base".to_string())
-                    } else {
-                        Ok(t)
-                    }
-                });
+                .merge_base(&basis, &train_tip)
+                .and_then(|found| found.ok_or_else(|| "the member and the train have no common commit".to_string()));
             // The merged tree is made ready before its rows read it (ADR NEW-worktree-ready, WP-2): a row never prepares anything.
             let (lines, data, blocked) = prepare(&root, &git, &train_tip, ready);
             ready_text = lines;

@@ -1275,10 +1275,7 @@ pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> 
             return Err(format!("git fetch origin {branch} failed: {}", out.stderr().shown().trim()));
         }
     }
-    crate::git::Git::new(root)
-        .text(&["rev-parse", "--verify", &format!("{train}^{{commit}}")])
-        .map(|t| t.trim().to_string())
-        .map_err(|e| e.to_string())
+    crate::git::Git::new(root).known_commit(train)
 }
 
 /// The plan of one run: what would be dispatched, in order.

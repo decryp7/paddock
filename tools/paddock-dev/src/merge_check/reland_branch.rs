@@ -37,11 +37,11 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
     };
     let who = trailers::named(member);
     let on = git
-        .text(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|b| b.trim().to_string())
-        .map_err(|e| {
+        .branch()
+        .map_err(|e| step(e, "run `git status` to see what is wrong with the clone"))?
+        .ok_or_else(|| {
             step(
-                e.explain("HEAD is not on a branch"),
+                "HEAD is not on a branch".into(),
                 &format!("check out {} in its worktree", who.branch),
             )
         })?;

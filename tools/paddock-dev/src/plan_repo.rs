@@ -1,25 +1,18 @@
 //! The paths of `.gitea` and `conformance` that differ from HEAD, read from git: what files mode needs to refuse a committed workflow
 //! (the I/O half of [`crate::plan_gitea::committed_unreadable`]).
 
-use crate::git::git_text;
+use crate::git::Git;
 use paddock_repo_graph::GraphError;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-fn lines(text: Option<String>) -> Vec<String> {
-    text.unwrap_or_default()
-        .split('\n')
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Like [`git_text`], but a failure (no repository, a bad revision, a timeout) is an error that names the command: the planner
-/// must fail, never plan from an empty list.
+/// The lines git prints for `args`. A failure (no repository, a bad revision, a timeout) is an error that names the command: the
+/// planner must fail, never plan from an empty list.
 fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, GraphError> {
-    git_text(root, args)
-        .map(|t| lines(Some(t)))
-        .ok_or_else(|| GraphError::History(format!("git {} failed in {}", args.join(" "), root.display())))
+    Git::new(root)
+        .text(args)
+        .map(|t| t.split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .map_err(|e| GraphError::History(format!("git {} failed in {}: {e}", args.join(" "), root.display())))
 }
 
 /// The paths under `.gitea` and `conformance` that differ from HEAD in the working tree (files mode: a committed change cannot be

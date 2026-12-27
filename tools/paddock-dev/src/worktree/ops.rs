@@ -232,10 +232,12 @@ pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Optio
     if let Some(r) = arg {
         return Ok(r.to_path_buf());
     }
-    if let Ok(v) = repo.git().text(&["config", "--get", "paddock.worktreeRoot"])
-        && !v.trim().is_empty()
-    {
-        return Ok(v.trim().into());
+    let set = repo
+        .git()
+        .setting(&[], "paddock.worktreeRoot")
+        .map_err(|why| CliError::failure(format!("The worktree root is not known: {why}.")).with_hint("Pass --root <folder>."))?;
+    if let Some(v) = set.filter(|v| !v.is_empty()) {
+        return Ok(v.into());
     }
     if let Some(v) = env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
         return Ok(v.into());

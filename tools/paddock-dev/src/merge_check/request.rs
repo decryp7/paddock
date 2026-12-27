@@ -113,10 +113,7 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
             let line = git.text(&["rev-list", "--parents", "-n", "1", c]).map_err(|e| gap(e.to_string()))?;
             let ids: Vec<String> = line.split_whitespace().skip(1).map(str::to_string).collect();
             if ids.len() < 2 {
-                let shallow = git
-                    .text(&["rev-parse", "--is-shallow-repository"])
-                    .map_err(|e| gap(e.to_string()))?;
-                if shallow.trim() == "true" {
+                if git.is_shallow().map_err(gap)? {
                     return Err(gap(format!(
                         "{c} shows no parents because this clone is shallow (run `git fetch --unshallow`)"
                     )));
@@ -135,26 +132,15 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
                 .map_err(|e| gap(e.to_string()))?;
             let (message, trailer_block) = shown.split_once('\0').unwrap_or((shown.as_str(), ""));
             let (message, trailer_block) = (message.to_string(), trailer_block.to_string());
-            let commit = git
-                .text(&["rev-parse", &format!("{c}^{{commit}}")])
-                .ok()
-                .map(|t| t.trim().to_string());
+            let commit = git.commit_id(c).map_err(gap)?;
             Ok(Merge::new(ids, tree, format!("merge {}", short(c)))
                 .with_message(message)
                 .with_trailers(trailer_block)
                 .with_commit(commit))
         }
         (None, Some(b), Some(t)) => {
-            let first = git
-                .text(&["rev-parse", "--verify", &format!("{t}^{{commit}}")])
-                .map_err(|e| gap(e.to_string()))?
-                .trim()
-                .to_string();
-            let second = git
-                .text(&["rev-parse", "--verify", &format!("{b}^{{commit}}")])
-                .map_err(|e| gap(e.to_string()))?
-                .trim()
-                .to_string();
+            let first = git.known_commit(t).map_err(gap)?;
+            let second = git.known_commit(b).map_err(gap)?;
             let tree = git
                 .text(
                     &crate::git::merge_tree_args(

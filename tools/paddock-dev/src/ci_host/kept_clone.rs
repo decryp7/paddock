@@ -29,7 +29,8 @@
 use super::phase::{ClockMark, Held, Phase, bounded_marked};
 use super::{Step, folder_name, isolation_full};
 use crate::ci_isolation::home;
-use crate::ci_tool::{NETWORK_ENV, ToolCall};
+use crate::ci_tool::{NETWORK_ENV, Ran, ToolCall};
+use crate::git_ask;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{
@@ -213,6 +214,33 @@ impl Kc {
     /// `noisy`: the command is logged and a failure names it in the phase's error output (the shell's `g`; `gq` is the quiet probe).
     /// `Ok` is standard output without the trailing newlines; `Err` is how it ended.
     fn git(&self, noisy: bool, args: &[&str]) -> Result<String, String> {
+        let r = self.started(noisy, args)?;
+        if r.success {
+            return r.stdout.map(|text| text.trim_end_matches(['\n', '\r']).to_string());
+        }
+        if noisy {
+            self.note(format!("{NAME}: git {} failed ({})", subcommand(args), r.how));
+        }
+        Err(r.how)
+    }
+
+    /// One question of [`git_ask`] to the clone at `dir`, asked with this step's guard.
+    fn asked<T>(&self, dir: &str, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
+        question(&mut |args: &[&str]| {
+            let r = self.started(false, &[&["-C", dir], args].concat())?;
+            if r.code.is_none() {
+                return Err(r.how);
+            }
+            Ok(git_ask::Said {
+                code: r.code,
+                out: r.stdout?,
+                err: r.stderr,
+            })
+        })
+    }
+
+    /// Runs one git command with the guard of [`KeptClone::git`].
+    fn started(&self, noisy: bool, args: &[&str]) -> Result<Ran, String> {
         self.live()?;
         let held = PHASE_HELD.with(|h| h.borrow().clone()).unwrap_or_default();
         let mut call = ToolCall::new("git")
@@ -233,7 +261,6 @@ impl Kc {
                 .env("GIT_CONFIG_VALUE_0", h.clone())
                 .secret(h.clone());
         }
-        let sub = subcommand(args);
         // The `run:` lines go to a buffer of this command, then to the thread's log: a command never holds the log while it runs (a hung
         // one would block whoever reads the log next).
         let ran = if noisy {
@@ -249,13 +276,7 @@ impl Kc {
         match ran {
             Ok(r) => {
                 self.note(&r.stderr);
-                if r.success {
-                    return r.stdout.map(|text| text.trim_end_matches(['\n', '\r']).to_string());
-                }
-                if noisy {
-                    self.note(format!("{NAME}: git {sub} failed ({})", r.how));
-                }
-                Err(r.how)
+                Ok(r)
             }
             Err(e) => {
                 // The phase itself says that it was given up; that is no output of git's.
@@ -1035,9 +1056,11 @@ impl Flow {
         if let Err(e) = self.apply_profile(&self.stable) {
             self.kc.note(format!("{NAME}: {e}"));
         }
-        if self.kc.git(false, &["-C", &t, "rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        match self.kc.asked(&t, |run| git_ask::commit(run, "HEAD")) {
             // A failure is named in the phase's error output by the command's own line.
-            let _ = self.kc.git(true, &["-C", &t, "reset", "-q", "--hard", "HEAD"]);
+            Ok(Some(_)) => drop(self.kc.git(true, &["-C", &t, "reset", "-q", "--hard", "HEAD"])),
+            Ok(None) => {}
+            Err(why) => self.kc.note(format!("{NAME}: not reset, the clone's HEAD is not known: {why}")),
         }
         // conformance: scoped-cleanup — the kept clone is this step's own folder (a slot's src/<name>-<slot>): nothing else lives in it, and a clean of the whole clone is its job
         self.kc.git(true, &["-C", &t, "clean", "-q", "-ffdx"]).map(|_| ())
@@ -1073,15 +1096,17 @@ impl Flow {
     /// creation-time snapshot of one commit. The refusal is the phase's: a clone that cannot tell its fork point is not held (ER-33).
     fn fetch_history(&self) -> Result<(), String> {
         let t = self.stable_text();
-        let shallow = self.kc.git(false, &["-C", &t, "rev-parse", "--is-shallow-repository"])? == "true";
+        let shallow = self.kc.asked(&t, git_ask::is_cut)?;
         let mut args = vec!["-C", &t, "fetch", "-q", "--no-tags", "--filter=tree:0"];
         if shallow {
             args.push("--unshallow");
         }
         args.extend(["origin", &self.sha, "+refs/heads/main:refs/remotes/origin/main"]);
         self.kc.git(true, &args)?;
-        self.kc
-            .git(true, &["-C", &t, "merge-base", &self.sha, "refs/remotes/origin/main"])
+        let base = self
+            .kc
+            .asked(&t, |run| git_ask::merge_base(run, &self.sha, "refs/remotes/origin/main"));
+        base.and_then(|found| found.ok_or_else(|| "they have no commit in common".into()))
             .map(|_| ())
             .map_err(|e| format!("{NAME}: no merge base of {} with origin/main ({e})", self.sha))
     }

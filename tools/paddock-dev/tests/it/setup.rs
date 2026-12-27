@@ -23,6 +23,8 @@ struct Fake {
     token: String,
     keys: Option<(String, String)>,
     worktree_root: Option<PathBuf>,
+    /// Why git can't say which worktree root is set.
+    unread: Option<&'static str>,
     hooks: bool,
     probe_err: Option<String>,
     calls: HashMap<&'static str, u32>,
@@ -35,6 +37,7 @@ impl Fake {
             token: TOKEN.to_string(),
             keys: Some((KEY_ID.to_string(), SECRET.to_string())),
             worktree_root: None,
+            unread: None,
             hooks: false,
             probe_err: None,
             calls: HashMap::new(),
@@ -58,8 +61,11 @@ impl Machine for Fake {
         self.bump("keys");
         Ok(self.keys.clone().map(|(id, secret)| Keys { id, secret }))
     }
-    fn worktree_root(&self) -> Option<PathBuf> {
-        self.worktree_root.clone()
+    fn worktree_root(&self) -> Result<Option<PathBuf>, String> {
+        match self.unread {
+            Some(why) => Err(why.into()),
+            None => Ok(self.worktree_root.clone()),
+        }
     }
     fn set_worktree_root(&mut self, root: &Path) -> Result<(), String> {
         self.bump("set_worktree_root");
@@ -248,6 +254,17 @@ fn a_second_run_changes_nothing_and_says_already_set() {
         "{}",
         out.text
     );
+}
+
+#[test]
+fn a_worktree_root_that_git_cannot_read_is_not_written_over() {
+    let g = gitea();
+    let home = Home::new();
+    let mut m = Fake::new(g.url());
+    m.unread = Some("bad config line 8");
+    let out = run(&home.opts(false), &home.env(), &mut m).unwrap();
+    assert!(!out.ok && out.text.contains("bad config line 8"), "{}", out.text);
+    assert_eq!(m.n("set_worktree_root"), 0);
 }
 
 #[test]

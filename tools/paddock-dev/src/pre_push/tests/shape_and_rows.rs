@@ -97,10 +97,10 @@ fn the_pushs_plan_is_asked_from_its_commit_range_never_from_a_committed_file_lis
     let range = |req: &crate::plan::Request| (req.files.clone(), req.base.clone(), req.head.clone());
 
     let pushed = [c2.clone()];
-    let req = super::super::plan_request(&r.root, &c1, &[], &pushed, &change(&[], &pushed));
+    let req = super::super::plan_request(&r.root, &c1, &[], &pushed, &change(&[], &pushed)).unwrap();
     assert_eq!(range(&req), (vec![], Some(c1.clone()), c2.clone()), "a pushed commit: its range");
 
-    let req = super::super::plan_request(&r.root, &c1, &[], &[], &change(&[], &[]));
+    let req = super::super::plan_request(&r.root, &c1, &[], &[], &change(&[], &[])).unwrap();
     assert_eq!(
         range(&req),
         (vec![], Some(c1.clone()), "HEAD".into()),
@@ -110,7 +110,7 @@ fn the_pushs_plan_is_asked_from_its_commit_range_never_from_a_committed_file_lis
     // Uncommitted files exist: the working tree is part of the change, so its files are planned (and the committed workflow refused).
     std::fs::write(r.root.join("dirty.txt"), "y\n").unwrap();
     let c = change(&[], &[]);
-    let req = super::super::plan_request(&r.root, &c1, &[], &[], &c);
+    let req = super::super::plan_request(&r.root, &c1, &[], &[], &c).unwrap();
     assert_eq!(
         (req.base.clone(), req.files.clone()),
         (None, c.files.clone()),
@@ -119,7 +119,7 @@ fn the_pushs_plan_is_asked_from_its_commit_range_never_from_a_committed_file_lis
     assert!(req.files.contains(&"dirty.txt".to_string()));
 
     let given = vec!["x.rs".to_string()];
-    let req = super::super::plan_request(&r.root, &c1, &given, &[], &change(&given, &[]));
+    let req = super::super::plan_request(&r.root, &c1, &given, &[], &change(&given, &[])).unwrap();
     assert_eq!((req.base, req.files), (None, given), "a list the caller gave stays files");
 }
 

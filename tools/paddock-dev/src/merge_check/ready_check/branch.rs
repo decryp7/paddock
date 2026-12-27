@@ -151,9 +151,9 @@ pub(super) fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> 
             Err(e) => not_measured(format!("the conflicted paths could not be read: {e}")),
         };
     }
-    match git.succeeds(&["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]) {
-        Ok(true) => {}
-        Ok(false) => return Verdict::Ok { already_in_base: true },
+    match git.object_id("MERGE_HEAD") {
+        Ok(Some(_)) => {}
+        Ok(None) => return Verdict::Ok { already_in_base: true },
         Err(e) => return not_measured(format!("the merge state could not be read: {e}")),
     }
     let subject = format!("ready-check: {} onto {}", short(sha), short(cx.base_sha));
@@ -162,16 +162,8 @@ pub(super) fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> 
         return not_measured(format!("the test merge could not be committed: {e}"));
     }
     let fork = git
-        .text(&["merge-base", cx.base_sha, sha])
-        .map(|t| t.trim().to_string())
-        .map_err(|e| e.to_string())
-        .and_then(|t| {
-            if t.is_empty() {
-                Err("git printed no merge base".to_string())
-            } else {
-                Ok(t)
-            }
-        });
+        .merge_base(cx.base_sha, sha)
+        .and_then(|found| found.ok_or_else(|| "the branch and the base have no common commit".to_string()));
     // The merged tree is made ready before its rows read it, as `merge sync-member` does (ADR NEW-worktree-ready, WP-2; ER-45: a row
     // never prepares anything): the eager prerequisites and what the generators the branch's change makes due `need`. A tree that is not
     // ready is not measured, with the cause, and its rows are not run.

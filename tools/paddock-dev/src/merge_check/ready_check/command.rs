@@ -146,14 +146,8 @@ pub(super) fn run_with(
         .map_err(|e| step(e.message, "set the worktree root (`git config paddock.worktreeRoot <folder>`)"))?;
     let shared = Git::new(&root);
     let base_sha = shared
-        .text(&["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")])
-        .map(|t| t.trim().to_string())
-        .map_err(|e| {
-            step(
-                e.explain(&format!("the base {base} is not a commit here")),
-                "run `git fetch origin`, or name another --base",
-            )
-        })?;
+        .known_commit(base)
+        .map_err(|e| step(format!("the base {base}: {e}"), "run `git fetch origin`, or name another --base"))?;
     // One read of every branch: the names are looked up here, not asked of git one by one (rule 85), through the one resolver of a
     // member's commit (decision 364: origin's pushed head, never a local copy).
     let refs =

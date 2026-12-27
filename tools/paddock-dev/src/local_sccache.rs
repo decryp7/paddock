@@ -1468,6 +1468,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         let start = if listening(env) {
             Ok(crate::ci_tool::Ran {
                 success: true,
+                code: Some(0),
                 how: "already listening".into(),
                 gave_up: false,
                 stdout: Ok(String::new()),
@@ -2844,6 +2845,7 @@ mod tests {
     fn a_server_that_is_already_running_is_not_a_failed_start() {
         let ran = |success: bool, stderr: &str| crate::ci_tool::Ran {
             success,
+            code: None,
             how: String::new(),
             gave_up: false,
             stdout: Ok(String::new()),

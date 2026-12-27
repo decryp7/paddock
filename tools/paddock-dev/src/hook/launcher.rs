@@ -69,9 +69,11 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
         let text = exec
             .run("git", &["show", &spec], root, None)
             .map_err(|e| CliError::failure(format!("{spec} cannot be read ({}).", e.message.trim())).with_hint(next))?;
-        let blob = exec.run("git", &["rev-parse", "--verify", &spec], root, None)?;
-        let commit = exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?;
-        (text, blob.trim().to_string(), commit.trim().to_string())
+        let git = crate::git::Git::new(root);
+        let fail = |why: String| CliError::failure(format!("{why}.")).with_hint(next);
+        let blob = git.object_id(&spec).map_err(fail)?;
+        let blob = blob.ok_or_else(|| fail(format!("{spec} is not there")))?;
+        (text, blob, git.known_commit(base).map_err(fail)?)
     };
     if !text.starts_with("#!") {
         return Err(CliError::failure(format!(

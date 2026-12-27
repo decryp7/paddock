@@ -40,13 +40,10 @@ impl Machine {
 
     /// The commit of the main branch: the server's, or without a server the one the main checkout is on.
     fn main(&self) -> Seen<&str> {
-        let read = |rev: &str| self.git.text(&["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]);
         self.main
-            .get_or_init(|| {
-                read(REMOTE_MAIN)
-                    .or_else(|_| read("HEAD"))
-                    .map(|t| t.trim().to_string())
-                    .map_err(|_| "there is no commit yet".to_string())
+            .get_or_init(|| match self.git.commit_id(REMOTE_MAIN)? {
+                Some(main) => Ok(main),
+                None => self.git.commit_id("HEAD")?.ok_or_else(|| "there is no commit yet".to_string()),
             })
             .as_deref()
             .map_err(Clone::clone)
@@ -223,8 +220,10 @@ impl Sight for Machine {
 
     fn facts(&self) -> Vec<String> {
         let mut facts = Vec::new();
-        if let Ok(main) = self.git.text(&["rev-parse", "--short=10", "--verify", "--quiet", REMOTE_MAIN]) {
-            facts.push(format!("main {}", main.trim()));
+        match self.git.commit_id(REMOTE_MAIN) {
+            Ok(Some(main)) => facts.push(format!("main {}", main.get(..10).unwrap_or(&main))),
+            Ok(None) => {}
+            Err(why) => facts.push(format!("main is not known: {why}")),
         }
         let clock = paddock_env::clock::SystemClock;
         facts.push(

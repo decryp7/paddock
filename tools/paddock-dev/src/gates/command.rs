@@ -5,6 +5,7 @@ use super::{
     ci, edge, evaluate,
     register::{self, Register},
 };
+use crate::git::Git;
 use crate::repo_root::repo_root;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
@@ -72,6 +73,8 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
     let register_text = std::fs::read_to_string(root.join("docs/gates.toml")).ok();
     let base_register_text = edge::base_register(&root, &a.base);
     let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref());
+    // A clone git can't answer for counts as cut: its ratchet history is then not measured.
+    let shallow = Git::new(&root).is_shallow().unwrap_or(true);
     let input = evaluate::Input {
         tree: &tree,
         sources: &sources,
@@ -86,7 +89,7 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
         release_tag: a.release_tag.clone(),
         planner: &planner,
         warn: a.warn,
-        shallow: edge::is_shallow(&root),
+        shallow,
         stage: a.stage,
         new_entry_findings,
     };

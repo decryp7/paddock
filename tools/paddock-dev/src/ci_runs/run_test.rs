@@ -1084,8 +1084,9 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let git = crate::git::Git::new(&root);
     let at = format!("refs/remotes/origin/{}", req.git_ref);
-    git.text(&["rev-parse", "--verify", "--quiet", &format!("{at}^{{commit}}")])
-        .map_err(|_| {
+    git.commit_id(&at)
+        .map_err(|why| CliError::failure(format!("Whether origin/{} is in this checkout is not known: {why}.", req.git_ref)))?
+        .ok_or_else(|| {
             CliError::usage(format!("origin/{} is not in this checkout.", req.git_ref))
                 .with_hint("Push the branch, then `git fetch origin`; the run tests the pushed commit.")
         })?;

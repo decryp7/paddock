@@ -41,10 +41,13 @@ pub const BUILD_CAP_BYTES: u64 = 20 * (1 << 30);
 
 /// The slot count of this repository.
 pub fn slot_count(repo: &Repo) -> usize {
-    repo.git()
-        .text(&["config", "--get", SETTING])
-        .ok()
-        .and_then(|t| t.trim().parse::<usize>().ok())
+    let set = repo.git().setting(&[], SETTING).unwrap_or_else(|why| {
+        crate::log_text::eline(&format!(
+            "::warning::{SETTING} is not known, so {DEFAULT_SLOTS} landing slots are used: {why}"
+        ));
+        None
+    });
+    set.and_then(|t| t.parse::<usize>().ok())
         .map_or(DEFAULT_SLOTS, |n| n.clamp(1, MAX_SLOTS))
 }
 

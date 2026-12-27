@@ -748,10 +748,7 @@ impl Train for GitTrain {
     }
 
     fn main_head(&mut self) -> Result<String, String> {
-        Ok(self
-            .ok(&["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"])?
-            .trim()
-            .to_string())
+        self.asked(Child::Local, |run| git_ask::known_commit(run, "refs/remotes/origin/main"))
     }
 
     fn train_head(&mut self) -> Result<Option<String>, String> {

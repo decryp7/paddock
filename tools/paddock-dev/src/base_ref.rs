@@ -28,11 +28,9 @@ static ANSWERS: LazyLock<Mutex<HashMap<(PathBuf, String), Answer>>> = LazyLock::
 pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
     let git = Git::new(root);
     let Some((remote, branch)) = follows(&git, base_ref)? else {
-        let spec = format!("{base_ref}^{{commit}}");
         return git
-            .text(&["rev-parse", "--verify", "--quiet", &spec])
-            .map(|t| t.trim().to_string())
-            .map_err(|_| format!("the base {base_ref} names no commit in this clone (no remote follows it)"));
+            .commit_id(base_ref)?
+            .ok_or_else(|| format!("the base {base_ref} names no commit in this clone (no remote follows it)"));
     };
     refuse_a_service_under_test(&git, &remote);
     let key = (root.to_path_buf(), format!("{remote}/{branch}"));
@@ -78,18 +76,13 @@ pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError>
 /// [`compare_base`] gives growth checks). What a tree inherits from its base, such as the records a register already carried
 /// (decision 811), is read here.
 pub fn plain_merge_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
-    let git = Git::new(root);
-    let run = |args: &[&str]| {
-        git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
-            command: format!("Command failed: git {}", args.join(" ")),
-            why: e.stderr,
-        })
-    };
-    let tip = resolve(root, base_ref).map_err(|why| CompareError {
-        command: format!("Command failed: git merge-base HEAD {base_ref}"),
+    let failed = |tip: &str, why: String| CompareError {
+        command: format!("Command failed: git merge-base HEAD {tip}"),
         why,
-    })?;
-    run(&["merge-base", "HEAD", &tip])
+    };
+    let tip = resolve(root, base_ref).map_err(|why| failed(base_ref, why))?;
+    let base = Git::new(root).merge_base("HEAD", &tip).map_err(|why| failed(&tip, why))?;
+    base.ok_or_else(|| failed(&tip, "HEAD has no commit in common with it".into()))
 }
 
 /// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like
@@ -142,11 +135,7 @@ fn follows(git: &Git<'_>, base_ref: &str) -> Result<Option<(String, String)>, St
         return Ok(Some((remote.to_string(), branch.to_string())));
     }
     let tracked = format!("refs/remotes/origin/{name}");
-    if remotes.contains(&"origin")
-        && git
-            .succeeds(&["rev-parse", "--verify", "--quiet", &tracked])
-            .map_err(|e| e.to_string())?
-    {
+    if remotes.contains(&"origin") && git.object_id(&tracked)?.is_some() {
         return Ok(Some(("origin".to_string(), name.to_string())));
     }
     Ok(None)

@@ -350,7 +350,9 @@ pub fn range(git: &Git, green: &str, red: &str) -> Result<Range, String> {
     if commits.len() > MAX_COMMITS {
         return Err(format!("{spec} holds more than {MAX_COMMITS} commits"));
     }
-    let base = git.text(&["merge-base", green, red]).map_err(|e| e.to_string())?.trim().to_string();
+    let base = git
+        .merge_base(green, red)?
+        .ok_or_else(|| format!("{green} and {red} have no common commit"))?;
     let files = git.changed_paths(&base, red)?;
     Ok(Range { commits, files })
 }

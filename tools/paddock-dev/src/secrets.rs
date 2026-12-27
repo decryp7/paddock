@@ -165,8 +165,10 @@ fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut 
 fn shown_whole(root: &Path, range: &str) -> Result<(), String> {
     let git = crate::worktree::git::git_at(root);
     let ask = |args: &[&str]| git.text(args).map_err(|e| format!("the commits {range} could not be read: {e}"));
-    let shallow = ask(&["rev-parse", "--is-shallow-repository"])?;
-    if shallow.trim() != "false" {
+    if git
+        .is_shallow()
+        .map_err(|why| format!("the commits {range} could not be read: {why}"))?
+    {
         return Err("this clone is shallow, so commits are missing in it: get them with `git fetch --unshallow`".into());
     }
     match ask(&[REAL, "rev-list", "--min-parents=3", range])?.lines().next() {
@@ -407,6 +409,7 @@ mod tests {
     fn ran(success: bool, how: &str) -> Result<Ran, String> {
         Ok(Ran {
             success,
+            code: None,
             how: how.into(),
             gave_up: false,
             stdout: Ok(String::new()),

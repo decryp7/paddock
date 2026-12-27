@@ -130,6 +130,18 @@ fn a_branch_made_from_a_train_branch_is_measured_from_the_trains_live_tip() {
     );
 }
 
+/// A branch of the remote that git can't read gives no base, and the first lines of the check say so.
+#[test]
+fn a_base_that_git_cannot_read_is_named_and_not_used() {
+    let (_d, r) = repo();
+    commit(&r, "w1");
+    let tip = sha(&r, "HEAD");
+    let remote = live(&r);
+    std::fs::write(r.join(".git/refs/remotes/origin/main"), "").unwrap();
+    let (_, why) = choose_base(&r, Some("origin"), &tip, &remote);
+    assert!(why.contains("not known, so no base from it") && why.contains("broken ref"), "{why}");
+}
+
 #[test]
 fn a_branch_made_from_main_is_measured_from_main() {
     let (_d, r) = repo();

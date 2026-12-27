@@ -14,7 +14,7 @@
 //! It never applies to `--files`, an explicit `--base`, `--only` or `--dry-run` runs.
 
 use super::PrePushArgs;
-use crate::git::{Git, git_text};
+use crate::git::Git;
 use crate::git_ask::Ancestry;
 use crate::subject::GitRepo;
 use paddock_cli::outcome::Sha;
@@ -389,18 +389,21 @@ pub fn find_for(
             return (None, trail);
         };
         let tracking = remote.filter(|r| !r.is_empty() && !r.starts_with('-')).unwrap_or("origin");
-        let on_remote = git_text(
-            root,
-            &[
-                "for-each-ref",
-                "--count=1",
-                "--contains",
-                base,
-                "--format=%(refname)",
-                &format!("refs/remotes/{tracking}/"),
-            ],
-        )
-        .is_some_and(|t| !t.trim().is_empty());
+        let holding = Git::new(root).text(&[
+            "for-each-ref",
+            "--count=1",
+            "--contains",
+            base,
+            "--format=%(refname)",
+            &format!("refs/remotes/{tracking}/"),
+        ]);
+        let on_remote = match holding {
+            Ok(refs) => !refs.trim().is_empty(),
+            Err(why) => {
+                trail.push(format!("{short}: whether the remote has the base {base} is not known: {why}"));
+                false
+            }
+        };
         let found = if on_remote {
             read_record(root, state, sha, base, need)
         } else {

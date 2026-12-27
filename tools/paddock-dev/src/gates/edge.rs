@@ -2,6 +2,7 @@
 
 use super::ci::Sources;
 use crate::ci_files;
+use crate::git::Git;
 use paddock_env::{There, there};
 use std::fs;
 use std::path::Path;
@@ -116,11 +117,12 @@ pub fn sparse_problem(root: &Path) -> Option<String> {
 
 const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout (a sparse checkout without it), and the gates run it. Fix: run `git sparse-checkout disable` for a full checkout; new worktrees from `./dev worktree add` are full checkouts.";
 
+/// Whether git left folders out here. The folder that is missing is the finding, so without an answer it is told as well.
 fn sparse_checkout_on(root: &Path) -> bool {
     std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true")
-        && Real
-            .run("git", &["config", "--get", "core.sparseCheckout"], root, None)
-            .is_ok_and(|v| v.trim() == "true")
+        && Git::new(root)
+            .setting(&[], "core.sparseCheckout")
+            .map_or(true, |v| v.as_deref() == Some("true"))
 }
 
 /// The `::error::` line inside a failed run's message (tool name and exit text around it dropped), if there is one.
@@ -297,12 +299,7 @@ pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
 /// `base`'s own commit when the two share no history; the cause when `base` cannot be resolved.
 fn merge_base(root: &Path, base: &str) -> Result<String, String> {
     let tip = crate::base_ref::resolve(root, base)?;
-    Ok(Real
-        .run("git", &["merge-base", &tip, "HEAD"], root, None)
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(tip))
+    Ok(crate::git::Git::new(root).merge_base(&tip, "HEAD")?.unwrap_or(tip))
 }
 
 /// The `--format` that gives a commit's trailers as git's own parser reads them (ER-42: the one reader, `merge_check::trailers`).
@@ -338,10 +335,7 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
             .run("git", &["log", "-1", &trailers_format(), sha], root, None)
             .map_err(|e| format!("git log {sha}: {}", e.message))?;
         // A merge is one version: it carries the messages of the register commits it brings in (`sha^1..sha`).
-        if Real
-            .run("git", &["rev-parse", "--verify", "-q", &format!("{sha}^2")], root, None)
-            .is_ok()
-        {
+        if crate::git::Git::new(root).commit_id(&format!("{sha}^2"))?.is_some() {
             let brought = Real
                 .run(
                     "git",
@@ -379,12 +373,6 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
         }
     }
     Ok(out)
-}
-
-/// Whether the checkout is shallow (`git rev-parse --is-shallow-repository`).
-pub fn is_shallow(root: &Path) -> bool {
-    Real.run("git", &["rev-parse", "--is-shallow-repository"], root, None)
-        .is_ok_and(|o| o.trim() == "true")
 }
 
 /// What the planner said per file, or why it could not.
@@ -480,10 +468,7 @@ pub fn base_register(root: &Path, base: &str) -> Option<String> {
     match register_read(root, &rev) {
         Ok(Some(text)) => Some(text),
         // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
-        Ok(None) => Real
-            .run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
-            .ok()
-            .map(|_| "version = 1\n".to_string()),
+        Ok(None) => Some("version = 1\n".to_string()),
         Err(why) => {
             crate::log_text::eline(&format!("::warning::gates: {why}"));
             None

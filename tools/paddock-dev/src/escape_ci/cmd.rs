@@ -77,27 +77,9 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
         return;
     };
     let mut run = || -> Result<String, String> {
-        let mut head = crate::git_env::git();
-        head.arg("-C")
-            .arg(root)
-            .args(["rev-parse", "--verify", &format!("{}^{{commit}}", req.head)]);
-        let o = head.output().map_err(|e| format!("git rev-parse: {e}"))?;
-        if let Some(why) = git_failure("git rev-parse (head)", o.status, &o.stderr) {
-            return Err(why);
-        }
-        let commit = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        let base = match &req.base {
-            Some(b) => {
-                let mut c = crate::git_env::git();
-                c.arg("-C").arg(root).args(["rev-parse", "--verify", &format!("{b}^{{commit}}")]);
-                let o = c.output().map_err(|e| format!("git rev-parse: {e}"))?;
-                if let Some(why) = git_failure("git rev-parse (base)", o.status, &o.stderr) {
-                    return Err(why);
-                }
-                Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| crate::escape::valid_commit(s))
-            }
-            None => None,
-        };
+        let git = crate::git::Git::new(root);
+        let commit = git.known_commit(&req.head)?;
+        let base = req.base.as_deref().map(|b| git.known_commit(b)).transpose()?;
         let (reached, projects) = reach(&commit)?;
         let rec = record_for(
             &commit,

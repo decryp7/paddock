@@ -340,12 +340,11 @@ pub fn run(
         ],
     )
     .map_err(fail)?;
-    let origin_tip = git(
-        &g,
-        Child::Local,
-        &["rev-parse", "--verify", &format!("refs/remotes/origin/{train_branch}^{{commit}}")],
-    )
-    .map_err(fail)?;
+    let origin_tip = g
+        .asked(Child::Local, |run| {
+            crate::git_ask::known_commit(run, &format!("refs/remotes/origin/{train_branch}"))
+        })
+        .map_err(fail)?;
     if origin_tip != tip {
         return Err(fail(format!(
             "origin/{train_branch} is {origin_tip}, not the local tip {tip}: push the train (or fetch) so the throwaway sits on the commit that lands"

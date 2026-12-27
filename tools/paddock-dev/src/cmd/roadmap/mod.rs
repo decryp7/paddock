@@ -251,12 +251,12 @@ impl Sight for Eyes {
     /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
     fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
         let git = self.machine.repo.git();
-        let read = |what: &str| git.text(&["rev-parse", "--verify", "--quiet", what]).map(|t| t.trim().to_string());
-        let at = read(&format!("refs/remotes/origin/{branch}")).map_err(|_| format!("origin/{branch} is not known here"))?;
+        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
+        let at = read(&format!("refs/remotes/origin/{branch}"))?;
         if at.starts_with(head) {
             return Ok(true);
         }
-        let main = read(REMOTE_MAIN).map_err(|_| format!("{REMOTE_MAIN} is not known here"))?;
+        let main = read(REMOTE_MAIN)?;
         let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
         let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
         land::real::Real::new(

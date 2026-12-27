@@ -94,7 +94,7 @@ pub trait Machine {
     /// The S3 keys, asked for once; `None` when they cannot be (no terminal, nothing on stdin).
     fn keys(&mut self) -> Result<Option<Keys>, String>;
     /// `git config paddock.worktreeRoot`, when set.
-    fn worktree_root(&self) -> Option<PathBuf>;
+    fn worktree_root(&self) -> Result<Option<PathBuf>, String>;
     /// Sets `git config --local paddock.worktreeRoot`.
     fn set_worktree_root(&mut self, root: &Path) -> Result<(), String>;
     /// Asks for the dev-targets folder; `None` when it cannot be asked.
@@ -425,16 +425,25 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
     });
 
     // 3. The worktree root.
-    let root_before = m.worktree_root();
+    let (root_before, unread) = match m.worktree_root() {
+        Ok(root) => (root, None),
+        Err(why) => (None, Some(why)),
+    };
     let mut dev_targets_dir: Option<PathBuf> = root_before.as_deref().and_then(Path::parent).map(Path::to_path_buf);
     let wanted = o.dev_targets.clone().or_else(|| {
-        if apply && root_before.is_none() {
+        if apply && root_before.is_none() && unread.is_none() {
             m.ask_dev_targets()
         } else {
             None
         }
     });
     match (&root_before, wanted) {
+        // Not known is not "not set": nothing is written over it.
+        _ if unread.is_some() => items.push(missing(
+            "worktree root",
+            "run `git config --local --get paddock.worktreeRoot`, repair what it names, then run ./dev setup again",
+            unread.unwrap_or_default(),
+        )),
         (Some(r), _) => match validate_dev_targets(r.parent().unwrap_or(r), apply) {
             Ok(()) => items.push(item("worktree root", State::Already, r.display().to_string())),
             Err(e) => items.push(missing(
@@ -576,11 +585,9 @@ impl Machine for RealMachine {
         Ok(Some(Keys { id, secret }))
     }
 
-    fn worktree_root(&self) -> Option<PathBuf> {
-        self.git(&["config", "--local", "--get", "paddock.worktreeRoot"])
-            .ok()
-            .map(|v| PathBuf::from(v.trim()))
-            .filter(|p| !p.as_os_str().is_empty())
+    fn worktree_root(&self) -> Result<Option<PathBuf>, String> {
+        let set = crate::git::Git::new(&self.root).setting(&["--local"], "paddock.worktreeRoot")?;
+        Ok(set.filter(|v| !v.is_empty()).map(PathBuf::from))
     }
 
     fn set_worktree_root(&mut self, root: &Path) -> Result<(), String> {

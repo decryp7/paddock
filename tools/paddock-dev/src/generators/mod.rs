@@ -300,9 +300,12 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
         ))
     };
     let tip = crate::base_ref::resolve(root, base).map_err(gap)?;
-    let mb = git.text(&["merge-base", &tip, "HEAD"]).map_err(|e| gap(e.to_string()))?;
+    let mb = git
+        .merge_base(&tip, "HEAD")
+        .map_err(gap)?
+        .ok_or_else(|| gap(format!("{base} and HEAD have no common commit")))?;
     let mut paths = git
-        .paths(&["diff", "--name-only", "-z", "--no-renames", mb.trim()])
+        .paths(&["diff", "--name-only", "-z", "--no-renames", &mb])
         .map_err(|e| gap(e.to_string()))?;
     paths.extend(
         git.paths(&["ls-files", "-z", "--others", "--exclude-standard"])

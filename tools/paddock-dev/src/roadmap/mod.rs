@@ -31,18 +31,18 @@ pub const FOLDER: &str = "roadmap";
 
 /// Where the folder is, and whether the machine's setting names it.
 pub fn place(repo: &Repo) -> Result<(PathBuf, bool), CliError> {
-    let set = folders(repo, "--get", SETTING).map_err(CliError::failure)?;
-    Ok(match set.first() {
+    let set = folders(repo, SETTING).map_err(CliError::failure)?;
+    // Of several values the last one counts, as git reads a setting.
+    Ok(match set.last() {
         None => (repo.primary.join(FOLDER), false),
         Some(folder) => (repo.primary.join(folder), true),
     })
 }
 
 /// The folders that a git setting of this machine names: none when it is not set, which is another answer than one git cannot give.
-fn folders(repo: &Repo, how: &str, setting: &str) -> Result<Vec<PathBuf>, String> {
-    let set = repo.git().bytes_or_none(&["config", "--type=path", how, setting]);
+fn folders(repo: &Repo, setting: &str) -> Result<Vec<PathBuf>, String> {
+    let set = repo.git().settings(&["--type=path"], setting);
     let set = set.map_err(|e| format!("the git setting {setting} cannot be read: {e}"))?;
-    let set = String::from_utf8_lossy(&set);
     Ok(set.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect())
 }
 
@@ -74,7 +74,7 @@ pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
 /// The notes of the roadmap: beside its entries, in the folders its settings name and in those of this machine ([`NOTES`]). Second, what was
 /// not read.
 pub fn notes(repo: &Repo, store: &Store, settings: &Settings) -> (Vec<Text>, Vec<String>) {
-    let (own, why) = match folders(repo, "--get-all", NOTES) {
+    let (own, why) = match folders(repo, NOTES) {
         Ok(own) => (own, None),
         Err(why) => (Vec::new(), Some(why)),
     };

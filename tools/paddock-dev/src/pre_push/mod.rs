@@ -60,7 +60,8 @@ pub mod row_timings;
 pub mod skip;
 pub mod train_split;
 
-use crate::git::{git_text, state_dir};
+use crate::git::{Git, state_dir};
+use crate::git_ask::Ancestry;
 use crate::plan::{Request, planned_with_graph};
 use crate::run_step::ROW_CAP;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
@@ -203,8 +204,10 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
             "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to look at it; a later push looks again"
         )];
     }
-    let _ = git_text(main, &["worktree", "unlock", &p]);
-    let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
+    let git = Git::new(main);
+    // It fails for a worktree that is not locked; the removal below says what goes wrong.
+    let _ = git.text(&["worktree", "unlock", &p]);
+    let removed = git.text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
         Ok(false) => {}
         Ok(true) => {
@@ -277,8 +280,9 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
     if let Err(why) = crate::safe_remove::only_a_tests_own(main) {
         return (0, vec![why]);
     }
-    let Some(common) = git_text(main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|t| PathBuf::from(t.trim())) else {
-        return (0, Vec::new());
+    let common = match Git::new(main).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        Ok(t) => PathBuf::from(t.trim()),
+        Err(why) => return (0, vec![format!("leftover pre-push worktrees were not looked for: {why}")]),
     };
     let admin = common.join("worktrees");
     let (mut swept, mut said) = (0, Vec::new());
@@ -324,8 +328,9 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
 fn work_base(main: &Path, env: &HashMap<String, String>) -> Result<PathBuf, CliError> {
     let base = if let Some(v) = env.get(PADDOCK_PREPUSH_WORKTREES.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v)
-    } else if let Some(v) = git_text(main, &["config", "--get", "paddock.worktreeRoot"])
-        .map(|v| v.trim().to_string())
+    } else if let Some(v) = Git::new(main)
+        .setting(&[], "paddock.worktreeRoot")
+        .map_err(|why| CliError::failure(format!("The folder for the pre-push worktrees is not known: {why}.")))?
         .filter(|v| !v.is_empty())
     {
         PathBuf::from(v).join("pre-push")
@@ -383,8 +388,9 @@ impl Detached {
         std::fs::create_dir_all(trees).map_err(|e| CliError::failure(format!("{} cannot be created: {e}.", trees.display())))?;
         let p = path.to_string_lossy().to_string();
         let reason = format!("pre-push {pid}");
-        git_text(main, &["worktree", "add", "--detach", "--lock", "--reason", &reason, &p, sha]).ok_or_else(|| {
-            CliError::failure(format!("The pushed commit {sha} could not be checked out in {p}."))
+        let add = ["worktree", "add", "--detach", "--lock", "--reason", &reason, &p, sha];
+        Git::new(main).text(&add).map_err(|why| {
+            CliError::failure(format!("The pushed commit {sha} could not be checked out in {p}: {why}."))
                 .with_hint("Run `git worktree add --detach <folder> <sha>` by hand to see why.")
         })?;
         let this = Detached {
@@ -511,7 +517,8 @@ fn command_in(
     // What the push is decides what runs (push_shape.rs: one table).
     let shape = if args.refs_from_stdin {
         push_shape::classify(stdin, &|sha| {
-            git_text(root, &["cat-file", "-t", sha]).is_some_and(|t| t.trim() == "blob")
+            // Of an object whose kind is not known, the whole gate is asked.
+            Git::new(root).text(&["cat-file", "-t", sha]).is_ok_and(|t| t.trim() == "blob")
         })
     } else {
         push_shape::by_hand(args.names_its_rows())
@@ -627,8 +634,10 @@ fn command_in(
     }
     // Where the gates run: the throw-away worktree of the pushed commit (unless that commit is HEAD of a clean tree, whose
     // content is the same), or the working tree for a person's run.
-    let head_sha = git_text(&root, &["rev-parse", "HEAD"]).map(|t| t.trim().to_string());
-    let clean = git_text(&root, &["status", "--porcelain"]).is_some_and(|t| t.trim().is_empty());
+    let head_sha = Git::new(&root)
+        .commit_id("HEAD")
+        .map_err(not_known("which commit is checked out"))?;
+    let clean = uncommitted(&root)? == 0;
     let _checkout;
     let mut kept_targets = None;
     let work = match pushed.first() {
@@ -695,7 +704,7 @@ fn command_in(
     let queue_stall = crate::run_step::queue_stall(&env);
     let history = GitHistory::new(&work);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
-    let req = plan_request(&root, &base, &args.files, &pushed, &change);
+    let req = plan_request(&root, &base, &args.files, &pushed, &change)?;
     let (graph, plan) = planned_with_graph(&work, &history, &req).map_err(|e| {
         let hint = if matches!(e, paddock_repo_graph::GraphError::CommittedPath { .. }) {
             "Commit the uncommitted files (never stash) and run it again, or pass --base for a clean tree."
@@ -1341,10 +1350,9 @@ fn read_lines(from: impl std::io::Read, limit: u64) -> Result<String, CliError> 
 /// How many commits `tip` has that `base` lacks, printed in the first line so a base that is far behind is visible; `?` when git
 /// cannot count them.
 fn commit_count(root: &Path, base: &str, tip: &str) -> String {
-    git_text(root, &["rev-list", "--count", &format!("{base}..{tip}")])
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "?".to_string())
+    let counted = Git::new(root).text(&["rev-list", "--count", &format!("{base}..{tip}")]);
+    // Only shown. The questions the check decides on give git's words themselves.
+    counted.map_or_else(|_| "?".to_string(), |t| t.trim().to_string())
 }
 
 /// The base a push is measured from when `--base` is not given.
@@ -1390,14 +1398,30 @@ pub fn parse_push(input: &str) -> Result<Vec<Pushed>, String> {
 /// holds the same tree would leave 0 changed files and skip the rows the push is due to run, bx's push, ER-33). A new main (the old tip is
 /// zero or not here) is measured from `fallback`.
 fn main_base(root: &Path, p: &Pushed, fallback: &str) -> (String, String) {
-    if p.remote_sha.chars().any(|c| c != '0') && git_text(root, &["cat-file", "-e", &format!("{}^{{commit}}", p.remote_sha)]).is_some() {
-        let why = format!(
-            "a push to main is measured from main's old tip {}",
-            &p.remote_sha[..12.min(p.remote_sha.len())]
-        );
-        return (p.remote_sha.clone(), why);
+    let old = &p.remote_sha;
+    let mut why = "a push to main whose old tip is not here".to_string();
+    if old.chars().any(|c| c != '0') {
+        match Git::new(root).commit_id(old) {
+            Ok(Some(_)) => {
+                let why = format!("a push to main is measured from main's old tip {}", &old[..12.min(old.len())]);
+                return (old.clone(), why);
+            }
+            Ok(None) => {}
+            Err(e) => why = format!("a push to main whose old tip is not known: {e}"),
+        }
     }
-    resolved(root, fallback, "a push to main whose old tip is not here".into())
+    resolved(root, fallback, why)
+}
+
+/// What git said, or nothing with a line in `notes`: a push whose base is not found is measured from an older commit, so it checks more.
+fn or_further_back<T>(said: Result<T, String>, notes: &mut Vec<String>) -> Option<T> {
+    match said {
+        Ok(found) => Some(found),
+        Err(why) => {
+            notes.push(format!("not known, so no base from it: {why}"));
+            None
+        }
+    }
 }
 
 /// Where a push is measured from, and why (printed at the top of the run, ER-27): one definition, as git's pre-push.sample has it.
@@ -1416,11 +1440,12 @@ pub fn choose_base(root: &Path, p: &Pushed, remote: Option<&str>, fallback: &str
 /// tree's uncommitted changes, and an empty diff is "nothing to check").
 pub fn person_base(root: &Path, remote: Option<&str>, fallback: &str, look: &dyn known::Lookups) -> (String, String) {
     let remote = remote.filter(|r| !r.is_empty() && !r.starts_with('-')).unwrap_or("origin");
-    let Some(head) = git_text(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).map(|t| t.trim().to_string()) else {
-        let (b, w) = resolved(root, fallback, "a person's run with no HEAD commit".into());
-        return (b, w);
+    let git = Git::new(root);
+    let seen = git.known_commit("HEAD").and_then(|head| Ok((head, git.branch()?)));
+    let (head, branch) = match seen {
+        Ok(seen) => seen,
+        Err(why) => return resolved(root, fallback, format!("a person's run whose HEAD is not known: {why}")),
     };
-    let branch = git_text(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|t| t.trim().to_string());
     let name = branch.as_deref().map_or_else(|| "HEAD".to_string(), |b| format!("refs/heads/{b}"));
     let p = Pushed {
         local_ref: name.clone(),
@@ -1435,12 +1460,15 @@ pub fn person_base(root: &Path, remote: Option<&str>, fallback: &str, look: &dyn
 
 /// `fallback` as a commit id when it names one here (else the name itself, and `discover` says it cannot be read), with `why`.
 fn resolved(root: &Path, fallback: &str, why: String) -> (String, String) {
-    let sha = git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{fallback}^{{commit}}")]).map(|t| t.trim().to_string());
-    match sha {
-        Some(s) => (s.clone(), format!("{why}; measuring from {fallback} ({})", &s[..s.len().min(12)])),
-        None => (
+    match Git::new(root).commit_id(fallback) {
+        Ok(Some(s)) => (s.clone(), format!("{why}; measuring from {fallback} ({})", &s[..s.len().min(12)])),
+        Ok(None) => (
             fallback.to_string(),
             format!("{why}; measuring from {fallback}, which is not a commit here"),
+        ),
+        Err(e) => (
+            fallback.to_string(),
+            format!("{why}; measuring from {fallback}, which cannot be read: {e}"),
         ),
     }
 }
@@ -1457,14 +1485,11 @@ fn choose_base_with(
     let mut prefix = String::new();
     let mut old = None;
     if p.remote_sha.chars().any(|c| c != '0') {
-        if git_text(root, &["cat-file", "-e", &format!("{}^{{commit}}", p.remote_sha)]).is_some() {
-            old = Some(p.remote_sha.clone());
-        } else {
-            prefix = format!(
-                "{} is on the remote at {}, which is not here (fetch it); ",
-                p.remote_ref,
-                short(&p.remote_sha)
-            );
+        let at = format!("{} is on the remote at {}, which", p.remote_ref, short(&p.remote_sha));
+        match Git::new(root).commit_id(&p.remote_sha) {
+            Ok(Some(_)) => old = Some(p.remote_sha.clone()),
+            Ok(None) => prefix = format!("{at} is not here (fetch it); "),
+            Err(why) => prefix = format!("{at} cannot be read: {why}; "),
         }
     }
     let (b, w) = nearest_base(root, p, remote, fallback, look, old.as_deref(), empty_ok);
@@ -1498,7 +1523,8 @@ fn nearest_base(
     empty_ok: bool,
 ) -> (String, String) {
     let started = std::time::Instant::now();
-    let git = |args: &[&str]| git_text(root, args);
+    let git = Git::new(root);
+    let list = |args: &[&str]| git.text(args).map_err(String::from);
     let short = |s: &str| s[..s.len().min(12)].to_string();
     let named = remote.filter(|r| !r.is_empty() && !r.starts_with('-'));
     let tracking_of = named.unwrap_or("origin");
@@ -1531,60 +1557,53 @@ fn nearest_base(
                 .map(|n| (n.to_string(), sha.trim().to_string()))
         })
         .collect();
-    let upstream = p
-        .local_ref
-        .strip_prefix("refs/heads/")
-        .and_then(|b| git(&["rev-parse", "--symbolic-full-name", &format!("{b}@{{upstream}}")]))
-        .and_then(|t| t.trim().strip_prefix(&format!("refs/remotes/{tracking_of}/")).map(str::to_string));
+    let upstream = Some(&p.local_ref)
+        .filter(|b| b.starts_with("refs/heads/"))
+        .and_then(|b| or_further_back(list(&["for-each-ref", "--format=%(refname) %(upstream)", b]), &mut notes))
+        .and_then(|t| {
+            let upstream = t.lines().find_map(|l| l.strip_prefix(&format!("{} ", p.local_ref)))?;
+            upstream
+                .trim()
+                .strip_prefix(&format!("refs/remotes/{tracking_of}/"))
+                .map(str::to_string)
+        });
     // (sha, rank, label) of every usable candidate.
     let mut usable: Vec<(String, u8, String)> = Vec::new();
     let mut stale: Vec<String> = Vec::new();
     if let Some(sha) = old {
-        if git(&["merge-base", "--is-ancestor", sha, &p.sha]).is_some() {
-            usable.push((
+        match or_further_back(git.is_ancestor(sha, &p.sha), &mut notes) {
+            Some(Ancestry::Yes) => usable.push((
                 sha.to_string(),
                 0,
                 format!("{} on the remote: its old commit {}", p.remote_ref, short(sha)),
-            ));
-        } else {
-            notes.push(format!(
+            )),
+            Some(_) => notes.push(format!(
                 "{} is on the remote at {}, which the pushed commit does not contain (a force push)",
                 p.remote_ref,
                 short(sha)
-            ));
+            )),
+            None => {}
         }
     }
     // What a ref that cannot be checked live must be held by: the remote-tracking main and the upstream.
     let anchors: Vec<String> = ["main".to_string()]
         .into_iter()
         .chain(upstream.clone())
-        .filter_map(|b| {
-            git(&[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/remotes/{tracking_of}/{b}^{{commit}}"),
-            ])
-        })
-        .map(|t| t.trim().to_string())
+        .filter_map(|b| or_further_back(git.commit_id(&format!("refs/remotes/{tracking_of}/{b}")), &mut notes).flatten())
         .collect();
     let prefix = format!("refs/remotes/{tracking_of}/");
     // Every remote-tracking ref, each with whether the pushed commit contains it: a main or train the pushed commit does not contain
     // (the train was amended or re-merged since the branch was cut) still has a merge base with it, which is on the remote too.
-    let merged_set: std::collections::HashSet<String> = git(&[
+    let merged = list(&[
         "for-each-ref",
         &format!("--merged={}", p.sha),
         "--format=%(refname:strip=3)",
         &prefix,
-    ])
-    .unwrap_or_default()
-    .lines()
-    .map(|l| l.trim().to_string())
-    .collect();
-    for line in git(&["for-each-ref", "--format=%(objectname) %(refname:strip=3)", &prefix])
-        .unwrap_or_default()
-        .lines()
-    {
+    ]);
+    let merged = or_further_back(merged, &mut notes).unwrap_or_default();
+    let merged_set: std::collections::HashSet<&str> = merged.lines().map(str::trim).collect();
+    let tracked = list(&["for-each-ref", "--format=%(objectname) %(refname:strip=3)", &prefix]);
+    for line in or_further_back(tracked, &mut notes).unwrap_or_default().lines() {
         let Some((ref_sha, name)) = line.split_once(' ') else { continue };
         if name == "HEAD" {
             continue;
@@ -1596,10 +1615,7 @@ fn nearest_base(
         // The commit this ref contributes: itself when the pushed commit contains it, else its merge base with the pushed commit.
         let (sha, merge_base_of) = if contained {
             (ref_sha.to_string(), false)
-        } else if let Some(mb) = git(&["merge-base", ref_sha, &p.sha])
-            .map(|t| t.trim().to_string())
-            .filter(|m| !m.is_empty())
-        {
+        } else if let Some(mb) = or_further_back(git.merge_base(ref_sha, &p.sha), &mut notes).flatten() {
             (mb, true)
         } else {
             continue;
@@ -1608,15 +1624,16 @@ fn nearest_base(
         let verified = match (&listing, live.get(name)) {
             // Not checked live: only a commit main or the upstream holds is surely still on the remote (a deleted branch's ref
             // is not), so only those count.
-            (None, _) if anchors.iter().any(|a| git(&["merge-base", "--is-ancestor", sha, a]).is_some()) => {
+            (None, _)
+                if anchors
+                    .iter()
+                    .any(|a| or_further_back(git.is_ancestor(sha, a), &mut notes) == Some(Ancestry::Yes)) =>
+            {
                 Some("remote-tracking ref, not checked live; main or the upstream holds it")
             }
             (None, _) => None,
             (Some(_), Some(now)) if now == ref_sha => Some("remote-tracking ref, the remote has it there (live)"),
-            (Some(_), Some(now))
-                if git(&["cat-file", "-e", &format!("{now}^{{commit}}")]).is_some()
-                    && git(&["merge-base", "--is-ancestor", ref_sha, now]).is_some() =>
-            {
+            (Some(_), Some(now)) if or_further_back(git.is_ancestor(ref_sha, now), &mut notes) == Some(Ancestry::Yes) => {
                 Some("remote-tracking ref, the remote has moved on from it (live)")
             }
             _ => None,
@@ -1654,20 +1671,16 @@ fn nearest_base(
     shas.sort_unstable();
     shas.dedup();
     let independent: Vec<String> = if shas.len() > 1 {
-        let mut args = vec!["merge-base", "--independent"];
-        args.extend(shas.iter().copied());
-        git(&args).map_or_else(
-            || shas.iter().map(|s| s.to_string()).collect(),
-            |t| t.lines().map(|l| l.trim().to_string()).collect(),
-        )
+        // Without an answer all of them are tried.
+        or_further_back(git.independent(&shas), &mut notes).unwrap_or_else(|| shas.iter().map(|s| s.to_string()).collect())
     } else {
         shas.iter().map(|s| s.to_string()).collect()
     };
     let mut cands: Vec<Candidate> = Vec::new();
     for sha in &independent {
-        let Some(dist) = git(&["rev-list", "--count", &format!("{sha}..{}", p.sha)]).and_then(|t| t.trim().parse::<u32>().ok()) else {
-            continue;
-        };
+        let dist = list(&["rev-list", "--count", &format!("{sha}..{}", p.sha)])
+            .and_then(|t| t.trim().parse::<u32>().map_err(|e| format!("git counted {:?}: {e}", t.trim())));
+        let Some(dist) = or_further_back(dist, &mut notes) else { continue };
         if let Some((_, rank, label)) = usable
             .iter()
             .filter(|(s, ..)| s == sha)
@@ -1697,20 +1710,14 @@ fn nearest_base(
     // A candidate is a base only with evidence (review P1-4, ER-33): a commit of main, a pass record, or a complete green CI run. A branch of
     // the remote nobody proved says nothing of the commits it holds; with the diff measured from it, rows the push is due to run were
     // skipped as "nothing changed" (bx's push). The nearest candidate with evidence wins; none: the merge base with `fallback`.
-    let main_tip = git(&[
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        &format!("refs/remotes/{tracking_of}/main^{{commit}}"),
-    ])
-    .map(|t| t.trim().to_string());
+    let main_tip = or_further_back(git.commit_id(&format!("refs/remotes/{tracking_of}/main")), &mut notes).flatten();
     let state = state_dir(root);
     let mut unproven: Vec<String> = Vec::new();
     let mut chosen: Option<&Candidate> = None;
     for c in &cands {
         let proof = if main_tip
             .as_deref()
-            .is_some_and(|m| git(&["merge-base", "--is-ancestor", &c.sha, m]).is_some())
+            .is_some_and(|m| or_further_back(git.is_ancestor(&c.sha, m), &mut notes) == Some(Ancestry::Yes))
         {
             Some("a commit of main")
         } else if known::has_record(root, &state, &c.sha) {
@@ -1783,18 +1790,15 @@ fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed],
     if args.dry_run {
         return gates::Rule54Fact::Read(Err("a dry run does not read the trial".into()));
     }
-    let head = match pushes.first() {
-        Some(p) => Some(p.sha.clone()),
-        None => git_text(work, &["rev-parse", "HEAD"]).map(|t| t.trim().to_string()),
+    let git = Git::new(work);
+    let seen = match pushes.first() {
+        Some(p) => Ok((p.sha.clone(), p.remote_ref.strip_prefix("refs/heads/").map(str::to_string))),
+        None => git.known_commit("HEAD").and_then(|head| Ok((head, git.branch()?))),
     };
-    let Some(head) = head.filter(|h| !h.is_empty()) else {
-        return gates::Rule54Fact::Read(Err("the head commit cannot be read".into()));
+    let (head, branch) = match seen {
+        Ok(seen) => seen,
+        Err(why) => return gates::Rule54Fact::Read(Err(format!("the head commit cannot be read: {why}"))),
     };
-    let branch = match pushes.first() {
-        Some(p) => p.remote_ref.strip_prefix("refs/heads/").map(str::to_string),
-        None => git_text(work, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|t| t.trim().to_string()),
-    }
-    .filter(|b| !b.is_empty());
     gates::Rule54Fact::Read(Ok(crate::merge_check::member_rule54::reach_in_plan(
         work,
         &head,
@@ -2130,28 +2134,35 @@ fn count_of(said: Result<String, crate::git::GitError>) -> Result<u32, CliError>
     text.trim().parse().map_err(|_| not_known(format!("git counted {:?}", text.trim())))
 }
 
+/// The failure of a question the check can't go on without.
+fn not_known(what: &'static str) -> impl Fn(String) -> CliError {
+    move |why| {
+        CliError::failure(format!("It is not known {what}: {why}.")).with_hint("Run `git status` to see what is wrong with the clone.")
+    }
+}
+
+/// How many changes the working tree holds that are in no commit.
+fn uncommitted(root: &Path) -> Result<usize, CliError> {
+    let status = Git::new(root).text(&["status", "--porcelain"]);
+    let status = status.map_err(|e| not_known("what the working tree changes")(e.into()))?;
+    Ok(status.lines().filter(|l| !l.trim().is_empty()).count())
+}
+
+/// Where the commits of `tip` left `base`.
+fn merge_base_of(root: &Path, base: &str, tip: &str) -> Result<String, CliError> {
+    let next = format!("Run `git fetch origin` or pass --base <ref> (this check measures the push from {base}).");
+    let found = Git::new(root)
+        .merge_base(base, tip)
+        .map_err(|why| CliError::failure(format!("The merge base of {base} and {tip} is not known: {why}.")).with_hint(next.clone()))?;
+    found.ok_or_else(|| CliError::failure(format!("There is no merge base of {base} and {tip}.")).with_hint(next))
+}
+
 /// The change, notes for the header and the pushed commits beyond the first. Without pushed refs: files since the merge base
 /// (committed, modified, untracked) and the range to HEAD. With them: the files and range of the first pushed commit only (the run
 /// checks that commit in a worktree of its own, so a dirty tree is not part of it).
 #[allow(clippy::type_complexity)]
 fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Result<(Change, Vec<String>, Vec<String>), CliError> {
-    let lines = |t: Option<String>| {
-        t.unwrap_or_default()
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    let merge_base = |tip: &str| {
-        git_text(root, &["merge-base", base, tip])
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| {
-                CliError::failure(format!("There is no merge base of {base} and {tip}.")).with_hint(format!(
-                    "Run `git fetch origin` or pass --base <ref> (this check measures the push from {base})."
-                ))
-            })
-    };
+    let merge_base = |tip: &str| merge_base_of(root, base, tip);
     // File names through the shared reader (`git::Git`): NUL-separated, never quoted, both names of a move
     // (`--no-renames`), so a file moved out of a workspace still plans that workspace and a non-ASCII path is the real one.
     let reader = crate::git::Git::new(root);
@@ -2195,11 +2206,10 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         if count(&mb, tip)? > 0 {
             ranges.push(format!("{mb}..{tip}"));
         }
-        let dirty = lines(git_text(root, &["status", "--porcelain"]));
-        if !dirty.is_empty() {
+        let dirty = uncommitted(root)?;
+        if dirty > 0 {
             notes.push(format!(
-                "the working tree has {} uncommitted change(s); they are not pushed and play no part in the check",
-                dirty.len()
+                "the working tree has {dirty} uncommitted change(s); they are not pushed and play no part in the check"
             ));
         }
     } else {
@@ -2209,11 +2219,10 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             changed.extend(commit_files(&mb, "HEAD")?);
             changed.extend(names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
             moved = reader.moves(&[&mb]).map_or(true, |m| !m.is_empty());
-            let dirty = lines(git_text(root, &["status", "--porcelain"]));
-            if !dirty.is_empty() {
+            let dirty = uncommitted(root)?;
+            if dirty > 0 {
                 notes.push(format!(
-                    "the working tree has {} uncommitted change(s); they are checked here but a push does not send them",
-                    dirty.len()
+                    "the working tree has {dirty} uncommitted change(s); they are checked here but a push does not send them"
                 ));
             }
         } else {
@@ -2242,31 +2251,24 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
 /// with the working tree, so it cannot read a committed workflow or traced script and used to answer "everything" for any push that
 /// touched one (ER-21, ER-33). A pushed commit is planned as `<merge base>..<pushed commit>`; a person's run on a clean tree as
 /// `<merge base>..HEAD`. Only a list of files the caller gave, or a run with uncommitted or untracked files, plans files.
-fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], change: &Change) -> Request {
-    let merge_base = |tip: &str| {
-        git_text(root, &["merge-base", base, tip])
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-    };
+fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], change: &Change) -> Result<Request, CliError> {
     let range = match pushed.first() {
-        Some(tip) => merge_base(tip).map(|mb| (mb, tip.clone())),
-        None if files.is_empty() && git_text(root, &["status", "--porcelain"]).is_some_and(|t| t.trim().is_empty()) => {
-            merge_base("HEAD").map(|mb| (mb, "HEAD".to_string()))
-        }
+        Some(tip) => Some((merge_base_of(root, base, tip)?, tip.clone())),
+        None if files.is_empty() && uncommitted(root)? == 0 => Some((merge_base_of(root, base, "HEAD")?, "HEAD".to_string())),
         None => None,
     };
     let (files, base, head) = match range {
         Some((mb, tip)) => (Vec::new(), Some(mb), tip),
         None => (change.files.clone(), None, "HEAD".into()),
     };
-    Request {
+    Ok(Request {
         files,
         all: false,
         explain: true,
         root: None,
         base,
         head,
-    }
+    })
 }
 
 /// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.

@@ -514,6 +514,7 @@ mod tests {
             let failed = self.fail_filter.is_some_and(|f| call.display().ends_with(f)) || (cargo && !self.build_ok);
             Ok(Ran {
                 success: !failed,
+                code: Some(if failed { 101 } else { 0 }),
                 how: if failed { "exit 101".into() } else { "exit 0".into() },
                 gave_up: false,
                 stdout: Ok(String::new()),

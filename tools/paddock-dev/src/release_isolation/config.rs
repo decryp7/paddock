@@ -2,6 +2,7 @@
 
 use super::ledger::Kind;
 use super::verify::{Ctx, Env, PathOps, Probe};
+use crate::git_ask;
 use paddock_env::Os;
 use paddock_env::winpath;
 use paddock_env::{There, there};
@@ -308,19 +309,11 @@ pub(crate) fn cargo_config(ctx: &mut Ctx) {
 /// command line all count. A canary shows that git prints the origin of a value before an empty answer is believed.
 pub(crate) fn git_probe(ctx: &mut Ctx) {
     let Some(clone) = ctx.folder(Kind::Workspace) else { return };
-    match git(
-        ctx.env,
-        &clone,
-        &[
-            "-c",
-            "core.hooksPath=canary",
-            "config",
-            "--show-origin",
-            "--get-all",
-            "core.hooksPath",
-        ],
-    ) {
-        Ok((Some(0), out, _)) if out.contains("canary") => {}
+    let env = ctx.env;
+    let mut run = |args: &[&str]| git(env, &clone, args).map(|(code, out, err)| git_ask::Said { code, out, err });
+    let mut planted = |args: &[&str]| run(&[&["-c", "core.hooksPath=canary"], args].concat());
+    match git_ask::settings(&mut planted, &["--show-origin"], "core.hooksPath") {
+        Ok(out) if out.contains("canary") => {}
         other => {
             ctx.add(
                 Probe::Git,
@@ -330,17 +323,16 @@ pub(crate) fn git_probe(ctx: &mut Ctx) {
             return;
         }
     }
-    let probes: [(&str, &[&str]); 2] = [
-        ("core.hooksPath", &["config", "--show-origin", "--get-all", "core.hooksPath"]),
+    let probes = [
+        ("core.hooksPath", git_ask::settings(&mut run, &["--show-origin"], "core.hooksPath")),
         (
             "url.*.insteadOf",
-            &["config", "--show-origin", "--get-regexp", r"^url\..*\.(push)?insteadof$"],
+            git_ask::settings_like(&mut run, &["--show-origin"], r"^url\..*\.(push)?insteadof$"),
         ),
     ];
-    for (what, args) in probes {
-        match git(ctx.env, &clone, args) {
-            Ok((Some(1 | 0), out, _)) if out.trim().is_empty() => {}
-            Ok((Some(0), out, _)) => {
+    for (what, said) in probes {
+        match said {
+            Ok(out) => {
                 for line in out.lines().filter(|l| !l.trim().is_empty()) {
                     ctx.add(
                         Probe::Git,
@@ -349,9 +341,9 @@ pub(crate) fn git_probe(ctx: &mut Ctx) {
                     );
                 }
             }
-            other => ctx.add(
+            Err(why) => ctx.add(
                 Probe::Git,
-                format!("check broken: `git config` for {what} gave {other:?}."),
+                format!("check broken: `git config` for {what} gave no answer: {why}."),
                 "Check git in the clone.",
             ),
         }

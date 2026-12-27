@@ -145,12 +145,22 @@ pub fn known_commit(run: &mut Run<'_>, name: &str) -> Result<String, String> {
     commit(run, name)?.ok_or_else(|| missing(name))
 }
 
+/// Whether the history of this clone is cut (a shallow clone), so that parents may be missing.
+pub fn is_cut(run: &mut Run<'_>) -> Result<bool, String> {
+    let args = ["rev-parse", "--is-shallow-repository"];
+    match found(run, &args)?.as_deref() {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        said => Err(format!("git {} printed {said:?}, which is no answer", args.join(" "))),
+    }
+}
+
 /// `Ok` when this clone has the whole history. In one that is cut, git's "no" can mean "not seen".
 fn whole_history(run: &mut Run<'_>) -> Result<(), String> {
-    match found(run, &["rev-parse", "--is-shallow-repository"])?.as_deref() {
-        Some("false") => Ok(()),
-        _ => Err("not known: the history of this clone is cut (run `git fetch --unshallow origin`)".into()),
+    if is_cut(run)? {
+        return Err("not known: the history of this clone is cut (run `git fetch --unshallow origin`)".into());
     }
+    Ok(())
 }
 
 /// Whether `old` is in the history of `new`. In a clone whose history is cut, "no" is an error: the way may lie behind the cut.
@@ -183,6 +193,14 @@ pub fn merge_base(run: &mut Run<'_>, a: &str, b: &str) -> Result<Option<String>,
     Ok(base)
 }
 
+/// Those of `commits` that are in the history of no other of them.
+pub fn independent(run: &mut Run<'_>, commits: &[&str]) -> Result<Vec<String>, String> {
+    names(commits)?;
+    let args = [&["merge-base", "--independent"], commits].concat();
+    let heads = found(run, &args)?.ok_or_else(|| format!("git {} named none", args.join(" ")))?;
+    Ok(heads.lines().map(|l| l.trim().to_string()).collect())
+}
+
 /// The branch that is checked out, without `refs/heads/`, or `None` for a detached HEAD.
 pub fn branch(run: &mut Run<'_>) -> Result<Option<String>, String> {
     let head = found(run, &["symbolic-ref", "--quiet", "HEAD"])?;
@@ -194,6 +212,20 @@ pub fn setting(run: &mut Run<'_>, from: &[&str], key: &str) -> Result<Option<Str
     names(&[key])?;
     let (set, value) = yes_no(run, &[&["config"], from, &["--get", key]].concat())?;
     Ok(set.then(|| value.trim().to_string()))
+}
+
+/// Every value of the setting `key`, one a line; empty when nobody set it.
+pub fn settings(run: &mut Run<'_>, from: &[&str], key: &str) -> Result<String, String> {
+    names(&[key])?;
+    let (_, values) = yes_no(run, &[&["config"], from, &["--get-all", key]].concat())?;
+    Ok(values)
+}
+
+/// Every setting whose key matches `pattern`, one a line: its key and its value; empty when there is none.
+pub fn settings_like(run: &mut Run<'_>, from: &[&str], pattern: &str) -> Result<String, String> {
+    names(&[pattern])?;
+    let (_, values) = yes_no(run, &[&["config"], from, &["--get-regexp", pattern]].concat())?;
+    Ok(values)
 }
 
 /// Whether git ignores `path`, tracked or not.
@@ -220,6 +252,9 @@ mod tests {
         ("merge_base", |r| merge_base(r, "a", "b").map(none), ID, "none"),
         ("branch", |r| branch(r).map(none), ID, "none"),
         ("setting", |r| setting(r, &["--local"], "a.b").map(none), ID, "none"),
+        ("settings", |r| settings(r, &[], "a.b").map(|v| v.trim().into()), ID, ID),
+        ("settings_like", |r| settings_like(r, &[], "^a").map(|v| v.trim().into()), ID, ID),
+        ("independent", |r| independent(r, &["a", "b"]).map(|v| v.join(" ")), ID, "error"),
         ("ignores", |r| ignores(r, "a").map(said), "yes", "no"),
     ];
 
@@ -273,8 +308,13 @@ mod tests {
                     assert_eq!(got.as_deref(), Ok(want), "{name} at {code:?}");
                     continue;
                 }
-                let words = if code == Some(1) { "has no commit a" } else { "fatal: bad object" };
-                assert!(got.unwrap_err().contains(words), "{name} at {code:?}");
+                let why = got.unwrap_err();
+                let words = if code == Some(1) {
+                    ["has no commit a", "named none"]
+                } else {
+                    ["fatal: bad object"; 2]
+                };
+                assert!(words.iter().any(|w| why.contains(w)), "{name} at {code:?}: {why}");
             }
             let not_started = ask(&mut |_: &[&str]| Err("cannot be run".into()));
             assert_eq!(not_started, Err("cannot be run".into()), "{name}");
@@ -337,6 +377,8 @@ mod tests {
         assert_eq!(git.object_id("main:f"), Ok(Some(blob)));
         assert_eq!(git.object_id("main:gone"), Ok(None));
         assert_eq!(git.merge_base(&old, "main"), Ok(Some(old.clone())));
+        assert_eq!(git.independent(&[&old, &new]), Ok(vec![new.clone()]));
+        assert_eq!(git.is_shallow(), Ok(false));
         assert_eq!(git.branch(), Ok(Some("main".into())));
         assert_eq!(git.setting(&["--local"], "no.such"), Ok(None));
         assert_eq!(git.setting(&["--local"], "core.bare"), Ok(Some("false".into())));

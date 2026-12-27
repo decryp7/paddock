@@ -82,8 +82,7 @@ fn files_of(git: &Git, sha: &str) -> Result<Vec<String>, String> {
 /// The target's revert commit `name` stands for, with its files: `None` when it is not a commit of `target` or not a revert.
 fn target_revert(git: &Git, target: &str, name: &str) -> Result<Option<(String, Vec<String>)>, String> {
     let Some(full) = resolve(git, name)? else { return Ok(None) };
-    let merge_base = git.text(&["merge-base", target, &full])?;
-    if merge_base.trim() != full {
+    if !git.is_ancestor(&full, target)?.known()? {
         return Ok(None);
     }
     let message = git.text(&["show", "-s", "--format=%B", &full])?;
@@ -185,10 +184,12 @@ pub fn lines(git: &Git, merge: &Merge, found: &[Finding]) -> Result<Vec<String>,
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let base = git.text(&["merge-base", target, member])?;
-    let all = relands(git, target, member, base.trim())?;
+    let base = git
+        .merge_base(target, member)?
+        .ok_or("the merge's two sides have no common commit")?;
+    let all = relands(git, target, member, &base)?;
     // The member's own commit messages: an answer its author wrote there (`Reverted:` or `Hunks-dropped:` for the file) is carried.
-    let own_messages = git.text(&["log", "--no-merges", "--format=%B%x01", &format!("{}..{member}", base.trim())])?;
+    let own_messages = git.text(&["log", "--no-merges", "--format=%B%x01", &format!("{base}..{member}")])?;
     let own_messages: Vec<&str> = own_messages.split('\u{1}').collect();
     let mut out = Vec::new();
     for f in wanted {

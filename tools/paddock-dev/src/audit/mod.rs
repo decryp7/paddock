@@ -370,17 +370,6 @@ pub struct GitBase {
 }
 
 impl GitBase {
-    fn git(&self, args: &[&str]) -> Result<String, String> {
-        let mut cmd = crate::git_env::git();
-        cmd.arg("-C").arg(&self.root).args(args);
-        let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)).map_err(|e| format!("git {}: {e}", args[0]))?;
-        if out.success() {
-            Ok(out.stdout().text()?)
-        } else {
-            Err(format!("git {} failed: {}", args[0], out.stderr().shown().trim()))
-        }
-    }
-
     /// `git args` with `index` as the index file (`GIT_INDEX_FILE`), `input` on standard input.
     fn git_with(&self, args: &[&str], index: &Path, input: Option<Vec<u8>>) -> Result<String, String> {
         let mut cmd = crate::git_env::git();
@@ -418,10 +407,11 @@ fn is_audit_input(path: &str) -> bool {
 impl Base for GitBase {
     fn prepare(&self) -> Result<PathBuf, String> {
         let tip = crate::base_ref::resolve(&self.root, &self.base)?;
-        let sha = self
-            .git(&["merge-base", "HEAD", &tip])
+        let sha = crate::git::Git::new(&self.root)
+            .merge_base("HEAD", &tip)
+            .and_then(|found| found.ok_or_else(|| "HEAD has no commit in common with it".to_string()))
             .map_err(|e| format!("{e}; fetch the history (fetch-depth 0) and the branch {}", self.base))?;
-        let sha = sha.trim();
+        let sha = sha.as_str();
         self.release();
         let work = self.work();
         std::fs::create_dir_all(&work).map_err(|e| format!("{} cannot be made: {e}", work.display()))?;

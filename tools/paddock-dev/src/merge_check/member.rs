@@ -55,11 +55,11 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
     let git = Git::new(&root);
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge member: {why}. Next step: {next}"));
     let train = git
-        .text(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|b| b.trim().to_string())
-        .map_err(|e| {
+        .branch()
+        .map_err(|e| step(e, "run `git status` to see what is wrong with the clone"))?
+        .ok_or_else(|| {
             step(
-                e.explain("HEAD is not on a branch, so the train is unknown"),
+                "HEAD is not on a branch, so the train is unknown".into(),
                 "check out the train's branch in its worktree",
             )
         })?;

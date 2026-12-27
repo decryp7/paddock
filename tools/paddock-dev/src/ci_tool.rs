@@ -122,6 +122,8 @@ pub struct ToolCall {
 pub struct Ran {
     /// It exited with status 0.
     pub success: bool,
+    /// Its exit code; `None` when a signal or we ended it.
+    pub code: Option<i32>,
     /// How it ended, for a person: `exit 0`, `exit 3221225477 (0xC0000005)`, `signal 9`, `timed out after 60 s`,
     /// `ended, because it did not get on`.
     pub how: String,
@@ -409,6 +411,10 @@ impl ToolCall {
         if let (Some(h), Outcome::TimedOut) = (&self.held, &out.outcome) {
             h.note_hung();
         }
+        let code = match out.outcome {
+            Outcome::Exited(s) => s.code(),
+            _ => None,
+        };
         let (success, how) = match out.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
             Outcome::TimedOut => (false, self.given_up(out.not_known())),
@@ -416,6 +422,7 @@ impl ToolCall {
         };
         Ok(Ran {
             success,
+            code,
             how,
             gave_up: out.outcome == Outcome::TimedOut,
             stdout: out.printed().map_err(|cut| cut.to_string()),
@@ -439,6 +446,10 @@ impl ToolCall {
         };
         let waited = run_waited_noting(cmd, self.limits, sink, flag, &noted).map_err(|e| self.not_started(e))?;
         let text = file.map(|p| read_tail(p, FILE_TAIL_BYTES)).unwrap_or_default();
+        let code = match waited.outcome {
+            Outcome::Exited(s) => s.code(),
+            _ => None,
+        };
         let (success, how) = match waited.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
             Outcome::TimedOut if waited.cancelled => (false, "cancelled".to_string()),
@@ -447,6 +458,7 @@ impl ToolCall {
         };
         Ok(Ran {
             success,
+            code,
             how,
             gave_up: waited.outcome == Outcome::TimedOut && !waited.cancelled,
             stdout: Ok(String::new()),
@@ -572,6 +584,7 @@ mod tests {
         let ran = |success: bool, how: &str, stderr: &str| -> Result<Ran, String> {
             Ok(Ran {
                 success,
+                code: None,
                 how: how.into(),
                 gave_up: false,
                 stdout: Ok("ignored".into()),

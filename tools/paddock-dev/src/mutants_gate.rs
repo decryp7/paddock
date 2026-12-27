@@ -1068,10 +1068,9 @@ pub fn command_gate(root: Option<PathBuf>, base: &str, shard: Option<&str>) -> R
     let shard = shard.map(parse_shard).transpose().map_err(CliError::usage)?;
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let started = std::time::Instant::now();
-    let head = crate::git::git_text(&root, &["rev-parse", "HEAD"])
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| CliError::failure(format!("{} has no HEAD commit", root.display())))?;
+    let head = crate::git::Git::new(&root)
+        .known_commit("HEAD")
+        .map_err(|why| CliError::failure(format!("{} has no HEAD commit: {why}", root.display())))?;
     let parent = scratch_parent(&root, &|k| std::env::var(k).ok())?;
     let scratch = parent.join(format!("run-{}-{}", std::process::id(), started_stamp()));
     std::fs::create_dir_all(&scratch)

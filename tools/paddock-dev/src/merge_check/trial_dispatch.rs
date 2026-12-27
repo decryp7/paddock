@@ -226,10 +226,7 @@ pub fn flat_ref_blocks(old: &[String], synced: &str) -> Step {
 pub fn local_flat_refs(git: &Git, member: &str) -> Result<Vec<(String, String)>, String> {
     let (local, remote) = (format!("refs/heads/sync/{member}"), format!("refs/remotes/origin/sync/{member}"));
     let found = git.text(&["for-each-ref", "--format=%(refname)%00%(worktreepath)", &local, &remote])?;
-    let head = git
-        .text(&["symbolic-ref", "--quiet", "HEAD"])
-        .map(|h| h.trim().to_string())
-        .unwrap_or_default();
+    let head = git.branch()?.map(|b| format!("refs/heads/{b}")).unwrap_or_default();
     Ok(found
         .lines()
         .filter_map(|l| {

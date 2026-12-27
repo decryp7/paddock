@@ -20,7 +20,7 @@
 //! Log lines of `--ci` go to standard error (the script printed them to standard output unless `--app` was given); the job log
 //! shows both streams.
 
-use crate::git::git_text;
+use crate::git::Git;
 use crate::host_tests::HostTests;
 use crate::http::Http;
 use crate::plan::{Request, planned, planned_with_graph};
@@ -67,17 +67,24 @@ pub fn green_base(
     green_base_in(&mut client, root, "HEAD", before.as_deref(), warn)
 }
 
-/// How many commits of main's first-parent line are newer than `base` (0 when git cannot say).
-fn commits_behind(root: &Path, base: &str) -> u64 {
-    git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
-        .and_then(|n| n.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+/// How many commits of main's first-parent line are newer than `base`.
+fn commits_behind(root: &Path, base: &str) -> Result<u64, String> {
+    let n = Git::new(root).text(&["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])?;
+    n.trim().parse::<u64>().map_err(|e| format!("git counted {:?}: {e}", n.trim()))
 }
 
 /// The stale-base warning in a landing run's own plan log (decision 884 follow-up): the base this run uses and git's count of the commits of
 /// main newer than it, no second search (the dispatch's output names the refused landings, and a search here could answer another base).
 fn landing_stale_note(root: &Path, base: &str, warn: &mut dyn FnMut(&str)) {
-    let behind = commits_behind(root, base);
+    let behind = match commits_behind(root, base) {
+        Ok(n) => n,
+        Err(why) => {
+            return warn(&format!(
+                "::warning::how old the landing base {} is, is not known: {why}",
+                crate::git::short(base)
+            ));
+        }
+    };
     if behind > 0 {
         warn(&format!(
             "::warning::the landing base is {}, {behind} commit(s) of main behind its newest: the diff and the jobs of this run grow until the base moves; \
@@ -292,8 +299,8 @@ fn phase_landing_apps(
 }
 
 /// Whether the clone at `root` is a partial one (`filter: blob:none`: every commit and listing, only HEAD's file contents).
-fn is_partial_clone(root: &Path) -> bool {
-    git_text(root, &["config", "--get", "remote.origin.promisor"]).is_some_and(|v| v.trim() == "true")
+fn is_partial_clone(root: &Path) -> Result<bool, String> {
+    Ok(Git::new(root).setting(&[], "remote.origin.promisor")?.as_deref() == Some("true"))
 }
 
 /// The plan of a blobless checkout (user decisions 792a): the planner reads the base's version of every file the change touched, which a
@@ -301,7 +308,7 @@ fn is_partial_clone(root: &Path) -> bool {
 /// the other jobs use (`ci old-versions`, with the job's own token in that call's environment only) brings them, and a version that is
 /// still missing is one `::error::` line, never a plan over less than it reads (ER-33). A full clone, which has every blob, asks nothing.
 fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base: &str) -> Result<(), CliError> {
-    if !is_partial_clone(root) {
+    if !is_partial_clone(root).map_err(|why| fail(format!("whether this clone has every file version is not known: {why}")))? {
         return Ok(());
     }
     let mut vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
@@ -328,7 +335,15 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         };
     }
     let log = |l: &str| crate::log_text::eline(l);
-    let merge_base = |b: &str| git_text(root, &["merge-base", "HEAD", &format!("origin/{b}")]).map(|s| s.trim().to_string());
+    let merge_base = |b: &str| {
+        let found = Git::new(root).merge_base("HEAD", &format!("origin/{b}"));
+        found.unwrap_or_else(|why| {
+            log(&format!(
+                "::warning::the merge base with origin/{b} is not known, so this run tests everything: {why}"
+            ));
+            None
+        })
+    };
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
@@ -1419,7 +1434,7 @@ mod tests {
             "-m",
             "a",
         ]);
-        let a = git_text(root.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let a = Git::new(root.path()).known_commit("HEAD").unwrap();
         git(&[
             "-c",
             "user.name=t",
@@ -1441,7 +1456,8 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("1 commit(s) of main behind"), "{said:?}");
         let said = run("HEAD");
         assert!(said.is_empty(), "{said:?}");
-        assert!(run("no-such-commit").is_empty(), "git cannot say: nothing is printed");
+        let said = run("no-such-commit");
+        assert!(said.len() == 1 && said[0].contains("is not known"), "{said:?}");
     }
 
     #[test]
@@ -1498,10 +1514,10 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "file:///no/such/server"]);
-        assert!(!is_partial_clone(dir.path()), "a plain clone");
+        assert!(!is_partial_clone(dir.path()).unwrap(), "a plain clone");
         git(&["config", "remote.origin.promisor", "true"]);
         git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
-        assert!(is_partial_clone(dir.path()), "a blobless clone");
+        assert!(is_partial_clone(dir.path()).unwrap(), "a blobless clone");
         // A full clone asks nothing, whatever base it is given and with no login in the environment.
         let full = tempfile::tempdir().unwrap();
         let init = crate::git_env::git()

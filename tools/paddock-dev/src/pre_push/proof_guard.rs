@@ -9,26 +9,11 @@ use crate::trailers::MEASURE_PREFIX;
 use paddock_cli::Exit;
 use std::path::Path;
 
-/// The branch that is checked out in `root` as a full ref; `None` when none is.
-fn branch_of(root: &Path) -> Result<Option<String>, String> {
-    let out = crate::git_env::git()
-        .arg("-C")
-        .arg(root)
-        .args(["symbolic-ref", "--quiet", "HEAD"])
-        .output()
-        .map_err(|e| format!("git could not be run: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
-        Some(1) => Ok(None),
-        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-    }
-}
-
 /// The refusal of the push in git's lines `stdin` from the checkout `root`, or `None`: no red proof is in it, or it goes alone and
 /// `mains_tool` says that this program is main's.
 pub fn check(root: &Path, stdin: &str, mains_tool: &dyn Fn() -> Result<(), String>) -> Option<(Exit, String)> {
-    let branch = match branch_of(root) {
-        Ok(b) => b.unwrap_or_default(),
+    let branch = match crate::git::Git::new(root).branch() {
+        Ok(b) => b.map(|b| format!("refs/heads/{b}")).unwrap_or_default(),
         Err(why) => {
             return Some((
                 Exit::NotMeasured,

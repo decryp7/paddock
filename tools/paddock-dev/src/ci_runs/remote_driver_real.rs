@@ -163,7 +163,8 @@ pub fn gate_refs(root: &Path) -> Result<Vec<super::remote_driver::RefEntry>, Str
         let mut p = line.split_whitespace();
         let (Some(sha), Some(name)) = (p.next(), p.next()) else { continue };
         let name = name.strip_prefix("refs/heads/").unwrap_or(name).to_string();
-        let epoch = crate::git::git_text(root, &["show", "-s", "--format=%ct", sha]).and_then(|t| t.trim().parse().ok());
+        let epoch = crate::git::Git::new(root).text(&["show", "-s", "--format=%ct", sha]);
+        let epoch = epoch.map_or(None, |t| t.trim().parse().ok());
         let landed = crate::git::Git::new(root).is_ancestor(sha, "origin/main")? == crate::git_ask::Ancestry::Yes;
         refs.push(super::remote_driver::RefEntry {
             name,

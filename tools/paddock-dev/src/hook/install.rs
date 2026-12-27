@@ -224,19 +224,10 @@ pub fn verify(embedded: Option<&str>, expected: &str, base: &str) -> Result<(), 
 
 /// Runs the check for the real binary: [`EMBEDDED`] against the hash at `base`.
 fn check_origin(exec: &dyn Exec, root: &Path, base: &str) -> Result<Origin, CliError> {
-    let commit = exec
-        .run(
-            "git",
-            &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")],
-            root,
-            None,
-        )
-        .map_err(|e| {
-            CliError::failure(format!("{base} is not a revision in this repository ({}).", e.message.trim()))
-                .with_hint("Run git fetch origin, or pass --local to install this binary without the check.")
-        })?
-        .trim()
-        .to_string();
+    let commit = crate::git::Git::new(root).known_commit(base).map_err(|why| {
+        CliError::failure(format!("{base} is not a revision in this repository ({why})."))
+            .with_hint("Run git fetch origin, or pass --local to install this binary without the check.")
+    })?;
     let hash = expected_hash(exec, root, base)?;
     verify(EMBEDDED, &hash, base)?;
     Ok(Origin::Base {

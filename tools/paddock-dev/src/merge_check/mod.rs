@@ -308,9 +308,9 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         // The merge base of the first parent with the second; of a later parent with the first (an octopus has one per parent).
         let other = merge.parents.get(if i == 0 { 1 } else { i }).ok_or("the merge has one parent")?;
         let base = git
-            .text(&["merge-base", first, other])
-            .map_err(|e| format!("no merge base for parent {}: {e}", i + 1))?;
-        let base = base.trim();
+            .merge_base(first, other)?
+            .ok_or_else(|| format!("no merge base for parent {}", i + 1))?;
+        let base = base.as_str();
         let base_blobs = git.blob_ids(base)?;
         let listings = whole_file::Listings {
             parents: &blobs,

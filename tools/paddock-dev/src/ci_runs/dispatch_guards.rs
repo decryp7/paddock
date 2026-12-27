@@ -399,10 +399,7 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
         let undone = format!("{c}^");
         let mut clean = None;
         for x in named {
-            let Ok(full) = git.text(&["rev-parse", "--verify", &format!("{x}^{{commit}}")]) else {
-                continue;
-            };
-            let x = full.trim().to_string();
+            let Some(x) = git.commit_id(&x)? else { continue };
             if parents(&x)? < 2 {
                 continue;
             }

@@ -21,12 +21,8 @@ pub const LANES: usize = 4;
 
 /// What `origin/main` is, as fetched: its commit. `Err` is the reason it cannot be read, never a guess (ER-33).
 pub fn main_commit(git: &Git) -> Result<String, String> {
-    git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"])
-        .map(|t| t.trim().to_string())
-        .map_err(|_| {
-            "origin/main cannot be read in this clone, so there is no telling which merges are the branch's own (run `git fetch origin`)"
-                .to_string()
-        })
+    git.known_commit("origin/main")
+        .map_err(|why| format!("origin/main cannot be read, so there is no telling which merges are the branch's own: {why}"))
 }
 
 /// The merges the given `<base>..<tip>` ranges hold that `main` does not, oldest first, in ONE `git rev-list` (`--not main`). `main`

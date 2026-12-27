@@ -39,10 +39,13 @@ pub const TRIAL_DIR_ENV: &str = PADDOCK_TRIAL_DIR.name;
 /// `paddock.trialDir`, then `PADDOCK_TRIAL_DIR`, then `<dev-targets>/trials` ([`dev_targets`]); the one resolver every command that
 /// pushes or prunes trial refs uses. Refused only when no source resolves.
 pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
-    let config = Repo::discover(from)
-        .ok()
-        .and_then(|r| r.git().text(&["config", "--get", "paddock.trialDir"]).ok())
-        .map(|v| v.trim().to_string());
+    let config = match Repo::discover(from) {
+        Ok(repo) => repo.git().setting(&[], "paddock.trialDir").map_err(|why| {
+            CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.")
+        })?,
+        // Outside a repository there is no setting of it.
+        Err(_) => None,
+    };
     trial_dir_of(flag, config, env(TRIAL_DIR_ENV), || {
         dev_targets(from, env).map(|d| d.join("trials"))
     })
@@ -113,24 +116,17 @@ fn root_not_known(why: &str) -> CliError {
 
 #[cfg(not(windows))]
 fn pinned_worktree_root(from: &Path) -> Result<Option<PathBuf>, CliError> {
-    let mut cmd = crate::git_env::git();
-    paddock_env::clear_env(&mut cmd, &[]);
-    cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
-    cmd.arg("-C").arg(from).args(["config", "--local", "--get", "paddock.worktreeRoot"]);
-    let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 16);
-    let out = match paddock_proc::run_bounded(cmd, limits) {
-        Ok(out) if out.success() => out,
-        // Exit 1 is git's "nobody set it". Every other end is no answer.
-        Ok(out) if matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.code() == Some(1)) => return Ok(None),
-        Ok(out) => {
-            let words = out.stderr().last_words();
-            return Err(root_not_known(out.unfinished().unwrap_or(words.trim())));
-        }
-        Err(e) => return Err(root_not_known(&format!("git cannot be run: {e}"))),
+    let mut ask = |args: &[&str]| {
+        let mut cmd = crate::git_env::git();
+        paddock_env::clear_env(&mut cmd, &[]);
+        cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
+        cmd.arg("-C").arg(from).args(args);
+        let limits = paddock_proc::Limits::hang_guarded().max_output(1 << 16);
+        let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("git cannot be run: {e}"))?;
+        crate::git_ask::Said::of(&out).map_err(|cut| cut.to_string())
     };
-    let v = out.stdout().text().map_err(|cut| root_not_known(&cut.to_string()))?;
-    let v = v.trim();
-    Ok((!v.is_empty()).then(|| PathBuf::from(v)))
+    let set = crate::git_ask::setting(&mut ask, &["--local"], "paddock.worktreeRoot").map_err(|why| root_not_known(&why))?;
+    Ok(set.filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
 #[cfg(windows)]
