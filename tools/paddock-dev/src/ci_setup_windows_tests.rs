@@ -192,7 +192,7 @@ pub trait Machine {
     /// Removes `dir` (bounded retries); whether it is gone.
     fn remove_dir(&self, dir: &Path) -> bool;
     /// The value names under HKLM Run.
-    fn run_values(&self) -> Vec<String>;
+    fn run_values(&self) -> Result<Vec<String>, String>;
     /// Deletes one HKLM Run value; whether it is gone.
     fn delete_run_value(&self, name: &str) -> bool;
     /// Deletes the HKCU Uninstall key of the guard test when it exists; whether it is gone.
@@ -222,6 +222,8 @@ pub struct Swept {
     pub values: Vec<String>,
     /// Run values still there.
     pub values_left: Vec<String>,
+    /// Why it is not known which Run values there are.
+    pub values_not_known: Option<String>,
     /// Whether the HKCU Uninstall key of the guard test is gone (or was never there).
     pub uninstall_key_gone: bool,
     /// Whether the HKCU keys of the registry seam are gone (or were never there).
@@ -233,7 +235,11 @@ pub struct Swept {
 impl Swept {
     /// Whether everything of ours is gone.
     pub fn clean(&self) -> bool {
-        self.left.is_empty() && self.values_left.is_empty() && self.uninstall_key_gone && self.hive_key_gone
+        self.left.is_empty()
+            && self.values_left.is_empty()
+            && self.values_not_known.is_none()
+            && self.uninstall_key_gone
+            && self.hive_key_gone
     }
 }
 
@@ -256,7 +262,11 @@ pub fn sweep(machine: &dyn Machine) -> Swept {
         }
     }
     // per-item: a registry value is one `reg delete`; at most a few are ever left.
-    for name in machine.run_values().into_iter().filter(|n| n.starts_with(PREFIX)) {
+    let values = machine.run_values().unwrap_or_else(|why| {
+        out.values_not_known = Some(why);
+        Vec::new()
+    });
+    for name in values.into_iter().filter(|n| n.starts_with(PREFIX)) {
         if machine.delete_run_value(&name) {
             out.values.push(name);
         } else {
@@ -285,6 +295,11 @@ fn report_sweep(s: &Swept, out: &mut dyn Write) {
 fn failure_text(s: &Swept) -> String {
     let mut left: Vec<String> = s.left.iter().map(|d| format!("the folder {}", d.display())).collect();
     left.extend(s.values_left.iter().map(|v| format!("the Run value {v}")));
+    if let Some(why) = &s.values_not_known {
+        left.push(format!(
+            "the Run values of the tests, if there are any (they could not be read: {why})"
+        ));
+    }
     if !s.uninstall_key_gone {
         left.push(format!("the key {UNINSTALL_KEY}"));
     }
@@ -609,14 +624,9 @@ impl Machine for Real {
         gone()
     }
 
-    fn run_values(&self) -> Vec<String> {
-        match self.reg(&["query", RUN_KEY]) {
-            Ok((_, Ok(text))) => run_value_names(&text),
-            Ok((_, Err(why))) | Err(why) => {
-                eprintln!("::warning::the Run entries of earlier tests are not known, none is removed: {why}");
-                Vec::new()
-            }
-        }
+    fn run_values(&self) -> Result<Vec<String>, String> {
+        let (_, said) = self.reg(&["query", RUN_KEY])?;
+        said.map(|text| run_value_names(&text))
     }
 
     fn delete_run_value(&self, name: &str) -> bool {
@@ -751,6 +761,7 @@ mod tests {
         calls: RefCell<Vec<String>>,
         files: RefCell<HashMap<PathBuf, String>>,
         stop_fails: bool,
+        values_fail: bool,
     }
 
     impl Fake {
@@ -770,6 +781,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 files: RefCell::new(HashMap::new()),
                 stop_fails: false,
+                values_fail: false,
             }
         }
         fn log(&self, s: impl Into<String>) {
@@ -800,8 +812,11 @@ mod tests {
             self.folders.borrow_mut().retain(|f| f != dir);
             true
         }
-        fn run_values(&self) -> Vec<String> {
-            self.values.borrow().clone()
+        fn run_values(&self) -> Result<Vec<String>, String> {
+            if self.values_fail {
+                return Err("reg query was ended, because it did not get on".into());
+            }
+            Ok(self.values.borrow().clone())
         }
         fn delete_run_value(&self, name: &str) -> bool {
             self.log(format!("delete value {name}"));
@@ -925,6 +940,21 @@ mod tests {
             .position(|c| c.starts_with("remove PF/PaddockSetupTest-12-refuse"))
             .unwrap();
         assert!(stop < remove, "the programs inside end before the folder goes: {calls:?}");
+    }
+
+    /// Run values that could not be read can still be there: not clean, and a person hears it. The rest is swept all the same.
+    #[test]
+    fn a_sweep_that_could_not_read_the_run_values_is_not_clean() {
+        let mut m = Fake::new();
+        m.values_fail = true;
+        let (r, _) = run_clean(&m, &ci_env(), "windows");
+        assert_eq!(r.exit, Exit::Failure);
+        assert!(
+            r.text.contains("could not be read: reg query was ended") && r.text.contains("Next step:"),
+            "{}",
+            r.text
+        );
+        assert!(m.folders.borrow().is_empty() && !*m.key.borrow());
     }
 
     #[test]
@@ -1056,7 +1086,7 @@ mod tests {
             fn remove_dir(&self, d: &Path) -> bool {
                 self.0.remove_dir(d)
             }
-            fn run_values(&self) -> Vec<String> {
+            fn run_values(&self) -> Result<Vec<String>, String> {
                 self.0.run_values()
             }
             fn delete_run_value(&self, n: &str) -> bool {
@@ -1193,7 +1223,7 @@ mod tests {
             fn remove_dir(&self, d: &Path) -> bool {
                 self.0.remove_dir(d)
             }
-            fn run_values(&self) -> Vec<String> {
+            fn run_values(&self) -> Result<Vec<String>, String> {
                 self.0.run_values()
             }
             fn delete_run_value(&self, n: &str) -> bool {
