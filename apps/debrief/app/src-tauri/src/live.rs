@@ -316,6 +316,10 @@ pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, state: &Arc<WindowState>, enab
             if batch_stop.is_stopped() {
                 return;
             }
+            #[cfg(test)]
+            let Some(_busy) = debrief_store_duck::probe::busy() else {
+                return;
+            };
             let Some(state) = weak.upgrade() else { return };
             if let Some(report) = apply_unless_stopped(&state, &paths, &batch_stop) {
                 emit_report(&handle, &owner, &report);
@@ -567,6 +571,10 @@ fn flush_loop<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: 
         let idle = Duration::from_millis(tail_options(&win).carry_flush_ms);
         drop(win);
         wait(idle + Duration::from_millis(100));
+        #[cfg(test)]
+        let Some(_busy) = debrief_store_duck::probe::busy() else {
+            return;
+        };
         let Some(win) = state.upgrade() else { return };
         // A session that stopped while the loop waited hands over to the newest request's session, or the loop ends.
         while stop.is_stopped() {

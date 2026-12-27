@@ -1018,7 +1018,10 @@ mod tests {
 
     #[test]
     fn probe_crowd() {
-        debrief_store_duck::probe::crowd("lifecycle::tests::probe_copy", &["as-it-is", "store-batch", "store"]);
+        debrief_store_duck::probe::crowd(
+            "lifecycle::tests::probe_copy",
+            &["no-sleeping-job", "no-sleeping-job-waits", "store-batch", "store"],
+        );
     }
 
     /// PROBE: all that [`quitting`] does with the store, without a Tauri app: open, live tail and its follow-ups, and the
@@ -1087,7 +1090,7 @@ mod tests {
         // Where the platform cannot hold a tray (Linux without GTK initialised, as under the mock runtime) Debrief
         // runs without one; the teardown must be bounded either way.
         crate::tray::create(app.handle());
-        if variant != "no-sleeping-job" {
+        if !variant.starts_with("no-sleeping-job") {
             let (entered, running) = std::sync::mpsc::channel();
             let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
             let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));

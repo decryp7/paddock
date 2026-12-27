@@ -322,6 +322,7 @@ extern "C" fn at_exit() {
         std::thread::yield_now();
         std::thread::sleep(Duration::from_millis(1));
     }
+    probe::wait_at_exit();
     // ER-27: a drain that gave up says what it gave up on.
     let statements = ACTIVE.load(Ordering::SeqCst);
     let threads: Vec<&'static str> = threads_at_exit().map_or_else(Vec::new, |all| all.iter().map(|t| t.name).collect());
@@ -611,7 +612,7 @@ pub mod probe {
 
     /// Signal, address, thread and stack with nothing that allocates: the heap may be what is broken.
     #[cfg(target_os = "linux")]
-    extern "C" fn crashed(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    extern "C" fn crashed(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
         use std::io::Write as _;
         // SAFETY: only async-signal-safe calls; `backtrace` was called once in `arm`, so it loads nothing here.
         unsafe {
@@ -630,7 +631,32 @@ pub mod probe {
             let left = out.len();
             libc::write(2, line.as_ptr().cast(), line.len() - left);
             libc::write(2, name.as_ptr().cast(), libc::strnlen(name.as_ptr().cast(), 16));
-            libc::write(2, c"\nPROBE stack\n".as_ptr().cast(), 13);
+            libc::write(2, c"\n".as_ptr().cast(), 1);
+            SIGNAL.store(sig as usize, super::Ordering::SeqCst);
+            #[cfg(target_arch = "x86_64")]
+            {
+                let regs = &mut (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs;
+                if regs[libc::REG_RIP as usize] as usize == (*info).si_addr() as usize {
+                    // The thread called an address that is no code. It goes on in `stack` as if that had been the call's
+                    // target: the return address is on its stack, so the callers can be read.
+                    libc::write(2, c"PROBE called no code\n".as_ptr().cast(), 21);
+                    regs[libc::REG_RIP as usize] = stack as *const () as i64;
+                    return;
+                }
+            }
+        }
+        stack();
+    }
+
+    #[cfg(target_os = "linux")]
+    static SIGNAL: super::AtomicUsize = super::AtomicUsize::new(0);
+
+    /// The stack of the calling thread and of the main thread, then the end by the signal that came.
+    #[cfg(target_os = "linux")]
+    extern "C" fn stack() {
+        // SAFETY: as in `crashed`.
+        unsafe {
+            libc::write(2, c"PROBE stack\n".as_ptr().cast(), 12);
             let mut frames = [std::ptr::null_mut(); 96];
             let n = libc::backtrace(frames.as_mut_ptr(), 96);
             libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
@@ -648,7 +674,8 @@ pub mod probe {
                     libc::nanosleep(&pause, std::ptr::null_mut());
                 }
             }
-            libc::raise(sig);
+            libc::raise(SIGNAL.load(super::Ordering::SeqCst) as libc::c_int);
+            libc::_exit(99);
         }
     }
 
@@ -668,7 +695,35 @@ pub mod probe {
         MAIN_SHOWN.store(true, super::Ordering::SeqCst);
     }
 
+    static WAITS: super::AtomicBool = super::AtomicBool::new(false);
+    static BUSY: super::AtomicUsize = super::AtomicUsize::new(0);
+
+    /// One round of the app's live tail or of its follow-up. In the arms named `-waits` the exit waits for it, and none
+    /// starts after the exit has begun; elsewhere it changes nothing.
+    pub struct Busy(());
+
+    pub fn busy() -> Option<Busy> {
+        BUSY.fetch_add(1, super::Ordering::SeqCst);
+        let round = Busy(());
+        (!(WAITS.load(super::Ordering::SeqCst) && super::down())).then_some(round)
+    }
+
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            BUSY.fetch_sub(1, super::Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn wait_at_exit() {
+        let started = Instant::now();
+        while WAITS.load(super::Ordering::SeqCst) && BUSY.load(super::Ordering::SeqCst) > 0 && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     pub fn arm() {
+        let waits = std::env::var("DEBRIEF_PROBE").is_ok_and(|v| v.ends_with("-waits"));
+        WAITS.store(waits, super::Ordering::SeqCst);
         #[cfg(target_os = "linux")]
         // SAFETY: a plain `sigaction` with a handler of the right form.
         unsafe {
