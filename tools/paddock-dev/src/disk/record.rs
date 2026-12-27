@@ -207,7 +207,7 @@ pub fn exclude_in_repo(common_dir: &Path) -> Result<(), String> {
         There::No => Vec::new(),
         There::NotKnown(e) => {
             return Err(format!(
-                "cannot read {}: {e}; it is left as it is. Next step: make it a text file that this user may read, then run this again",
+                "cannot read {}: {e}; it is left as it is. Next step: make it a file that this user may read, then run this again",
                 file.display()
             ));
         }
@@ -311,7 +311,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("info/exclude")).unwrap();
         let why = exclude_in_repo(dir.path()).unwrap_err();
-        assert!(why.contains("cannot read") && why.contains("by hand"), "{why}");
+        assert!(
+            why.contains("cannot read") && why.contains("make it a file that this user may read"),
+            "{why}"
+        );
+        // The step that the text names works.
+        std::fs::rename(dir.path().join("info/exclude"), dir.path().join("elsewhere")).unwrap();
+        std::fs::write(dir.path().join("info/exclude"), "mine\n").unwrap();
+        exclude_in_repo(dir.path()).unwrap();
     }
 
     /// The same with a file that this user may write and not read: before, its lines went.
