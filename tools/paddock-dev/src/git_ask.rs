@@ -414,6 +414,8 @@ mod tests {
 
         // Where the history is cut, "not seen" is no "no"; a yes stays one.
         std::fs::write(repo.join(".git/shallow"), format!("{new}\n")).unwrap();
+        // A reader asks this once, so it takes a new one.
+        let git = Git::new(&repo);
         for why in [
             git.is_ancestor(&old, &new).map(told).unwrap_err(),
             git.merge_base(&old, &new).map(none).unwrap_err(),

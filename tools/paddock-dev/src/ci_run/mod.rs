@@ -24,7 +24,6 @@ pub mod select;
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
-use paddock_env::{There, there};
 use paddock_run::launch::{self, By, Ended, NotRun, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
@@ -152,9 +151,7 @@ fn join(base: &str, target: &str) -> Result<String, String> {
 
 /// The repository root above `start`: the nearest folder with a `.git` (a folder or the file of a worktree).
 pub fn find_root(start: &Path) -> Option<PathBuf> {
-    // One that cannot be looked at is taken too: git says why there, where a repository further up would be another one.
-    let has_git = |d: &&Path| !matches!(there(d.join(".git").metadata()), There::No);
-    start.ancestors().find(has_git).map(Path::to_path_buf)
+    crate::git::repository_above(start)
 }
 
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).

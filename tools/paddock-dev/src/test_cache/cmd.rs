@@ -20,10 +20,12 @@ use paddock_proc::{Limits, run_bounded};
 use paddock_repo_graph::GitHistory;
 use std::path::{Path, PathBuf};
 
-/// The commit a record names, for whoever reads it; empty when it is not known.
+/// The commit a record names, for whoever reads it; empty when it is not known, or outside a repository.
 fn head_of(root: &Path) -> String {
     Git::new(root).known_commit("HEAD").unwrap_or_else(|why| {
-        crate::log_text::eline(&format!("::warning::the test record names no commit: {why}"));
+        if crate::git::repository_above(root).is_some() {
+            crate::log_text::eline(&format!("::warning::the test record names no commit: {why}"));
+        }
         String::new()
     })
 }

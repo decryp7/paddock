@@ -1778,7 +1778,10 @@ fn kept_clone_stops_when_the_login_of_the_work_folder_cannot_be_read() {
     let seen = run_one(&fx, &kept_step("macOS", "lean", vec![]), true);
     assert_ne!(seen.code, 0, "{seen:?}");
     let said = &seen.stdout;
-    assert!(said.contains("bad config line 8") && said.contains("git config --list"), "{said}");
+    assert!(
+        said.contains("cannot read the login of the work folder") && said.contains("bad config line 8"),
+        "{said}"
+    );
 }
 
 #[test]
