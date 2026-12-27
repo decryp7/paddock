@@ -260,6 +260,8 @@ pub struct Supervised {
     process: Option<ProcessId>,
     /// The log has said that the end of the child cannot be read.
     unread: bool,
+    /// [`Supervised::wait_told`] gave up on the child: nobody waits a second time.
+    waited: bool,
     registry: Registry,
     watcher: Option<Watcher>,
     shared: Arc<Shared>,
@@ -279,14 +281,37 @@ enum Group<'a> {
     Callers,
 }
 
-/// One look at a child that was not reaped yet; the first look after its end reaps it. When the system doesn't say, its identity is asked,
-/// and the reason is beside the answer.
-fn look_at(child: &mut Child, process: Option<ProcessId>) -> (Presence, Option<std::io::Error>) {
+/// Whether a look at a child that has ended reaps it.
+#[derive(Clone, Copy)]
+enum Reap {
+    Now,
+    Later,
+}
+
+/// The exit status of a child that has ended, which stays unreaped.
+fn peek(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+    #[cfg(unix)]
+    return crate::sys::peek_child(child.id());
+    // Windows: the held handle keeps the process known.
+    #[cfg(not(unix))]
+    child.try_wait()
+}
+
+/// One look at a child that was not reaped yet. When the system doesn't say, its identity is asked, and the reason is beside the answer.
+fn look_at(
+    child: &mut Child,
+    process: Option<ProcessId>,
+    reap: Reap,
+) -> (Presence, Option<std::io::Error>) {
     #[cfg(test)]
     if let Some(seen) = tests::STAYS.get() {
         return (seen, None);
     }
-    match child.try_wait() {
+    let said = match reap {
+        Reap::Now => child.try_wait(),
+        Reap::Later => peek(child),
+    };
+    match said {
         Ok(Some(_)) => (Presence::Gone, None),
         Ok(None) => (Presence::Running, None),
         Err(why) => (
@@ -300,6 +325,7 @@ fn look_at(child: &mut Child, process: Option<ProcessId>) -> (Presence, Option<s
 struct Own<'a> {
     child: std::cell::RefCell<&'a mut Child>,
     process: Option<ProcessId>,
+    reap: Reap,
     /// Why the system didn't say whether it has ended, the last time.
     unread: std::cell::RefCell<Option<std::io::Error>>,
     clock: ThisMachine,
@@ -307,7 +333,7 @@ struct Own<'a> {
 
 impl Machine for Own<'_> {
     fn look(&self, ids: &[ProcessId]) -> Vec<Presence> {
-        let (seen, why) = look_at(&mut self.child.borrow_mut(), self.process);
+        let (seen, why) = look_at(&mut self.child.borrow_mut(), self.process, self.reap);
         if why.is_some() {
             self.unread.replace(why);
         }
@@ -331,11 +357,12 @@ impl Machine for Own<'_> {
     }
 }
 
-/// Waits for the end of a child that was told to end, by the rule of [`crate::wait_gone`], and reaps it. What the last look saw, when the
+/// Waits for the end of a child that was told to end, by the rule of [`crate::wait_gone`]. What the last look saw, when the
 /// wait gave up.
 fn wait_for_end(
     child: &mut Child,
     process: Option<ProcessId>,
+    reap: Reap,
     say: &mut dyn FnMut(&str),
 ) -> Option<Presence> {
     // Its start is only for the line that names it: the handle needs none.
@@ -343,6 +370,7 @@ fn wait_for_end(
     let own = Own {
         child: std::cell::RefCell::new(child),
         process,
+        reap,
         unread: std::cell::RefCell::default(),
         clock: ThisMachine::now(),
     };
@@ -591,6 +619,7 @@ impl Supervised {
             pid,
             process,
             unread: false,
+            waited: false,
             registry: registry.clone(),
             watcher,
             shared,
@@ -712,12 +741,7 @@ impl Supervised {
     ///
     /// The system does not say, or the child was taken over before.
     pub fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let child = self.child.as_mut().ok_or_else(taken_over)?;
-        #[cfg(unix)]
-        return crate::sys::peek_child(child.id());
-        // Windows: the held handle keeps the process known.
-        #[cfg(not(unix))]
-        child.try_wait()
+        peek(self.child.as_mut().ok_or_else(taken_over)?)
     }
 
     /// A way to look at the child's tree from another thread; `None` when its identity could not be read. Drop it before
@@ -840,6 +864,20 @@ impl Supervised {
         self.kill_by(&tree::RealOs, say)
     }
 
+    /// Waits for the end of a child that the caller has told to end, by the rule of [`Supervised::kill`], and says whether it has ended. It is
+    /// not reaped: [`Supervised::peek`] still gives its status, and [`crate::Looker::totals`] what its tree used. `kill` comes after it, for
+    /// what is left, and doesn't wait again for a child that this gave up on.
+    pub fn wait_told(&mut self, say: &mut dyn FnMut(&str)) -> bool {
+        let first = self.left.is_none() && !self.waited;
+        match self.child.as_mut().filter(|_| first) {
+            Some(child) => {
+                self.waited = wait_for_end(child, self.process, Reap::Later, say).is_some();
+                !self.waited
+            }
+            None => !self.is_running(),
+        }
+    }
+
     /// Whether the child was told to end and hasn't, as far as this knows.
     pub(crate) fn gave_up(&self) -> bool {
         self.left.is_some() && self.child.is_some()
@@ -852,7 +890,7 @@ impl Supervised {
         let Some(child) = self.child.as_mut() else {
             return Some(left);
         };
-        let (seen, _) = look_at(child, self.process);
+        let (seen, _) = look_at(child, self.process, Reap::Now);
         if seen == Presence::Gone {
             self.child = None;
         }
@@ -945,7 +983,13 @@ impl Supervised {
                 }
             }
             crate::cleanup::logged("killing the child", c.kill());
-            if let Some(seen) = wait_for_end(&mut c, self.process, say) {
+            let seen = if self.waited {
+                let (seen, _) = look_at(&mut c, self.process, Reap::Now);
+                (seen != Presence::Gone).then_some(seen)
+            } else {
+                wait_for_end(&mut c, self.process, Reap::Now, say)
+            };
+            if let Some(seen) = seen {
                 still = told_to_end(self.pid, self.process, seen);
                 self.child = Some(c);
             }
@@ -1118,6 +1162,33 @@ pub(crate) mod tests {
         STAYS.set(Some(Presence::Running));
         assert_eq!(s.terminate(Duration::ZERO), Terminated::ToldToEnd);
         STAYS.set(None);
+    }
+
+    /// The launcher of a step waits before it has read what the child used, and ends the rest of the tree after that.
+    #[test]
+    fn a_child_waited_for_unreaped_keeps_its_status_and_is_waited_for_once() {
+        let start = || Supervised::spawn_in(&Registry::new(), child(Mode::Sleep), None).unwrap();
+        let mut s = start();
+        let _ = crate::kill_tree(s.process.unwrap());
+        assert!(s.wait_told(&mut |_| ()));
+        assert!(s.peek().unwrap().is_some_and(|status| !status.success()));
+        assert_eq!(s.kill(), Leftover::Nobody);
+        assert!(s.wait_told(&mut |_| ()), "nobody is left to wait for");
+
+        let mut s = start();
+        let named = Leftover::Programs(vec![s.process.unwrap()], None);
+        STAYS.set(Some(Presence::Running));
+        CLOCK.set(Duration::ZERO);
+        let mut said = Vec::new();
+        assert!(!s.wait_told(&mut |line| said.push(line.to_string())));
+        let waited = CLOCK.get();
+        assert!(waited >= crate::STALL, "{waited:?}");
+        assert!(said[0].contains("told to end 10 s ago"), "{said:?}");
+        assert!(!s.wait_told(&mut |_| ()));
+        assert_eq!(s.kill(), named);
+        assert_eq!(CLOCK.get(), waited, "nobody waits a second time");
+        STAYS.set(None);
+        assert_eq!(s.kill(), Leftover::Nobody);
     }
 
     /// What is left of a tree besides its child is asked again too, so a second call does not say that nobody is left.

@@ -21,6 +21,14 @@ Conventional Commits; one semver tag for the whole repo.
 - A run of a `Scope` that was told to end and not seen to end keeps the folder, too. The summary says why it is not known who is left.
 - `paddock-chromium`: a throwaway profile stays when a program of the browser may still run, or when nobody could look for a helper that had
   left its tree. A later start removes it; that sweep does not ask whether the browser still runs.
+- `paddock-chromium`: a browser that fails to start is now searched for helpers that left its tree, as one that is closed is, before its throwaway
+  profile goes. The self-test of Chrome for Testing on Windows keeps its profile under the same rule.
+- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` stops it and answers with an error that says what to do.
+- `paddock-run`: a step whose command was told to end and doesn't is over after 5 minutes in which nothing moved; before, it waited for good. After
+  10 s a line names the command. The step keeps its result (limit, stop, silence), and the log and the record say who may still run.
+- `paddock-run`: when a program still holds the step's output after the command has ended, a line in the log says that the last lines may be missing,
+  beside that program's name where it is known.
+- New: `Supervised::wait_told` waits by the same rule for a child that the caller has told to end, and leaves its status to be read.
 
 ### Services: each answer says what is true (roadmap 1822)
 
@@ -30,8 +38,6 @@ Conventional Commits; one semver tag for the whole repo.
   lost and the error was "could not be written". A user's own agent still gets the text with the file, because administrator rights are no help there.
 - `paddock-service`, Windows (breaking): when a step gave no answer and it isn't known whether the users can still start the service, the error no
   longer goes on with "only an administrator can start it". `End::Kept` carries a `CanStart` (as before, administrators, not known) in place of a `bool`.
-- `paddock-plugin-host`: a plugin of which a process may still run keeps its files. `remove` stops it and answers with an error that says what to do.
-- `paddock-chromium`: a browser that fails to start is now searched for helpers that left its tree, as one that is closed is, before its throwaway profile goes. The self-test of Chrome for Testing on Windows keeps its profile under the same rule.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
