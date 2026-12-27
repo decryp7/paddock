@@ -147,7 +147,7 @@ fn a_step_names_the_tests_that_could_not_look_and_is_not_measured_when_all_must(
     ] {
         for recorded in [true, false] {
             // Without a record and without the need for an answer the command stands in the step's place, and nobody reads the file.
-            if !recorded && !must && cfg!(unix) {
+            if !recorded && !must {
                 continue;
             }
             let mut args = vec!["--kind", "test"];

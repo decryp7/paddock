@@ -3,7 +3,7 @@
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
-mod looks;
+pub(crate) mod looks;
 
 use crate::ci_run::Records;
 use crate::run_settings::Settings;

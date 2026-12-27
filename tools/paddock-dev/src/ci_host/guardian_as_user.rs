@@ -180,7 +180,8 @@ impl Drop for Private {
 }
 
 /// Gives `root` and every folder in it back to root, from the outside in: the tests ran as somebody else, and root reads and deletes
-/// what is theirs only with a right that a job can lack. A folder that is ours already cannot be exchanged under the walk.
+/// what is theirs only with a right that a job can lack. Each folder is ours before the walk
+/// enters it; only a program of the tests that still runs inside one that all may write to could change it under the walk.
 fn take_back(machine: &dyn Machine, root: &Path) -> Result<(), String> {
     let mut open = vec![root.to_path_buf()];
     while let Some(dir) = open.pop() {
@@ -669,6 +670,21 @@ mod tests {
         assert!(f.chowned.lock().unwrap().is_empty());
         let (_, out, _) = go(&Fake::new(0), &[]);
         assert!(out.contains("Running as uid 65534: setpriv --reuid=65534"), "{out}");
+    }
+
+    /// What a link points to was never the tests', so it does not change its owner.
+    #[cfg(unix)]
+    #[test]
+    fn the_way_back_enters_no_link_to_a_folder_outside() {
+        let (private, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(outside.path().join("behind")).unwrap();
+        let inner = private.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::os::unix::fs::symlink(outside.path(), inner.join("link")).unwrap();
+        let f = Fake::new(0);
+        take_back(&f, private.path()).unwrap();
+        let chowned = f.chowned.lock().unwrap().clone();
+        assert_eq!(chowned, [(private.path().to_path_buf(), 0), (inner, 0)]);
     }
 
     #[test]

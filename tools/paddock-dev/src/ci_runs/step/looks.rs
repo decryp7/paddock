@@ -3,14 +3,16 @@
 //! ended and prints the tests. With `--must-look` a step whose tests did not all look is not measured, never passed (ER-33).
 
 use super::StepArgs;
-use crate::log_text::error_line;
+use crate::log_text::{error_line, write_line};
 use paddock_env::not_measured::{self, Read};
 use paddock_env::{There, there};
 use paddock_run::programs::Work;
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// How the line begins that says a step's tests did not all look; [`said_in`] finds it in a job's log.
+const SAID: &str = "not measured: ";
 
 const NOT_MEASURED: i32 = paddock_cli::Exit::NotMeasured as i32;
 
@@ -64,6 +66,12 @@ impl Looks {
     }
 }
 
+/// The line of a step with `--must-look` whose tests did not all look, from a job's log. Such a job is not measured, whatever else its tests
+/// say: a FLAKY test in it must not make it a job that may land.
+pub(crate) fn said_in(log: &str) -> Option<String> {
+    crate::plan_since::errors(log).into_iter().find(|line| line.starts_with(SAID))
+}
+
 /// What a step says when it cannot ask its tests; the exit code, when it then must not run.
 pub(super) fn cannot_ask(why: &str, must: bool) -> Option<i32> {
     let (lines, code) = judged(Err(why.to_string()), 0, must);
@@ -76,7 +84,7 @@ pub(super) fn cannot_ask(why: &str, must: bool) -> Option<i32> {
 fn print(lines: &[String]) {
     let mut err = std::io::stderr().lock();
     for line in lines {
-        let _ = writeln!(err, "{line}");
+        let _ = write_line(&mut err, line);
     }
 }
 
@@ -96,13 +104,13 @@ fn judged(read: Result<Read, String>, code: i32, must: bool) -> (Vec<String>, i3
             (read.summary(), "give the machine what each test names above, so that it can look")
         }
         Err(why) => (
-            format!("which tests could not look is not known ({why})"),
+            format!("{SAID}which tests could not look is not known ({why})"),
             "read why above; then run the step again",
         ),
     };
-    if must && code == 0 {
+    if must {
         lines.push(error_line(&format!("{what}."), next));
-        return (lines, NOT_MEASURED);
+        return (lines, if code == 0 { NOT_MEASURED } else { code });
     }
     lines.push(format!("::warning::{what}; such a test counts as passed here"));
     (lines, code)
@@ -158,6 +166,17 @@ mod tests {
             "{lines:?}"
         );
         let (lines, _) = judged(Ok(blind()), 0, false);
+        assert_eq!(said_in(&lines.join("\n")), None, "a step that need not look");
         assert!(lines[2].starts_with("::warning::not measured: 2 tests"), "{lines:?}");
+    }
+
+    /// A run with a FLAKY test ends with nextest's own code, and the job's log must still say that a test could not look.
+    #[test]
+    fn a_step_that_must_look_says_so_in_the_log_whatever_its_code() {
+        for (read, code) in [(Ok(blind()), 0), (Ok(blind()), 100), (Err("gone".to_string()), 100)] {
+            let (lines, _) = judged(read, code, true);
+            assert!(said_in(&lines.join("\n")).is_some(), "{code}: {lines:?}");
+        }
+        assert_eq!(said_in("::error::failed (exit 1): cargo clippy"), None);
     }
 }
