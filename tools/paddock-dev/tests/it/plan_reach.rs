@@ -68,12 +68,37 @@ fn graph_a_root_file_that_reaches_nothing_reaches_no_workspace() {
     }
 }
 
+/// Whether an `[[input]]` of docs/repo-graph.toml says that `file` reaches the paddock-dev project.
+fn declared_for_paddock_dev(root: &std::path::Path, file: &str) -> bool {
+    use paddock_repo_graph::model::inputs::Target;
+    let inputs = paddock_dev::repo_inputs::load(root).unwrap();
+    inputs
+        .inputs_of(file)
+        .iter()
+        .any(|i| i.reaches.iter().any(|t| *t == Target::Project("paddock-dev".into())))
+}
+
+/// `import` (`./x` or `../x`) as the file `from` imports it, relative to the repository; `None` when it leaves the repository.
+fn beside(from: &str, import: &str) -> Option<String> {
+    let mut at: Vec<&str> = from.split('/').collect();
+    at.pop();
+    for part in import.split('/') {
+        match part {
+            "." => {}
+            ".." => drop(at.pop()?),
+            name => at.push(name),
+        }
+    }
+    Some(at.join("/"))
+}
+
 /// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")` or the
 /// `repo().join("<literal>")` helper some test files define (`dev_tool_publish.rs` reads `conformance/ci/dev-tool-publish.sh` that way), derived from
 /// the test sources (a hand list would drift, ER-42).
 fn files_the_tests_read() -> Vec<String> {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let re = regex::Regex::new(r#"\b(?:repo_root|repo)\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
+    let import = regex::Regex::new(r"(?m)^import .* from '(\.{1,2}/[^']+)';$").unwrap();
     let mut out = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
         let path = entry.unwrap().path();
@@ -85,6 +110,11 @@ fn files_the_tests_read() -> Vec<String> {
             let rel = c[1].to_string();
             // `<literal>` stands in this file's own comment, and Windows can't even look for that name.
             if !rel.contains('<') && paddock_testkit::path::is_file(root.join(&rel)) && !rel.starts_with("tools/paddock-dev/") {
+                // A JavaScript suite that a test runs reads the modules of ours that it imports, too.
+                if rel.ends_with(".mjs") {
+                    let suite = std::fs::read_to_string(root.join(&rel)).unwrap();
+                    out.extend(import.captures_iter(&suite).filter_map(|i| beside(&rel, &i[1])));
+                }
                 out.insert(rel);
             }
         }
@@ -105,6 +135,12 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
         files.iter().any(|f| f == "conformance/ci/dev-tool-publish.sh"),
         "positive control: the derivation sees the script `dev_tool_publish.rs` reads through its `repo_root()` helper: {files:?}"
     );
+    for f in ["conformance/test/kept-clone.test.mjs", "conformance/test/helpers.mjs"] {
+        assert!(
+            files.iter().any(|x| x == f),
+            "positive control: the derivation sees the suites that `conformance_js_cases.rs` runs, and what they import ({f}): {files:?}"
+        );
+    }
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root);
     let graph = read_graph(&root, &history).unwrap();
@@ -129,12 +165,10 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
         }
     }
     assert!(missed.is_empty(), "a change to these files plans no paddock-dev tests: {missed:?}");
-    let declared = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/repo-graph.toml")).unwrap();
+    let undeclared: Vec<&String> = refused.iter().filter(|f| !declared_for_paddock_dev(&root, f)).collect();
     assert!(
-        refused
-            .iter()
-            .all(|f| f.starts_with("conformance/ci/") && declared.contains("\"conformance/ci/*.sh\"")),
-        "a committed traced script a test reads is declared as a reader of paddock-dev (docs/repo-graph.toml, paddock-dev-reads): {refused:?}"
+        undeclared.is_empty(),
+        "a committed traced script a test reads is declared as a reader of paddock-dev (docs/repo-graph.toml, paddock-dev-reads): {undeclared:?}"
     );
 }
 
@@ -146,15 +180,8 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
 /// answered `paddockDev: true`. Control: a file the declaration leaves out does not reach it.
 #[test]
 fn graph_a_gitea_only_change_reaches_the_paddock_dev_project() {
-    use paddock_repo_graph::model::inputs::Target;
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let inputs = paddock_dev::repo_inputs::load(&root).unwrap();
-    let reaches_dev = |f: &str| {
-        inputs
-            .inputs_of(f)
-            .iter()
-            .any(|i| i.reaches.iter().any(|t| *t == Target::Project("paddock-dev".into())))
-    };
+    let reaches_dev = |f: &str| declared_for_paddock_dev(&root, f);
     for f in [
         ".gitea/workflows/ci.yml",
         ".gitea/workflows/run-test.yml",
