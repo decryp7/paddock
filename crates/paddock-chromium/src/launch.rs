@@ -9,8 +9,8 @@ use paddock_env::{There, known, there};
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline, SystemClock};
 use paddock_proc::{
-    ExitInfo, Liveness, MemoryCap, Pace, Patience, ProcessId, Sampler, StartProbe, StartState,
-    StartTime, StartWatch, Supervised, Watched,
+    ExitInfo, Leftover, Liveness, MemoryCap, Pace, Patience, ProcessId, Sampler, StartProbe,
+    StartState, StartTime, StartWatch, Supervised, Watched,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -673,7 +673,7 @@ impl Chromium {
         let temp = match browser_temp(&dir) {
             Ok(t) => t,
             Err(e) => {
-                cleanup(&dir, throwaway);
+                cleanup(&dir, throwaway, &Leftover::Nobody);
                 return Err(Error::Launch(format!(
                     "the browser's temp folder could not be created: {e}"
                 )));
@@ -707,7 +707,8 @@ impl Chromium {
         let process = match spawned {
             Ok(p) => Arc::new(Mutex::new(p)),
             Err(e) => {
-                cleanup(&dir, throwaway);
+                // It never started, so nobody uses it.
+                cleanup(&dir, throwaway, &Leftover::Nobody);
                 return Err(Error::Launch(e.to_string()));
             }
         };
@@ -749,8 +750,8 @@ impl Chromium {
             }
             Err(e) => {
                 stop.cancel();
-                lock(&process).kill().logged("the browser");
-                cleanup(&dir, throwaway);
+                let left = end_browser(&process);
+                cleanup(&dir, throwaway, &left);
                 Err(e)
             }
         }
@@ -982,11 +983,11 @@ impl Chromium {
                 self.close_answered
             );
         }
-        self.proc().kill().logged("the browser");
+        let mut left = end_browser(&self.process);
         if self.throwaway {
-            end_leftovers(&self.dir);
+            left = left.and(end_leftovers(&self.dir));
         }
-        cleanup(&self.dir, self.throwaway);
+        cleanup(&self.dir, self.throwaway, &left);
         exited
     }
 
@@ -1200,25 +1201,49 @@ fn watchdog(
 
 /// Ends processes that still name the throwaway profile after the tree was ended: a helper that left the browser's process
 /// group (a crash handler that daemonised) would otherwise outlive it. The folder name is unique to this launch, so only
-/// this browser's processes match. Returns how many were ended.
-fn end_leftovers(dir: &Path) -> usize {
-    let Some(left) = paddock_proc::processes_mentioning(&dir.to_string_lossy()) else {
-        log::warn!(
-            "Whether a helper outlived the browser is not known: the process table could not be read"
-        );
-        return 0;
+/// this browser's processes match. Returns who is left of them.
+fn end_leftovers(dir: &Path) -> Leftover {
+    let found = paddock_proc::processes_mentioning(&dir.to_string_lossy());
+    #[cfg(test)]
+    let found = found.filter(|_| !tests::BLIND.get());
+    let Some(found) = found else {
+        let why =
+            "the process table could not be read, so whether a helper still runs is not known";
+        return Leftover::NotKnown(why.into());
     };
-    for &id in &left {
+    for &id in &found {
         log::warn!("A browser helper ({id}) outlived the browser and is ended");
         // By identity: a helper that ended since the look is not mistaken for whatever got its pid (ADR 0033).
         paddock_proc::end(id);
     }
-    left.len()
+    Leftover::of(&found)
 }
 
-fn cleanup(dir: &Path, throwaway: bool) {
-    if throwaway {
+/// Ends the browser's tree now, and says in the log and to the caller who is left of it.
+fn end_browser(process: &Mutex<Supervised>) -> Leftover {
+    let left = lock(process).kill();
+    #[cfg(test)]
+    let left = match tests::STAYS.get() {
+        true => Leftover::NotKnown("a test says so".into()),
+        false => left,
+    };
+    left.clone().logged("the browser");
+    left
+}
+
+/// Removes a throwaway profile when nobody is `left` who may still use it. One that stays is removed by a later [`sweep_profiles`], once this
+/// process is gone. That sweep doesn't ask whether the browser still runs.
+fn cleanup(dir: &Path, throwaway: bool, left: &Leftover) {
+    if !throwaway {
+        return;
+    }
+    if *left == Leftover::Nobody {
         cleanup_with(dir, &|d| std::fs::remove_dir_all(d));
+    } else {
+        log::warn!(
+            "The browser profile {} stays, because a program of the browser may still use it (removed at a later start)",
+            dir.display()
+        );
     }
 }
 

@@ -19,6 +19,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev worktree add` stops with a reason when it could not read which agent it works for. Before, the lock named no session, and such a lock
   counts as given up after 7 days, although the agent may still work in the worktree.
 - A run of a `Scope` that was told to end and not seen to end keeps the folder, too. The summary says why it is not known who is left.
+- `paddock-chromium`: a throwaway profile stays when a program of the browser may still run, or when nobody could look for a helper that had
+  left its tree. A later start removes it; that sweep does not ask whether the browser still runs.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 

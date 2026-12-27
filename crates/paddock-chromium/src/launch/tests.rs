@@ -8,6 +8,13 @@ use paddock_testkit_start::recorded::{Stamp, printed};
 
 const FAKE: &str = "launch::tests::fake_browser_process";
 
+thread_local! {
+    /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
+    pub(super) static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the search for helpers that left the tree can read nothing on this thread.
+    pub(super) static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Not a test: the fake browser process re-runs this binary on this function (see [`crate::fake`]).
 #[test]
 fn fake_browser_process() {
@@ -1896,9 +1903,12 @@ fn a_helper_that_left_the_process_group_is_ended_with_the_browser() {
             .unwrap()
             .is_empty()
     });
-    assert_eq!(end_leftovers(&dir), 1);
+    assert_eq!(end_leftovers(&dir), Leftover::Nobody);
     helper.wait().unwrap();
-    assert_eq!(end_leftovers(&dir), 0, "nothing is left");
+    assert_eq!(
+        paddock_proc::processes_mentioning(&dir.to_string_lossy()),
+        Some(Vec::new())
+    );
 }
 
 #[test]
@@ -1913,7 +1923,35 @@ fn a_profile_that_cannot_be_removed_is_given_up_without_failing() {
         ))),
         "nothing left to remove"
     );
-    cleanup(&d.path().join("kept"), false);
+    cleanup(&d.path().join("kept"), false, &Leftover::Nobody);
+}
+
+/// The profile is asked about at each end: a close, the drop after it, and a start that fails.
+#[test]
+fn the_profile_of_a_browser_that_may_still_run_stays() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = Chromium::launch(&f.exe(), &opts(&f.base())).unwrap();
+    let dir = b.dir.clone();
+    STAYS.set(true);
+    b.close();
+    assert!(dir.try_exists().unwrap(), "after the close");
+    drop(b);
+    assert!(dir.try_exists().unwrap(), "after the drop");
+    let profiles = || std::fs::read_dir(f.base()).unwrap().count();
+    let before = profiles();
+    let mut o = opts(&f.base());
+    o.memory_cap = Some(1);
+    o.memory_sampler = Some(Arc::new(|_| 2));
+    assert!(Chromium::launch(&f.exe(), &o).is_err());
+    assert_eq!(profiles(), before + 1, "after a start that failed");
+    STAYS.set(false);
+    assert!(Chromium::launch(&f.exe(), &o).is_err());
+    assert_eq!(profiles(), before + 1, "nobody was left of that one");
+    // The tree has ended, but nobody could look for a helper that had left it.
+    let mut b = Chromium::launch(&f.exe(), &opts(&f.base())).unwrap();
+    BLIND.set(true);
+    b.close();
+    assert_eq!(profiles(), before + 2, "after a search that saw nothing");
 }
 
 #[test]
