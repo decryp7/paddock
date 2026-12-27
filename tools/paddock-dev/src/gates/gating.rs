@@ -643,10 +643,17 @@ pub fn workspace_of(tree: &dyn Tree, file: &str) -> String {
     }
 }
 
+/// `cargo llvm-cov` with `nextest` or `test` behind it; `clean` and `report` run no test.
+fn llvm_cov_runs_tests(text: &str) -> bool {
+    text.split_whitespace()
+        .skip_while(|w| *w != "llvm-cov")
+        .any(|w| w == "nextest" || w == "test")
+}
+
 fn runs_cargo_tests(inv: &Invocation, ws: &str) -> bool {
     let t = &inv.text;
     let is_cargo = t.starts_with("cargo ") || t.contains(" cargo ") || t.starts_with("step cargo");
-    (is_cargo && (t.contains("nextest run") || t.contains(" test") || t.contains("llvm-cov")))
+    (is_cargo && (t.contains("nextest run") || t.contains(" test") || llvm_cov_runs_tests(t)))
         && (inv.cwd == ws || inv.cwd.starts_with(&format!("{ws}/")) || (ws.is_empty()) || t.contains(&format!("{ws}/Cargo.toml")))
 }
 
@@ -843,6 +850,33 @@ mod tests {
             report_only: false,
             needs: Needs::All,
             detail: None,
+        }
+    }
+
+    #[test]
+    fn llvm_cov_is_a_test_run_only_with_nextest_or_test_behind_it() {
+        let runs = |text: &str| {
+            let inv = Invocation {
+                text: text.into(),
+                cwd: "crates".into(),
+                levels: BTreeMap::new(),
+                env: BTreeMap::new(),
+                file: String::new(),
+                line: 1,
+                unresolved: false,
+                paths: Vec::new(),
+                planned: BTreeSet::new(),
+            };
+            runs_cargo_tests(&inv, "crates")
+        };
+        for (text, wanted) in [
+            ("cargo llvm-cov nextest --profile ci --workspace --no-report", true),
+            ("cargo llvm-cov test --workspace", true),
+            ("cargo nextest run --workspace", true),
+            ("cargo llvm-cov clean --workspace", false),
+            ("cargo llvm-cov report --failure-mode all --lcov --output-path lcov.info", false),
+        ] {
+            assert_eq!(runs(text), wanted, "{text}");
         }
     }
 

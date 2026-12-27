@@ -2,8 +2,9 @@
 //! before `cargo llvm-cov report --failure-mode all` merges them (roadmap 1823).
 //!
 //! Every instrumented program writes its counters into a `*.profraw` file when it ends. A program that somebody ends in that moment
-//! leaves a cut or an empty file, and one such file fails the whole merge in its default mode (runs 9011 and 12570). The report
-//! therefore leaves out what it can't read, and this command says what that was, so that nothing is left out in silence:
+//! leaves a cut or an empty file. One cut file fails the whole merge in its default mode (runs 9011 and 12570), so the report leaves
+//! out what it can't read. An empty file fails nothing: it is skipped without a word, in every mode. This command says what both were, so that
+//! nothing is left out in silence:
 //!
 //! - it names each damaged and each empty profile. The name says which program it was: `crates-<process>-<program>_<n>.profraw`, where the
 //!   number of the program is the same for each of its starts;
@@ -215,17 +216,22 @@ pub struct CoverageProfilesArgs {
 
 /// `coverage-profiles`.
 pub fn command(a: &CoverageProfilesArgs) -> Result<Report, CliError> {
-    match llvm_profdata().and_then(|tool| look(&a.folder, &tool)) {
+    Ok(report(&a.folder, llvm_profdata()))
+}
+
+/// What `coverage-profiles` answers about `folder` with this `llvm-profdata`, or why there is none.
+pub fn report(folder: &Path, llvm_profdata: Result<PathBuf, String>) -> Report {
+    match llvm_profdata.and_then(|tool| look(folder, &tool)) {
         Ok(seen) => {
-            let (exit, lines) = judge(&a.folder, &seen);
+            let (exit, lines) = judge(folder, &seen);
             let data = json!({ "files": seen.files, "damaged": seen.damaged, "empty": seen.empty });
-            Ok(Report::new(data, lines.join("\n")).with_exit(exit))
+            Report::new(data, lines.join("\n")).with_exit(exit)
         }
         // A report and not an error: `error: ` in front of the line would hide the annotation.
-        Err(why) => Ok(Report::new(
+        Err(why) => Report::new(
             json!({ "why": why }),
             not_measured(&why, "repair that and run the coverage step again"),
         )
-        .with_exit(Exit::NotMeasured)),
+        .with_exit(Exit::NotMeasured),
     }
 }

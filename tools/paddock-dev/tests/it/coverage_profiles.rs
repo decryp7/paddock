@@ -2,7 +2,7 @@
 //! know (roadmap 1823; runs 9011 and 12570: one cut profile failed the whole merge of the coverage).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
-use paddock_dev::coverage_profiles::{CoverageProfilesArgs, Look, MAX_UNUSABLE, command, judge, look, read_answer};
+use paddock_dev::coverage_profiles::{CoverageProfilesArgs, Look, MAX_UNUSABLE, command, judge, look, read_answer, report};
 use paddock_testkit::StandIn;
 use paddock_testkit::process::TestCommand;
 use std::path::{Path, PathBuf};
@@ -121,12 +121,43 @@ fn what_can_not_be_looked_at_is_an_error() {
     let odd = tempfile::tempdir().unwrap();
     let why = look(&folder, &tool(odd.path(), |t| t.stderr("a new text"))).unwrap_err();
     assert!(why.contains("a new text"), "{why}");
+    let odd = tempfile::tempdir().unwrap();
+    let why = look(&folder, &tool(odd.path(), |t| t.stdout("a text on the other stream"))).unwrap_err();
+    assert!(why.contains("a text on the other stream"), "{why}");
     let said = command(&CoverageProfilesArgs {
         folder: dir.path().join("missing"),
     })
     .unwrap();
     assert_eq!(said.exit, Exit::NotMeasured);
     assert!(said.text.starts_with("::error::coverage: not measured: "), "{}", said.text);
+}
+
+/// The whole command but the search for the tool, on every system.
+#[test]
+fn the_answer_holds_what_was_found_and_is_not_measured_over_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("profiles");
+    std::fs::create_dir(&folder).unwrap();
+    put(&folder, "good.profraw", b"x");
+    let mut damaged = Vec::new();
+    for (more, exit) in [(9, Exit::Ok), (1, Exit::NotMeasured)] {
+        put(&folder, "e1.profraw", b"");
+        for _ in 0..more {
+            let name = format!("d{}.profraw", damaged.len());
+            put(&folder, &name, b"x");
+            damaged.push(name);
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let tool = tool(bin.path(), |t| {
+            damaged.iter().fold(t, |t, name| t.stderr(&format!("warning: {name}: {CORRUPT}")))
+        });
+        let said = report(&folder, Ok(tool));
+        assert_eq!(said.exit, exit, "{}", said.text);
+        assert_eq!(said.data["files"], damaged.len() + 2);
+        assert_eq!(said.data["damaged"].as_object().unwrap().len(), damaged.len());
+        assert_eq!(said.data["damaged"]["d0.profraw"], CORRUPT);
+        assert_eq!(said.data["empty"], serde_json::json!(["e1.profraw"]));
+    }
 }
 
 /// The control with real profiles: the program is compiled and run here, and the `llvm-profdata` of the same toolchain is asked.
@@ -196,4 +227,9 @@ fn build_a_cut_and_an_empty_profile_are_found_beside_a_good_one() {
     let (seen, exit, text) = judged();
     assert_eq!((seen.files, seen.damaged.len(), seen.empty.len()), (12, 10, 1), "{text}");
     assert_eq!(exit, Exit::NotMeasured, "{text}");
+    let said = command(&CoverageProfilesArgs { folder }).unwrap();
+    assert_eq!(said.exit, Exit::NotMeasured, "{}", said.text);
+    assert_eq!(said.data["files"], 12);
+    assert_eq!(said.data["damaged"].as_object().unwrap().len(), 10);
+    assert_eq!(said.data["empty"].as_array().unwrap().len(), 1);
 }
