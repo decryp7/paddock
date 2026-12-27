@@ -186,12 +186,22 @@ pub enum RegisterError {
     /// The tool or the OS ANSWERED that it did not do it; the text is its words. Worth another try. A command that gave no answer is
     /// [`RegisterError::NoAnswer`], never this: an installer takes back a new service that was refused.
     Refused(String),
+    /// The first step did not go through, so this registration wrote and made nothing: what is there, if anything, is as it was before or
+    /// somebody else's. It carries why.
+    NothingWritten(Box<RegisterError>),
     /// A command gave no answer (it did not finish in time or could not be started), so what the OS holds now is not known. Worth another try;
     /// nothing is removed because of it.
     NoAnswer(String),
-    /// A service could not be checked before its start, so it was not started, and nobody knows whether it is right. A new one was taken back at
-    /// once, on purpose; one that was there before an update stays. The text says why and that an install again is the way out.
-    UncheckedBeforeStart(String),
+    /// A new service was not what was written, or nobody could check it, so it was deleted before its first start. Worth another try.
+    TakenBack {
+        /// What was wrong with it.
+        why: String,
+        /// Why it could not be deleted; `None`: nothing of it is left.
+        left: Option<String>,
+    },
+    /// Somebody else registered it between our look and our step, so it isn't ours: nothing of it was changed, and nobody takes it back. The
+    /// text says what was found.
+    MadeByAnother(String),
     /// The elevated step did not end: it still ran at the backstop ceiling, or the wait on it broke. It was not stopped and
     /// may still finish, so it is neither a failure nor worth another try now (another try would ask the user again).
     StillRunning(String),
@@ -203,13 +213,19 @@ pub enum RegisterError {
 impl RegisterError {
     /// Whether another attempt can help.
     pub fn retryable(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            RegisterError::NothingWritten(why) => why.retryable(),
             RegisterError::Refused(_)
-                | RegisterError::NoAnswer(_)
-                | RegisterError::UncheckedBeforeStart(_)
-                | RegisterError::NotAsWritten(_)
-        )
+            | RegisterError::NoAnswer(_)
+            | RegisterError::TakenBack { .. }
+            | RegisterError::MadeByAnother(_)
+            | RegisterError::NotAsWritten(_) => true,
+            RegisterError::NeedsApproval
+            | RegisterError::NeedsElevation
+            | RegisterError::Declined
+            | RegisterError::Unavailable(_)
+            | RegisterError::StillRunning(_) => false,
+        }
     }
 }
 
@@ -219,11 +235,26 @@ impl std::fmt::Display for RegisterError {
             RegisterError::NeedsApproval => f.write_str("macOS needs approval in Login Items"),
             RegisterError::NeedsElevation => f.write_str("administrator rights are needed"),
             RegisterError::Declined => f.write_str("the permission prompt was declined"),
+            RegisterError::NothingWritten(why) => why.fmt(f),
             RegisterError::Unavailable(why)
             | RegisterError::Refused(why)
             | RegisterError::NoAnswer(why)
-            | RegisterError::UncheckedBeforeStart(why)
             | RegisterError::StillRunning(why) => f.write_str(why),
+            RegisterError::TakenBack { why, left: None } => write!(
+                f,
+                "{why}; it was deleted, and it was not started. Install it again"
+            ),
+            RegisterError::TakenBack {
+                why,
+                left: Some(left),
+            } => write!(
+                f,
+                "{why}; it could not be deleted ({left}), and it was not started. Install it again"
+            ),
+            RegisterError::MadeByAnother(what) => write!(
+                f,
+                "Another install was faster: {what}. It stays as it is. Look whether it runs before you try again"
+            ),
             RegisterError::NotAsWritten(look) => write!(
                 f,
                 "the registration was written, but reading it back shows registration {:?}, job {:?}{}",
@@ -510,10 +541,14 @@ mod tests {
 
     #[test]
     fn only_other_register_errors_are_retried() {
-        assert!(RegisterError::Refused("busy".into()).retryable());
+        let nothing_written = |why| RegisterError::NothingWritten(Box::new(why));
+        let busy = nothing_written(RegisterError::Refused("busy".into()));
+        assert!(RegisterError::Refused("busy".into()).retryable() && busy.retryable());
+        assert_eq!(busy.to_string(), "busy");
         for e in [
             RegisterError::NeedsApproval,
             RegisterError::NeedsElevation,
+            nothing_written(RegisterError::NeedsElevation),
             RegisterError::Declined,
             RegisterError::Unavailable("x".into()),
             // A run that has not ended is not tried again: that would ask the user a second time.

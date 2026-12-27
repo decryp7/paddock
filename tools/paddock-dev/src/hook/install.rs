@@ -29,20 +29,77 @@ pub const PRE_PUSH: &str = r#"#!/bin/sh
 # Paddock's git pre-push hook (user, 2026-11-29): installed by `./dev hooks install` into <git-common-dir>/hooks/pre-push, one copy for
 # every worktree. It is not run through lefthook: lefthook 2.2.2 skips a whole pre-push hook ("no matching push files") whenever its own
 # list of files, a diff of HEAD against the upstream, is empty, which is true for a push of a sha from a checkout that sits at its
-# upstream; that skipped the main guard on a landing. git's stdin (one `<local ref> <local sha> <remote ref> <remote sha>` line per ref,
-# githooks(5)) goes straight to the gate, which reads it and checks the commit being pushed. No bypass variable (ER-39); a gate that
-# cannot start refuses the push (ER-33).
+# upstream; that skipped the main guard on a landing. git's lines (one `<local ref> <local sha> <remote ref> <remote sha>` per ref,
+# githooks(5)) are read here once, whole, and given on to the gate, which checks the commit being pushed. No bypass variable (ER-39); a
+# gate that cannot start refuses the push (ER-33).
+#
+# Which tool looks at the push is decided here, before any tool starts (roadmap 1800 and 1810):
+# - a push that sends nothing starts none;
+# - a red proof (a measure/* ref that is sent, or a push from a worktree on a measure/* branch) may have guards taken out of its own tool, so main's
+#   tool looks at it. The tool that `./dev hooks install` put beside this hook, built from main, says where that is. A red proof in a
+#   worktree without a branch, pushed under another name, cannot be recognised: give its branch a measure/ name;
+# - every other push is checked by the checkout's own ./dev.
+refuse() {
+    echo "::error::pre-push: refused: $1 Next step: $2" >&2
+    exit 1
+}
+unread="what git sends could not be read, so what this push does is not known."
+# With a closed standard input $(...) would hand cat its own pipe, and it would wait for ever.
+(exec 3<&0) 2>/dev/null || refuse "$unread" "push again; report it if it happens twice."
+# The x keeps the newlines at the end, which $(...) drops: a last line without one was cut.
+refs=$(cat && printf x) || refuse "$unread" "push again; report it if it happens twice."
+refs=${refs%x}
+if [ -z "$refs" ]; then
+    echo "pre-push: the push sends nothing (git named no ref), so there is nothing to check." >&2
+    exit 0
+fi
+nl='
+'
+case $refs in
+    *"$nl") refs=${refs%"$nl"} ;;
+    *) refuse "the last line that git sent was cut, so what this push does is not known." "push again; report it if it happens twice." ;;
+esac
 # git runs a hook from the top of the working tree; the explicit cd keeps that true for any caller.
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$(pwd)
 if ! cd "$top" 2>/dev/null; then
     echo "::error::pre-push: the top folder $top of this checkout cannot be entered. Next step: run git push from inside a worktree of the Paddock repository." >&2
     exit 1
 fi
+# 1 is a checkout without a branch; anything else is no answer.
+code=0
+branch=$(git symbolic-ref --quiet HEAD) || code=$?
+[ "$code" -le 1 ] || refuse "git cannot say which branch is checked out in $top (exit $code)." "run git status there, repair what it names, then push again."
+# A line without a commit deletes a ref: it brings no code in, so what it names doesn't count here.
+sent=$(printf '%s\n' "$refs" | sed '/^(delete) 0\{40,\} /d') || refuse "what the push sends could not be told apart from what it deletes." "push again; report it if it happens twice."
+case "$branch $sent" in
+    *refs/heads/measure/*)
+        common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "git cannot say where its shared folder is." "run git status in $top, then push again."
+        installed=$common/paddock/hooks/paddock-dev
+        [ -x "$installed" ] || installed=$installed.exe
+        again="in a checkout of origin/main, run ./dev hooks install, then push again."
+        [ -x "$installed" ] || refuse "a red proof (measure/*) is checked by main's tool, and no tool is installed in $common/paddock/hooks." "$again"
+        # With --local or --base it can be any branch's build.
+        case $(cat "$common/paddock/hooks/paddock-dev.stamp.json") in
+            *'"base": "origin/main"'*'"local": false'* | *'"local": false'*'"base": "origin/main"'*) ;;
+            *) refuse "a red proof (measure/*) is checked by main's tool, and nothing says that the tool in $common/paddock/hooks was built from main." "$again" ;;
+        esac
+        # As ./dev does: git's variables name the pushing worktree, and the command rules judge what an agent types, not this.
+        unset GIT_DIR GIT_WORK_TREE
+        export DEVKIT_RULES_JUDGED=1
+        tool=$("$installed" hooks main-tool) || refuse "main's tool, which checks a red proof (measure/*), could not be had; the reason stands above." "do what it says, then push again. When that changes nothing, or no reason stands there, the installed tool is too old: $again"
+        [ -x "$tool" ] || refuse "main's tool, which checks a red proof (measure/*), is not at '$tool'." "$again"
+        exec "$tool" check --pre-push --refs-from-stdin --remote "$1" <<REFS
+$refs
+REFS
+        ;;
+esac
 if [ ! -x ./dev ]; then
     echo "::error::pre-push: $top/dev is missing or not executable, so the push gate cannot run. Next step: check out the full tree (not a sparse cone), then push again." >&2
     exit 1
 fi
-exec ./dev check --pre-push --refs-from-stdin --remote "$1"
+exec ./dev check --pre-push --refs-from-stdin --remote "$1" <<REFS
+$refs
+REFS
 "#;
 /// Its place in the repository (a tracked file; a test compares it with [`PRE_PUSH`]).
 pub const PRE_PUSH_PATH: &str = "tools/githooks/pre-push";
@@ -150,7 +207,9 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
 
 /// Refuses a binary that does not say it was built from `base`'s sources, or says it was built from others.
 pub fn verify(embedded: Option<&str>, expected: &str, base: &str) -> Result<(), CliError> {
-    let hint = format!("Build from {base} (switch to it, run ./dev hooks install) or pass --local to install this binary anyway.");
+    let hint = format!(
+        "Build from {base} (switch to it, run ./dev hooks install) or pass --local to install this binary anyway. A --local install does not help for a push of a red proof (measure/*): that needs one built from origin/main."
+    );
     match embedded {
         None => {
             Err(CliError::refused("this binary does not say which sources it was built from (no embedded input hash).").with_hint(hint))
@@ -187,28 +246,11 @@ fn check_origin(exec: &dyn Exec, root: &Path, base: &str) -> Result<Origin, CliE
     })
 }
 
-/// Runs git as the input hash does, but reads the inputs from `rev` instead of `HEAD`.
-struct AtRev<'a> {
-    exec: &'a dyn Exec,
-    rev: &'a str,
-}
-
-impl Exec for AtRev<'_> {
-    fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
-        if program == "git" && args.starts_with(&["ls-tree", "HEAD", "--"]) {
-            let mut at: Vec<&str> = args.to_vec();
-            at[1] = self.rev;
-            return self.exec.run(program, &at, cwd, stdin);
-        }
-        self.exec.run(program, args, cwd, stdin)
-    }
-}
-
-/// The input hash of the tool's inputs at `rev` (`inputs.txt`, the compiler and the build flags are the working tree's).
+/// The input hash of the tool at `rev`.
 pub fn expected_hash(exec: &dyn Exec, root: &Path, rev: &str) -> Result<String, CliError> {
     let env = |k: &str| std::env::var(k).ok();
     let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-    Ok(input_hash::compute(&AtRev { exec, rev }, &env, &vars, root)?.hash)
+    Ok(input_hash::compute_at(exec, &env, &vars, root, "tools/paddock-dev", rev)?.hash)
 }
 
 /// The installed git `pre-push` hook, told apart by what is in the file.
@@ -521,7 +563,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(other.exit, Exit::Refused);
-        assert!(other.hint.contains("--local"));
+        assert!(other.hint.contains("--local install does not help for a push of a red proof"));
     }
 
     #[test]
@@ -1088,6 +1130,200 @@ mod tests {
         assert!(e.is_err(), "a gate that exits 1 refuses the push");
         let remote = p.f.exec.run("git", &["rev-parse", "refs/heads/feat"], &p.bare, None).unwrap();
         assert_eq!(remote.trim(), sha, "the remote branch did not move");
+    }
+
+    /// `git args` in the fixture; a refused push is `Err`.
+    #[cfg(unix)]
+    fn push(p: &Pushing, args: &[&str]) -> Result<String, String> {
+        let all: Vec<&str> = ["push", "-q", "origin"].iter().chain(args).copied().collect();
+        p.f.exec.run("git", &all, &p.f.root, None).map_err(|e| e.message)
+    }
+
+    /// The installed hook with the shell words `stdin` for its standard input: what it says, and `code=<n>` in the last line.
+    #[cfg(unix)]
+    fn hook_reads(p: &Pushing, stdin: &str) -> String {
+        let hook = p.f.root.join(".git/hooks/pre-push");
+        let run = format!("'{}' origin {stdin} 2>&1; echo code=$?", hook.display());
+        p.f.exec.run("sh", &["-c", &run], &p.f.root, None).unwrap()
+    }
+
+    /// Puts two tools in place: the one `./dev hooks install` left beside the hook, which answers
+    /// `hooks main-tool`, and the tool of main that it names. Both log like `./dev` does, with a word of their own.
+    #[cfg(unix)]
+    fn mains_tool(p: &Pushing, answers: bool, stamp: serde_json::Value) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = p.f.root.parent().unwrap();
+        let write = |path: &Path, text: String| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (main, log) = (folder.join("mains-tool"), p.log.display().to_string());
+        write(
+            &main,
+            format!("#!/bin/sh\n{{ echo \"MAINS $* judged=$DEVKIT_RULES_JUDGED dir=$GIT_DIR\"; cat; }} >> '{log}'\n"),
+        );
+        let dir = common_hooks(&p.f);
+        let says = if answers {
+            format!("echo '{}'", main.display())
+        } else {
+            "echo \"error: unrecognized subcommand 'main-tool'\" >&2; exit 2".to_string()
+        };
+        write(
+            &dir.join(BIN_NAME),
+            format!("#!/bin/sh\necho \"INSTALLED $*\" >> '{log}'\n{says}\n"),
+        );
+        std::fs::write(dir.join(STAMP_NAME), serde_json::to_string_pretty(&stamp).unwrap()).unwrap();
+    }
+
+    /// The stamp of a bare `./dev hooks install`.
+    #[cfg(unix)]
+    fn from_main() -> serde_json::Value {
+        json!({"base": "origin/main", "local": false})
+    }
+
+    /// Roadmap 1800: a push with nothing to send starts no tool and is no refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_push_that_sends_nothing_starts_no_tool() {
+        let p = pushing();
+        push(&p, &["main"]).unwrap();
+        assert_eq!(p.gate_log(), "");
+        let said = hook_reads(&p, "</dev/null");
+        assert!(said.contains("sends nothing") && said.ends_with("\ncode=0\n"), "{said}");
+        assert_eq!(said.lines().count(), 2, "one line: {said}");
+        // The control: a commit starts it.
+        p.commit("a.txt");
+        push(&p, &["main:feat"]).unwrap();
+        assert!(p.gate_log().starts_with("ARGS check --pre-push"), "{}", p.gate_log());
+    }
+
+    /// Standard input that is closed, cannot be read or ends in the middle of a line is no empty list.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_cannot_read_what_git_sends_refuses() {
+        let p = pushing();
+        for (stdin, why) in [("<&-", "could not be read"), ("<.", "could not be read"), ("<cut", "was cut")] {
+            std::fs::write(p.f.root.join("cut"), "refs/heads/x 1 refs/heads/x").unwrap();
+            let said = hook_reads(&p, stdin);
+            assert!(said.ends_with("\ncode=1\n"), "{stdin}: {said}");
+            assert!(said.contains(why) && said.contains("Next step:"), "{stdin}: {said}");
+        }
+        assert_eq!(p.gate_log(), "", "no tool started");
+    }
+
+    /// Roadmap 1810: the worktree's own tool never starts for a red proof, however it is named; main's does, with git's lines unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_proof_is_checked_by_mains_tool_and_never_by_its_own() {
+        let p = pushing();
+        mains_tool(&p, true, from_main());
+        git(&p.f, &["checkout", "-q", "-b", "measure/x"]);
+        let sha = p.commit("g.txt");
+        // By the branch's name, by the remote's name from another branch, and another ref from a worktree on a measure/ branch.
+        push(&p, &["measure/x"]).unwrap();
+        push(&p, &["HEAD:refs/heads/feat/y"]).unwrap();
+        git(&p.f, &["checkout", "-q", "-b", "feat/z"]);
+        push(&p, &["feat/z:refs/heads/measure/z"]).unwrap();
+        git(&p.f, &["checkout", "-q", "--detach"]);
+        push(&p, &["measure/x:refs/heads/feat/w"]).unwrap();
+        push(&p, &["HEAD:refs/heads/measure/v"]).unwrap();
+        let log = p.gate_log();
+        assert!(!log.contains("ARGS"), "its own tool never starts: {log}");
+        let mains = "MAINS check --pre-push --refs-from-stdin --remote origin judged=1 dir=\n";
+        assert_eq!(log.matches(mains).count(), 5, "{log}");
+        assert_eq!(log.matches("INSTALLED hooks main-tool\n").count(), 5, "{log}");
+        let zero = "0".repeat(40);
+        assert!(
+            log.contains(&format!("refs/heads/measure/x {sha} refs/heads/measure/x {zero}\n")),
+            "{log}"
+        );
+        // The control: a branch of another name keeps its own.
+        git(&p.f, &["checkout", "-q", "feat/z"]);
+        push(&p, &["feat/z", "measure/x:refs/heads/measure/u"]).unwrap();
+        assert_eq!(p.gate_log().matches(mains).count(), 6, "a mix goes the strict way");
+        push(&p, &["feat/z:feat/zz"]).unwrap();
+        assert!(p.gate_log().contains("ARGS check"), "{}", p.gate_log());
+    }
+
+    /// A delete brings no code in: main's tool is asked only when the branch or something that is sent is a red proof.
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_red_proof_needs_no_tool_of_main() {
+        let p = pushing();
+        let commit = p.commit("g.txt");
+        push(&p, &["main"]).unwrap();
+        for name in ["x", "y", "z"] {
+            let there = ["update-ref", &format!("refs/heads/measure/{name}"), &commit];
+            p.f.exec.run("git", &there, &p.bare, None).unwrap();
+        }
+        std::fs::remove_file(&p.log).unwrap();
+        // The installed tool is not known to be main's: the checkout's own tool looks at a delete, alone and beside another branch.
+        push(&p, &["--delete", "measure/x"]).unwrap();
+        push(&p, &[":refs/heads/measure/y", "HEAD:refs/heads/feat/a"]).unwrap();
+        assert_eq!(p.gate_log().matches("ARGS check --pre-push").count(), 2, "{}", p.gate_log());
+        assert!(p.gate_log().contains("(delete) 0"), "{}", p.gate_log());
+        // Beside a red proof that is sent, on a branch measure/*, and for a line that only looks like a delete, it does not.
+        let both = [":refs/heads/measure/z", "HEAD:refs/heads/measure/w"];
+        assert!(push(&p, &both).unwrap_err().contains("built from main"));
+        std::fs::write(p.f.root.join("lines"), format!("(delete) {commit} refs/heads/measure/v {commit}\n")).unwrap();
+        assert!(hook_reads(&p, "<lines").contains("built from main"));
+        git(&p.f, &["checkout", "-q", "-b", "measure/own"]);
+        assert!(push(&p, &["--delete", "measure/z"]).unwrap_err().contains("built from main"));
+        assert_eq!(p.gate_log().matches("ARGS").count(), 2, "{}", p.gate_log());
+        mains_tool(&p, true, from_main());
+        git(&p.f, &["checkout", "-q", "main"]);
+        push(&p, &both).unwrap();
+        let log = p.gate_log();
+        let mains = log.split_once("MAINS check --pre-push").unwrap().1;
+        assert!(
+            mains.contains("(delete) 0") && mains.contains("refs/heads/measure/w"),
+            "both lines arrive: {log}"
+        );
+    }
+
+    /// No tool of main: refused with the next step, never checked by the branch's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_red_proof_without_mains_tool_is_refused() {
+        let p = pushing();
+        let dir = common_hooks(&p.f);
+        p.commit("g.txt");
+        let refused = |what: &str| {
+            let said = push(&p, &["HEAD:refs/heads/measure/x"]).unwrap_err();
+            assert!(
+                said.contains("::error::pre-push: refused:")
+                    && said.contains("in a checkout of origin/main, run ./dev hooks install, then push again."),
+                "{what}: {said}"
+            );
+            assert!(
+                !p.gate_log().contains("ARGS") && !p.gate_log().contains("MAINS"),
+                "{what}: {}",
+                p.gate_log()
+            );
+            let there =
+                p.f.exec
+                    .run("git", &["rev-parse", "--verify", "-q", "refs/heads/measure/x"], &p.bare, None);
+            assert!(there.is_err(), "{what}: nothing arrived");
+            said
+        };
+        mains_tool(&p, true, json!({"base": null, "local": true}));
+        assert!(refused("a --local install").contains("built from main"));
+        mains_tool(&p, true, json!({"base": "my-branch", "local": false}));
+        assert!(refused("an install with --base").contains("built from main"));
+        mains_tool(&p, false, from_main());
+        assert!(refused("an installed tool that is too old").contains("too old"));
+        mains_tool(&p, true, from_main());
+        std::fs::remove_file(p.f.root.parent().unwrap().join("mains-tool")).unwrap();
+        assert!(refused("the named tool is gone").contains("is not at"));
+        mains_tool(&p, true, from_main());
+        std::fs::remove_file(dir.join(STAMP_NAME)).unwrap();
+        refused("no stamp");
+        mains_tool(&p, true, from_main());
+        std::fs::remove_file(dir.join(BIN_NAME)).unwrap();
+        assert!(refused("nothing installed").contains("no tool is installed"));
+        // The control.
+        mains_tool(&p, true, from_main());
+        push(&p, &["HEAD:refs/heads/measure/x"]).unwrap();
     }
 
     #[cfg(unix)]

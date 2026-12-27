@@ -279,7 +279,8 @@ fn a_registration_that_reads_back_wrong_is_deleted_and_never_started() {
         let mut b = scm(&sys);
         let e = b.register().unwrap_err();
         assert!(
-            matches!(&e, RegisterError::Refused(t) if t.contains("deleted, and it was not started")),
+            matches!(&e, RegisterError::TakenBack { left: None, .. })
+                && e.to_string().contains("deleted, and it was not started"),
             "{held:?}: {e}"
         );
         let cmds = sys.commands();
@@ -364,7 +365,7 @@ fn a_service_registered_with_another_program_is_deleted_before_it_starts() {
     sys.answer("sc qc", sc_qc("2  AUTO_START", r"C:\Old\dyno-helper.exe"));
     // Since the read-back comes before the start, another program is never started and never reaches the inspection.
     match b.register() {
-        Err(RegisterError::Refused(why)) => {
+        Err(RegisterError::TakenBack { why, .. }) => {
             assert!(why.contains(r"C:\Old\dyno-helper.exe"), "{why}")
         }
         other => panic!("{other:?}"),

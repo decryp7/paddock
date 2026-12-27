@@ -77,3 +77,32 @@ What the install does about what it can control (rule 55: one implementation, `p
 - The macOS helper signature is made under the file name `dyno-helper-<version>-<target triple>`, and the helper requires its own
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
+
+## Proposed, 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
+
+Until now every install ended with the helper switched on, also an update of one that the person had switched off in the system's settings.
+
+- `dyno-helper install --for <owner>` needs `--turn-on` or `--leave`; without one of them it is refused. "Turn on" sends `--turn-on`, "Repair" and
+  "Update" send `--leave`. `refresh`, which Dyno's installer starts, always leaves the switch.
+- With `--leave` a helper that is off gets the new program and stays off. Where no helper is registered nothing is installed, and the message
+  says "turn it on". That is also so after an update that was cut off between the delete and the new registration: whether the helper was on
+  before isn't known then.
+- When the helper doesn't answer, Dyno asks the system whether its service is registered and switched on. If not, the card shows "Off" with
+  "Turn on". Without an answer it stays "Not running" with "Repair".
+- The source and signature check still runs before the helper prepares a folder or writes its configuration. Now the look at the service does
+  too, so an update where nothing is installed leaves nothing behind.
+- "Turn off" also removes a helper that is switched off in the system while its service is still registered. The card in Settings doesn't offer
+  that button for "Off" yet.
+- Every failure of `install`, `uninstall` and `refresh`, a wrong command line included, goes to the system's log of the service, because Windows
+  shows nobody what a program with raised rights prints. Each is one line with a longest length, it never repeats what was typed as `--for`, and
+  the names of accounts in paths are left out. On Linux standard error is that log. Dyno names that log only for the exit codes 1 to 3, which the
+  helper sets itself.
+- Windows: an update that is refused before it touched the service also reads who may change the service itself. Rights that somebody changed are
+  a proof, and the service is removed. Rights that can't be read are none; the message says so.
+- Two limits are proposed as they are. Another version that writes its registration between this install's write and its look right afterwards
+  counts as "not what was written", so its registration goes. And on macOS, when the folder of the program is missing, only the nearest folder
+  that is there is judged, not the ones above it.
+
+Checks: `dyno-helper-service` `turning_on_and_off_asks_once_through_the_os_prompt`, `dyno-helper` `cli::tests`, `dyno-agent`
+`the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on` and
+`a_helper_that_is_switched_off_can_be_removed`, `paddock-service` `an_update_that_is_cut_off_never_switches_a_service_on`.

@@ -116,7 +116,7 @@ fn a_push_of_only_reservation_refs_has_nothing_to_check() {
     assert_eq!(classify(&deletion, &blob), Shape::Reservation, "a deletion is a reservation push");
     let mixed = format!("{paddock}refs/heads/a bbb refs/heads/a {zero}\n");
     assert_eq!(classify(&mixed, &blob), Shape::Branch, "a branch in the same push is still checked");
-    assert_eq!(classify("", &blob), Shape::Branch, "no lines is the full gate");
+    assert_eq!(classify("", &blob), Shape::Nothing, "no line sends nothing");
     let commit = format!("refs/heads/x ccc refs/paddock/check-ids/C9 {zero}\n");
     assert_eq!(
         classify(&commit, &blob),

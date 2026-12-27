@@ -42,6 +42,9 @@ impl Lookups for Remote {
     fn landing(&self, _: &str) -> crate::pre_push::train_split::Landing {
         crate::pre_push::train_split::Landing::NotHeld("no run".into())
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 /// `inner` with a complete green CI run on every commit: the tests of which candidate is nearest do not ask for evidence.
 pub struct AllProven<'a>(pub &'a dyn Lookups);
@@ -55,6 +58,9 @@ impl Lookups for AllProven<'_> {
     fn landing(&self, sha: &str) -> crate::pre_push::train_split::Landing {
         self.0.landing(sha)
     }
+    fn mains_tool(&self) -> Result<(), String> {
+        self.0.mains_tool()
+    }
 }
 /// A remote whose branches nobody proved: no pass record and no complete green CI run (review P1-4).
 pub struct Unproven<'a>(pub &'a Remote);
@@ -67,6 +73,9 @@ impl Lookups for Unproven<'_> {
     }
     fn landing(&self, sha: &str) -> crate::pre_push::train_split::Landing {
         self.0.landing(sha)
+    }
+    fn mains_tool(&self) -> Result<(), String> {
+        self.0.mains_tool()
     }
 }
 /// The remote's branches as `ls-remote` text, from refs/remotes/origin/* of the fixture (the sha each ref points at).

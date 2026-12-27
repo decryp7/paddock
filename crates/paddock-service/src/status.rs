@@ -118,6 +118,10 @@ pub fn compose(s: Seen<'_>) -> ServiceStatus {
                 Condition::NeedsApproval,
                 Some(format!("Allow {} in System Settings > General > Login Items.", s.app)),
             ),
+            // It isn't known how it is set up, and it was read that it runs.
+            (Registration::Unavailable(why), _) if s.answers => {
+                (Condition::Running, Some(format!("It runs. {why}")))
+            }
             (Registration::Unavailable(why), _) => (Condition::Unavailable, Some(why.clone())),
             _ if s.answers => (
                 Condition::Running,
@@ -391,6 +395,18 @@ mod tests {
             (s.condition, s.message.as_deref()),
             (Condition::Unavailable, Some("move it"))
         );
+        // Whether it is switched on can't be read, and it runs: both are said.
+        let s = compose(seen(
+            &with(
+                Registration::Unavailable("the system is busy".into()),
+                Job::Running,
+            ),
+            true,
+            &healthy,
+        ));
+        assert_eq!((s.condition, s.running), (Condition::Running, true));
+        assert_eq!(s.health().state, ServiceState::Ok);
+        assert_eq!(s.message.as_deref(), Some("It runs. the system is busy"));
         let newer = Plan::Leave(Hold::NewerOwner("2.0.0".into()));
         // The user can take it over only when nobody can say whether the newer copy is still there.
         for (exists, can_repair, says) in [

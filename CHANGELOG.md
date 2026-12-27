@@ -13,6 +13,42 @@ Conventional Commits; one semver tag for the whole repo.
 - The coverage of `crates/` and of Pitwall runs the tests without a report, then this command, then `cargo llvm-cov report --failure-mode all`.
   The minimum of 90 % and Pitwall's 99 % are as before.
 
+### Developer tool: a push starts only what it needs (roadmap 1800 and 1810)
+
+- A `git push` that sends nothing says so in one line and starts no tool. Input from git that was cut or can't be read is refused.
+- `./dev check --pre-push` by hand does what a developer's push does: the fast rows, and it names the host tests it left out. The full gate is
+  `--set all`. Before, both ran every host test of what the branch had changed.
+- A push of a red proof (`measure/*`) is checked by main's tool, never by the branch's own, which may have guards taken out. Only rows that start
+  nothing of the checked tree run; the output names the others. Such a branch is pushed alone. New: `./dev hooks main-tool`.
+- After this lands, run `./dev hooks install` once in a checkout of `origin/main`. Until then the older hook starts the branch's
+  own tool, which refuses a red proof only when the branch already holds this change.
+- The hash of another commit's tool (`./dev land`, `./dev hooks install`, a red proof) takes that commit's compiler pin and cargo configuration, no longer those
+  of the checkout that asks.
+
+### Shared crates: the life cycle of a service (roadmap 1806)
+
+- `paddock-service`, Windows: two installers at once no longer delete each other's service. The one that comes second is told that another
+  install was faster, and changes nothing (`RegisterError::MadeByAnother`).
+- What an install does with a service in each case stands in one table (`privileged/stand.rs`). An error has the cause and what is there now
+  (`InstallError { cause, end }`, before an enum): "The service was removed. Its old program still runs: restart the computer.", or that the old
+  service was deleted when Windows wants administrator rights for the new one. A new service that is read to start another program goes also when
+  a step before gave no answer.
+- A service that the person switched off stays off after an update, also when Windows makes it anew. `Installer::install` takes a `Switch`: with
+  `Leave` the switch stays as it is and nothing is installed where nothing is registered; `TurnOn` switches it on. `Report::stays_off` says that
+  it is off. A switch that can't be read stops the update before anything is touched; `sc qc` without a start type counts as that everywhere.
+  Whether the service runs is read apart from it, so such a service still shows as running (`Inspection::job`, `ServiceStatus`).
+- `Installer::with_preparation` takes the place of `Installer::preflight`: what the caller writes for the service is written after everything that
+  can refuse the install. `start_kind` says how a service starts and needs no administrator rights.
+- A service is removed only with a proof that was read: others can change its program, or put one where it is missing; another program is
+  registered; or it isn't what this install wrote right before. A step without an answer, a program that is missing in a protected folder or a
+  later install of another version is none, so the service stays and the message says why. A refused source or preparation looks at the program too.
+- Windows: an install that ends before it touched the service also reads the rights of the service (`Backend::rights`). Changed ones are a proof.
+- `RegisterError::NothingWritten`: the first step of a registration failed, so nothing was made and nothing is removed. When the old job never
+  ended, the message says to restart the computer instead of naming another install.
+- macOS: two installs at once keep the service of the first one, also when launchd refuses the second one's job.
+- `elevate`: a long reason keeps its start and its end, with "[…]" between them. `os_log::read_it_in` names the place where a person reads it.
+- Breaking: `Backend::update(switch)` returns `Updated` or `NotUpdated`, and `RegisterError::UncheckedBeforeStart` is `TakenBack { why, left }`.
+
 ### Shared crates: text of a program that is not whole is not taken for its answer (roadmap 1809)
 
 - `paddock-proc`: `Output::stdout()` and `stderr()` give the text only when it is known to be whole; otherwise the error `Cut` names the program,

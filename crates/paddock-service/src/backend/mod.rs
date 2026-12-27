@@ -29,7 +29,7 @@ pub use windows::{ElevatedWindowsService, WindowsRun, WindowsService};
 
 use crate::error::ServiceError;
 use crate::paths::{is_appimage_path, launchd_plist_path, systemd_unit_path};
-use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError, System};
 use crate::spec::{Kind, ServiceSpec};
 use paddock_env::{Os, Vars};
 use paddock_proc::RunState;
@@ -204,6 +204,42 @@ impl UnitOrigin {
             UnitOrigin::Admin
         }
     }
+}
+
+/// How the system starts a service with the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// By itself.
+    On,
+    /// It doesn't; somebody starts it (Windows' "manual").
+    Manual,
+    /// It doesn't, and nobody can start it: the person switched it off.
+    Off,
+}
+
+impl Start {
+    /// What a look says; `None`: nothing is registered, or it isn't known.
+    pub fn of(look: &Inspection) -> Option<Start> {
+        let by_hand = look.unit.as_ref().is_some_and(|unit| {
+            unit.origin == UnitOrigin::ServiceManager && unit.enabled == UnitFileState::Manual
+        });
+        match &look.registration {
+            Registration::Absent | Registration::Unavailable(_) => None,
+            Registration::SwitchedOff | Registration::NeedsApproval => Some(Start::Off),
+            Registration::Registered if by_hand => Some(Start::Manual),
+            Registration::Registered => Some(Start::On),
+        }
+    }
+}
+
+/// What an install does with the switch that says whether the service starts with the computer. The caller has to say it: only the person's
+/// "turn on" may switch on what the person switched off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// An update or a repair: the switch stays as it is. Where nothing is registered, nothing is installed.
+    Leave,
+    /// The person asked for it: switched on and started.
+    TurnOn,
 }
 
 /// What `launchctl print-disabled` said about the item. "Could not read" is not "not listed": a slow or failed look at a
@@ -421,6 +457,30 @@ pub trait Backend: Send {
     /// # Errors
     /// [`RegisterError`]; a write whose read-back disagrees is [`RegisterError::NotAsWritten`], never `Ok`.
     fn register(&mut self) -> Result<Inspection, RegisterError>;
+    /// [`register`](Self::register) for a service that was there before and had to be deleted: it gets the start kind that it had. One that is
+    /// off is not started, and it is read back all the same.
+    ///
+    /// # Errors
+    /// As [`register`](Self::register); a mechanism that can't do it says so and changes nothing.
+    fn register_as(&mut self, start: Start) -> Result<Inspection, RegisterError> {
+        match start {
+            Start::On => self.register(),
+            Start::Manual | Start::Off => Err(cannot_leave_the_switch()),
+        }
+    }
+    /// Turns on the switch of a system that keeps it apart from the registration, before a "turn on". Elsewhere there is nothing to do:
+    /// registering turns it on.
+    ///
+    /// # Errors
+    /// [`RegisterError`]: it was refused, or gave no answer.
+    fn switch_on(&mut self) -> Result<(), RegisterError> {
+        Ok(())
+    }
+    /// Whose the rights on the service are: who may change, start or delete it. It only reads. Elsewhere than on Windows a service has no rights
+    /// of its own; the folder that its file stands in says it.
+    fn rights(&mut self) -> Rights {
+        Rights::Ours
+    }
     /// Before an update stops the service: from now on only an administrator can start it, until [`update`](Self::update) sets it up again, so
     /// nobody starts the old program while it is replaced.
     ///
@@ -430,12 +490,19 @@ pub trait Backend: Send {
         Ok(Held::AsBefore)
     }
     /// Sets up the registration that is there as [`register`](Self::register) would make it, and starts it. Until that is done the old one
-    /// stays, so a cut at any moment leaves one that the OS starts. The default is `register`, for mechanisms whose `register` writes over it.
+    /// stays, so a cut at any moment leaves one that the OS starts. One that can't be made like a new one is deleted, and the caller registers
+    /// the new one. With [`Switch::Leave`] no command writes the switch, and one that is off isn't started. The default is `register`, for
+    /// mechanisms whose `register` writes over it.
     ///
     /// # Errors
-    /// As for `register`.
-    fn update(&mut self) -> Result<Inspection, RegisterError> {
-        self.register()
+    /// [`NotUpdated`]: why, and what became of the old one.
+    fn update(&mut self, switch: Switch) -> Result<Updated, NotUpdated> {
+        match switch {
+            Switch::TurnOn => self.register(),
+            Switch::Leave => Err(cannot_leave_the_switch()),
+        }
+        .map(Updated::InPlace)
+        .map_err(NotUpdated::Refused)
     }
     /// Removes the registration and returns what the OS holds afterwards (the post-inspection).
     ///
@@ -502,22 +569,66 @@ pub trait Backend: Send {
     }
 }
 
+/// A plist or a unit that could not be written. The system's writer puts the text in a file beside it (`.<name>.<pid>.<n>.tmp`) and renames it, so
+/// the old file, or none, is still in place. After an error it takes its own file away, or the log names it. Only a power cut or a killed program
+/// can leave one: the system reads no file with this ending.
+fn not_written(path: &Path, e: &std::io::Error) -> RegisterError {
+    let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+        RegisterError::NeedsElevation
+    } else {
+        RegisterError::Refused(format!("{} could not be written: {e}", path.display()))
+    };
+    RegisterError::NothingWritten(Box::new(why))
+}
+
+/// What [`Backend::rights`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rights {
+    /// As planned, or as an update that was cut off left them.
+    Ours,
+    /// Somebody changed them, and what they are now.
+    Changed(String),
+    /// The app doesn't state what they should be, so nobody can compare them.
+    NotStated,
+    /// The system didn't say, and why.
+    NotKnown(String),
+}
+
 /// What [`Backend::hold`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// Nothing: only an administrator can start this kind of service anyway.
     AsBefore,
     /// The users can't start it any more.
     ForAdministrators,
+    /// The users may not be able to start it any more: the step gave no answer, and why.
+    NotKnown(String),
     /// Nothing: this registration must not stay; the log says why.
     MustGo,
 }
 
-/// What a user hears when the service that was there before was deleted and the new one was refused.
-pub(crate) const OLD_IS_GONE: &str = "The old service was deleted. Install it again.";
+/// What [`Backend::update`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Updated {
+    /// Set up in place, and started unless it is switched off: what the OS holds afterwards.
+    InPlace(Inspection),
+    /// The old one could not be made like a new one, so it is deleted. Nothing is registered now. With the start kind that was read right
+    /// before, if it could be read.
+    Deleted(Option<Start>),
+}
 
-/// What a user hears when an update ends between [`Held::ForAdministrators`] and the end of [`Backend::update`].
-pub(crate) const ONLY_ADMINISTRATORS: &str = "Until it is installed again, it starts with the computer, and otherwise only an administrator can start it.";
+/// Why [`Backend::update`] could not finish. Except where it says so, the old registration is still there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotUpdated {
+    /// The set-up or the start was refused, or gave no answer; as for [`Backend::register`].
+    Refused(RegisterError),
+    /// It isn't set up and wasn't started, and it is still held back ([`Backend::hold`]).
+    HeldBack(String),
+    /// It is set up and wasn't started, and nobody knows who can start it.
+    RightsNotKnown(String),
+    /// Whether the old one was deleted isn't known.
+    MaybeDeleted(String),
+}
 
 /// How often a step is asked for when it gives no answer, and the pause between two tries.
 pub(crate) const ANSWER_TRIES: u32 = 5;
@@ -538,6 +649,23 @@ pub(crate) fn ask_again(
     true
 }
 
+/// Runs a step that may be run twice until it answers.
+pub(crate) fn answered(
+    sys: &mut dyn System,
+    program: &str,
+    args: &[&str],
+) -> Result<Output, RunError> {
+    let mut tries = 1;
+    loop {
+        let got = sys.run(program, args);
+        if !ask_again(program, args, &got, tries) {
+            return got;
+        }
+        tries += 1;
+        sys.pause(ANSWER_PAUSE);
+    }
+}
+
 /// The process that the OS names as the job's, by identity. The backend asks for it itself and hands the answer on: Pitwall's audit of the
 /// elevated registration reads in its text what it asks the system.
 fn identified(
@@ -547,6 +675,13 @@ fn identified(
     process.ok_or_else(|| {
         format!("the service's process {pid} could not be looked at, or has just ended")
     })
+}
+
+fn cannot_leave_the_switch() -> RegisterError {
+    RegisterError::Unavailable(
+        "this kind of service can't be registered without switching it on; nothing was changed"
+            .into(),
+    )
 }
 
 pub(crate) fn no_answer(program: &str, why: &RunError) -> RegisterError {

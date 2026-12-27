@@ -10,7 +10,8 @@ use dyno_core::helper_wire::{HelperAction, HelperUser};
 use dyno_platform::runner::{tool, SystemRunner, ToolRunner};
 use paddock_env::Os;
 use paddock_jobs::time::SystemClock;
-use paddock_service::{Elevator, RealSystem};
+use paddock_service::privileged::Roots;
+use paddock_service::{Elevator, RealSystem, Start, System};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,25 +80,51 @@ pub fn unsupported(host: HelperHost, bundled: &Path, bundled_exists: bool, appim
     Ok(())
 }
 
-/// Whether the helper has been turned on: its protected program is there (macOS, Windows), or, on Linux, where the package puts the
-/// program in place whether or not anyone enabled it, the service is enabled (`systemctl is-enabled`, which needs no rights).
-pub fn is_installed(host: HelperHost, program: &Path, runner: &dyn ToolRunner) -> bool {
-    if host != HelperHost::Linux {
-        return program.exists();
+/// Whether the helper has been turned on: its protected program is there, its service is registered and nobody switched it off. The program
+/// alone says little: on Linux the package brings it, and elsewhere it stays when an update is cut off or the person switches the service off.
+/// Where the system doesn't say it, the helper counts as turned on: "Not running" with a repair is true in any case, "Off" may not be.
+/// It is only asked when the helper doesn't answer.
+pub fn is_installed(host: HelperHost, program: &Path, roots: &Roots, sys: Box<dyn System>) -> bool {
+    if !program.exists() {
+        return false;
     }
-    runner
-        .run_tool(
-            &tool("/usr/bin/systemctl", &["is-enabled", "dyno-helper.service"]),
-            Duration::from_secs(5),
-        )
-        .is_ok_and(|o| o.ok)
+    match dyno_helper_service::registered_start(os_of(host), roots, sys) {
+        Ok(Some(Start::On | Start::Manual)) => true,
+        Ok(start @ (Some(Start::Off) | None)) => {
+            log::debug!(start:? = start; "the helper's service is switched off or not registered");
+            false
+        }
+        Err(why) => {
+            log::warn!(why = why.as_str(); "whether the helper's service is switched on is not known");
+            true
+        }
+    }
+}
+
+/// Whether there is something of the helper's service to remove. When the system doesn't say it, there may be: the removal finds out.
+fn registered(os: Os, roots: &Roots, sys: Box<dyn System>) -> bool {
+    match dyno_helper_service::registered_start(os, roots, sys) {
+        // The unit of the package is always there: switched off is all that a removal can do.
+        Ok(Some(Start::Off)) => os != Os::Linux,
+        Ok(start) => start.is_some(),
+        Err(why) => {
+            log::warn!(why = why.as_str(); "whether the helper's service is registered is not known");
+            true
+        }
+    }
+}
+
+fn helper_roots() -> Roots {
+    Roots {
+        program_files: windows_roots().program_files,
+    }
 }
 
 /// The program the elevated `uninstall` runs. Windows cannot delete a program that is running, so the installed copy cannot remove
 /// itself (measured in the Windows 11 VM: `RemoveProgram ... Access is denied`); the bundled copy removes it. Elsewhere the
-/// installed copy does (the running file can be unlinked).
-pub fn uninstall_program<'a>(host: HelperHost, bundled: &'a Path, installed: &'a Path) -> &'a Path {
-    if host == HelperHost::Windows {
+/// installed copy does (the running file can be unlinked), unless only its registration is left.
+pub fn uninstall_program<'a>(host: HelperHost, bundled: &'a Path, installed: &'a Path, is_there: bool) -> &'a Path {
+    if host == HelperHost::Windows || !is_there {
         bundled
     } else {
         installed
@@ -134,9 +161,16 @@ fn elevator() -> Box<dyn Elevator> {
 }
 
 /// What a helper step that did not work says: paddock-service's words, and for a step that has not ended (turning the helper
-/// on or off) where to look next.
-fn helper_error_text(e: paddock_service::privileged::ElevationError) -> String {
+/// on or off) where to look next. Windows gives only the exit code of a program with raised rights. For a code that the helper sets itself (1 to
+/// 3, `dyno-helper`'s `cli::main`) it says where the helper has written the reason; with another one it was ended before it could.
+fn helper_error_text(os: Os, e: paddock_service::privileged::ElevationError) -> String {
     match e {
+        paddock_service::privileged::ElevationError::Failed { code: Some(1..=3), .. } => {
+            match paddock_service::os_log::read_it_in(os, dyno_helper_service::SERVICE_NAME) {
+                Some(place) => format!("{e} The reason and the next step stand in {place}."),
+                None => e.to_string(),
+            }
+        }
         paddock_service::privileged::ElevationError::StillRunning(_) => {
             format!("{e} Look at the helper in Settings again in a few minutes.")
         }
@@ -155,21 +189,25 @@ struct OsInstaller {
 impl HelperInstaller for OsInstaller {
     fn install(&mut self, action: HelperAction) -> Result<(), String> {
         let owner = self.owner.clone()?;
-        let prompt = dyno_helper_service::macos_prompt(action);
-        dyno_helper_service::turn_on_with(
+        dyno_helper_service::install_for(
             os_of(self.host),
             &self.bundled,
             &owner,
+            action,
             &mut RealSystem::new(),
             elevator().as_mut(),
-            prompt,
         )
-        .map_err(helper_error_text)
+        .map_err(|e| helper_error_text(os_of(self.host), e))
     }
 
     fn uninstall(&mut self) -> Result<(), String> {
-        let program = uninstall_program(self.host, &self.bundled, &self.installed);
-        dyno_helper_service::turn_off(os_of(self.host), program, &mut RealSystem::new(), elevator().as_mut()).map_err(helper_error_text)
+        let program = uninstall_program(self.host, &self.bundled, &self.installed, self.installed.exists());
+        dyno_helper_service::turn_off(os_of(self.host), program, &mut RealSystem::new(), elevator().as_mut())
+            .map_err(|e| helper_error_text(os_of(self.host), e))
+    }
+
+    fn may_be_registered(&self) -> bool {
+        registered(os_of(self.host), &helper_roots(), Box::new(RealSystem::new()))
     }
 }
 
@@ -194,10 +232,16 @@ pub fn helper_paths() -> HelperPaths {
 )]
 pub fn transport() -> PeerTransport {
     let host = host();
-    let paths = HelperPaths::for_host(host, &windows_roots());
-    let installed_path = paths.binary.clone();
-    PeerTransport::new(paths.endpoint.clone(), move || is_installed(host, &installed_path, &SystemRunner))
-        .with_revive(Box::new(ServiceReviver::new(os_of(host), Arc::new(SystemClock))))
+    let windows = windows_roots();
+    let paths = HelperPaths::for_host(host, &windows);
+    let roots = Roots {
+        program_files: windows.program_files,
+    };
+    let program = paths.binary.clone();
+    PeerTransport::new(paths.endpoint.clone(), move || {
+        is_installed(host, &program, &roots, Box::new(RealSystem::new()))
+    })
+    .with_revive(Box::new(ServiceReviver::new(os_of(host), Arc::new(SystemClock))))
 }
 
 /// Starts the helper's stopped service through the Service Control Manager with the user's own token (no prompt: the service's
@@ -274,6 +318,10 @@ impl HelperInstaller for NoInstaller {
     fn uninstall(&mut self) -> Result<(), String> {
         Err(NOT_FOR_THIS_FOLDER.into())
     }
+
+    fn may_be_registered(&self) -> bool {
+        false
+    }
 }
 
 /// The helper centre of an agent on a data folder of its own: it never reaches this computer's helper (no call, no prompt, no
@@ -336,17 +384,37 @@ mod tests {
     /// helper on and off alike (review of the Pitwall 1.1 merge).
     #[test]
     fn a_helper_step_still_running_says_where_to_look_next() {
-        let shown = helper_error_text(paddock_service::privileged::ElevationError::StillRunning(
-            "C:\\x\\dyno-helper.exe was still running after 10 minutes".into(),
-        ));
+        let shown = helper_error_text(
+            Os::Windows,
+            paddock_service::privileged::ElevationError::StillRunning("C:\\x\\dyno-helper.exe was still running after 10 minutes".into()),
+        );
         assert!(
             shown.starts_with("The elevated step is still running and was not stopped; it may still finish.")
                 && shown.ends_with("Look at the helper in Settings again in a few minutes.")
                 && shown.matches("may still finish").count() == 1,
             "{shown}"
         );
-        let declined = helper_error_text(paddock_service::privileged::ElevationError::Declined);
+        let declined = helper_error_text(Os::Windows, paddock_service::privileged::ElevationError::Declined);
         assert_eq!(declined, paddock_service::privileged::ElevationError::Declined.to_string());
+    }
+
+    #[test]
+    fn a_failed_helper_step_says_where_windows_keeps_the_reason() {
+        let failed = |code| paddock_service::privileged::ElevationError::Failed {
+            code,
+            reason: "the elevated program reported an error".into(),
+        };
+        let place = "Event Viewer > Windows Logs > Application, source DynoHelper";
+        for code in 1..=3 {
+            assert!(helper_error_text(Os::Windows, failed(Some(code))).contains(place));
+        }
+        // Another program or Windows ended it, so the helper has written nothing.
+        for code in [None, Some(0), Some(4), Some(1603), Some(-1_073_741_515)] {
+            assert_eq!(helper_error_text(Os::Windows, failed(code)), failed(code).to_string());
+        }
+        for os in [Os::MacOs, Os::Linux] {
+            assert_eq!(helper_error_text(os, failed(Some(1))), failed(Some(1)).to_string());
+        }
     }
 
     #[test]
@@ -365,7 +433,7 @@ mod tests {
     impl ToolRunner for Says {
         fn run_tool(&self, t: &Tool, _: Duration) -> Result<ToolOutput, dyno_core::ports::PlatformError> {
             assert!(
-                ["whoami", "/usr/bin/id", "/usr/bin/systemctl"].contains(&t.program.as_str()),
+                ["whoami", "/usr/bin/id"].contains(&t.program.as_str()),
                 "only fixed programs: {}",
                 t.program
             );
@@ -386,37 +454,92 @@ mod tests {
             .contains("which account"));
     }
 
+    /// Measured on Ubuntu (Orb): with the program in /usr/bin and the service not enabled the card said "Not running" instead of "Off". The
+    /// same goes for a helper that is switched off, or that an update that was cut off left without a service. Without an answer it isn't "Off".
     #[test]
-    fn on_linux_the_helper_is_installed_when_its_service_is_enabled_not_when_the_package_put_the_program_there() {
-        // Measured on Ubuntu (Orb): with the program in /usr/bin and the service not enabled the card said "Not running" instead of "Off".
-        let enabled = Says("enabled\n".into());
-        let program = Path::new("/usr/bin/dyno-helper");
-        assert!(is_installed(HelperHost::Linux, program, &enabled));
-        struct Disabled;
-        impl ToolRunner for Disabled {
-            fn run_tool(&self, _: &Tool, _: Duration) -> Result<ToolOutput, dyno_core::ports::PlatformError> {
-                Ok(ToolOutput {
-                    ok: false,
-                    stdout: "disabled\n".into(),
-                    error: String::new(),
-                })
+    fn the_helper_is_turned_on_only_when_its_service_is_registered_and_switched_on() {
+        use paddock_service::testing::FakeSystem;
+        use paddock_service::Output;
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let program = dir.path().join("dyno-helper");
+        std::fs::write(&program, b"x").unwrap();
+        let roots = Roots {
+            program_files: PathBuf::from("C:\\Program Files"),
+        };
+        let turned_on = |host, program: &Path, says: &[(&str, Output)]| {
+            let sys = FakeSystem::new();
+            sys.put_file(
+                "/usr/lib/systemd/system/dyno-helper.service",
+                "[Service]\nExecStart=\"/usr/bin/dyno-helper\" \"serve\"\n",
+            );
+            for (question, answer) in says {
+                sys.answer(question, answer.clone());
+            }
+            is_installed(host, program, &roots, Box::new(sys))
+        };
+        let start = |number| {
+            Output::ok(&format!(
+                "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\DynoHelper\r\n    Start    REG_DWORD    {number}\r\n"
+            ))
+        };
+        let stopped = Output::ok("        STATE              : 1  STOPPED\r\n");
+        for (number, on) in [("0x2", true), ("0x3", true), ("0x4", false), ("0x9", true)] {
+            let says = [("sc query", stopped.clone()), ("reg query", start(number))];
+            assert_eq!(turned_on(HelperHost::Windows, &program, &says), on, "{number}");
+            assert!(!turned_on(HelperHost::Windows, &dir.path().join("no-program"), &says));
+        }
+        let query = |code| {
+            turned_on(
+                HelperHost::Windows,
+                &program,
+                &[("sc query", Output::code(code)), ("reg query", start("0x4"))],
+            )
+        };
+        assert!(!query(1060), "not registered");
+        assert!(query(5), "not known");
+        // macOS: no plist.
+        assert!(!turned_on(HelperHost::Macos, &program, &[]));
+        // The unit's path is a key of the fake system, and on Windows a path is spelled another way.
+        if cfg!(unix) {
+            for (word, code, on) in [("enabled", 0, true), ("disabled", 1, false), ("masked", 1, false), ("", 1, true)] {
+                let answer = Output {
+                    stdout: format!("{word}\n"),
+                    ..Output::code(code)
+                };
+                let active = ("systemctl is-active", Output::ok("inactive\n"));
+                let says = [active, ("systemctl is-enabled", answer)];
+                assert_eq!(turned_on(HelperHost::Linux, &program, &says), on, "{word}");
             }
         }
-        assert!(!is_installed(HelperHost::Linux, program, &Disabled));
-        // Elsewhere the protected program's presence decides (a path that is not there: not installed, no tool run).
-        assert!(!is_installed(
-            HelperHost::Macos,
-            Path::new("/definitely/not/here/dyno-helper"),
-            &enabled
-        ));
+    }
+
+    /// A service that is switched off can still be removed, and so can one that nobody could look at.
+    #[test]
+    fn a_registered_helper_can_be_removed_also_when_it_is_off_or_not_known() {
+        use paddock_service::testing::FakeSystem;
+        use paddock_service::Output;
+        let roots = Roots {
+            program_files: PathBuf::from("C:\\Program Files"),
+        };
+        for (code, there) in [(0, true), (5, true), (1060, false)] {
+            let sys = FakeSystem::new();
+            sys.answer("sc query", Output::code(code));
+            sys.answer(
+                "reg query",
+                Output::ok("\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\DynoHelper\r\n    Start    REG_DWORD    0x4\r\n"),
+            );
+            assert_eq!(registered(Os::Windows, &roots, Box::new(sys)), there, "{code}");
+        }
+        assert!(!registered(Os::MacOs, &roots, Box::new(FakeSystem::new())), "no plist");
     }
 
     #[test]
     fn windows_removes_the_installed_helper_with_the_bundled_one() {
         let (b, i) = (Path::new("/app/dyno-helper"), Path::new("/lib/dyno-helper"));
-        assert_eq!(uninstall_program(HelperHost::Windows, b, i), b);
-        assert_eq!(uninstall_program(HelperHost::Macos, b, i), i);
-        assert_eq!(uninstall_program(HelperHost::Linux, b, i), i);
+        assert_eq!(uninstall_program(HelperHost::Windows, b, i, true), b);
+        assert_eq!(uninstall_program(HelperHost::Macos, b, i, true), i);
+        assert_eq!(uninstall_program(HelperHost::Macos, b, i, false), b);
+        assert_eq!(uninstall_program(HelperHost::Linux, b, i, true), i);
     }
 
     #[test]

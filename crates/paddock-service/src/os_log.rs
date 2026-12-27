@@ -36,6 +36,16 @@ pub trait OsLog: Send + Sync {
     }
 }
 
+/// Where a person reads the OS log of the service `name`, as the end of a sentence; `None`: not known (a tool that shows it needs a terminal).
+pub fn read_it_in(os: paddock_env::Os, name: &str) -> Option<String> {
+    match os {
+        paddock_env::Os::Windows => Some(format!(
+            "Event Viewer > Windows Logs > Application, source {name}"
+        )),
+        paddock_env::Os::MacOs | paddock_env::Os::Linux => None,
+    }
+}
+
 /// `text` cut to `max` characters (on a character boundary), with an ellipsis when it was cut.
 pub fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
