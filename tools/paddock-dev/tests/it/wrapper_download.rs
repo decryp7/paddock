@@ -17,6 +17,8 @@ use std::thread::JoinHandle;
 #[derive(Clone)]
 enum Reply {
     Body(Vec<u8>),
+    /// A body with one more header line.
+    With(&'static str, Vec<u8>),
     /// Accepts the connection and never answers.
     Hang,
     /// Answers with this status line (for example `401 Unauthorized`) and no body.
@@ -56,6 +58,14 @@ impl Server {
                 match routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone()) {
                     Some(Reply::Body(body)) => {
                         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = c.write_all(&body);
+                    }
+                    Some(Reply::With(header, body)) => {
+                        let _ = write!(
+                            c,
+                            "HTTP/1.1 200 OK\r\n{header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
                         let _ = c.write_all(&body);
                     }
                     Some(Reply::Hang) => hung.push(c),
@@ -260,6 +270,29 @@ fn a_download_whose_checksum_differs_is_refused_and_built_instead() {
     let said = format!("{bytes} bytes arrived; the server said: Content-Length: {bytes}. Next:");
     assert!(err.contains(&said), "{err}");
     s.assert_clean();
+}
+
+/// What a server says goes into the log as one line of plain text, and a checksum file that holds none is not quoted there.
+#[test]
+fn a_strange_header_and_a_checksum_file_without_a_checksum_do_not_reach_the_log_as_they_are() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let name = "paddock-dev-test-host";
+    for sum in ["<!DOCTYPE html>\n", "::error::not-a-checksum\n", "abc\n", ""] {
+        let server = Server::start(vec![
+            (s.route(name), Reply::With("Via: 1.1 \u{1b}[31mproxy", body.clone())),
+            (s.route(&format!("{name}.sha256")), Reply::Body(sum.into())),
+        ]);
+        let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
+        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
+        assert!(err.contains("the published one says nothing readable: "), "{sum:?}: {err}");
+        assert!(err.contains("the server said: Via: 1.1 [31mproxy, Content-Length: "), "{err}");
+        assert!(
+            !err.contains('\u{1b}') && !err.contains("DOCTYPE") && !err.contains("not-a-checksum"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(s.scratch.path().join("home/bin")).unwrap();
+    }
 }
 
 #[test]

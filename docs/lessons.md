@@ -6266,11 +6266,13 @@ answers.
 **What happened.** On Windows two CI jobs built the same `./dev` at the same time, although the build has a lock. Git's Unix layer keeps such a lock in
 a list of its own installation, and since each job may have its own copy of Git, each copy had a lock of its own. The lock on installing a compiler was
 worse: it took "I got the kernel lock" for "the other one is gone" and took over from a living run, 3 times of 3 on a Windows runner (run 12774). No
-compiler folder that was damaged by it is known. Every test was green, because each ran with one copy of Git.
+compiler folder that was damaged by it is known. The old locks had tests, but only for macOS and Linux: none
+ever ran on Windows, the one system where they didn't hold.
 
 **What we learned.**
 - When a job gets a private copy of a program, ask what that program shares between its processes: locks, sockets, lists of processes. That is now split.
-- Test a lock with the two sides started the way two jobs start them, not twice from one shell.
+- Test a lock on each system that relies on it. A test that is left out on Windows says nothing about Windows, and nobody sees that it is missing.
+- Test it with the two sides started the way two jobs start them, not twice from one shell.
 - "I got the lock" proves that the other is gone only where both ask the same lock keeper, and the run that is judged holds it during the whole work.
 - A checksum that can't be read is not equal to another one that can't be read. Two empty texts are, so ask first whether there is an answer.
 - A guard in one step of a workflow is passed by the steps that always run, and by the next workflow. It belongs in the program that all of them start.

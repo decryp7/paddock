@@ -26,7 +26,8 @@ that did not hold. Git's Unix layer keeps a `flock` in a list of its own copy of
 own. Two jobs held the lock at once and built the same tool twice (run 12351; measured in run 12361). The lock is now made with Cygwin's
 `F_LCK_MANDATORY`, so Windows keeps it and it holds between copies. Then the text above is right again as it stands.
 
-- **Failure:** "another run holds it" is waited out, at most 60 minutes. Every other error ends the run; nothing is built without the lock.
+- **Failure:** "another run holds it" is waited out, at most 60 minutes. Every other error ends the run. Where there is perl, nothing is built without the lock;
+  a machine without it builds unlocked, and cargo's own lock on the folder is what is left.
 - **Checked by:** `tools/paddock-dev/tests/it/dev_lock.rs`, on Windows with the holder and the waiter in different copies of Git.
 
 ## Measured

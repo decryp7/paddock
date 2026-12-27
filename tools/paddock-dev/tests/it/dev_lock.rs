@@ -247,6 +247,11 @@ fn the_message_after_the_wait_names_the_holder() {
         !record.try_exists().unwrap(),
         "a run takes its record away, and one that a killed run left"
     );
+    // An old record that cannot be written over is no answer either: it goes first.
+    std::fs::write(&record, "1\n").unwrap();
+    let mut old = std::fs::metadata(&record).unwrap().permissions();
+    old.set_readonly(true);
+    std::fs::set_permissions(&record, old).unwrap();
     let mut holder = lock.run(
         &sides[0],
         MOST,

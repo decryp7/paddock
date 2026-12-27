@@ -5534,3 +5534,18 @@ agents (1-minute load 11 to 27), so the times are an indication; the numbers of 
 - The chain test alone: 48 of 120 runs left a damaged file; without the children's profiles 0 of 120.
 - `./dev coverage-profiles` over the profiles of a suite (7147 files, 2.2 GB, load 24 to 34, runs 12602 and 12604): 4.4 to 5.0 s in 4 calls; the
   same merge with `llvm-profdata` alone 4.0 to 4.8 s.
+
+## One build of `./dev` for two jobs on the Windows runner (2026-12-27, roadmap 1778)
+
+Two jobs that start together and need the same new tool; the times are those the jobs print themselves. The runner says no load average, only
+the free memory: about 25 GB of it at the start of both jobs of the last row.
+
+| Runs | Lock | First job | Second job |
+| --- | --- | --- | --- |
+| 12772 | the old one | built in 724 s, other jobs beside it | not looked at |
+| 12774 | the old one | built in 895 s, other jobs beside it | not looked at |
+| 12795 and 12796 | the one that Windows keeps | built in 151 s | waited 147 s and used that tool; built nothing |
+
+- The first two rows had more work beside them, so their 724 and 895 s don't compare with the 151 s. What is shown is the second job: one build, not two.
+- `ci run-test` with main's tool is not measured yet. The first try (run 12794) ended after 39 s: the web server in front of the store had changed the tool
+  on the way, and its checksum didn't fit.
