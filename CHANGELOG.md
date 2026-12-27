@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Tests: a look at something half made is no fault (roadmap 1821)
+
+- `paddock-testkit`: `exe::write_program` and `StandIn::install` make the program beside its place and rename it, so it is there whole or not at
+  all; a stand-in's script is there before its program. New: `path::files_below` and `path::contents_below`. What is gone before it is read is
+  left out, and every other error is an error.
+- Conformance C203 finds a test in `crates/` or `tools/` that writes a program in its place and lets it run afterwards.
+- "No sccache server answered" is no longer read as a cache without hits: the client prints counters of 0 by itself then. The stats step of CI,
+  setup-rust, the checks of the local server and the launcher `./dev` say that nobody answered, or that it is not known and why.
+
 ### Coverage: one cut profile no longer fails the whole measurement (roadmap 1823)
 
 - `paddock-proc`: the children made by `testchild` write no coverage profile. Most tests end such a child, and one that was ended while it

@@ -6197,3 +6197,18 @@ Rule: a check's positive control (the case where the signal must show) is run on
   10 is "not measured".
 - **What nobody can count:** a program that is ended before it begins to write leaves no file.
 - **Rule:** a test that ends a program by force starts it with `LLVM_PROFILE_FILE` set to `/dev/null` (`NUL` on Windows).
+
+## A test looked while something was being made or was ending (2026-12-27, roadmap 1821; ER-12, ER-21, ER-33)
+
+**What happened.** Tests looked once at a thing that changes by itself: files that another process deletes, a program between its fork and its
+exec, a program that is written but may not run yet, a server that ends. Whatever was half done then read as a fault. The other way round, the
+sccache client prints counters of 0 when no server answers, and four readers took that for a cache without hits.
+
+**What we learned.**
+- Make a thing beside its place and rename it, in the one function that writes it. Then no reader needs to know about the moment in between.
+- Whoever walks a folder that others change leaves out what is gone (`NotFound`), and nothing else.
+- To find a state that comes about, wait for it; look once only at what nobody changes any more.
+- Before you trust a tool's zero, ask it with the other side switched off. sccache tells the two apart only in `--show-adv-stats`.
+
+**Enforced by:** conformance C203 for programs, `tools/paddock-dev/src/sccache_answer.rs` as the one reader, and the tests of
+`paddock_testkit::path` and `paddock_testkit::exe`. Nothing finds the single look by itself: a check would have missed four of the five places.
