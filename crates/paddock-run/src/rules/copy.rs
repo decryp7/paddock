@@ -216,6 +216,7 @@ pub fn next(dir: &Path) -> Result<Next, String> {
         }
         out.stdout().text().map_err(|cut| cut.to_string())
     };
+    // Whatever stops git here, the rules in force stay: this is an error, never "there are none".
     let commit = git(&["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])
         .map_err(|e| {
             format!("{e}. The default branch of `origin` is not known here: `git remote set-head origin -a` looks it up")
