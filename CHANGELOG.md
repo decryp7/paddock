@@ -6,6 +6,8 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 
+- `paddock-proc`, Linux: the end of a program whose programs keep starting one another could signal nobody and say that nobody was left, while they went
+  on. An empty look at its process group now counts only when the kernel says that the group is over.
 - `paddock-proc`, a run with `Limits::hang_guarded`: "spins" is now judged by 15 minutes of processor time, not of the clock. Two ways to wait for
   ever have an end: nobody can look at the program for 5 minutes, and a helper holds the output for 5 minutes after the program itself has ended. A
   program that asks again and again without output ends after 60 minutes.

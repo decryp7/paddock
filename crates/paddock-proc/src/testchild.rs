@@ -260,7 +260,8 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
 /// child: a [`crate::Supervised`] holds them and wants their end itself.
 fn collect_group(own: [u32; 2]) {
     #[cfg(target_os = "linux")]
-    for id in crate::sys::group_pids(own[0]).unwrap() {
+    // A look that missed whoever is there finds them the next time.
+    for id in crate::sys::group_pids(own[0]).unwrap_or_default() {
         if !own.contains(&id)
             && let Some(id) = crate::ProcessId::of(id)
         {

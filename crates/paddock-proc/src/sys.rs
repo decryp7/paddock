@@ -270,7 +270,8 @@ mod unix {
         )
     }
 
-    /// See the macOS version: a look at each process's group, not at its times and memory.
+    /// See the macOS version: a look at each process's group, not at its times and memory. `None` too when the look missed whoever is in the
+    /// group.
     #[cfg(not(target_os = "macos"))]
     pub fn group_pids(group: u32) -> Option<Vec<u32>> {
         // All or nothing: a list with a hole would say that nobody of the group is left.
@@ -285,13 +286,27 @@ mod unix {
                 return None;
             }
         };
-        Some(
-            names
-                .iter()
-                .filter_map(|name| name.to_str()?.parse().ok())
-                .filter(|p| crate::own::group_of(*p) == Some(group))
-                .collect(),
-        )
+        let pids = names.iter().filter_map(|name| name.to_str()?.parse().ok());
+        members_among(pids, group)
+    }
+
+    /// Those of `pids` that are in the group `group`. The list was made first and each one is asked afterwards, so it can have a hole: the only
+    /// member started another program and ended in between. So nobody at all counts only when the kernel says that the group is over
+    /// (roadmap 1807: ends that signalled nobody and said "nobody is left", shown on Linux in run 12708). An ended member that nobody has
+    /// collected is still listed.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn members_among(pids: impl Iterator<Item = u32>, group: u32) -> Option<Vec<u32>> {
+        let members: Vec<u32> = pids
+            .filter(|p| crate::own::group_of(*p) == Some(group))
+            .collect();
+        (!members.is_empty() || group_is_over(group)).then_some(members)
+    }
+
+    /// Whether the kernel knows no process of the group `group`, not even an ended one (`ESRCH`). It signals nobody.
+    #[cfg(not(target_os = "macos"))]
+    fn group_is_over(group: u32) -> bool {
+        !signal_group(group, 0)
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }
 
     /// The pids that `list` gives for `of`. The buffer has room for `room` of them and grows when it is full.
@@ -1093,6 +1108,22 @@ pub fn lower_child(_child: &std::process::Child) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// The pids come first, and which group each one is in is asked afterwards. Here the list has missed the one that runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_that_misses_whoever_is_in_a_group_does_not_say_that_nobody_is() {
+        use crate::testchild::{Mode, child};
+        let mut step = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
+        let group = step.group_leader().unwrap().pid();
+        let look = |pids: &[u32]| unix::members_among(pids.iter().copied(), group);
+        assert_eq!(look(&[]), None);
+        assert_eq!(look(&[group, std::process::id()]), Some(vec![group]));
+        drop(step.kill());
+        paddock_testkit::wait_for("the group to be over", || {
+            (look(&[]) == Some(Vec::new())).then_some(())
+        });
+    }
 
     /// Linux nice values are per thread: a process's other threads are lowered with its main one.
     #[cfg(target_os = "linux")]

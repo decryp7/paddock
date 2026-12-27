@@ -6126,6 +6126,19 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Fix:** only looks without a change count towards the 16 (480 ends of 480 whole under the same load, 28 signals at most), and the last
   look at the group is the answer. **Rule:** that everybody on an old list has ended doesn't say that nobody is left.
 
+## A look at a group that is made of two steps can miss the only one in it (2026-12-27, Linux run 12703; ER-21)
+
+- **Seen:** a step's end said that nobody was left, and its chain of programs went on. Red in 5 of 240 runs under load, and once in a run of the whole crate.
+- **Cause:** on Linux the look read the pids in `/proc` first and asked each one for its group afterwards. The only link of a chain can start the
+  next and be gone in between, so nobody was found. An end asks before it signals, and "nobody" ended it before its first signal.
+- **How we know:** run 12708 asked the kernel right after such an end. With 30 ms between the two steps, 10 of 10 ends had sent no signal and said
+  "nobody", while `kill(-group, 0)` still found the group and the chain went on. With the moment as it is, 10 of 10 had sent 2 or 3 signals and were whole.
+- **Fix:** nobody at all counts only when the kernel says that the group is over (`ESRCH`). Otherwise the look says "not known", and an end signals and
+  looks again. **Rule:** a list that isn't made in one step can't say "none" on its own.
+- **Not seen:** a member that is missed while another one is listed, such as the keeper of a guarded group. An end signals then, so it isn't fooled;
+  what a step left behind can be named too few.
+- **Check:** `a_look_that_misses_whoever_is_in_a_group_does_not_say_that_nobody_is` and the chain tests in `paddock-proc`.
+
 ## In a CI container nobody reaps an orphan, so a group is never empty (2026-12-25, Linux runs 11984 and 11988)
 
 - **Seen:** two tests waited 300 s for a step's process group to be empty, and a third said that a chain of programs had outlived its step.
