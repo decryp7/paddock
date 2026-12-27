@@ -7,7 +7,7 @@
 //!
 //! No list is NOT MEASURED for every Cargo.lock, never an older copy and never a second address behind the reader's back (ER-33).
 
-use super::Ran;
+use super::{Ran, Unmeasured};
 use jiff::{SignedDuration, Timestamp};
 use paddock_ci_config::settings::{PADDOCK_ADVISORY_DB_URL, Settings};
 use std::ffi::OsString;
@@ -26,6 +26,9 @@ pub const PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1
 /// A list whose newest entry is older is not used. In the year before 28 December 2026 the list had 1,080 commits and its longest pause was 6.2 days, so
 /// eight days without one mean that the mirror stands still.
 pub const OLDEST: SignedDuration = SignedDuration::from_hours(8 * 24);
+
+/// How far the date of the newest entry may lie ahead of this machine's clock.
+const AHEAD: SignedDuration = SignedDuration::from_hours(24);
 
 /// Starts one git and says what it answered; the real one, or a test's that counts and fails.
 pub type Git<'a> = dyn Fn(&[&str]) -> Ran + 'a;
@@ -69,9 +72,16 @@ impl List {
         )
     }
 
-    /// Refuses a list that is older than [`OLDEST`] at `now`.
+    /// Refuses a list that is older than [`OLDEST`] at `now`, and one whose date lies more than a day ahead: then the date or this machine's clock is wrong,
+    /// and the age is not known.
     fn fresh(self, now: Timestamp) -> Result<Self, String> {
         let age = now.duration_since(self.newest);
+        if age < -AHEAD {
+            return Err(format!(
+                "the newest commit of the advisory list from {} is dated {}, more than a day after this machine's time {now}, so its age is not known",
+                self.address, self.newest
+            ));
+        }
         if age <= OLDEST {
             return Ok(self);
         }
@@ -117,7 +127,7 @@ pub fn settings_taken(count: Option<OsString>) -> Result<usize, String> {
 }
 
 /// Copies the list from `address` into a folder of its own below `under`. A list that is too old at `now` is refused.
-pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: &dyn Fn(Duration)) -> Result<List, String> {
+pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: &dyn Fn(Duration)) -> Result<List, Unmeasured> {
     let made = std::fs::create_dir_all(under).and_then(|()| tempfile::Builder::new().prefix("advisory-list-").tempdir_in(under));
     let folder = made.map_err(|e| format!("no folder for the advisory list can be made in {}: {e}", under.display()))?;
     let mut failed = String::new();
@@ -131,7 +141,7 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: 
         if ran.code == Some(0) {
             let entries = entries(git, to)?;
             if entries == 0 {
-                return Err(format!("the advisory list from {address} holds no entry (crates/*/*.md)"));
+                return Err(format!("the advisory list from {address} holds no entry (crates/*/*.md)").into());
             }
             let newest = newest(git, to)?;
             return List {
@@ -142,17 +152,18 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: 
                 tries,
                 _folder: folder,
             }
-            .fresh(now);
+            .fresh(now)
+            .map_err(Unmeasured::from);
         }
         failed = super::parse::last_lines(&ran.stderr);
         if let Some(d) = PAUSES.get(tries - 1) {
             pause(*d);
         }
     }
-    Err(format!(
+    Err(Unmeasured::not_reached(format!(
         "the advisory list could not be fetched from {address} in {} tries; git said: {failed}",
         PAUSES.len() + 1
-    ))
+    )))
 }
 
 /// When the newest commit of the copy was made.

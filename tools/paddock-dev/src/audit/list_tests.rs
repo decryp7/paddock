@@ -52,12 +52,12 @@ fn url(dir: &Path) -> String {
 
 fn no_pause(_: Duration) {}
 
-fn copy_of(list: &Path, under: &Path) -> Result<List, String> {
+fn copy_of(list: &Path, under: &Path) -> Result<List, Unmeasured> {
     fetch(&super::git, under, &url(list), super::now()?, &no_pause)
 }
 
 /// The function that the program calls, with `list` as the address and `git_has` settings of git in the environment already.
-fn fetched_as_in_a_run(root: &Path, list: &Path, git_has: &str) -> Result<Advisories, String> {
+fn fetched_as_in_a_run(root: &Path, list: &Path, git_has: &str) -> Result<Advisories, Unmeasured> {
     let vars = MapVars::new()
         .with("PADDOCK_ADVISORY_DB_URL", url(list))
         .with("GIT_CONFIG_COUNT", git_has);
@@ -73,7 +73,11 @@ impl Runner for Deny {
         let stdout = if argv[0] == "npm" {
             r#"{"vulnerabilities":{},"metadata":{"dependencies":{"total":1}}}"#
         } else {
-            assert_eq!(argv[..2], ["cargo", "deny"]);
+            assert_eq!(
+                argv[..4],
+                ["cargo", "deny", "--all-features", "--workspace"],
+                "all that a plain step looks at"
+            );
             self.0.lock().unwrap().push(env.to_vec());
             r#"{"fields":{"advisories":{"errors":0,"helps":0,"notes":0,"warnings":0}},"type":"summary"}"#
         };
@@ -193,6 +197,8 @@ fn a_failed_try_is_followed_by_two_more_with_a_pause_before_each() {
         match (got, works) {
             (Ok(l), Some(n)) => assert_eq!((l.tries, l.entries), (n, 1)),
             (Err(why), None) => {
+                assert!(why.not_reached, "running it again may help");
+                let why = why.why;
                 assert!(why.contains(&url(list.path())), "{why}");
                 assert!(why.contains("in 3 tries"), "{why}");
                 assert!(why.contains("Failed to connect"), "{why}");
@@ -210,7 +216,7 @@ fn a_list_without_an_entry_is_no_list() {
     let empty = repository(&[("README.md", "x\n"), ("docs/a.md", "x\n")]);
     let under = tempfile::tempdir().unwrap();
     let why = copy_of(empty.path(), under.path()).err().expect("an empty list is refused");
-    assert!(why.contains("holds no entry"), "{why}");
+    assert!(why.why.contains("holds no entry") && !why.not_reached, "{why}");
 }
 
 #[test]
@@ -270,17 +276,45 @@ fn a_list_older_than_eight_days_is_no_list() {
         .unwrap();
     let made: i64 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
     let day = 24 * 60 * 60;
-    // The first: this machine's clock runs a day behind the server's.
-    for (after, used) in [(-day, true), (0, true), (8 * day, true), (8 * day + 1, false), (30 * day, false)] {
+    // The first two: this machine's clock is behind the date of the list.
+    for (after, used) in [
+        (-day - 1, false),
+        (-day, true),
+        (0, true),
+        (8 * day, true),
+        (8 * day + 1, false),
+        (30 * day, false),
+    ] {
         let now = jiff::Timestamp::from_second(made + after).unwrap();
-        // per-item: five ages, one clone each
+        // per-item: six ages, one clone each
         let got = fetch(&super::git, under.path(), &url(source.path()), now, &no_pause);
         assert_eq!(got.is_ok(), used, "{after} s after its newest commit");
         if let Err(why) = got {
-            assert!(why.contains(&format!("is {} days old", after / day)), "{why}");
+            assert!(!why.not_reached, "running it again changes nothing");
+            let why = why.why;
+            let says = if after < 0 {
+                "more than a day after this machine's time".to_string()
+            } else {
+                format!("is {} days old", after / day)
+            };
+            assert!(why.contains(&says), "{why}");
             assert!(why.contains(&url(source.path())), "{why}");
         }
     }
+}
+
+/// `--root .`: cargo-deny starts its git in another folder, so a relative path to the copy would lead nowhere. Unix only: on Windows the folder for tests
+/// may lie on another drive, which no relative path reaches.
+#[cfg(unix)]
+#[test]
+fn the_copy_has_a_whole_path_after_a_relative_root() {
+    let list = list_with_a_hole_in(CRATE);
+    let made = tempfile::tempdir().unwrap();
+    let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+    let relative = up.join(made.path().strip_prefix("/").unwrap());
+    assert!(relative.is_relative(), "{}", relative.display());
+    let a = fetched_as_in_a_run(&relative, list.path(), "").unwrap();
+    assert!(a.list.copy.is_absolute(), "{}", a.list.copy.display());
 }
 
 /// The real cargo-deny reads our copy: it finds a hole that only this list knows, and nothing when the entry is for another crate. This

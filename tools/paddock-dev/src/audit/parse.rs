@@ -69,7 +69,42 @@ pub enum Measure {
     /// The tool ran to its end: these are its findings (possibly none).
     Found(Vec<Finding>),
     /// The tool did not look; the reason is what to read before running it again.
-    NotMeasured(String),
+    NotMeasured(Unmeasured),
+}
+
+/// Why an audit did not look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unmeasured {
+    /// The reason, as it is printed.
+    pub why: String,
+    /// Whether the cause is a server that was not reached or could not answer: then the same audit, run again, may work.
+    pub not_reached: bool,
+}
+
+impl Unmeasured {
+    /// A server that was not reached or could not answer.
+    pub fn not_reached(why: impl Into<String>) -> Self {
+        Unmeasured {
+            why: why.into(),
+            not_reached: true,
+        }
+    }
+}
+
+/// Every other cause: running it again changes nothing.
+impl<S: Into<String>> From<S> for Unmeasured {
+    fn from(why: S) -> Self {
+        Unmeasured {
+            why: why.into(),
+            not_reached: false,
+        }
+    }
+}
+
+impl std::fmt::Display for Unmeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
 }
 
 /// npm's severities, lowest first.
@@ -113,7 +148,7 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             // A line that may be an advisory and cannot be read: the run is not measured (decision 268).
-            return Measure::NotMeasured(format!("cargo deny printed a JSON line that cannot be read: {}", line.trim()));
+            return Measure::NotMeasured(format!("cargo deny printed a JSON line that cannot be read: {}", line.trim()).into());
         };
         let fields = v.get("fields");
         match v.get("type").and_then(Value::as_str) {
@@ -172,10 +207,10 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
             } else {
                 last_error_log
             };
-            Measure::NotMeasured(format!("cargo deny printed no summary ({why})"))
+            Measure::NotMeasured(format!("cargo deny printed no summary ({why})").into())
         }
         Some(n) if n > 0 && found.is_empty() => {
-            Measure::NotMeasured(format!("cargo deny counted {n} advisory errors but printed no advisory diagnostic"))
+            Measure::NotMeasured(format!("cargo deny counted {n} advisory errors but printed no advisory diagnostic").into())
         }
         Some(_) => Measure::Found(found),
     }
@@ -224,18 +259,36 @@ fn npm_path(vulns: &BTreeMap<&str, &Value>, package: &str) -> String {
     chain.join(" > ")
 }
 
+/// Whether an error answer of `npm audit --json` is about the registry, read from its fields and never from its words (npm 11, tried on
+/// 28 December 2026): an answer of the server has its `statusCode`, a request that got none has a `message` and an `error` without a `code` or
+/// text, and an error of npm's own (no lockfile: `ENOLOCK`) has a `code`.
+fn npm_was_not_reached(answer: &Value) -> bool {
+    if let Some(status) = answer.get("statusCode") {
+        return status.as_u64().is_some_and(|s| s >= 500);
+    }
+    let error = answer.get("error");
+    let has = |field: &str| {
+        error
+            .and_then(|e| e.get(field))
+            .is_some_and(|v| v.as_str().is_none_or(|s| !s.is_empty()))
+    };
+    answer.get("message").is_some_and(Value::is_string) && !has("code") && !has("summary") && !has("detail")
+}
+
 /// `npm audit --json` (npm 7 and later), the advisories at `level` or above.
 pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return Measure::NotMeasured(format!("npm audit printed no JSON ({})", last_lines(text)));
+        return Measure::NotMeasured(format!("npm audit printed no JSON ({})", last_lines(text)).into());
     };
     if let Some(e) = v.get("error") {
-        let why = e
-            .get("summary")
-            .and_then(Value::as_str)
-            .or_else(|| e.get("code").and_then(Value::as_str))
-            .unwrap_or("an error");
-        return Measure::NotMeasured(format!("npm audit answered with {why}"));
+        let named = [e.get("summary"), e.get("code"), v.get("message")];
+        let why = named.into_iter().flatten().filter_map(Value::as_str).find(|w| !w.is_empty());
+        let why = format!("npm audit answered with {}", why.unwrap_or("an error"));
+        return Measure::NotMeasured(if npm_was_not_reached(&v) {
+            Unmeasured::not_reached(why)
+        } else {
+            why.into()
+        });
     }
     let Some(vulns) = v.get("vulnerabilities").and_then(Value::as_object) else {
         return Measure::NotMeasured("npm audit's answer has no `vulnerabilities` object".into());
@@ -245,7 +298,7 @@ pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
     }
     let by_name: BTreeMap<&str, &Value> = vulns.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let Some(min) = rank(level) else {
-        return Measure::NotMeasured(format!("{level} is not an npm severity level"));
+        return Measure::NotMeasured(format!("{level} is not an npm severity level").into());
     };
     let mut found: Vec<Finding> = Vec::new();
     for entry in vulns.values() {
@@ -259,10 +312,13 @@ pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
             let sev = via.get("severity");
             let Some(rank) = sev.and_then(Value::as_str).and_then(rank) else {
                 let name = via.get("name").and_then(Value::as_str).unwrap_or("an advisory");
-                return Measure::NotMeasured(format!(
-                    "npm audit named an unknown severity ({}) for {name}",
-                    sev.map_or("none".to_string(), Value::to_string)
-                ));
+                return Measure::NotMeasured(
+                    format!(
+                        "npm audit named an unknown severity ({}) for {name}",
+                        sev.map_or("none".to_string(), Value::to_string)
+                    )
+                    .into(),
+                );
             };
             if rank < min {
                 continue;

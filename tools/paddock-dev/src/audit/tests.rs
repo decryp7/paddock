@@ -73,7 +73,7 @@ fn cargo_deny_that_printed_no_summary_is_not_measured() {
     let Measure::NotMeasured(why) = parse_deny("s", text) else {
         panic!("looked")
     };
-    assert!(why.contains("network is unreachable"), "{why}");
+    assert!(why.why.contains("network is unreachable"), "{why}");
     assert!(
         matches!(parse_deny("s", ""), Measure::NotMeasured(_)),
         "no output at all is not a pass"
@@ -93,7 +93,7 @@ fn a_cargo_deny_line_that_cannot_be_read_is_not_measured_and_named() {
     let Measure::NotMeasured(why) = parse_deny("s", &text) else {
         panic!("an unreadable advisory line was skipped")
     };
-    assert!(why.contains("RUSTSEC-2020-0071"), "{why}");
+    assert!(why.why.contains("RUSTSEC-2020-0071"), "{why}");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn npm_that_answered_with_an_error_or_no_json_is_not_measured() {
     let Measure::NotMeasured(why) = parse_npm("n", offline, "high") else {
         panic!("looked")
     };
-    assert!(why.contains("registry.npmjs.org"), "{why}");
+    assert!(why.why.contains("registry.npmjs.org"), "{why}");
     assert!(matches!(parse_npm("n", "npm error network", "high"), Measure::NotMeasured(_)));
     assert!(matches!(parse_npm("n", "{}", "high"), Measure::NotMeasured(_)));
 }
@@ -232,7 +232,7 @@ fn a_tool_that_did_not_look_is_not_measured_on_the_change_or_on_the_base() {
     let v = Verdict::compare("s", &head, &mut || Measure::NotMeasured("no history".into()));
     assert!(v.new.is_empty() && v.existing.is_empty(), "no guess about the finding");
     assert_eq!(v.not_measured.len(), 1);
-    assert!(v.not_measured[0].1.contains("no history") && v.not_measured[0].1.contains("cannot be compared"));
+    assert!(v.not_measured[0].1.why.contains("no history") && v.not_measured[0].1.why.contains("cannot be compared"));
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn head() -> std::path::PathBuf {
 }
 
 /// An advisory list that nobody reads: the runners here answer from a table.
-fn advisories() -> Result<Advisories, String> {
+fn advisories() -> Result<Advisories, Unmeasured> {
     let folder = tempfile::tempdir().unwrap();
     Ok(Advisories {
         env: vec![],
@@ -317,8 +317,67 @@ fn advisories() -> Result<Advisories, String> {
 }
 
 /// A run that ends before its audit asks for no list.
-fn no_fetch() -> Result<Advisories, String> {
+fn no_fetch() -> Result<Advisories, Unmeasured> {
     panic!("the advisory list was asked for")
+}
+
+/// The three error answers of npm 11.19.1, tried by hand on 28 December 2026: no connection, an answer of a busy server, no lockfile.
+#[test]
+fn an_npm_registry_that_was_not_reached_is_told_from_an_error_of_our_own() {
+    let empty = r#""error": {"summary": "", "detail": ""}"#;
+    let refused = r#""message": "request to http://127.0.0.1:9/x failed, reason: connect ECONNREFUSED 127.0.0.1:9""#;
+    for (answer, not_reached, says) in [
+        (format!("{{{refused}, {empty}}}"), true, "connect ECONNREFUSED"),
+        (
+            format!(r#"{{"message": "503 Service Unavailable - POST http://x", "statusCode": 503, {empty}}}"#),
+            true,
+            "503 Service Unavailable",
+        ),
+        (
+            format!(r#"{{"message": "403 Forbidden - POST http://x", "statusCode": 403, {empty}}}"#),
+            false,
+            "403 Forbidden",
+        ),
+        (
+            r#"{"error": {"code": "ENOLOCK", "summary": "This command requires an existing lockfile.", "detail": "Try"}}"#.into(),
+            false,
+            "requires an existing lockfile",
+        ),
+        ("npm error network".into(), false, "no JSON"),
+    ] {
+        let Measure::NotMeasured(why) = parse_npm("n", &answer, "high") else {
+            panic!("{answer}")
+        };
+        assert_eq!(why.not_reached, not_reached, "{answer}");
+        assert!(why.why.contains(says), "{why}");
+    }
+}
+
+/// The line that lets a landing repeat the job stands there only when a server that was not reached is all that went wrong.
+#[test]
+fn the_audit_says_not_reached_only_when_nothing_else_is_wrong() {
+    let away = || Verdict::nightly("cargo a", &Measure::NotMeasured(Unmeasured::not_reached("no answer")));
+    let and = |other: Verdict| {
+        let mut v = away();
+        v.merge(other);
+        v
+    };
+    let says = |v: &Verdict, enforce| lines(v, Mode::Compare, enforce).iter().any(|l| l.contains(NOT_REACHED));
+    assert!(says(&away(), true));
+    assert!(says(&and(away()), true));
+    assert!(
+        !says(&away(), false),
+        "report-only: the job is green, so there is nothing to repeat"
+    );
+    assert!(!says(&Verdict::default(), true));
+    let found = Verdict::nightly("s", &Measure::Found(vec![npm_finding()]));
+    assert!(!says(&and(found), true), "a finding stays red");
+    assert!(!says(&and(Verdict::nightly("s", &Measure::NotMeasured("too old".into()))), true));
+    // Through the merge base, too.
+    let base = Verdict::compare("s", &Measure::Found(vec![npm_finding()]), &mut || {
+        Measure::NotMeasured(Unmeasured::not_reached("no answer"))
+    });
+    assert!(says(&base, true));
 }
 
 /// A runner answering from a table, matching on the folder it runs in.
@@ -498,7 +557,7 @@ fn judge_all_without_a_merge_base_is_not_measured_and_a_missing_tool_is_not_a_pa
         result: Err("origin/main is not fetched".into()),
     };
     let v = judge_all(&runner, &head(), &[cargo_target("crates")], &npm(), &advisories(), Some(&base));
-    assert!(!v.clean() && v.not_measured[0].1.contains("origin/main is not fetched"));
+    assert!(!v.clean() && v.not_measured[0].1.why.contains("origin/main is not fetched"));
     // cargo-deny not installed: the runner could not start it.
     let none = Fake {
         answers: vec![],
@@ -640,7 +699,7 @@ fn an_unreadable_fix_condition_is_not_measured_and_never_a_pass() {
     let mut v = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::Unknown)]));
     v.apply_exceptions(&[exception()]);
     assert!(!v.clean() && v.allowed.is_empty() && v.not_measured.len() == 1, "{v:?}");
-    assert!(v.not_measured[0].1.contains("fixAvailable"));
+    assert!(v.not_measured[0].1.why.contains("fixAvailable"));
 }
 
 #[test]
@@ -735,7 +794,7 @@ fn every_shared_report_fixture_is_is_read_as_recorded() {
         let name = c["name"].as_str().unwrap();
         let m = parse_npm("n", &text_of(&c), "high");
         match (c.get("notMeasured").and_then(Value::as_str), m) {
-            (Some(why), Measure::NotMeasured(got)) => assert!(got.contains(why), "{name}: wanted {why:?}, got {got:?}"),
+            (Some(why), Measure::NotMeasured(got)) => assert!(got.why.contains(why), "{name}: wanted {why:?}, got {got:?}"),
             (Some(why), Measure::Found(f)) => panic!("{name}: wanted not measured ({why}), found {f:?}"),
             (None, Measure::Found(f)) => {
                 let want: Vec<String> = c["ids"]
@@ -851,12 +910,12 @@ fn the_json_report_lists_the_allowed_and_the_ended() {
 #[test]
 fn an_npm_severity_npm_does_not_define_is_not_measured_and_a_missing_one_too() {
     let unknown = npm_json("catastrophic");
-    assert!(matches!(parse_npm("n", &unknown, "high"), Measure::NotMeasured(w) if w.contains("severity")));
+    assert!(matches!(parse_npm("n", &unknown, "high"), Measure::NotMeasured(w) if w.why.contains("severity")));
     let none = npm_json("high")
         .replace(r#""severity":"high","isDirect":false"#, r#""isDirect":false"#)
         .replace(r#","severity":"high","range""#, r#","range""#);
     assert!(
-        matches!(parse_npm("n", &none, "high"), Measure::NotMeasured(w) if w.contains("severity")),
+        matches!(parse_npm("n", &none, "high"), Measure::NotMeasured(w) if w.why.contains("severity")),
         "{none}"
     );
 }

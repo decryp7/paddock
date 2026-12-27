@@ -217,13 +217,16 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
             panic!("ci.yml has no jobs")
         };
         let quick = &doc["jobs"]["quick"];
-        assert!(
-            quick["steps"]
-                .as_vec()
-                .unwrap()
-                .iter()
-                .any(|s| s["run"].as_str().is_some_and(|r| r.contains("dev audit compare"))),
-            "the job quick audits the lockfiles"
+        let audit = quick["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .find(|s| s["run"].as_str().is_some_and(|r| r.contains("dev audit compare")))
+            .expect("the job quick audits the lockfiles");
+        assert_eq!(
+            audit["name"].as_str(),
+            Some(paddock_dev::ci_runs::infra::AUDIT_STEP),
+            "the name by which a run's reader knows the step"
         );
         let runs = quick["if"]
             .as_str()
@@ -245,6 +248,69 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         }
     }
     assert_eq!(said_in, ["ci.yml"]);
+}
+
+/// What a plain deny line asks for before `check`: its scope.
+fn scope_of(line: &str) -> Vec<String> {
+    let (_, rest) = line.split_once("cargo deny ").unwrap();
+    let (scope, _) = rest.split_once("check").unwrap();
+    scope.split_whitespace().map(String::from).collect()
+}
+
+/// The audit takes the question about advisories over from the plain steps of ci.yml, so it may never see less than they do: it passes every option by
+/// which they widen their look, reads the same deny.toml (it stands beside the lockfile, and neither names another), and looks at each folder they run in.
+#[test]
+fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
+    let root = root();
+    let mut lines = Vec::new();
+    for f in [
+        ".gitea/workflows/ci.yml",
+        ".gitea/actions/app-gates/action.yml",
+        "crates/paddock.ci.json",
+    ] {
+        let text = std::fs::read_to_string(root.join(f)).unwrap().replace("\\\"", "\"");
+        let plain: Vec<String> = text.lines().filter(|l| l.contains(EXPRESSION)).map(String::from).collect();
+        assert_eq!(plain.len(), 1, "{f}: {plain:?}");
+        lines.extend(plain);
+    }
+    for line in lines {
+        for option in scope_of(&line) {
+            assert!(
+                paddock_dev::audit::DENY_SCOPE.contains(&option.as_str()),
+                "the audit doesn't pass {option}, so it sees less than this step: {line}"
+            );
+        }
+    }
+    // The folders: the tool, the crates, and the Cargo workspace of each app that app-gates runs.
+    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string()];
+    for e in std::fs::read_dir(root.join("apps")).unwrap().flatten() {
+        let app = e.file_name().to_string_lossy().into_owned();
+        let Ok(text) = std::fs::read_to_string(e.path().join("paddock.ci.json")) else {
+            continue;
+        };
+        let contract: serde_json::Value = serde_json::from_str(&text).unwrap();
+        match contract["cargo"].as_str() {
+            Some(".") => folders.push(format!("apps/{app}")),
+            Some(sub) => folders.push(format!("apps/{app}/{sub}")),
+            None => {}
+        }
+    }
+    assert!(folders.len() >= 8, "{folders:?}");
+    let files: Vec<String> = folders
+        .iter()
+        .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))
+        .filter(|f| paddock_testkit::path::is_file(root.join(f)))
+        .collect();
+    let audited: Vec<String> = paddock_dev::audit::plan(&files)
+        .into_iter()
+        .map(|t| paddock_testkit::path::text(t.dir))
+        .collect();
+    for f in folders {
+        assert!(
+            audited.contains(&f),
+            "a plain step runs in {f}, and the audit doesn't look there: {audited:?}"
+        );
+    }
 }
 
 /// Whether a workflow that a tag starts reaches a strict `cargo deny`: a step of its own (the plain command, or the expression, which

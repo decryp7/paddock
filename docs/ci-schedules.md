@@ -199,7 +199,10 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
   audit says the address, the number of entries and the date of its newest commit; a list more than 8 days old is not used, because a mirror that stands
   still answers just as well. There is no second address to fall back on: without a list each `Cargo.lock` is not measured.
 - **Not measured.** A tool that cannot run, an offline advisory database or registry, a missing merge base or an unreadable answer is
-  reported as NOT MEASURED (exit 6 when enforced), never as a pass (ER-33).
+  reported as NOT MEASURED (exit 6 when enforced), never as a pass (ER-33). When a server that the audit asks was not reached, and nothing else is wrong, the
+  audit says so in one line of its own, and `./dev land` reruns that job alone, once (`ci_runs/infra.rs`).
+- **Every member with every feature.** The audit asks with `--all-features --workspace`, so it never sees less than a plain step that leaves the advisories to it
+  (`tests/it/deny_flags.rs` compares them).
 
 **The switch.** `--enforce` is passed when the repository variable `PADDOCK_AUDIT_ENFORCE` is `1` (Gitea: repository settings, Actions,
 variables). It is `1` (read on the server 2026-12-23; nightly run 11736 was red in `audit`), so both jobs block, `audit` and `generators`

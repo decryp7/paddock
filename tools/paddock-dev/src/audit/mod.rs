@@ -28,12 +28,12 @@ mod tests;
 use crate::locks::program_for;
 pub use crate::npm_allow::{self as allow, ALLOW_FILE, Exception, parse_allow};
 use clap::{Args, Subcommand};
-pub use judge::{Mode, Verdict, lines};
+pub use judge::{Mode, NOT_REACHED, Verdict, lines};
 use paddock_ci_config::settings::Settings;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{ProcessVars, Vars};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
-pub use parse::{Finding, Fix, Measure, NPM_LEVELS, fix_of, parse_deny, parse_npm};
+pub use parse::{Finding, Fix, Measure, NPM_LEVELS, Unmeasured, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -250,13 +250,12 @@ fn now() -> Result<jiff::Timestamp, String> {
 }
 
 /// The advisory list for this run, from the address in `vars` (this process's environment).
-fn fetch_list(root: &Path, vars: &dyn Vars, pause: &dyn Fn(Duration)) -> Result<Advisories, String> {
+fn fetch_list(root: &Path, vars: &dyn Vars, pause: &dyn Fn(Duration)) -> Result<Advisories, Unmeasured> {
     let address = list::address(&Settings::new(vars))?;
     let taken = list::settings_taken(vars.get("GIT_CONFIG_COUNT"))?;
-    // Each cargo-deny starts git in another folder, so the copy's path is an absolute one, also after `--root .`.
-    let root = std::path::absolute(root).map_err(|e| format!("the path of {} can't be read: {e}", root.display()))?;
+    // tempfile gives a whole path after `--root .` too, which cargo-deny's git needs: it starts in another folder.
     let base = root.join(BASE_DIR);
-    let list = list::fetch(&git, base.parent().unwrap_or(&root), &address, now()?, pause)?;
+    let list = list::fetch(&git, base.parent().unwrap_or(root), &address, now()?, pause)?;
     Ok(Advisories {
         env: list.child_env(taken)?,
         list,
@@ -298,9 +297,13 @@ fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// What each `cargo deny` of the audit looks at: every member, with every feature. The plain steps rely on the audit for the advisories
+/// ([`crate::deny_policy::RunKind::Audited`]), so none of them may ask for more; a test in `tests/it/deny_flags.rs` compares them.
+pub const DENY_SCOPE: &[&str] = &["--all-features", "--workspace"];
+
 /// Audits one target in the tree at `tree` (the checkout, or the merge base's folder). Without the advisory list (`Err`: why) no
 /// `cargo deny` is started.
-pub fn audit_target(runner: &dyn Runner, tree: &Path, t: &Target, npm: &Npm, advisories: &Result<Advisories, String>) -> Measure {
+pub fn audit_target(runner: &dyn Runner, tree: &Path, t: &Target, npm: &Npm, advisories: &Result<Advisories, Unmeasured>) -> Measure {
     let dir = tree.join(&t.dir);
     match t.kind {
         Kind::Cargo => {
@@ -310,11 +313,18 @@ pub fn audit_target(runner: &dyn Runner, tree: &Path, t: &Target, npm: &Npm, adv
             };
             let r = runner.run(
                 &dir,
-                &argv(&["cargo", "deny", "--locked", "--format", "json", "check", "advisories"]),
+                &argv(
+                    &[
+                        &["cargo", "deny"],
+                        DENY_SCOPE,
+                        &["--locked", "--format", "json", "check", "advisories"],
+                    ]
+                    .concat(),
+                ),
                 env,
             );
             if r.code.is_none() {
-                return Measure::NotMeasured(format!("cargo deny could not run ({})", r.stderr.trim()));
+                return Measure::NotMeasured(format!("cargo deny could not run ({})", r.stderr.trim()).into());
             }
             parse_deny(&t.source(), &format!("{}\n{}", r.stderr, r.stdout))
         }
@@ -325,7 +335,7 @@ pub fn audit_target(runner: &dyn Runner, tree: &Path, t: &Target, npm: &Npm, adv
             }
             let r = runner.run(&dir, &args, &[]);
             if r.code.is_none() {
-                return Measure::NotMeasured(format!("npm could not run ({})", r.stderr.trim()));
+                return Measure::NotMeasured(format!("npm could not run ({})", r.stderr.trim()).into());
             }
             parse_npm(&t.source(), &r.stdout, &npm.level)
         }
@@ -338,7 +348,7 @@ pub fn judge_all(
     root: &Path,
     targets: &[Target],
     npm: &Npm,
-    advisories: &Result<Advisories, String>,
+    advisories: &Result<Advisories, Unmeasured>,
     base: Option<&dyn Base>,
 ) -> Verdict {
     let mut verdict = Verdict::default();
@@ -352,13 +362,13 @@ pub fn judge_all(
                 let tree = prepared.get_or_insert_with(|| b.prepare());
                 let tree = match tree {
                     Ok(tree) => tree,
-                    Err(why) => return Measure::NotMeasured(why.clone()),
+                    Err(why) => return Measure::NotMeasured(why.clone().into()),
                 };
                 match tree.join(&t.file).try_exists() {
                     Ok(true) => audit_target(runner, tree, t, npm, advisories),
                     // A lockfile the change adds is not on the merge base: main has none of its findings, so each one is new.
                     Ok(false) => Measure::Found(Vec::new()),
-                    Err(e) => Measure::NotMeasured(format!("whether the merge base has {} is not known ({e})", t.file)),
+                    Err(e) => Measure::NotMeasured(format!("whether the merge base has {} is not known ({e})", t.file).into()),
                 }
             }),
         };
@@ -398,7 +408,7 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
         "existing": f(&verdict.existing),
         "allowed": verdict.allowed.iter().map(|(f, _)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path})).collect::<Vec<_>>(),
         "ended": verdict.ended.iter().map(|(e, why)| json!({"id": e.id, "why": why})).collect::<Vec<_>>(),
-        "not_measured": verdict.not_measured.iter().map(|(s, w)| json!({"source": s, "why": w})).collect::<Vec<_>>(),
+        "not_measured": verdict.not_measured.iter().map(|(s, w)| json!({"source": s, "why": w.why})).collect::<Vec<_>>(),
     });
     let r = Report::new(data, text);
     if !enforce || verdict.clean() {
@@ -570,7 +580,7 @@ pub fn run(
     root: &Path,
     npm: &Npm,
     enforce: bool,
-    fetch: &dyn Fn() -> Result<Advisories, String>,
+    fetch: &dyn Fn() -> Result<Advisories, Unmeasured>,
     base: Option<&dyn Base>,
 ) -> Result<Report, CliError> {
     let targets = match tracked(root) {
@@ -596,7 +606,7 @@ pub fn run(
     let advisories = if targets.iter().any(|t| t.kind == Kind::Cargo) {
         fetch()
     } else {
-        Err("no Cargo.lock needs the advisory list".to_string())
+        Err("no Cargo.lock needs the advisory list".into())
     };
     let mut verdict = judge_all(runner, root, &targets, npm, &advisories, base);
     verdict.apply_exceptions(&allow);
