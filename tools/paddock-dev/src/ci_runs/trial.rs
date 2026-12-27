@@ -6,7 +6,7 @@
 //! plan is the branch's own change. It replaces the branch's one run (rule 50 (a)), so it adds none. The queue's git setup
 //! ([`GitTrain`]) is reused; `Train::build` is not (it needs a ledger pull request and writes a marker commit).
 
-use crate::git_ask::{ancestry, commit, known_commit};
+use crate::git_ask;
 use crate::queue::real::{Child, GitTrain};
 use std::path::Path;
 
@@ -73,7 +73,7 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
         ],
     )?;
     for name in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if !g.asked(Child::Local, |run| ancestry(run, name, "origin/main"))?.known()? {
+        if !g.asked(Child::Local, |run| git_ask::ancestry(run, name, "origin/main"))?.known()? {
             return Ok(Some(name.to_string()));
         }
     }
@@ -188,8 +188,10 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
         Some(t) => t.to_string(),
         None => open_train(g)?.unwrap_or_else(|| "origin/main".to_string()),
     };
-    let target_sha = g.asked(Child::Local, |run| known_commit(run, &target))?;
-    let branch_sha = g.asked(Child::Local, |run| known_commit(run, &format!("refs/remotes/origin/{branch}")))?;
+    let target_sha = g.asked(Child::Local, |run| git_ask::known_commit(run, &target))?;
+    let branch_sha = g.asked(Child::Local, |run| {
+        git_ask::known_commit(run, &format!("refs/remotes/origin/{branch}"))
+    })?;
     // Git's own merge, in memory: exit 1 is a conflict and lists the files.
     // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
     let exe = crate::git::driver_exe();
@@ -222,9 +224,9 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
     let mut reverted = Vec::new();
     for r in relands {
         let revert = g
-            .asked(Child::Local, |run| known_commit(run, r))
+            .asked(Child::Local, |run| git_ask::known_commit(run, r))
             .map_err(|e| format!("--reland {r}: {e}"))?;
-        if !g.asked(Child::Local, |run| ancestry(run, &revert, &target_sha))?.known()? {
+        if !g.asked(Child::Local, |run| git_ask::ancestry(run, &revert, &target_sha))?.known()? {
             return Err(format!(
                 "--reland {r}: that commit is not part of {target}, so it is not a revert the trial's merge re-lands"
             ));
@@ -420,8 +422,8 @@ pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
         // the ref's own tip); the loop is bounded by the live trial refs, which prune keeps to a handful.
         // The head the trial merged is its second parent: on main, the branch landed.
         // A ref with one parent is no trial's merge, so nothing says what it trialed: it stays.
-        let landed = g.asked(Child::Local, |run| match commit(run, &format!("{short}^2"))? {
-            Some(head) => ancestry(run, &head, "origin/main")?.known(),
+        let landed = g.asked(Child::Local, |run| match git_ask::commit(run, &format!("{short}^2"))? {
+            Some(head) => git_ask::ancestry(run, &head, "origin/main")?.known(),
             None => Ok(false),
         })?;
         if landed {
