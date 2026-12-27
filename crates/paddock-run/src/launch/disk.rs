@@ -297,6 +297,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_free_room_is_said_once() {
+        let mut seen = Seen {
+            room: Some(Ok(5)),
+            ..Seen::default()
+        };
+        assert_eq!(seen.take_room(), Ok(5));
+        assert_eq!(
+            seen.take_room(),
+            Err(Unread::NoLook),
+            "an old answer is no new one"
+        );
+    }
+
+    #[test]
     fn a_real_disk_answers_and_nothing_stays_in_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("disk.tmp");
