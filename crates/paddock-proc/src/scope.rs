@@ -151,6 +151,8 @@ pub struct Summary {
     /// Leaders of groups in which somebody still ran, and it isn't known whether that is the scope's: nobody there was ended
     /// ([`own::Found::not_known`](crate::own::Found)).
     pub not_known: Vec<ProcessId>,
+    /// Why it isn't known whether one more of its programs still runs, if it isn't.
+    pub not_looked: Option<String>,
 }
 
 /// One member as the scope holds it.
@@ -163,6 +165,37 @@ struct Slot {
     /// Set once it has ended.
     how: Option<HowEnded>,
     guarded: bool,
+}
+
+impl Slot {
+    /// Whether it has ended. One that was given up on is looked at again: it may have ended since.
+    fn has_ended(&mut self) -> bool {
+        match (self.child.as_mut(), self.how) {
+            (Some(child), _) => !child.is_running(),
+            (None, Some(HowEnded::Remains)) => self.id.is_some_and(crate::own::has_ended),
+            (None, how) => how.is_some(),
+        }
+    }
+
+    /// A run that was told to end and not seen to: nobody holds its handle any more. (`pid` is 0 when it had no identity.)
+    fn run_not_seen_to_end(&self) -> bool {
+        let seen = !matches!(self.how, Some(HowEnded::Ended | HowEnded::Exited(None)));
+        self.child.is_none() && !seen && (self.id.is_some() || self.pid == 0)
+    }
+}
+
+/// Of the runs in `slots` that were not seen to end, who still runs. A run is not in the scope's job, so nothing else asks for it on Windows.
+fn left_of_runs(slots: &[Slot]) -> Leftover {
+    let asked = || slots.iter().filter(|s| s.run_not_seen_to_end());
+    let ids: Vec<ProcessId> = asked().filter_map(|s| s.id).collect();
+    let nameless = asked().filter(|s| s.id.is_none()).map(|s| {
+        let why = format!(
+            "{} was told to end, and it had no identity to look for",
+            s.program
+        );
+        Leftover::NotKnown(why)
+    });
+    nameless.fold(Leftover::of(&ids), Leftover::and)
 }
 
 /// What a scope shares with its [`Held`] children and its [`Cancel`] handles.
@@ -381,13 +414,7 @@ impl Scope {
     pub fn running(&self) -> Vec<ProcessId> {
         lock(&self.inner.slots)
             .iter_mut()
-            .filter_map(|s| {
-                let live = match s.how {
-                    None => s.child.as_mut().is_none_or(Supervised::is_running),
-                    Some(how) => how == HowEnded::Remains,
-                };
-                if live { s.id } else { None }
-            })
+            .filter_map(|s| if s.has_ended() { None } else { s.id })
             .collect()
     }
 
@@ -546,10 +573,10 @@ impl Scope {
         let (reports, left) = self.end_children(began);
         // A scope that started nothing has nothing that could have escaped: no table read.
         #[cfg(unix)]
-        let (reports, not_known) = if reports.is_empty() {
-            (reports, Vec::new())
+        let (reports, not_known, left) = if reports.is_empty() {
+            (reports, Vec::new(), left)
         } else {
-            self.end_escaped(reports)
+            self.end_escaped(reports, left)
         };
         // Windows: the job ends whatever joined it (helpers that left the tree included; a job has no escape, so no marker
         // look is needed there), and the folder goes only once the job is empty.
@@ -561,7 +588,23 @@ impl Scope {
         let not_known: Vec<ProcessId> = Vec::new();
         self.inner.registry.end_all();
         // Those who were left may have been ended since, so they are looked at once more.
-        let over = emptied && nobody_is_left(&reports, &not_known, &left.again());
+        let left = left.again();
+        let mut reports = reports;
+        let mut not_looked = None;
+        if let Leftover::Programs(ids, _) = &left {
+            let still = |r: &&mut Report| r.id.is_some_and(|id| ids.contains(&id));
+            for r in reports.iter_mut().filter(still) {
+                r.how = HowEnded::Remains;
+            }
+        }
+        if let Leftover::Programs(_, Some(why)) | Leftover::NotKnown(why) = &left {
+            log::warn!(
+                "Scope {}: whether one of its programs still runs is not known: {why}",
+                self.inner.name
+            );
+            not_looked = Some(why.clone());
+        }
+        let over = emptied && nobody_is_left(&reports, &not_known, &left);
         if !self.keep && !over {
             log::warn!(
                 "Scope {}: its folder {} stays, because a program that may still use it is left, or it is not known whether one is",
@@ -614,6 +657,7 @@ impl Scope {
             scope: self.inner.name.clone(),
             reports,
             not_known,
+            not_looked,
         });
     }
 
@@ -669,6 +713,7 @@ impl Scope {
                 slot.how = Some(HowEnded::Ended);
             }
         }
+        let of_runs = left_of_runs(&slots);
         let reports = slots
             .iter()
             .map(|s| Report {
@@ -681,7 +726,7 @@ impl Scope {
             .collect();
         drop(slots);
         // Said after the lock.
-        let mut all = Leftover::Nobody;
+        let mut all = of_runs;
         for (left, program) in ended {
             left.clone().logged(&program);
             all = all.and(left);
@@ -693,14 +738,26 @@ impl Scope {
     /// found by the marker, or as an orphan naming the folder) are ended by identity and reported. A SIGKILL is not seen at
     /// once, so their end is waited for, all together, up to the grace before one is called [`HowEnded::Remains`].
     #[cfg(unix)]
-    fn end_escaped(&self, mut reports: Vec<Report>) -> (Vec<Report>, Vec<ProcessId>) {
+    fn end_escaped(
+        &self,
+        mut reports: Vec<Report>,
+        left: Leftover,
+    ) -> (Vec<Report>, Vec<ProcessId>, Leftover) {
         let unit = lock(&self.inner.unit).clone();
+        let Some(rows) = unit.look() else {
+            let why = "the process table could not be read, so nobody could look for programs that had left their group";
+            return (
+                reports,
+                Vec::new(),
+                left.and(Leftover::NotKnown(why.into())),
+            );
+        };
         let Found {
             members: found,
             not_known,
-        } = members(&unit.look(), &unit);
+        } = members(&rows, &unit);
         if found.is_empty() {
-            return (reports, not_known);
+            return (reports, not_known, left);
         }
         let os = OnceRead::now();
         for m in &found {
@@ -735,7 +792,7 @@ impl Scope {
                 }),
             }
         }
-        (reports, not_known)
+        (reports, not_known, left)
     }
 
     /// Windows: ends every process in the scope's job and waits, up to the grace, for the job to empty before the folder is
@@ -839,12 +896,7 @@ impl Held {
     }
 
     fn gone(&self) -> bool {
-        self.inner
-            .slot(self.index, |s| {
-                let ended = s.how.is_some_and(|how| how != HowEnded::Remains);
-                ended || s.child.as_mut().is_none_or(|c| !c.is_running())
-            })
-            .unwrap_or(true)
+        self.inner.slot(self.index, Slot::has_ended).unwrap_or(true)
     }
 }
 
@@ -962,6 +1014,73 @@ mod tests {
             &[],
             &Leftover::NotKnown("no table".into())
         ));
+    }
+
+    /// The child is no longer in its slot then, so the looks go by its identity. This process stands in for one that still runs: it is
+    /// only looked at.
+    #[test]
+    fn after_the_end_of_the_scope_one_given_up_on_is_gone_only_once_it_has_ended() {
+        let base = tempfile::tempdir().unwrap();
+        let scope = Scope::new("later", base.path()).unwrap();
+        let mut held = scope.start(child(Mode::Sleep)).unwrap();
+        STAYS.set(Some(crate::Presence::Running));
+        let summary = scope.finish();
+        STAYS.set(None);
+        assert_eq!(summary.reports[0].how, HowEnded::Remains);
+        let ended = held.process();
+        for (id, gone) in [(own_id(), false), (None, false), (ended, true)] {
+            held.inner.slot(held.index, |s| s.id = id);
+            assert_eq!(held.wait(Duration::ZERO) == Waited::Gone, gone, "{id:?}");
+        }
+    }
+
+    fn own_id() -> Option<ProcessId> {
+        ProcessId::of(std::process::id())
+    }
+
+    /// Nobody holds a run any more once it was told to end, and on Windows it is not in the scope's job.
+    #[test]
+    fn the_folder_stays_while_a_run_that_was_told_to_end_is_not_seen_to() {
+        let base = tempfile::tempdir().unwrap();
+        // Who the slot says the run was: itself (`None` here), somebody who still runs, and nobody who could be named.
+        for (named, how) in [
+            (None, HowEnded::Ended),
+            (Some(own_id()), HowEnded::Remains),
+            (Some(None), HowEnded::Ended),
+        ] {
+            let scope = Scope::new("run", base.path()).unwrap();
+            let folder = scope.folder().to_path_buf();
+            let limits = Limits::new(Duration::from_millis(50));
+            let out = scope.run(child(Mode::Sleep), limits).unwrap();
+            assert_eq!(out.outcome, Outcome::TimedOut);
+            if let Some(id) = named {
+                scope
+                    .inner
+                    .slot(0, |s| (s.id, s.pid) = (id, id.map_or(0, ProcessId::pid)));
+            }
+            let summary = scope.finish();
+            assert_eq!(folder.try_exists().unwrap(), named.is_some(), "{summary:?}");
+            assert_eq!(summary.reports[0].how, how);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_stays_when_nobody_could_look_who_had_left_its_group() {
+        let base = tempfile::tempdir().unwrap();
+        let scope = Scope::new("blind", base.path()).unwrap();
+        let folder = scope.folder().to_path_buf();
+        let _held = scope.start(child(Mode::Sleep)).unwrap();
+        crate::own::UNREADABLE.set(true);
+        let summary = scope.finish();
+        crate::own::UNREADABLE.set(false);
+        assert_ne!(summary.reports[0].how, HowEnded::Remains);
+        assert!(
+            summary
+                .not_looked
+                .is_some_and(|why| why.contains("could not be read"))
+        );
+        assert!(folder.try_exists().unwrap());
     }
 
     /// Ended through its handle first, it is still asked about at the end of the scope.

@@ -1565,7 +1565,8 @@ paddock_proc::end_all();                                       // at shutdown / 
   child, and so does each later `kill`; `terminate` says `ToldToEnd`. Delete what belongs to the tree, such as its folder, only on `Leftover::Nobody`.
 - `process_memory(pid)` / `tree_memory(root)`: PSS from `/proc/<pid>/smaps_rollup` on Linux (resident size if unreadable),
   resident size elsewhere; thread entries are skipped (rule 26). `kill_tree`, `ask` / `end` (one pid, not its group, for the
-  leftovers of finished jobs), `terminate(pid, grace)`, `is_alive`, `processes_mentioning(needle)` (leak checks).
+  leftovers of finished jobs), `terminate(pid, grace)`, `is_alive`, `processes_mentioning(needle)` (leak checks;
+  `None` when the process table can't be read, which is not "nobody").
 - `login_path()`: the `PATH` of the user's login shell (`$SHELL -l -i -c`, then `-l -c`; bounded, absolute entries only;
   `None` on Windows or when no shell answers); `merge_path(login, inherited, sep)`. The caller sets `PATH` once at start.
 - Tests start only the test binary itself (re-executed with a mode) or `sh` scripts in a temp folder, and check afterwards

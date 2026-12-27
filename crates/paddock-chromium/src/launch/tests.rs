@@ -1378,7 +1378,9 @@ fn a_start_ended_by_the_callers_cap_says_it_was_the_time_limit() {
     );
     assert!(!e.to_string().contains("exited"), "{e}");
     assert!(
-        paddock_proc::processes_mentioning(&silent.path.to_string_lossy()).is_empty(),
+        paddock_proc::processes_mentioning(&silent.path.to_string_lossy())
+            .unwrap()
+            .is_empty(),
         "the browser was ended"
     );
 }
@@ -1890,7 +1892,9 @@ fn a_helper_that_left_the_process_group_is_ended_with_the_browser() {
     cmd.arg("-f").arg(&log);
     let mut helper = cmd.spawn().unwrap();
     wait_until("the helper to show up", || {
-        !paddock_proc::processes_mentioning(&dir.to_string_lossy()).is_empty()
+        !paddock_proc::processes_mentioning(&dir.to_string_lossy())
+            .unwrap()
+            .is_empty()
     });
     assert_eq!(end_leftovers(&dir), 1);
     helper.wait().unwrap();
@@ -1964,7 +1968,9 @@ fn a_garbled_port_file_or_a_silent_browser_fails_the_launch() {
         "{e}"
     );
     assert!(
-        paddock_proc::processes_mentioning(&silent.path.to_string_lossy()).is_empty(),
+        paddock_proc::processes_mentioning(&silent.path.to_string_lossy())
+            .unwrap()
+            .is_empty(),
         "the silent browser was ended"
     );
 }

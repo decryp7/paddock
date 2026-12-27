@@ -74,10 +74,13 @@ pub struct Proc {
     pub line: String,
 }
 
+const NOT_READ: &str = "the process table could not be read";
+
 /// The process table and the way to end a process.
 pub trait Procs {
-    /// Every process with a command line, from a fresh reading, each with the identity taken in that reading.
-    fn list(&self) -> Vec<Proc>;
+    /// Every process with a command line, from a fresh reading, each with the identity taken in that reading. `None`: not
+    /// known, because the table could not be read.
+    fn list(&self) -> Option<Vec<Proc>>;
     /// Ends the process `id` names: asked to stop, then ended after [`GRACE`], but only while its pid still belongs to it. A pid
     /// handed on to another process since the listing is left alone. Whether this call told it to end.
     fn end(&self, id: ProcessId) -> bool;
@@ -91,25 +94,21 @@ pub struct OsProcs<'a> {
 }
 
 impl Procs for OsProcs<'_> {
-    fn list(&self) -> Vec<Proc> {
+    fn list(&self) -> Option<Vec<Proc>> {
         // A test hook: a program that prints `ps -axo pid=,command=` lines instead of the real table. Its processes get a start time
         // no real process has, so ending one is always refused by the identity check and the real table is never touched (ER-14).
         if let Some(ps) = self.env.get(PADDOCK_PS.name).filter(|v| !v.is_empty()) {
             let call = ToolCall::new(ps).args(["-axo", "pid=,command="]);
-            let Ok(ran) = call.run(self.env, &mut std::io::sink()) else {
-                return Vec::new();
-            };
-            if !ran.success {
-                return Vec::new();
-            }
+            // conformance: dropped-error — a program of a test; the caller says that the table could not be read
+            let ran = call.run(self.env, &mut std::io::sink()).ok().filter(|ran| ran.success)?;
             let table = match ran.stdout {
                 Ok(table) => table,
                 Err(cut) => {
                     eprintln!("::warning::the processes left by the job are not known: {cut}");
-                    return Vec::new();
+                    return None;
                 }
             };
-            return parse_table(&table)
+            let procs = parse_table(&table)
                 .into_iter()
                 .map(|(pid, cmd, line)| Proc {
                     id: ProcessId::new(pid, StartTime::from_micros(0)),
@@ -117,15 +116,17 @@ impl Procs for OsProcs<'_> {
                     line,
                 })
                 .collect();
+            return Some(procs);
         }
-        paddock_proc::processes_with_command_lines()
+        let procs = paddock_proc::processes_with_command_lines()?
             .into_iter()
             .map(|(id, cmd)| Proc {
                 id,
                 line: format!("{} {cmd}", id.pid()),
                 cmd,
             })
-            .collect()
+            .collect();
+        Some(procs)
     }
 
     fn end(&self, id: ProcessId) -> bool {
@@ -205,7 +206,13 @@ pub fn run_with(
         match step.isolation(&["pattern", p]) {
             Ok(scoped) => match Regex::new(&scoped) {
                 Ok(re) => {
-                    let found = matching(procs.list(), &re, own_pid);
+                    let Some(table) = procs.list() else {
+                        step.warn(format!(
+                            "pattern {scoped}: {NOT_READ}, so nothing was ended. Next: look on the runner"
+                        ));
+                        continue;
+                    };
+                    let found = matching(table, &re, own_pid);
                     let told: Vec<ProcessId> = found.iter().map(|f| f.id).filter(|id| procs.end(*id)).collect();
                     let left = procs.wait_gone(&told, &mut |line| step.say(format!("host-cleanup: {line}")));
                     step.say(format!(
@@ -233,7 +240,14 @@ pub fn run_with(
     }
     // The leak check: what this job started and the clean-up could not end.
     for re in &scoped_patterns {
-        let left = matching(procs.list(), re, own_pid);
+        let Some(table) = procs.list() else {
+            step.warn(format!(
+                "pattern {}: {NOT_READ}, so whether a process of this job still runs is not known. Next: look on the runner",
+                re.as_str()
+            ));
+            continue;
+        };
+        let left = matching(table, re, own_pid);
         if !left.is_empty() {
             step.say(format!(
                 "::warning::host-cleanup: processes of this job are still running after the clean-up (pattern {}):",
@@ -315,6 +329,8 @@ mod tests {
         slow: Vec<u32>,
         hidden: Vec<u32>,
         handed_on: Vec<u32>,
+        /// How many more times the table can be read.
+        readable: std::cell::Cell<u32>,
     }
 
     impl Fake {
@@ -330,12 +346,14 @@ mod tests {
                 slow: Vec::new(),
                 hidden: Vec::new(),
                 handed_on: Vec::new(),
+                readable: std::cell::Cell::new(u32::MAX),
             }
         }
     }
 
     impl Procs for Fake {
-        fn list(&self) -> Vec<Proc> {
+        fn list(&self) -> Option<Vec<Proc>> {
+            self.readable.set(self.readable.get().checked_sub(1)?);
             let seen = self
                 .table
                 .borrow()
@@ -352,7 +370,7 @@ mod tests {
                     *id = ProcessId::new(id.pid(), StartTime::from_micros(200));
                 }
             }
-            seen
+            Some(seen)
         }
         fn wait_gone(&self, told: &[ProcessId], _: &mut dyn FnMut(&str)) -> Vec<(ProcessId, Presence)> {
             self.table.borrow_mut().retain(|(id, _, _)| !self.slow.contains(&id.pid()));
@@ -450,6 +468,19 @@ mod tests {
             "an unscoped pattern could kill another job's processes: {out}"
         );
         assert!(!out.contains("still running"), "{out}");
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_said_and_is_no_empty_one() {
+        let a = args("pitwall", &["{build}[/\\\\]debug[/\\\\]pitwall-server"]);
+        for (readable, says) in [(0, "so nothing was ended"), (1, "still runs is not known")] {
+            let fake = Fake::new(&["  41 /ci/target-pitwall-app-s2/debug/pitwall-server --x"]);
+            fake.readable.set(readable);
+            let (code, out, _) = go(&scene(), &a, &fake);
+            assert_eq!(code, 0, "{out}");
+            let warned = |l: &str| l.starts_with("::warning::") && l.contains(NOT_READ) && l.contains(says);
+            assert!(out.lines().any(warned), "{readable}: {out}");
+        }
     }
 
     #[test]

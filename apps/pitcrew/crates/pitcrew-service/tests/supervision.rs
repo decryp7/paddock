@@ -167,7 +167,8 @@ impl Harness {
     fn kill_leftover_processes(&self) {
         let canonical = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
         let me = std::process::id();
-        for id in paddock_proc::processes_inside(&[self.root.clone(), canonical]) {
+        let inside = paddock_proc::processes_inside(&[self.root.clone(), canonical]);
+        for id in inside.expect("the process table can be read") {
             if id.pid() != me {
                 paddock_proc::kill_tree(id);
             }

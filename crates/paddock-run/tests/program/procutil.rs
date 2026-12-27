@@ -223,6 +223,7 @@ pub const HOLD: &str = concat!(
 /// Identities (pid plus start time), never bare pids (rule 53).
 pub fn leaked_in(dir: &Path) -> Vec<paddock_proc::ProcessId> {
     paddock_proc::processes_mentioning(&dir.to_string_lossy())
+        .expect("the process table can be read")
 }
 
 /// Base environment of a test run: a private state folder, a private home. `TestCommand`

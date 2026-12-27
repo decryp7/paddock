@@ -641,7 +641,7 @@ fn close_by_itself(b: &mut Chromium) -> (bool, Duration) {
     let left = if exited {
         Vec::new()
     } else {
-        paddock_proc::processes_mentioning(&dir)
+        paddock_proc::processes_mentioning(&dir).unwrap()
     };
     eprintln!(
         "Browser.close: answered = {:?}, exited by itself = {exited}, waited {waited:?}, left before the forced end: {left:?}",
@@ -679,7 +679,10 @@ fn assert_nothing_left(browser: paddock_proc::ProcessId, dir: &std::path::Path) 
     assert!(!dir.try_exists().unwrap(), "the profile folder is removed");
     assert!(browser_gone(browser), "nothing is left behind");
     let end = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
-    while !paddock_proc::processes_mentioning(&dir.to_string_lossy()).is_empty() {
+    while !paddock_proc::processes_mentioning(&dir.to_string_lossy())
+        .unwrap()
+        .is_empty()
+    {
         // conformance: hang-guard — a helper that never ends fails the test instead of hanging it
         assert!(std::time::Instant::now() < end, "no helper is left behind");
         std::thread::yield_now();

@@ -14,6 +14,11 @@ Conventional Commits; one semver tag for the whole repo.
 - Asking `kill` a second time no longer says that nobody is left when a helper was left the first time.
 - The folder of a `Scope` stays when one of its programs may still run. Before, it was deleted under that program. The log names the folder.
 - The orphan guardian, too, leaves the folder of a group that has not emptied after 10 s.
+- `paddock_proc`: `processes_mentioning`, `processes_with_command_lines`, `processes_inside` and `own::look` answer `None` when the process table could not
+  be read, instead of an empty list. A `Scope` then keeps its folder, a test's reaper fails the test, and `./dev ci host-cleanup` warns.
+- `./dev worktree add` stops with a reason when it could not read which agent it works for. Before, the lock named no session, and such a lock
+  counts as given up after 7 days, although the agent may still work in the worktree.
+- A run of a `Scope` that was told to end and not seen to end keeps the folder, too. The summary says why it is not known who is left.
 
 ### A slow machine makes work slower, never wrong (roadmap 1807, first part)
 

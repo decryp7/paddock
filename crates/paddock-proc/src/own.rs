@@ -17,7 +17,7 @@
 use crate::identity::{ProcessId, StartTime};
 pub use crate::owner::{Found, Member, Owned, Unit, Waited, Why, members};
 use std::process::Command;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, System, UpdateKind};
 
 /// One process as [`look`] saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,34 +40,31 @@ pub struct Seen {
 
 /// Reads the process table once. `carry` is the `(NAME, value)` an environment must hold for [`Seen::carries`]; `names` the
 /// texts one of which a command line must contain for [`Seen::names`]. A process whose start time cannot be read is left out (nothing
-/// could act on it by identity). Empty when the table cannot be read.
+/// could act on it by identity).
 ///
 /// The identities are read first, the facts after (as `processes_mentioning` does, ADR 0033): a pid handed on between the two
 /// keeps the identity of the process that had it first, so acting on the row finds the new holder and leaves it alone. A row whose
 /// identity no longer holds after its group was read is left out.
 ///
-/// An empty answer means that the table could not be read (the log says why), never that nothing runs: this process is in every list that was
-/// read.
+/// `None`: not known, because the table could not be read (the log says why).
 #[expect(
     clippy::disallowed_methods,
     reason = "the reaper compares Seen::parent only with init (1) and its own live pid, for processes that started after it: no earlier holder of that pid can be their parent"
 )]
-pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
-    let identities = crate::usage::snapshot();
+pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Option<Vec<Seen>> {
+    let what = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_environ(UpdateKind::Always)
+        .with_user(UpdateKind::Always);
+    // The second of the two reads below.
     crate::usage::note_table_read();
-    let Some(mut sys) = crate::usage::new_system_with(System::new) else {
-        return Vec::new();
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_environ(UpdateKind::Always)
-            .with_user(UpdateKind::Always),
-    );
+    let read = crate::usage::read_with(System::new, what);
+    #[cfg(test)]
+    let read = read.filter(|_| !UNREADABLE.get());
+    let (identities, sys) = read?;
     let wanted = carry.map(|(k, v)| format!("{k}={v}"));
-    sys.processes()
+    let seen = sys
+        .processes()
         .iter()
         .filter(|(_, p)| p.thread_kind().is_none())
         .filter_map(|(pid, p)| {
@@ -95,7 +92,14 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
                     .any(|n| p.cmd().iter().any(|a| a.to_string_lossy().contains(n))),
             })
         })
-        .collect()
+        .collect();
+    Some(seen)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether [`look`] can't read the process table on this thread.
+    pub(crate) static UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The start time of a process starting now, for "started after" comparisons with [`ProcessId::started`]. A clock that stands before 1970

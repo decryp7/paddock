@@ -1141,6 +1141,19 @@ pub(crate) mod tests {
         reap_later(ended).unwrap().join().unwrap();
     }
 
+    /// The end of its `Supervised` starts that thread: afterwards the system no longer knows the number, not even as a zombie's.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_given_up_on_does_not_stay_a_zombie() {
+        let (s, _, _) = given_up_on(Presence::Running);
+        let pid = s.id().unwrap();
+        STAYS.set(None);
+        drop(s);
+        paddock_testkit::wait::wait_until("the child to be reaped", || {
+            crate::sys::pid_exists(pid) == crate::sys::Exists::No
+        });
+    }
+
     #[test]
     fn a_running_child_that_the_os_says_nothing_of_is_running() {
         let mut s = Supervised::spawn(child(Mode::Sleep)).unwrap();
@@ -1579,7 +1592,7 @@ pub(crate) mod tests {
             Some('Z'),
             "{state}"
         );
-        let table = || crate::own::look(None, &[]);
+        let table = || crate::own::look(None, &[]).unwrap();
         let seen = |rows: &[crate::own::Seen]| rows.iter().find(|r| r.id == id).map(|r| r.zombie);
         assert_eq!(id.presence(), crate::Presence::Running);
         assert!(!crate::own::has_ended(id) && !crate::sys::root_ended(id));

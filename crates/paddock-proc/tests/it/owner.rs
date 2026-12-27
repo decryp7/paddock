@@ -224,7 +224,7 @@ mod real_table {
         // Between fork and exec the child still holds its parent's environment: wait on the condition (bounded), never a pause.
         let began = std::time::Instant::now();
         let found = loop {
-            let found: Vec<ProcessId> = members(&u.look(), &u)
+            let found: Vec<ProcessId> = members(&u.look().unwrap(), &u)
                 .members
                 .iter()
                 .map(|m| m.id)

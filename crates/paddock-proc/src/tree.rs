@@ -1202,54 +1202,47 @@ pub(crate) fn terminate_by(
 /// The processes whose command line mentions `needle` (leak checks: a throwaway folder name is unique to a run). The
 /// identities are read first and the command lines after: a pid handed on between the two keeps the identity of the
 /// process that had it first, so ending the result ([`end`]) finds the new holder and leaves it alone.
-pub fn processes_mentioning(needle: &str) -> Vec<ProcessId> {
+///
+/// `None`: not known, because the process table could not be read. That is not "nobody".
+pub fn processes_mentioning(needle: &str) -> Option<Vec<ProcessId>> {
     processes_mentioning_with(needle, sysinfo::System::new)
 }
 
-/// [`processes_mentioning`] over a constructor; empty when it fails (nothing is known, so nothing is ended).
+/// [`processes_mentioning`] over a constructor.
 pub(crate) fn processes_mentioning_with(
     needle: &str,
     make: impl Fn() -> Result<sysinfo::System, sysinfo::Error>,
-) -> Vec<ProcessId> {
-    let table: Table = usage::snapshot_with(&make);
-    let Some(mut sys) = usage::new_system_with(&make) else {
-        return Vec::new();
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
-    );
-    sys.processes()
+) -> Option<Vec<ProcessId>> {
+    let what = ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always);
+    let (table, sys) = usage::read_with(make, what)?;
+    let found = sys
+        .processes()
         .iter()
         .filter(|(_, p)| p.cmd().iter().any(|a| a.to_string_lossy().contains(needle)))
         .filter_map(|(pid, _)| usage::identity(&table, pid.as_u32()))
-        .collect()
+        .collect();
+    Some(found)
 }
 
 /// Every process whose command line can be read, as its identity (pid and start time) and its command line (the arguments
 /// joined by a space). The identities come from one look at the table and the command lines from the next, so a pid handed on
 /// between the two keeps the identity of the process that had it first: ending the result ([`end`], [`terminate`]) finds the
 /// new holder and leaves it alone. Code that matches command lines and then ends the matches takes this list and nothing else,
-/// so it never holds a bare pid (ADR 0033); empty when the table cannot be read.
-pub fn processes_with_command_lines() -> Vec<(ProcessId, String)> {
+/// so it never holds a bare pid (ADR 0033).
+///
+/// `None`: not known, because the process table could not be read.
+pub fn processes_with_command_lines() -> Option<Vec<(ProcessId, String)>> {
     processes_with_command_lines_with(sysinfo::System::new)
 }
 
 /// [`processes_with_command_lines`] over a constructor.
 pub(crate) fn processes_with_command_lines_with(
     make: impl Fn() -> Result<sysinfo::System, sysinfo::Error>,
-) -> Vec<(ProcessId, String)> {
-    let table: Table = usage::snapshot_with(&make);
-    let Some(mut sys) = usage::new_system_with(&make) else {
-        return Vec::new();
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
-    );
-    sys.processes()
+) -> Option<Vec<(ProcessId, String)>> {
+    let what = ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always);
+    let (table, sys) = usage::read_with(make, what)?;
+    let listed = sys
+        .processes()
         .iter()
         .filter_map(|(pid, p)| {
             let line = p
@@ -1262,14 +1255,17 @@ pub(crate) fn processes_with_command_lines_with(
                 .then(|| usage::identity(&table, pid.as_u32()).map(|id| (id, line)))
                 .flatten()
         })
-        .collect()
+        .collect();
+    Some(listed)
 }
 
 /// The processes whose program, working folder or command line is inside one of `folders` (a test harness's own folder:
 /// everything it started there, also what outlived its parent). Identities are read first and the attributes after, as in
 /// [`processes_with_command_lines`]: a pid handed on between the two keeps the identity of the process that had it first,
-/// so ending the result ([`kill_tree`]) leaves the new holder alone. Empty when the table cannot be read.
-pub fn processes_inside(folders: &[std::path::PathBuf]) -> Vec<ProcessId> {
+/// so ending the result ([`kill_tree`]) leaves the new holder alone.
+///
+/// `None`: not known, because the process table could not be read.
+pub fn processes_inside(folders: &[std::path::PathBuf]) -> Option<Vec<ProcessId>> {
     processes_inside_with(folders, sysinfo::System::new)
 }
 
@@ -1277,20 +1273,14 @@ pub fn processes_inside(folders: &[std::path::PathBuf]) -> Vec<ProcessId> {
 pub(crate) fn processes_inside_with(
     folders: &[std::path::PathBuf],
     make: impl Fn() -> Result<sysinfo::System, sysinfo::Error>,
-) -> Vec<ProcessId> {
-    let table: Table = usage::snapshot_with(&make);
-    let Some(mut sys) = usage::new_system_with(&make) else {
-        return Vec::new();
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_exe(sysinfo::UpdateKind::Always)
-            .with_cwd(sysinfo::UpdateKind::Always)
-            .with_cmd(sysinfo::UpdateKind::Always),
-    );
-    sys.processes()
+) -> Option<Vec<ProcessId>> {
+    let what = ProcessRefreshKind::nothing()
+        .with_exe(sysinfo::UpdateKind::Always)
+        .with_cwd(sysinfo::UpdateKind::Always)
+        .with_cmd(sysinfo::UpdateKind::Always);
+    let (table, sys) = usage::read_with(make, what)?;
+    let found = sys
+        .processes()
         .iter()
         .filter(|(_, p)| {
             let line = p
@@ -1302,7 +1292,8 @@ pub(crate) fn processes_inside_with(
             is_inside(p.exe(), p.cwd(), &line, folders)
         })
         .filter_map(|(pid, _)| usage::identity(&table, pid.as_u32()))
-        .collect()
+        .collect();
+    Some(found)
 }
 
 /// Whether a process with this program, working folder and command line is inside one of `folders`.
@@ -2531,7 +2522,7 @@ mod tests {
         assert!(presence(me).may_be_alive());
         // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
         assert!(!presence(u32::MAX - 1).may_be_alive());
-        assert!(processes_mentioning_with("anything", broken).is_empty());
+        assert_eq!(processes_mentioning_with("anything", broken), None);
     }
 
     use crate::testchild::{Mode, child, lines};
@@ -2662,10 +2653,15 @@ mod tests {
         c.arg(&marker).stdout(Stdio::piped());
         let mut s = Supervised::spawn(c).unwrap();
         ready(&mut s);
-        let found = processes_mentioning(&marker);
+        let found = processes_mentioning(&marker).unwrap();
         assert!(found.contains(&s.process().unwrap()), "{found:?}");
         drop(s.kill());
-        assert!(processes_mentioning(&marker).iter().all(|p| p.has_ended()));
+        assert!(
+            processes_mentioning(&marker)
+                .unwrap()
+                .iter()
+                .all(|p| p.has_ended())
+        );
     }
 
     #[test]
@@ -2890,11 +2886,13 @@ mod tests {
     }
 
     #[test]
-    fn a_table_that_cannot_be_read_lists_nothing_and_this_process_is_listed_with_its_identity() {
-        assert!(processes_with_command_lines_with(|| Err(sysinfo::Error::Unsupported)).is_empty());
+    fn a_table_that_cannot_be_read_is_not_known_and_this_process_is_listed_with_its_identity() {
+        let broken = || Err(sysinfo::Error::Unsupported);
+        assert_eq!(processes_with_command_lines_with(broken), None);
+        assert_eq!(processes_inside_with(&[], broken), None);
         let own = std::process::id();
         let me = ProcessId::of(own).unwrap();
-        let listed = processes_with_command_lines();
+        let listed = processes_with_command_lines().unwrap();
         assert!(
             listed
                 .iter()

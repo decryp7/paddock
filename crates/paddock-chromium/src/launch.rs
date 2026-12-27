@@ -1202,7 +1202,12 @@ fn watchdog(
 /// group (a crash handler that daemonised) would otherwise outlive it. The folder name is unique to this launch, so only
 /// this browser's processes match. Returns how many were ended.
 fn end_leftovers(dir: &Path) -> usize {
-    let left = paddock_proc::processes_mentioning(&dir.to_string_lossy());
+    let Some(left) = paddock_proc::processes_mentioning(&dir.to_string_lossy()) else {
+        log::warn!(
+            "Whether a helper outlived the browser is not known: the process table could not be read"
+        );
+        return 0;
+    };
     for &id in &left {
         log::warn!("A browser helper ({id}) outlived the browser and is ended");
         // By identity: a helper that ended since the look is not mistaken for whatever got its pid (ADR 0033).

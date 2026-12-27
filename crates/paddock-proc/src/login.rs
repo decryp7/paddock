@@ -357,6 +357,7 @@ mod tests {
             // trees are gone, not how long it took.
             assert_eq!(ask_shell(&hang, Duration::from_millis(400)), None);
             let left: Vec<crate::ProcessId> = crate::processes_mentioning(&marker)
+                .unwrap()
                 .into_iter()
                 .filter(|p| !p.has_ended())
                 .collect();

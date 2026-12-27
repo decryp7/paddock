@@ -819,8 +819,9 @@ pub(crate) trait Ends {
 
 /// Reads the owner's lines until end of file, then ends what is still registered: the guardian's whole life. Only whole
 /// lines count: a last line without its newline (the owner died while writing it) is dropped. An ended group is looked
-/// at up to `looks` times for its last member to go before its folder is removed. The folder of a group that still has members stays: the
-/// owner's program clears it away later (`paddock_chromium::launch::sweep_profiles` for a browser's profile, at its next start).
+/// at up to `looks` times for its last member to go before its folder is removed. The folder of a group that still has members, or
+/// that its keeper no longer holds, stays, and the log names it. A browser's profile stays until the next start of a browser: its sweep
+/// (`paddock_chromium::launch::sweep_profiles`) asks only whether the owner is gone. Nobody removes a scope's folder later.
 pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
     let mut input = input;
     let mut guarded: Vec<Guarded> = Vec::new();
@@ -884,9 +885,12 @@ pub(crate) fn guard(input: impl BufRead, ends: &mut dyn Ends, looks: u32) {
     ));
     for g in &guarded {
         if !ends.end_group(g) {
+            let folder = g.folder.as_ref().map(|f| format!("; left {}", f.display()));
             ends.log(&format!(
-                "left group {}: its keeper ({}) no longer holds it",
-                g.group, g.keeper
+                "left group {}: its keeper ({}) no longer holds it{}",
+                g.group,
+                g.keeper,
+                folder.unwrap_or_default()
             ));
             continue;
         }

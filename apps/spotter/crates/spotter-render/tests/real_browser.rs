@@ -99,7 +99,7 @@ fn renderer(b: Browser, base: &Path) -> (ChromiumRenderer, NetLog) {
 fn assert_no_leftovers(marker: &str) {
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
-        if processes_mentioning(marker).is_empty() {
+        if processes_mentioning(marker).unwrap().is_empty() {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -345,7 +345,7 @@ fn the_watchdog_kills_the_whole_tree_at_the_wall_clock_limit() {
     let dir = c.profile_dir().to_path_buf();
     assert!(c.is_running());
     let marker = dir.to_string_lossy().to_string();
-    assert!(!processes_mentioning(&marker).is_empty());
+    assert!(!processes_mentioning(&marker).unwrap().is_empty());
     c.limit_lifetime(Duration::from_secs(2));
     let end = Instant::now() + Duration::from_secs(60);
     while c.is_running() && Instant::now() < end {

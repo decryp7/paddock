@@ -147,8 +147,9 @@ impl Unit {
         &self.groups
     }
 
-    /// One read of the process table with this unit's marker and folders, the input of [`members`].
-    pub fn look(&self) -> Vec<Seen> {
+    /// One read of the process table with this unit's marker and folders, the input of [`members`]. `None`: not known,
+    /// because the table could not be read.
+    pub fn look(&self) -> Option<Vec<Seen>> {
         let names: Vec<&str> = self.folders.iter().map(String::as_str).collect();
         look(
             self.marker.as_ref().map(|(k, v)| (k.as_str(), v.as_str())),
