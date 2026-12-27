@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(lock_is_free(d.path()), Ok(true));
     }
 
-    /// A lock file that cannot be read (a folder in its place, on every system) keeps the clean from starting. The step that would start it
+    /// A lock file that cannot be read (it is no text, on every system) keeps the clean from starting. The step that would start it
     /// says so, and so does the log of a scheduled clean, which is no failure. Removing it, as the text says, lets the next one run.
     #[test]
     fn a_lock_that_cannot_be_read_stops_the_clean_and_is_named() {
@@ -613,7 +613,8 @@ mod tests {
         let root = d.path().join("dev-targets");
         let index = root.join(".paddock-disk.sqlite");
         let lock = lock_dir_of(&index).join(crate::wait_lock::file_name("disk-clean"));
-        std::fs::create_dir_all(&lock).unwrap();
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, b"\xff").unwrap();
         let named = |why: &str| {
             assert!(
                 why.contains(&*lock.to_string_lossy()) && why.contains("delete it and try again"),
@@ -651,7 +652,7 @@ mod tests {
         let r = run_scheduled(&args, &|_| None, &mut |l| logged.push(l.to_string())).unwrap();
         named(&r.text);
         assert_eq!(logged, [r.text]);
-        std::fs::remove_dir(&lock).unwrap();
+        std::fs::remove_file(&lock).unwrap();
         assert_eq!(free(), Ok(true));
     }
 
