@@ -344,7 +344,7 @@ impl LaunchdFile {
         let text = self.definition();
         self.sys
             .write(&self.plist, &text)
-            .map_err(|e| not_written(&self.plist, &e))
+            .map_err(|e| not_written(self.spec.kind(), &self.plist, &e))
     }
 
     /// Hands the plist to launchd, which starts the job, and reads back.

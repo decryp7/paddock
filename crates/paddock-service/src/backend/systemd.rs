@@ -214,7 +214,7 @@ impl Systemd {
         };
         self.sys
             .write(&self.unit_path, &text)
-            .map_err(|e| not_written(&self.unit_path, &e))?;
+            .map_err(|e| not_written(self.spec.kind(), &self.unit_path, &e))?;
         self.checked(&["daemon-reload"])?;
         Ok(old_may_run)
     }

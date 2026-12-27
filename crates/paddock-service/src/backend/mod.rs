@@ -572,11 +572,17 @@ pub trait Backend: Send {
 /// A plist or a unit that could not be written. The system's writer puts the text in a file beside it (`.<name>.<pid>.<n>.tmp`) and renames it, so
 /// the old file, or none, is still in place. After an error it takes its own file away, or the log names it. Only a power cut or a killed program
 /// can leave one: the system reads no file with this ending.
-fn not_written(path: &Path, e: &std::io::Error) -> RegisterError {
-    let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
-        RegisterError::NeedsElevation
-    } else {
-        RegisterError::Refused(format!("{} could not be written: {e}", path.display()))
+///
+/// Administrator rights are the way out only for a system service. A user's own agent lies in the user's own folder, so the text names the file.
+fn not_written(kind: Kind, path: &Path, e: &std::io::Error) -> RegisterError {
+    let said = format!("{} could not be written: {e}", path.display());
+    let why = match (kind, e.kind()) {
+        (Kind::SystemService, std::io::ErrorKind::PermissionDenied) => {
+            // The answer has no room for the reason.
+            log::warn!("{said}");
+            RegisterError::NeedsElevation
+        }
+        (Kind::SystemService | Kind::UserAgent, _) => RegisterError::Refused(said),
     };
     RegisterError::NothingWritten(Box::new(why))
 }
@@ -1137,6 +1143,31 @@ mod tests {
                 steps.push(Call::Run("sc create DynoHelper".into()));
             }
             assert_eq!(sys.calls(), steps, "{case}");
+        }
+    }
+
+    /// What helps against missing rights depends on whose file it is, and every other reason is told as it is.
+    #[test]
+    fn a_file_that_was_not_written_says_what_helps() {
+        use std::io::{Error, ErrorKind};
+        let path = Path::new("x.plist");
+        let refused =
+            |e: &Error| RegisterError::Refused(format!("x.plist could not be written: {e}"));
+        for (kind, error, administrators) in [
+            (Kind::SystemService, ErrorKind::PermissionDenied, true),
+            (Kind::SystemService, ErrorKind::StorageFull, false),
+            (Kind::SystemService, ErrorKind::Other, false),
+            (Kind::UserAgent, ErrorKind::PermissionDenied, false),
+            (Kind::UserAgent, ErrorKind::StorageFull, false),
+        ] {
+            let e = Error::new(error, "the reason");
+            let why = if administrators {
+                RegisterError::NeedsElevation
+            } else {
+                refused(&e)
+            };
+            let planned = RegisterError::NothingWritten(Box::new(why));
+            assert_eq!(not_written(kind, path, &e), planned, "{kind:?}, {error:?}");
         }
     }
 

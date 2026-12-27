@@ -75,6 +75,8 @@ pub(crate) fn remove_left(path: &Path) {
     }
 }
 
+/// A power cut or a kill between making the file and the rename leaves it behind for good, on purpose: nobody reads it, and
+/// finding it would cost every write a look at the folder and a delete.
 fn temp_name(dir: &Path, path: &Path) -> PathBuf {
     let name = path
         .file_name()

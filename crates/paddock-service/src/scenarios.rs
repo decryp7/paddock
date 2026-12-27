@@ -784,12 +784,10 @@ fn systemd_failure_paths_say_what_to_do() {
     assert!(
         matches!(b.register(), Err(RegisterError::Unavailable(e)) if e.contains("is systemd installed"))
     );
+    // The unit is in the user's own folder: administrator rights would be the wrong advice.
     sys.fail_writes(Some(std::io::ErrorKind::PermissionDenied));
-    assert_eq!(
-        b.register(),
-        Err(RegisterError::NothingWritten(Box::new(
-            RegisterError::NeedsElevation
-        )))
+    assert!(
+        matches!(b.register(), Err(RegisterError::NothingWritten(why)) if matches!(&*why, RegisterError::Refused(e) if e.contains("pitwall.service")))
     );
     sys.fail_writes(Some(std::io::ErrorKind::Other));
     assert!(
