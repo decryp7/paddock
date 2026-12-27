@@ -3224,6 +3224,40 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
     assert!(said.contains("the judge only reports"), "{said}");
 }
 
+/// A disk that refuses the test's file: the reading says that it failed, a line says why, and the step's result is its own.
+#[test]
+fn a_disk_that_cannot_be_tested_is_said_and_costs_the_step_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    disk::tests::hang(dir.path())
+        .send(std::io::ErrorKind::StorageFull)
+        .unwrap();
+    let mut record = plain_record(dir.path(), "full");
+    // clock: data — how often a sample is taken; the test waits for the sample itself
+    record.sample = Duration::from_millis(20);
+    let said = Arc::new(Errors::default());
+    let step = Step {
+        target: said.clone(),
+        ..Step::new(me("sleep"), "cc", title("build"), Work::Test)
+    };
+    let failed = |of: &StepRecord| {
+        of.lines
+            .iter()
+            .any(|l| matches!(&l.event, Event::Sample(s) if s.disk_answer == Err(Unread::Failed)))
+    };
+    let mut stop = || {
+        let seen = steps_so_far(dir.path(), "full");
+        seen.first().is_some_and(failed).then_some(15)
+    };
+    let Ok(ended) = run(step, Some(record), &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    let said = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    let why = std::io::Error::from(std::io::ErrorKind::StorageFull).to_string();
+    let line = format!("is not known for a part of this step: {why}");
+    assert_eq!(said.matches(&line).count(), 1, "{said}");
+}
+
 /// A disk that does not answer: the readings go on and say so, and neither a stop nor the end of the step waits for it.
 #[test]
 fn a_disk_that_hangs_holds_up_no_reading_no_stop_and_no_end() {

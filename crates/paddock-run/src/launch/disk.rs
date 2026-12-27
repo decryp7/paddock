@@ -166,11 +166,12 @@ pub(super) mod tests {
     use super::*;
     use paddock_testkit::wait::wait_for;
 
-    /// What the disk of the folder `.0` does instead of answering, until its sender is dropped.
-    static HANGS: Mutex<Vec<(PathBuf, std::sync::mpsc::Receiver<()>)>> = Mutex::new(Vec::new());
+    /// What the disk of the folder `.0` does instead of answering: it hangs until its sender is dropped, or gives the error that is sent.
+    static HANGS: Mutex<Vec<(PathBuf, std::sync::mpsc::Receiver<ErrorKind>)>> =
+        Mutex::new(Vec::new());
 
-    /// Lets the disk below `folder` hang until the value is dropped.
-    pub fn hang(folder: &Path) -> Sender<()> {
+    /// Lets the disk below `folder` hang until the value is dropped or has an error for it.
+    pub fn hang(folder: &Path) -> Sender<ErrorKind> {
         let (goes_on, waits) = channel();
         let mut all = HANGS.lock().unwrap();
         all.push((folder.to_path_buf(), waits));
@@ -187,9 +188,11 @@ pub(super) mod tests {
         let at = all.iter().position(|(f, _)| path.starts_with(f))?;
         let (_, waits) = all.remove(at);
         drop(all);
-        // Nothing is ever sent: this returns when the test lets go.
-        assert!(waits.recv().is_err());
-        Some(Ok(()))
+        Some(match waits.recv() {
+            Ok(kind) => Err(kind.into()),
+            // The test has let go.
+            Err(_) => Ok(()),
+        })
     }
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
