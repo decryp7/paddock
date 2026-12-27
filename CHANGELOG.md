@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One build of the developer tool per machine, and one build folder per worktree (roadmap 1778 and 1783)
+
+- `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
+  the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
+- `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
+  `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
+- `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.
+
 ### Services: each answer says what is true (roadmap 1822)
 
 - `paddock-service`, Linux: a unit whose file was removed while its program went on is restarted when it is registered again. Before, `enable --now` left the

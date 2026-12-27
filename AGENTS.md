@@ -110,7 +110,11 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   and records it with an owner record linked to your worktree): `./dev worktree drop` and `clean` remove it with the worktree, and
   `./dev disk clean` empties it when nothing was written in it for 7 days and nobody uses it. A folder you name yourself has no record, which
   is how about 520 GiB piled up (user decision 235): the clean takes it only when it lies directly below `<dev-targets>` and holds nothing but
-  build output. Example: `cargo ... --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it to cargo as `--config build.target-dir='<dir>'`,
+  build output. The push check of your worktree builds in the same folders, so name the workspace as it does: its path without `apps/` or `tools/`
+  (`crates`, `paddock-dev`, `debrief`; the path itself works too). Pass it to cargo as `--config build.target-dir='<dir>'` **behind the last word of the
+  subcommand:** `cargo nextest run --config ...`, `cargo xwin clippy --config ...`, `cargo clippy --config ...`; in front of `nextest` or `xwin` it is lost
+  without a word. The Windows lint has a folder of its own (`build-dir <workspace> --windows-lint`). Example:
+  `cargo clippy --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
@@ -546,7 +550,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 ## Working in parallel (agents)
 
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
-  files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
+  files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`; "Build folders" above says where it stands).
 - Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
   most 100 characters; detail goes in the body). A rejected commit commits nothing and leaves your staged files as they are:
   shorten the subject and commit again, never amend an earlier commit.

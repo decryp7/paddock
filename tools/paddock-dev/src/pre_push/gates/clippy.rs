@@ -1,6 +1,6 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason};
-use super::{Facts, Need, Planned, build_dir, gate, inactive_app, is_gate_workspace, slug, workspaces};
+use super::{Facts, Need, Planned, build_dir, gate, inactive_app, is_gate_workspace, named_build_dir, workspaces};
 use crate::cargo_target;
 use crate::kept_folders::WINDOWS_LINT;
 use serde_json::Value;
@@ -23,10 +23,8 @@ pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Pl
     );
     g.heavy = true;
     // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
-    match (&facts.target_dir, &facts.kept_targets) {
-        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
-        (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(ws))),
-        (None, None) => {}
+    if let Some(dir) = named_build_dir(facts, ws) {
+        g.args = cargo_target::with_target_dir(&g.args, &dir);
     }
     g.progress = super::super::progress::Progress::CargoJson;
     g.build_dir = Some(build_dir(facts, ws, None));
@@ -65,16 +63,11 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
     );
     g.heavy = true;
     g.need = Need::Tool("cargo-xwin".into());
-    match (&facts.target_dir, &facts.kept_targets) {
-        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{WINDOWS_LINT}", dir.trim_end_matches('/'))),
-        (None, Some(k)) => {
-            g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/{WINDOWS_LINT}", k.trim_end_matches('/'), slug(ws)));
-        }
-        // Its own folder beside cargo's default one (`target/xwin`, relative to the row's folder): without it the Windows Clippy built
-        // in `<ws>/target` beside the host Clippy while it locked `<ws>/target/xwin`, and waited inside cargo, where the hang detector
-        // saw no progress (Debrief's row ended hung after 900 s, user decision 756b).
-        (None, None) => g.args = cargo_target::with_target_dir(&g.args, &format!("target/{WINDOWS_LINT}")),
-    }
+    // Its own folder also beside cargo's default one (`target/xwin`, relative to the row's folder): without it the Windows Clippy built
+    // in `<ws>/target` beside the host Clippy while it locked `<ws>/target/xwin`, and waited inside cargo, where the hang detector
+    // saw no progress (Debrief's row ended hung after 900 s, user decision 756b).
+    let dir = named_build_dir(facts, ws).unwrap_or_else(|| "target".into());
+    g.args = cargo_target::with_target_dir(&g.args, &format!("{dir}/{WINDOWS_LINT}"));
     g.progress = super::super::progress::Progress::CargoJson;
     g.build_dir = Some(build_dir(facts, ws, Some(WINDOWS_LINT)));
     Planned::Run(g)
