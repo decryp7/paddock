@@ -291,7 +291,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert_eq!(
         text,
-        "run 7: 1 of 4 jobs failed, 1 cancelled, 0 not finished\n\
+        "run 7: 1 of 4 jobs failed, 0 not measured, 0 not known, 1 cancelled, 1 did not run, 0 not finished\n\
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
@@ -299,9 +299,147 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
-         \x20 all of it: ./dev runs log 7 --job \"crate (linux)\""
+         \x20 all of it: ./dev runs log 7 --job \"crate (linux)\"\n\
+         \n\
+         no test that says it could not look in the 1 whole log that was read; not read: 1 (docs: its log stops before the end of the job)\n\
+         not known whether every test could look: docs: its log stops before the end of the job"
     );
     assert_eq!(value["failed"][0]["step"], "Build");
+}
+
+/// A log with the time of the invented run before each line.
+fn log_of(lines: &[&str]) -> String {
+    lines.iter().map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n")).collect()
+}
+
+const TESTS: [&str; 2] = [
+    "    Starting 2 tests across 1 binary",
+    "     Summary [   0.100s] 2 tests run: 2 passed, 0 skipped",
+];
+const CLOSING: [&str; 2] = [
+    "could not look: shop cart::adds: no gauge here. Next: install one",
+    "::warning::not measured: 1 tests (shop cart::adds); such a test counts as passed here",
+];
+const OVER: &str = "Cleaning up container for job docs";
+
+/// A green run is not "nothing to see" when tests of it looked at nothing, and a log that is cut is no "none".
+#[test]
+fn a_green_run_names_the_tests_that_could_not_look_and_the_logs_that_do_not_say() {
+    let green = |id: u64, name: &str| job(id, name, "success", json!([step("Tests", "success", "10:00:50", "10:02:01")]));
+    let mut f = Fake::default();
+    serve(&mut f, "success", &[green(1, "crate (linux)"), green(2, "docs"), green(3, "apps")]);
+    f.log(1, &log_of(&[&TESTS[..], &CLOSING, &[OVER]].concat()));
+    f.log(2, &log_of(&TESTS));
+    // The third has no log on the server.
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert_eq!(
+        text,
+        "run 7: 0 of 3 jobs failed, 0 not measured, 0 not known, 0 cancelled, 0 did not run, 0 not finished\n\
+         Nothing failed. 1 test could not look. Of 2 jobs it is not known whether every test could look.\n\
+         \n\
+         crate (linux): 1 test could not look\n\
+         \x20 shop cart::adds: no gauge here. Next: install one\n\
+         not known whether every test could look: apps: the server has no log of it\n\
+         not known whether every test could look: docs: its log stops before the end of its test step"
+    );
+    assert_eq!(value["tests"][1]["couldNotLook"][0]["test"], "shop cart::adds");
+    assert_eq!(
+        value["tests"][2]["notKnown"],
+        json!(["its log stops before the end of its test step"])
+    );
+    // The control: a run whose tests all looked says of how much it knows that.
+    f.log(1, &log_of(&[TESTS[0], TESTS[1], OVER]));
+    let text = errors(&mut client(&mut f), RUN, &["crate".into()]).unwrap().1;
+    assert!(
+        text.ends_with("\nno test that says it could not look in the 1 whole log that was read"),
+        "{text}"
+    );
+    assert!(text.contains("\nNothing failed.\n"), "{text}");
+}
+
+/// Each way to end that is no pass has its own word. The server knows only "failure" for the first two.
+#[test]
+fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed() {
+    let mut f = Fake::default();
+    let red = |id: u64, name: &str, word: &str| job(id, name, word, json!([step("Tests", "failure", "10:00:50", "10:02:01")]));
+    let jobs = [red(1, "blind", "failure"), red(2, "red", "failure"), red(3, "odd", "neutral")];
+    serve(&mut f, "failure", &jobs);
+    let left = "##[error]Process completed with exit code 6.";
+    let must = CLOSING[1].replace("::warning::", "::error::");
+    f.log(1, &log_of(&[&TESTS[..], &[CLOSING[0], &must, left]].concat()));
+    let failed = "        FAIL [   0.010s] (1/2) shop::it cart::pays";
+    f.log(2, &log_of(&[TESTS[0], failed, TESTS[1], CLOSING[0], &must, left]));
+    f.log(3, &log_of(&["fine", OVER]));
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(
+        text.starts_with("run 7: 1 of 3 jobs failed, 1 not measured, 1 not known, 0 cancelled"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nblind: not measured, nothing failed: step \"Tests\" says that it could not look\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nred: step \"Tests\" failed\n"), "{text}");
+    assert!(
+        text.contains("\nodd: how it ended is not known: the server calls it \"neutral\"\n"),
+        "{text}"
+    );
+    let endings = |of: &str| {
+        value[of]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j["ending"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (endings("failed"), endings("notMeasuredOrNotKnown")),
+        (vec![json!("failed")], vec![json!("not measured"), json!("not known")])
+    );
+    // Alone it is no failed run, and no good one.
+    let text = errors(&mut client(&mut f), RUN, &["blind".into()]).unwrap().1;
+    assert!(
+        text.contains("\nNo job is known to have failed, but not every job was measured. 1 test could not look.\n"),
+        "{text}"
+    );
+}
+
+/// Real runs, as the server answered: tests that could not look in a green one and in a red one, and a green one whose log is cut.
+#[test]
+fn recorded_runs_say_not_measured_and_not_known() {
+    use crate::ci_runs::replay::{GREEN_BLIND_SHAPE, RUN_TEST_BLIND_SHAPE, dir_of};
+    let of = |shape: &str, run: u64| {
+        let mut f = Fake::from_dir(&dir_of(shape), "example/paddock");
+        errors(&mut client(&mut f), run, &[]).unwrap().1
+    };
+    let text = of(GREEN_BLIND_SHAPE, 12730);
+    assert!(text.starts_with("run 12730: 0 of 20 jobs failed, 0 not measured"), "{text}");
+    assert!(text.contains("\nNothing failed. 17 tests could not look.\n"), "{text}");
+    let jobs: Vec<&str> = text
+        .lines()
+        .filter(|l| l.ends_with(" could not look") && !l.starts_with(' '))
+        .collect();
+    let want = [
+        "crate (ubuntu-latest, 2/3): 15 tests could not look",
+        "crate (ubuntu-latest, 3/3): 1 test could not look",
+        "paddock-dev (macos-latest): 1 test could not look",
+    ];
+    assert_eq!(jobs, want);
+    let why = "\n  paddock-run shim::a_front_that_gets_no_helper_leaves_a_line_too: root is under no limit of processes. Next: ";
+    assert!(text.contains(why) && !text.contains("its reason is not in the log"), "{text}");
+    let text = of(RUN_TEST_BLIND_SHAPE, 12634);
+    assert!(text.starts_with("run 12634: 0 of 1 jobs failed, 1 not measured"), "{text}");
+    assert!(text.contains("but not every job was measured. 2 tests could not look.\n"), "{text}");
+    // The recording is older than the lines with the reasons.
+    assert!(
+        text.contains("::eviction_passes_by_an_entry_that_cannot_be_removed: its reason is not in the log"),
+        "{text}"
+    );
+    let text = of("cut-log-success", 9510);
+    assert!(
+        text.contains("not known whether every test could look: crate (ubuntu-latest, 2/3): its log stops before the end of its test step"),
+        "{text}"
+    );
 }
 
 /// The lines of run 11815, the paths shortened.

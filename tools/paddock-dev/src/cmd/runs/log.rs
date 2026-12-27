@@ -15,7 +15,7 @@ const LOOK: Duration = Duration::from_secs(10);
 
 /// Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this
 /// machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says
-/// only why a run is red, `--program` which programs its steps started and what they used, `--warnings` what it
+/// only why a run is red and which tests could not look, `--program` which programs its steps started and what they used, `--warnings` what it
 /// warned of, `--follow` the new lines of a run that still goes.
 /// Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of
 /// two jobs' lines is only that good.
@@ -28,7 +28,8 @@ pub(crate) struct Args {
     /// Only this job: its name, or a part of it that fits several. Repeatable.
     #[arg(long, value_name = "NAME")]
     job: Vec<String>,
-    /// Why the run is red: each failed job's step, its error, its failed tests and the recorded steps that did not end well.
+    /// Why the run is red: each failed job's step, its error, its failed tests, how the machines were then and the recorded steps that did not end
+    /// well. Also of a green run: the tests that could not look.
     #[arg(long)]
     errors: bool,
     /// The programs each recorded step started: how many, how long, what they used.

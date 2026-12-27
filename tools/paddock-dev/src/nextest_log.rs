@@ -203,6 +203,24 @@ pub fn is_own_line(line: &str) -> bool {
     is_status_line(line) || SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line)
 }
 
+/// Where a run of nextest begins or ends in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// `Starting N tests across ..`
+    Begins,
+    /// The sum of the whole run.
+    Ends,
+}
+
+/// What `line` (ANSI codes removed) bounds, when nextest itself wrote it: what a test printed stands four places further in.
+pub fn bound(line: &str) -> Option<Bound> {
+    if line.starts_with("    Starting ") && STARTING.is_match(line) {
+        return Some(Bound::Begins);
+    }
+    let sum = line.starts_with("     Summary [") && (SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line));
+    sum.then_some(Bound::Ends)
+}
+
 /// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
 /// between a pass and nextest's next line. When none follows, only what nextest indented is known to be the test's: the rest can be the step's own.
 pub fn without_passing_output(lines: Vec<String>) -> Vec<String> {

@@ -9,6 +9,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until
   the disk has it. Each reading of the machine holds the longest answer since the one before (`DiskAnswerMicros`), or how long there has been none
   (`DiskAnswered` is false). Nobody waits for that thread: a disk that hangs holds up neither the readings nor a stop nor the step's end.
+- `paddock-run`: the same thread asks for the free room of the disk, and a thread of its own writes the step's file of what else was busy. Before,
+  the thread that takes the readings did both, so a disk that hung could hold it up.
 - New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so.
 - The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
   a record of version 3 and names both versions.
@@ -16,6 +18,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
   without a reading. One sentence says whether this machine was full, or was not and another one was. It names no cause: that two machines
   share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`).
+- `./dev runs log <run> --errors` names the tests that could not look, each with its reason, also in a run where nothing failed. A job that ended
+  because it could not look is "not measured", and one whose end the server calls by an unknown word is "not known"; both were "failed".
+  Where a log stops too early or has no whole closing line, it is "not known whether every test could look". In `--json`, `failed` holds
+  only jobs that failed; the others are in `notMeasuredOrNotKnown`, the tests in `tests`.
+- The first error of a failed step is the first error that a compiler or a linter gives with its place, and the place stands behind it (roadmap
+  1804). Before, it was the step's last line, for example a warning of cargo about something else.
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 

@@ -17,7 +17,8 @@ use crate::ci_runs::infra::{Classifier, Fault};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, exit_line, first_error, step_lines},
+    step::looks::{Blinds, blinds},
+    step_log::{StepSpan, exit_line, first_error, not_measured, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -32,6 +33,8 @@ use std::path::Path;
 
 /// How many failed tests of a job are named; the rest are counted.
 const TESTS: usize = 20;
+/// How many tests of a job that could not look are named; the rest are counted, and `--json` has them all.
+const BLIND: usize = 60;
 /// How many of the last lines of a running job are shown when the following begins.
 const LAST: usize = 10;
 
@@ -348,11 +351,26 @@ pub struct RedRun {
     pub red: Vec<RedJob>,
 }
 
+/// How a job ended that the server does not call a success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// Something failed.
+    Failed,
+    /// Nothing failed: each step that ended it says that it could not look.
+    NotMeasured,
+    /// The server's word for it is one nobody here knows.
+    NotKnown(String),
+}
+
 /// Why a job is red. Every text is as the log has it: neither masked nor cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedJob {
     /// Its name.
     pub name: String,
+    /// How it ended.
+    pub ending: Ending,
+    /// Its tests that could not look; `None` without its log.
+    pub(crate) blinds: Option<Blinds>,
     /// Its page on the server.
     pub url: String,
     /// The step that failed; `None` when the server lists none.
@@ -436,6 +454,8 @@ fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Resu
         };
         out.push(RedJob {
             name: j.name.clone(),
+            ending: ending_of(j, log, &tests),
+            blinds: log.map(blinds),
             url: j.html_url.clone(),
             step: step.map(|s| s.name.clone()),
             error,
@@ -459,6 +479,82 @@ fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Resu
     };
     let records = red.iter().map(|j| j.id).zip(records).collect();
     Ok((run, all, records))
+}
+
+/// How the red job `j` ended: `tests` is what its log says of its tests.
+fn ending_of(j: &TimedJob, log: Option<&str>, tests: &logfind::Findings) -> Ending {
+    if let JobOutcome::Unknown(word) = &j.outcome {
+        return Ending::NotKnown(format!("the server calls it {word:?}"));
+    }
+    let no_test = tests.failed.is_empty() && tests.vitest_failed.is_empty() && tests.flaky.is_empty() && tests.broken.is_none();
+    let said = |log: &str| !j.failed_spans.is_empty() && j.failed_spans.iter().all(|s| not_measured(log, s));
+    match log {
+        Some(log) if no_test && said(log) => Ending::NotMeasured,
+        _ => Ending::Failed,
+    }
+}
+
+/// What the logs of a run say about tests that could not look, a job each: those of `red` were read, the ones that passed are read here. The
+/// tests of a job that was cancelled or still runs are not among them; the first line of the view counts such jobs.
+fn blinds_of(c: &mut Client<'_>, passed: &[&TimedJob], red: &[RedJob]) -> Vec<(String, Blinds)> {
+    let without = |why: String| Blinds {
+        tests: Vec::new(),
+        not_known: vec![why],
+    };
+    let gone = || without("the server has no log of it".into());
+    let mut out: Vec<(String, Blinds)> = red
+        .iter()
+        .map(|j| (j.name.clone(), j.blinds.clone().unwrap_or_else(gone)))
+        .collect();
+    let names: BTreeMap<u64, &str> = passed.iter().map(|j| (j.id, j.name.as_str())).collect();
+    let ids: Vec<u64> = names.keys().copied().collect();
+    c.each_log(&ids, |id, log| {
+        let read = match log {
+            Ok(Some(log)) => blinds(&log),
+            Ok(None) => gone(),
+            Err(e) => without(format!("its log cannot be read: {e}")),
+        };
+        out.push((names[&id].into(), read));
+    });
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The sentences about them that stand first when no job failed, and the lines.
+fn blind_lines(of: &[(String, Blinds)]) -> (Vec<String>, Vec<String>) {
+    let tests: usize = of.iter().map(|(_, b)| b.tests.len()).sum();
+    let mut lines = Vec::new();
+    for (job, b) in of.iter().filter(|(_, b)| !b.tests.is_empty()) {
+        lines.push(format!("{job}: {} could not look", counted(b.tests.len(), "test", "tests")));
+        lines.extend(b.tests.iter().take(BLIND).map(|t| format!("  {}: {}", t.test, t.why)));
+        if b.tests.len() > BLIND {
+            lines.push(format!("  and {} more tests", b.tests.len() - BLIND));
+        }
+    }
+    let unknown: Vec<String> = of
+        .iter()
+        .filter(|(_, b)| !b.not_known.is_empty())
+        .map(|(job, b)| format!("{job}: {}", b.not_known.join("; ")))
+        .collect();
+    let mut first = Vec::new();
+    if tests > 0 {
+        first.push(format!("{} could not look.", counted(tests, "test", "tests")));
+    } else {
+        let whole = of.iter().filter(|(_, b)| b.not_known.is_empty());
+        let looked = Looked::at(whole, "whole log", "whole logs").without(unknown.iter().cloned());
+        lines.push(looked.none("test that says it could not look"));
+    }
+    if !unknown.is_empty() {
+        let jobs = counted(unknown.len(), "job", "jobs");
+        first.push(format!("Of {jobs} it is not known whether every test could look."));
+        lines.extend(unknown.iter().map(|l| format!("not known whether every test could look: {l}")));
+    }
+    (first, lines)
+}
+
+/// `n` things.
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// When the first failed try of each of the tests `failed` and `flaky` ran. nextest names a failed test again after its sum; that is no try.
@@ -532,10 +628,30 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             red.iter().map(|_| (vec![line.clone()], json!({"notKnown": why}))).collect()
         }
     };
+    let of = chosen(&all, |j| &j.name, wanted)?;
+    let passed: Vec<&TimedJob> = of
+        .iter()
+        .copied()
+        .filter(|j| j.outcome == JobOutcome::Passed && !j.is_caller())
+        .collect();
+    let left_out = of.iter().filter(|j| j.outcome == JobOutcome::Skipped).count();
+    let blinds = blinds_of(c, &passed, &red);
+    let count = |is: &dyn Fn(&Ending) -> bool| red.iter().filter(|j| is(&j.ending)).count();
+    let failed = count(&|e| *e == Ending::Failed);
+    let blind = count(&|e| *e == Ending::NotMeasured);
+    let unknown = count(&|e| matches!(e, Ending::NotKnown(_)));
     let mut text = vec![format!(
-        "run {run}: {} of {jobs} jobs failed, {cancelled} cancelled, {going} not finished",
-        red.len()
+        "run {run}: {failed} of {jobs} jobs failed, {blind} not measured, {unknown} not known, {cancelled} cancelled, {left_out} did not run, \
+         {going} not finished"
     )];
+    let (could_not, blind_text) = blind_lines(&blinds);
+    let none_failed = match (failed, going, blind + unknown + cancelled) {
+        (1.., ..) => None,
+        (0, 1.., _) => Some("Nothing has failed so far."),
+        (0, 0, 1..) => Some("No job is known to have failed, but not every job was measured."),
+        (0, 0, 0) => Some("Nothing failed."),
+    };
+    text.extend(none_failed.map(|none| std::iter::once(none.to_string()).chain(could_not).collect::<Vec<_>>().join(" ")));
     let mut rows = Vec::new();
     for (j, (at_red, machines)) in red.iter().zip(machines) {
         let reason = match &j.error {
@@ -546,10 +662,12 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.push(format!(
             "{}: {}",
             j.name,
-            j.step.as_ref().map_or_else(
-                || "not measured: the server lists no failed step".into(),
-                |s| format!("step {s:?} failed")
-            )
+            match (&j.ending, &j.step) {
+                (Ending::NotKnown(why), _) => format!("how it ended is not known: {why}"),
+                (_, None) => "not measured: the server lists no failed step".into(),
+                (Ending::Failed, Some(s)) => format!("step {s:?} failed"),
+                (Ending::NotMeasured, Some(s)) => format!("not measured, nothing failed: step {s:?} says that it could not look"),
+            }
         ));
         text.push(format!("  {reason}"));
         text.extend(j.script.iter().map(|c| format!("  its script begins with: {c}")));
@@ -579,12 +697,30 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         }
         text.extend(j.programs.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
+        let ending = match &j.ending {
+            Ending::Failed => "failed",
+            Ending::NotMeasured => "not measured",
+            Ending::NotKnown(_) => "not known",
+        };
         rows.push(json!({
-            "job": j.name, "step": j.step, "reason": reason, "seenBefore": j.seen_before(), "failedTests": j.failed,
+            "job": j.name, "ending": ending, "step": j.step, "reason": reason, "seenBefore": j.seen_before(), "failedTests": j.failed,
             "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": j.programs, "log": j.url, "machines": machines,
         }));
     }
-    let value = json!({"run": run, "jobs": jobs, "cancelled": cancelled, "notFinished": going, "failed": rows});
+    text.push(String::new());
+    text.extend(blind_text);
+    let (failed, others): (Vec<Value>, Vec<Value>) = rows.into_iter().partition(|r| r["ending"] == "failed");
+    let blinds: Vec<Value> = blinds
+        .iter()
+        .map(|(job, b)| {
+            let tests: Vec<Value> = b.tests.iter().map(|t| json!({"test": t.test, "why": t.why})).collect();
+            json!({"job": job, "couldNotLook": tests, "notKnown": b.not_known})
+        })
+        .collect();
+    let value = json!({
+        "run": run, "jobs": jobs, "cancelled": cancelled, "didNotRun": left_out, "notFinished": going, "failed": failed,
+        "notMeasuredOrNotKnown": others, "tests": blinds,
+    });
     Ok((value, text.join("\n")))
 }
 

@@ -9,11 +9,13 @@
 //! A step is read in this order, the first that finds a line wins:
 //! 1. the step's own annotation: the last `::error::` or `##[error]` line of the step, other than the runner's generic exit line
 //!    and the `failed (exit N): <command>` wrapper that `./dev` prints after a command;
-//! 2. the last rustc `error[E....]:` line;
-//! 3. the `failed (exit N): <command>` wrapper;
-//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
+//! 2. the first error that a compiler or a linter gives with its place (`error: ..`, and below it ` --> src/a.rs:3:5`), with the place: cargo
+//!    goes on after it, and its last line can be a warning (run 12445);
+//! 3. the last rustc `error[E....]:` line;
+//! 4. the `failed (exit N): <command>` wrapper;
+//! 5. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
 //!    (of a PowerShell error its words, not the place below them);
-//! 5. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
+//! 6. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
 
 use crate::log_text::plain;
 use crate::nextest_log::without_passing_output;
@@ -86,6 +88,16 @@ fn rustc_error(line: &str) -> bool {
     })
 }
 
+/// The first error among `lines` that a compiler or a linter gives with its place, and the place as it stands there.
+pub fn placed_error(lines: &[String]) -> Option<(&str, &str)> {
+    lines.iter().enumerate().find_map(|(at, l)| {
+        let error = l.trim_start();
+        let starts = error.starts_with("error: ") || error.starts_with("error[");
+        let below = starts.then(|| lines[at + 1..].iter().take(2))?;
+        Some((error, below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
+    })
+}
+
 fn clip(s: &str) -> String {
     let s = s.trim();
     s.char_indices()
@@ -120,6 +132,9 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
     if let Some(t) = own(false) {
         return Some(clip(t));
     }
+    if let Some((error, place)) = placed_error(body) {
+        return Some(format!("{} at {}", clip(error), clip(place)));
+    }
     if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
         return Some(clip(l));
     }
@@ -136,6 +151,16 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
         Some(last) => format!("{} (step {step:?} exited with code {code})", clip(last)),
         None => format!("step {step:?} exited with code {code} and printed nothing"),
     })
+}
+
+/// Whether `step` failed because it could not look and says so: its script left with the tool's code for "not measured", and the step's own last
+/// error has these words. The code alone can be another program's.
+pub fn not_measured(log: &str, step: &StepSpan) -> bool {
+    let Some(lines) = step_lines(log, step) else { return false };
+    let Some(exit) = exit_line(&lines) else { return false };
+    let code = format!("{RUNNER_EXIT}{}.", paddock_cli::Exit::NotMeasured as i32);
+    annotation(&lines[exit]).is_some_and(|l| l.trim_end() == code)
+        && error_in(&step.name, &lines).is_some_and(|error| error.contains("not measured"))
 }
 
 /// The first error of a failed job: the error of its first failed step, read from that step's own lines of `log`
@@ -232,6 +257,62 @@ mod tests {
         // What a failed test printed stays.
         let failed = pass.replace("PASS", "FAIL");
         assert_eq!(shown(&[&failed, "::error::why", summary, exit]), "why");
+    }
+
+    /// Run 12445: Clippy's error, then its count, then cargo's own warning as the last line.
+    #[test]
+    fn an_error_with_its_place_beats_what_cargo_prints_after_it() {
+        let s = step("Clippy", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let shown = |lines: &[&str]| {
+            let log: String = lines.iter().map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let first = [
+            "error: use of a disallowed method `a::b`",
+            "    --> shop/src/cart.rs:13:20",
+            "     |",
+        ];
+        let second = ["error: use of a disallowed method `a::c`", "    --> shop/src/cart.rs:25:20"];
+        let count = "error: could not compile `shop` (lib) due to 2 previous errors";
+        let rest = [
+            "warning: build failed, waiting for other jobs to finish...",
+            "warning: `x` (manifest) generated 1 warning",
+        ];
+        let exit = "##[error]Process completed with exit code 101.";
+        let want = "error: use of a disallowed method `a::b` at shop/src/cart.rs:13:20";
+        let log = [&first[..], &second, &[count], &rest, &[exit]].concat();
+        assert_eq!(shown(&log), want);
+        // The line about the command says less than the error; what the step says itself says more.
+        assert_eq!(
+            shown(&[&log[..8], &["::error::failed (exit 101): cargo clippy", exit]].concat()),
+            want
+        );
+        assert_eq!(
+            shown(&[&log[..8], &["::error::the lint list is old", exit]].concat()),
+            "the lint list is old"
+        );
+        // A warning's place is none of an error above it.
+        let far = ["error: something", "", "", "    --> shop/src/cart.rs:1:1", "the last word", exit];
+        assert_eq!(shown(&far), "the last word (step \"Clippy\" exited with code 101)");
+    }
+
+    /// A step that could not look leaves with the tool's own code and says so. Each alone is another thing.
+    #[test]
+    fn a_step_that_could_not_look_is_not_measured_and_no_other() {
+        let s = step("Collect", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let is = |said: &str, code: i32| {
+            let at = "2026-12-09T01:00:01.0Z";
+            let log = format!("{at} {said}\n{at} ##[error]Process completed with exit code {code}.\n");
+            not_measured(&log, &s)
+        };
+        assert!(is("::error::not measured: 2 tests (a b, a c).", 6));
+        assert!(is("::error::check secrets: not measured: no gitleaks", 6));
+        assert!(!is("::error::not measured: 2 tests (a b, a c).", 1));
+        assert!(!is("curl: (6) could not resolve host", 6));
+        assert!(
+            !not_measured("2026-12-09T01:00:01.0Z ::error::not measured: x\n", &s),
+            "it has no end"
+        );
     }
 
     /// Run 11862: PowerShell puts the place and its own words for it below the error, and the last of them says nothing of the cause.

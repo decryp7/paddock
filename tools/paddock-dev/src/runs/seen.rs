@@ -5,7 +5,7 @@
 
 use crate::ci_runs::client::ListedJob;
 use crate::ci_runs::logfind;
-use crate::ci_runs::step_log::{StepSpan, first_error, step_lines};
+use crate::ci_runs::step_log::{StepSpan, first_error, placed_error, step_lines};
 use crate::looked::Looked;
 use std::collections::BTreeSet;
 
@@ -38,16 +38,12 @@ pub fn without_numbers(text: &str) -> String {
     out
 }
 
-/// The first error of a step that a compiler or a linter gives with its place (` --> src/a.rs:3:5`), with the file and without the numbers: the
-/// line that says how many errors there were is the same for all of them.
-fn placed_error(log: &str, step: &StepSpan) -> Option<String> {
+/// The first error of a step with its place, with the file and without the numbers: the line that says how many errors there were is the same
+/// for all of them.
+fn placed(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
-    lines.windows(3).find_map(|l| {
-        let error = l[0].trim_start();
-        let place = l[1..].iter().find_map(|l| l.trim_start().strip_prefix("--> "))?;
-        let starts = error.starts_with("error: ") || error.starts_with("error[");
-        starts.then(|| without_numbers(&format!("{error} at {}", place.replace('\\', "/"))))
-    })
+    let (error, place) = placed_error(&lines)?;
+    Some(without_numbers(&format!("{error} at {}", place.replace('\\', "/"))))
 }
 
 impl Failure {
@@ -67,7 +63,7 @@ impl Failure {
         let first = || Some(without_numbers(&first_error(Some(log), step))).filter(|e| !general.iter().any(|g| e.starts_with(g)));
         Failure {
             tests: tests.into_iter().flatten().collect(),
-            error: step.and_then(|s| placed_error(log, s)).or_else(first).unwrap_or_default(),
+            error: step.and_then(|s| placed(log, s)).or_else(first).unwrap_or_default(),
         }
     }
 

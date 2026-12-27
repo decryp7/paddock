@@ -1,0 +1,21 @@
+2026-12-27T09:07:14.1304550Z Job: test-cache-shadow
+2026-12-27T09:07:18.1591117Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:08:40.7907530Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:08:40.8221521Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-27T09:08:44.8421234Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-27T09:08:45.3924850Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:47.7758435Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:49.2706771Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:49.9156657Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-27T09:08:49.9602173Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:08:50.0342235Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-27T09:08:50.5752056Z ::group::Run ./.gitea/actions/old-versions
+2026-12-27T09:08:50.6079970Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-27T09:08:53.8567551Z ::group::Run ./dev ci test-cache plan --shared
+2026-12-27T09:09:00.2033628Z ::group::Run ./.gitea/actions/job-record
+2026-12-27T09:09:00.2211490Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-27T09:09:00.6988502Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:09:01.9482717Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-27T09:09:03.2825203Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:09:03.2826704Z Cleaning up container for job test cache (shadow report)
+2026-12-27T09:09:06.1820712Z Job succeeded
