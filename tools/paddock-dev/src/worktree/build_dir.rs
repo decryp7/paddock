@@ -112,7 +112,8 @@ fn own_build_folder(dir: &Path, dev_targets: &Path) -> Result<Option<PathBuf>, S
 }
 
 /// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
-/// only touched) and prints its path, nothing else, so `--config build.target-dir="$(./dev worktree build-dir crates)"` works.
+/// only touched) and prints its path, nothing else, for `--config "build.target-dir='$(./dev worktree build-dir crates)'"`
+/// (cargo refuses the path without the inner quotes).
 /// With `windows_lint` it prints the folder of the Windows lint inside it.
 pub fn run(repo: &Repo, workspace: &str, windows_lint: bool, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let (worktree, mut dir) = folder(repo, workspace, env)?;

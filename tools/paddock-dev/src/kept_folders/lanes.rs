@@ -49,8 +49,8 @@ pub fn lane_index(dir: &Path) -> Option<usize> {
 }
 
 /// The Cargo build folders of the lane at `lane`: `<workspace>/target` for each workspace (`crates`, `tools/<name>`, `apps/<name>` with a
-/// `Cargo.toml`, or where that is not known) that has one. This is where `check --pre-push` builds on a working tree (`pre_push::gates`, `{ws}/target`). Never through a
-/// link.
+/// `Cargo.toml`, or where that is not known) that has one. `check --pre-push` built there before roadmap 1783; now it builds in the lane's recorded folders, and here is what
+/// a plain `cargo` leaves. Never through a link.
 pub fn build_folders(lane: &Path) -> Folders {
     let mut out = Folders::default();
     let mut workspaces = vec![lane.join("crates")];

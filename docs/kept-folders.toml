@@ -67,7 +67,7 @@ sites = ["tools/paddock-dev/src/worktree/build_dir.rs", "tools/paddock-dev/src/p
 
 [[entry]]
 id = "ready-check-lane-builds"
-path = "a `merge ready-check` lane's build folders, one per workspace: <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, and its gen-check workspace folders and `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records)"
+path = "a `merge ready-check` lane's build folders, one per workspace: its `worktree build-dir` folders (entry worktree-build), where its rows build, and its gen-check workspace folders (entry gen-check), both found by their owner records; and <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, where the rows built before roadmap 1783"
 shared_by = "one lane and one workspace: the branches one `merge ready-check` run checks in that lane, then the next run that takes the lane (user decision 368: only a lane's first build is cold)"
 key = "the lane and the workspace; never shared by the lanes, because cargo judges a path crate fresh by mtimes and `reset --hard` keeps the mtime of a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the gen-check defect, train ai)"
 lock = "the lane's lock (`<git common dir>/paddock/ready-check/lane-<k>.lock`, paddock_proc::InstanceLock), held by the run for the lane's whole use: the reset, the merge, every row's build and use, and the cap; cargo's own lock beneath it"
