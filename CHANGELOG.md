@@ -12,6 +12,11 @@ Conventional Commits; one semver tag for the whole repo.
 - New `Output::not_known`: the run was ended, and whether the program had stopped is not known, with the reason. `Outcome` has no new case.
 - New `paddock_proc::wait_gone`: waits for the end of programs that were told to end, with one look for all, and names whom it waits for. A CI
   step's abandoned phase and the host clean-up use it; the clean-up no longer calls a process a leak that only ends late.
+- New `paddock_proc::waiting_lock`: the one wait for a lock that another program holds. It names the holder at once and every minute, and ends when the
+  same one has held the lock for 60 minutes. The roadmap (15 s before), the owners of the worktrees (15 s), the notes of a landing (60 s), the installed
+  `run` (120 s), the kept tools of CI (120 s), the remote's refs (10 minutes), the trial clone (20 minutes), the set-up of the Windows files (30
+  minutes), the npm cache (50 minutes) and a worktree's preparation use it. `./dev ci tool-store publish --lock-wait-secs` has no default any more.
+- `paddock_proc::queue_stall` is gone; nothing used it but the wait for a build folder.
 - New `TreeEnding::unread`: why it is not known whether a tree had more programs. An abandoned phase warns about it.
 
 ### Tests: a look at something half made is no fault (roadmap 1821)

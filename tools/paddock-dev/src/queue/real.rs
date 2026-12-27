@@ -21,6 +21,7 @@ use crate::pr::gitea::{Api, Pull, approved_at};
 use crate::pr::labels::{self, LabelSpec};
 use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
 use paddock_cli::{CliError, Report};
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -227,79 +228,24 @@ pub struct GitTrain {
     pub clone_hold: Option<CloneHold>,
 }
 
-/// How long [`GitTrain::open`] waits for another run's hold on the clone: a trial's merge, merge check and push take minutes; a
-/// hold of a run that died is gone with its process, so this only ends a wait behind a run that is still working (ER-32).
-pub const CLONE_LOCK_WAIT: Duration = Duration::from_secs(20 * 60);
-
-/// How often a waiter looks at the held clone lock again.
-const CLONE_LOCK_POLL: Duration = Duration::from_millis(200);
-
 /// The lock file of a clone, in the scratch folder beside `merge`.
 const CLONE_LOCK_FILE: &str = "clone.lock";
 
 /// A hold on the shared trial clone: an advisory file lock, dropped with the process however it ends.
 #[derive(Debug)]
 pub struct CloneHold {
-    _lock: paddock_env::held_lock::HeldLock,
+    _lock: NamedLock,
 }
 
 impl CloneHold {
-    /// Takes the lock of the clone under `scratch`, waiting at most `wait` while another run holds it. The holder writes its process
-    /// id and start time into the file, so the waiter that gives up can name it (ER-27).
-    pub fn take(scratch: &Path, wait: Duration) -> Result<CloneHold, String> {
+    /// Takes the lock of the clone under `scratch`, waiting while another run holds it, `at_most` that long when the caller has a limit.
+    pub fn take(scratch: &Path, at_most: Option<Duration>) -> Result<CloneHold, String> {
         std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
-        let path = scratch.join(CLONE_LOCK_FILE);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| format!("cannot open the clone lock {}: {e}", path.display()))?;
-        let began = std::time::Instant::now();
-        let mut said = false;
-        let mut file = file;
-        loop {
-            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
-            match HeldLock::attempt(file, Mode::Exclusive) {
-                Ok(Attempt::Held(lock)) => {
-                    use std::io::Write;
-                    let started = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs());
-                    let mut f = lock.file();
-                    let _ = lock.file().set_len(0);
-                    let _ = writeln!(f, "pid {} since {started}", std::process::id());
-                    return Ok(CloneHold { _lock: lock });
-                }
-                Ok(Attempt::Busy(back)) => file = back,
-                Err(e) => {
-                    return Err(format!(
-                        "cannot lock the trial clone {}: {e}. Next step: check the folder is on a local disk",
-                        path.display()
-                    ));
-                }
-            }
-            let holder = std::fs::read_to_string(&path).unwrap_or_default();
-            if !said {
-                said = true;
-                eprintln!(
-                    "trial: the clone {} is in use by another run ({}); waiting for it, at most {} s",
-                    scratch.display(),
-                    holder.trim(),
-                    wait.as_secs()
-                );
-            }
-            if began.elapsed() >= wait {
-                return Err(format!(
-                    "the trial clone {} is held by another run ({}) and was not free within {} s. Next step: wait for that run to end, or stop it; the lock goes with its process",
-                    scratch.display(),
-                    holder.trim(),
-                    wait.as_secs()
-                ));
-            }
-            std::thread::sleep(CLONE_LOCK_POLL);
-        }
+        LockWait::new(&scratch.join(CLONE_LOCK_FILE), "a trial")
+            .at_most(at_most)
+            .take(&mut |line| eprintln!("trial: {line}"))
+            .map(|lock| CloneHold { _lock: lock })
+            .map_err(|e| format!("the trial clone {} is not ours yet: {e}", scratch.display()))
     }
 }
 
@@ -310,7 +256,7 @@ impl GitTrain {
     /// The queue's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
     /// planner. Nothing here is the job's own checkout, and nothing in it ever runs.
     pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<GitTrain, String> {
-        GitTrain::open_waiting(url, scratch, token, authed_fetch, allow_file, CLONE_LOCK_WAIT)
+        GitTrain::open_waiting(url, scratch, token, authed_fetch, allow_file, None)
     }
 
     /// [`GitTrain::open`] with the longest wait for another run's hold on the clone given (the tests wait a moment, not minutes).
@@ -322,10 +268,10 @@ impl GitTrain {
         token: Option<String>,
         authed_fetch: bool,
         allow_file: bool,
-        wait: Duration,
+        at_most: Option<Duration>,
     ) -> Result<GitTrain, String> {
         std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
-        let hold = CloneHold::take(scratch, wait)?;
+        let hold = CloneHold::take(scratch, at_most)?;
         let g = GitTrain {
             root: scratch.join("merge"),
             trusted: Some(scratch.join("trusted")),

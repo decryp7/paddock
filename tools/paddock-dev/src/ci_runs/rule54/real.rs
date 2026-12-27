@@ -328,7 +328,7 @@ pub fn run(
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
-    let mut g = GitTrain::open(&url, &scratch, Some(token.clone()), true, false).map_err(fail)?;
+    let mut g = GitTrain::open_waiting(&url, &scratch, Some(token.clone()), true, false, Some(max)).map_err(fail)?;
     g.push_hold = Some(max);
     let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(

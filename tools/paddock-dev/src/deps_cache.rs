@@ -32,8 +32,9 @@ use crate::safe_remove::remove_under;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_env::{There, there};
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use paddock_run::programs::MissReason;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,8 +56,6 @@ const NPM_CI_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const UI_BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long a short helper (`node --version`, the hash, a clone) may run.
 const HELPER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How often a waiter looks at a held lock again.
-const LOCK_POLL: Duration = Duration::from_millis(100);
 
 /// The cache folder below the dev-targets folder.
 pub fn cache_root(dev_targets: &Path) -> PathBuf {
@@ -107,23 +106,27 @@ pub type Markers<'a> = &'a [&'a str];
 pub struct Cache {
     root: PathBuf,
     cap_bytes: u64,
-    /// The longest a waiter waits for a lock another holds (ER-32).
-    wait: Duration,
+    /// The longest a wait for a lock takes in a test.
+    at_most: Option<Duration>,
 }
 
 impl Cache {
     /// The cache at `root` with a cap of `cap_gib` GiB (see [`cap_gib`]).
-    pub fn new(root: PathBuf, cap_gib: u64, wait: Duration) -> Cache {
+    pub fn new(root: PathBuf, cap_gib: u64) -> Cache {
         Cache {
             root,
             cap_bytes: cap_gib.saturating_mul(1 << 30),
-            wait,
+            at_most: None,
         }
     }
 
     /// The same with a cap in bytes (tests).
-    pub fn with_cap_bytes(root: PathBuf, cap_bytes: u64, wait: Duration) -> Cache {
-        Cache { root, cap_bytes, wait }
+    pub fn with_cap_bytes(root: PathBuf, cap_bytes: u64) -> Cache {
+        Cache {
+            root,
+            cap_bytes,
+            at_most: None,
+        }
     }
 
     fn entry_dir(&self, name: &str) -> PathBuf {
@@ -152,36 +155,12 @@ impl Cache {
         Ok(())
     }
 
-    /// Opens (creating) the lock file of `name` and takes it, exclusive or shared, waiting at most `self.wait`.
-    fn lock(&self, name: &str, exclusive: bool) -> Result<HeldLock, String> {
+    /// Takes the lock of `name`, alone or together with others that only read the entry.
+    fn lock(&self, name: &str, exclusive: bool) -> Result<NamedLock, String> {
         let path = self.lock_path(name);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let deadline = Instant::now() + self.wait;
-        let mode = if exclusive { Mode::Exclusive } else { Mode::Shared };
-        let mut file = file;
-        loop {
-            match HeldLock::attempt(file, mode) {
-                Ok(Attempt::Held(held)) => return Ok(held),
-                Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
-                    file = back;
-                    std::thread::sleep(LOCK_POLL);
-                }
-                Ok(Attempt::Busy(_)) => {
-                    return Err(format!(
-                        "another run holds the lock {} and did not finish within {} s. Next: wait for it, or look for a stuck `./dev deps` (its pid is in `./dev worktree list` agents' runs)",
-                        path.display(),
-                        self.wait.as_secs()
-                    ));
-                }
-                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
-            }
-        }
+        let wait = LockWait::new(&path, "./dev deps").at_most(self.at_most);
+        let wait = if exclusive { wait } else { wait.shared() };
+        wait.take(&mut |line| eprintln!("deps: {line}")).map_err(|e| e.to_string())
     }
 
     /// The folders of the entry `name` when it is complete and undamaged; `None` when it is not there or damaged. `Err`: something of it could
@@ -596,7 +575,7 @@ fn cache_for(root: &Path) -> Result<Cache, CliError> {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|g| *g > 0)
         .unwrap_or(DEFAULT_CAP_GIB);
-    Ok(Cache::new(cache_root(&targets), cap, NPM_CI_TIMEOUT + UI_BUILD_TIMEOUT))
+    Ok(Cache::new(cache_root(&targets), cap))
 }
 
 /// The environment variables an npm run keeps besides the restricting ones (as `./dev worktree add`'s install does).

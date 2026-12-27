@@ -20,6 +20,7 @@ use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
 use crate::wait::CurlHttp;
 use paddock_env::{There, there};
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,9 +30,6 @@ pub const GIT_MAX: Duration = Duration::from_secs(600);
 
 /// The lock file, in the repository's common git dir, that the fetch and the remote read of the numbers take turns on.
 pub const REMOTE_LOCK: &str = "paddock-land-remote.lock";
-
-/// The longest a step waits for [`REMOTE_LOCK`]: far above a fetch, a hang detector.
-pub const REMOTE_LOCK_WAIT: Duration = Duration::from_secs(600);
 
 /// The most bytes of a step's log read back for its error line.
 const TAIL: usize = 64 * 1024;
@@ -60,7 +58,7 @@ pub struct Real {
     /// The tools the steps ran since the last [`Ports::take_tools`].
     tools_used: Vec<String>,
     /// How long a step waits for the repository's remote lock ([`Real::remote_lock`]) before it stops with the holder's file named.
-    pub lock_wait: Duration,
+    pub lock_wait: Option<Duration>,
     /// The landing slot this world holds, until it ends (the lock is its field's).
     slot: Option<slot::Slot>,
     /// Notices for the events file ([`Ports::take_notes`]).
@@ -316,7 +314,7 @@ impl Real {
             seq: 0,
             last_log: None,
             tools_used: Vec::new(),
-            lock_wait: REMOTE_LOCK_WAIT,
+            lock_wait: None,
             tree: None,
             quiet: false,
         }
@@ -331,8 +329,8 @@ impl Real {
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
     /// the remote read of the numbering in the preparation thread (and any other landing of this repository) take turns, so neither is
-    /// refused with "cannot lock ref" by the other's ref update. Held for the whole step; waited for at most [`Real::lock_wait`] (ER-32).
-    fn remote_lock(&mut self) -> Result<paddock_env::held_lock::HeldLock, String> {
+    /// refused with "cannot lock ref" by the other's ref update. Held for the whole step.
+    fn remote_lock(&mut self) -> Result<NamedLock, String> {
         let root = self.root.clone();
         let common = self.git_ok(
             "git-common-dir",
@@ -341,24 +339,10 @@ impl Real {
         )?;
         let path = PathBuf::from(common).join(REMOTE_LOCK);
         let started = std::time::Instant::now();
-        let held = crate::waiting_lock::lock_file(
-            &path,
-            self.lock_wait,
-            || {
-                eprintln!(
-                    "land: the remote lock {} is held by another step: waiting for it (at most {} s)",
-                    path.display(),
-                    self.lock_wait.as_secs()
-                )
-            },
-            || {
-                format!(
-                    "another landing step holds the remote lock {} and did not finish within {} s: wait for it to end (it is a fetch or a read of the rule numbers on origin)",
-                    path.display(),
-                    self.lock_wait.as_secs()
-                )
-            },
-        )?;
+        let held = LockWait::new(&path, "./dev land, a read of the remote")
+            .at_most(self.lock_wait)
+            .take(&mut |line| eprintln!("land: {line}"))
+            .map_err(|e| e.to_string())?;
         eprintln!(
             "land: holding the remote lock {} (waited {} ms)",
             path.display(),
@@ -2048,14 +2032,14 @@ mod tests {
                 .contains("NEW-alpha was numbered 130")
         );
         // The lock: held by another step, both calls stop at once (no wait) naming it; released, both run.
-        p.lock_wait = Duration::ZERO;
+        p.lock_wait = Some(Duration::ZERO);
         let held = p.remote_lock().unwrap();
         let fetch = p.fetch().unwrap_err();
         let read = p.taken_rule_numbers().unwrap_err();
         for e in [&fetch, &read] {
-            assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
+            assert!(e.contains(REMOTE_LOCK) && e.contains("a read of the remote"), "{e}");
         }
-        held.release().unwrap();
+        drop(held);
         assert!(p.fetch().is_ok(), "fetch runs once the lock is free");
         assert!(p.taken_rule_numbers().is_ok());
     }
@@ -2079,7 +2063,7 @@ mod tests {
         let logs = tempfile::tempdir().unwrap();
         let dir = d.path();
         let mut p = ports_at(dir, logs.path());
-        p.lock_wait = Duration::ZERO;
+        p.lock_wait = Some(Duration::ZERO);
         let head = git_in(dir, &["rev-parse", "HEAD"]);
         let held = p.remote_lock().unwrap();
         // No placeholder: no lock, nothing read, nothing numbered.
@@ -2096,8 +2080,8 @@ mod tests {
         .unwrap();
         git_in(dir, &["add", "docs/rules.md"]);
         let e = p.number_rules("fix/x", &head).unwrap_err();
-        assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
-        held.release().unwrap();
+        assert!(e.contains(REMOTE_LOCK) && e.contains("a read of the remote"), "{e}");
+        drop(held);
     }
 
     #[test]

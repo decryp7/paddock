@@ -11,6 +11,7 @@ use crate::ci_tool::{ToolCall, tail};
 use crate::pathfind::on_path;
 use crate::run_step::{CAP_GRACE, QUEUE_STALL, ROW_CAP};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
+use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use paddock_run::launch::{By, LogFile, Target};
 use paddock_run::program::{Around, Job};
 use paddock_run::runner::{Given, Over, RunOpts as StepOpts};
@@ -959,6 +960,8 @@ pub struct RealExec {
     pub watchdog: Arc<dyn Watchdog>,
     /// What one started row may run ([`ROW_CAP`]); a test sets a short one.
     pub row_cap: Duration,
+    /// How long another run may honestly hold a build folder: a row of its own to its end ([`ROW_CAP`]) and what it writes down then.
+    pub folder_limit: Duration,
     /// The state folder of this checkout (`<git common dir>/paddock-pre-push`): the history and the build-folder locks live in it. Given
     /// by the caller, never derived from the logs folder (review P2-2: a test's logs folder gave a lock file in `$TMPDIR`).
     pub state: PathBuf,
@@ -996,13 +999,16 @@ impl RealExec {
     /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]).
     /// `Ok(None)` for any other row; `Err` (the row is not measured, with this cause) when the preparation failed: no fallback into the
     /// race the preparation exists to avoid.
-    fn xwin_prepared(&self, gate: &Gate, limits: Limits) -> Result<Option<Vec<(String, String)>>, String> {
+    fn xwin_prepared(&self, gate: &Gate) -> Result<Option<Vec<(String, String)>>, String> {
         if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
             return Ok(None);
         }
         // In the checkout's own state folder (every worktree of the repository shares it, as the build-folder locks of this gate do).
         let lock = self.state.join("xwin-cache.lock");
-        let prepared = super::xwin_env::environment(&lock, limits.stall, &self.stop, &|l| eprintln!("{l}"), || {
+        std::fs::create_dir_all(&self.state).map_err(|e| format!("the state folder {} cannot be made: {e}", self.state.display()))?;
+        let stop = || self.stop.load(Ordering::SeqCst);
+        let wait = LockWait::new(&lock, "cargo xwin env").until(&stop);
+        let prepared = super::xwin_env::environment(wait, &|l| eprintln!("{l}"), || {
             let call = ToolCall::new("cargo")
                 .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
                 .pass(crate::child_env::PASS.iter().copied())
@@ -1025,7 +1031,7 @@ impl RealExec {
     }
 
     /// The command of a row, with its environment.
-    fn call(&self, gate: &Gate, limits: Limits) -> ToolCall {
+    fn call(&self, gate: &Gate) -> ToolCall {
         // Cargo's JSON messages are the progress of a build row (the diagnostics stay rendered on stderr); the command a person re-runs
         // (`Gate::rerun`) has no such flag.
         let gate_args = if gate.progress == Progress::CargoJson && crate::cargo_target::is_cargo(&gate.program) {
@@ -1035,7 +1041,7 @@ impl RealExec {
         };
         // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
         // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
-        let xwin = self.xwin_prepared(gate, limits).ok().flatten();
+        let xwin = self.xwin_prepared(gate).ok().flatten();
         let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
             Some(plain) => plain,
             None => gate_args,
@@ -1286,7 +1292,7 @@ impl Exec for RealExec {
         }
         crate::test_cost::charge_argv("pre_push::exec (gate row)", &gate.program, &gate.args)?;
         // A Windows Clippy row whose environment could not be prepared is not measured, with the cause.
-        self.xwin_prepared(gate, limits)?;
+        self.xwin_prepared(gate)?;
         let _ = std::fs::create_dir_all(&self.logs);
         let log = self.logs.join(format!("{}.log", log_name(&gate.id)));
         // Best-effort: the .id file only helps a reader; a failed write never stops the gate.
@@ -1299,13 +1305,10 @@ impl Exec for RealExec {
         let (build_lock, lock_wait) = match gate.build_dir.as_deref().filter(|_| gate.heavy) {
             Some(dir) => match self.lock_build_folder(dir, &gate.id, limits.stall) {
                 Ok(held) => held,
-                Err(waited) => {
+                Err((waited, why)) => {
                     return Ok(Done {
                         success: false,
-                        how: format!(
-                            "its build folder is in use by another run of this checkout, which is past its row cap or unknown; waited {} s",
-                            waited.as_secs()
-                        ),
+                        how: format!("its build folder is in use by another run of this checkout: {why}"),
                         tail: String::new(),
                         log: None,
                         timing: Some(Timing {
@@ -1318,7 +1321,7 @@ impl Exec for RealExec {
             },
             None => (BuildLock { held: None }, Duration::ZERO),
         };
-        let call = self.call(gate, limits);
+        let call = self.call(gate);
         let file = (self.open_log)(&log).map_err(|e| format!("the log of the row cannot be made ({}: {e})", log.display()))?;
         // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
         // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
@@ -1450,64 +1453,10 @@ fn row_cap_verdict(active_for: Duration, cap: Duration) -> Option<Stuck> {
     })
 }
 
-/// Seconds since the Unix epoch.
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// How the lock file of a build folder is opened: for writing, not for appending. A Windows append-only handle has no right to change
-/// the file's length, so `set_len(0)` failed there and the second record was written after the first: waiters read the old holder's
-/// pid and time (train 19 trial, run 8560: the restamp test failed on both tries).
-fn lock_file_options() -> std::fs::OpenOptions {
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true);
-    o
-}
-
-/// Writes `pid`, the time and the step into the lock file just taken, for the waiters to read, as the whole content of the file. A
-/// failure is returned for the caller to say: a waiter that finds no record sees a holder it knows nothing about, which is not live.
-fn write_holder_record(file: &std::fs::File, id: &str, now: u64) -> std::io::Result<()> {
-    use std::io::{Seek, SeekFrom, Write};
-    file.set_len(0)?;
-    let mut f = file;
-    f.seek(SeekFrom::Start(0))?;
-    f.write_all(format!("{}\n{}\n{}\n", std::process::id(), now, id).as_bytes())
-}
-
-/// [`write_holder_record`], and a line in the log when it failed (ER-27): the step still runs, the waiters just cannot judge it.
-fn write_holder_record_or_say(file: &std::fs::File, id: &str, now: u64) {
-    if let Err(e) = write_holder_record(file, id, now) {
-        eprintln!(
-            "pre-push: {id}: the holder record of the build folder lock could not be written ({e}); a waiter will see a holder it knows nothing about. Next step: none needed, the step runs."
-        );
-    }
-}
-
-/// The picture a waiter has of a build folder's holder from its record (`pid`, start time, step id): the holder is live while it is
-/// inside `cap`, the bound its own row lives under. An empty or unreadable record is a holder nobody knows (not live, no change).
-fn build_holder_view(record: &str, now: u64, cap: Duration) -> paddock_proc::queue_stall::QueueView {
-    use paddock_proc::queue_stall::{Holder, QueueView, within_cap};
-    let mut lines = record.lines();
-    let pid = lines.next().and_then(|l| l.trim().parse::<u32>().ok());
-    let epoch = lines.next().and_then(|l| l.trim().parse::<u64>().ok());
-    let name = lines.next().unwrap_or("another run of this checkout").to_string();
-    let Some(pid) = pid else { return QueueView::default() };
-    QueueView {
-        position: 0,
-        holders: vec![Holder { name, pid, epoch }],
-        live: within_cap(epoch, now, cap),
-    }
-}
-
 /// A held advisory lock on a build folder; dropping it (or the process ending) releases it.
 pub struct BuildLock {
-    /// The locked file: held for its lock, and where the holder's record is kept.
-    held: Option<paddock_env::held_lock::HeldLock>,
+    held: Option<NamedLock>,
 }
-
-impl BuildLock {}
 
 impl RealExec {
     /// The lock file of a build folder: in the state folder beside the gate logs, so every push of this checkout names the same file
@@ -1518,51 +1467,41 @@ impl RealExec {
             .join(format!("{}.lock", log_name(&self.root.join(dir).to_string_lossy())))
     }
 
-    /// Takes the lock of build folder `dir` for step `id`, waiting while another run holds it (the wait is never run time). The holder writes who it is and when it took the lock into the file, and the waiter judges the wait
-    /// like every other wait of the gate ([`paddock_proc::queue_stall`]): a holder inside its own row cap is progress, a new holder is
-    /// progress, and the same holder past its cap for `stall` ends the wait. `Ok` carries the lock and how long it waited; `Err` how
-    /// long it waited before giving up (a stall, or the person stopped the push).
-    fn lock_build_folder(&self, dir: &str, id: &str, stall: Duration) -> Result<(BuildLock, Duration), Duration> {
+    /// Takes the lock of build folder `dir` for step `id`, waiting while another run holds it (the wait is never run time). One holder may keep
+    /// it for a whole row and `stall` after that. `Ok` carries the lock and how long it waited; `Err` how long it waited before giving up,
+    /// and why (the limit, or the person stopped the push).
+    fn lock_build_folder(&self, dir: &str, id: &str, stall: Duration) -> Result<(BuildLock, Duration), (Duration, String)> {
         let path = self.build_lock_path(dir);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let Ok(file) = lock_file_options().open(&path) else {
-            eprintln!(
-                "pre-push: no lock file for the build folder {dir} ({}): the step runs without it",
-                path.display()
-            );
-            return Ok((BuildLock { held: None }, Duration::ZERO));
-        };
         let began = Instant::now();
-        let mut clock = paddock_proc::queue_stall::StallClock::new(stall, 0);
         let mut said = false;
-        let mut file = file;
-        loop {
-            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
-            match HeldLock::attempt(file, Mode::Exclusive) {
-                Ok(Attempt::Held(lock)) => {
-                    let waited = began.elapsed();
-                    if said {
-                        eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
-                    }
-                    write_holder_record_or_say(lock.file(), id, unix_now());
-                    return Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }));
-                }
-                Ok(Attempt::Busy(back)) => file = back,
-                // The OS does not do advisory locks here: cargo's own lock serialises, as before.
-                Err(_) => return Ok((BuildLock { held: None }, Duration::ZERO)),
-            }
-            if !said {
+        let stop = || self.stop.load(Ordering::SeqCst);
+        let taken = LockWait::new(&path, id)
+            .holder_limit(self.folder_limit + stall)
+            .until(&stop)
+            .take(&mut |line| {
                 said = true;
-                eprintln!("pre-push: the build folder {dir} is in use by another run; waiting for it before the step starts");
+                eprintln!("pre-push: {id}: the build folder {dir} is in use: {line}");
+            });
+        let waited = began.elapsed();
+        match taken {
+            Ok(lock) => {
+                if said {
+                    eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
+                }
+                Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }))
             }
-            let view = build_holder_view(&std::fs::read_to_string(&path).unwrap_or_default(), unix_now(), ROW_CAP + CAP_GRACE);
-            let quiet = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
-            if clock.observe(&view, quiet).is_some() || self.stop.load(Ordering::SeqCst) {
-                return Err(began.elapsed());
+            // Without a lock file cargo's own lock serialises, as before.
+            Err(NotTaken::Unusable { why, .. }) => {
+                eprintln!(
+                    "pre-push: no lock for the build folder {dir} ({}: {why}): the step runs without it",
+                    path.display()
+                );
+                Ok((BuildLock { held: None }, Duration::ZERO))
             }
-            std::thread::sleep(Duration::from_millis(250));
+            Err(why @ (NotTaken::Held { .. } | NotTaken::Stopped { .. })) => Err((waited, why.to_string())),
         }
     }
 
@@ -1776,55 +1715,6 @@ mod tests {
         );
     }
 
-    /// The build folder's holder is read from its record: live while inside the row cap, unknown (not live, no holder) for an empty or
-    /// unreadable record, and not live past the cap.
-    #[test]
-    fn the_build_folder_holder_is_read_from_its_record() {
-        let cap = ROW_CAP + CAP_GRACE;
-        let fresh = build_holder_view("4242\n1000\nclippy apps/dyno\n", 1000 + 3000, cap);
-        assert!(
-            fresh.live && fresh.holders[0].pid == 4242 && fresh.holders[0].name == "clippy apps/dyno",
-            "{fresh:?}"
-        );
-        let old = build_holder_view("4242\n1000\nclippy apps/dyno\n", 1000 + cap.as_secs(), cap);
-        assert!(
-            !old.live && old.holders.len() == 1,
-            "past its cap the holder is not trusted: {old:?}"
-        );
-        for none in ["", "not a pid\n", "\n\n"] {
-            let v = build_holder_view(none, 5000, cap);
-            assert!(!v.live && v.holders.is_empty(), "{none:?}: {v:?}");
-        }
-    }
-
-    /// The Windows cause of the restamp test's failure: an append-only handle may not shorten the file there, so the second record
-    /// went after the first. The lock file is opened for writing, never for appending (the options carry no `append`); this runs on
-    /// every OS, because the Debug text of the options is the one place the flag can be read back.
-    #[test]
-    fn the_lock_file_is_opened_for_writing_not_for_appending() {
-        let shown = format!("{:?}", lock_file_options());
-        assert!(shown.contains("append: false") && shown.contains("write: true"), "{shown}");
-    }
-
-    /// A record left by an earlier holder is replaced whole, however long it was, and a failed write is returned, not swallowed.
-    #[test]
-    fn a_holder_record_replaces_an_older_longer_one_and_a_failed_write_is_reported() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("f.lock");
-        std::fs::write(&path, "4242\n999\na much longer step name than the new one\n").unwrap();
-        let file = lock_file_options().open(&path).unwrap();
-        write_holder_record(&file, "x", 5_000).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            format!("{}\n5000\nx\n", std::process::id())
-        );
-        let read_only = std::fs::File::open(&path).unwrap();
-        assert!(
-            write_holder_record(&read_only, "x", 6_000).is_err(),
-            "a handle that cannot write says so"
-        );
-    }
-
     #[test]
     fn load_comes_out_of_both_uptime_formats() {
         assert_eq!(parse_load("16:09  up 17:24, 1 user, load averages: 21.92 22.50 17.34"), Some(21.92));
@@ -1848,6 +1738,7 @@ mod tests {
                 wrapper: crate::local_sccache::Lazy::off(),
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
+                folder_limit: ROW_CAP + CAP_GRACE,
                 state: dir.join("state"),
                 open_log: |log| std::fs::File::create(log),
                 around: crate::run_step::around_in(dir),
@@ -2488,16 +2379,13 @@ mod tests {
             let mut g = gate("clippy a", "");
             g.program = "cargo".into();
             g.heavy = true;
-            let limits = Limits {
-                stall: Duration::from_secs(60),
-            };
-            let plain = ex.call(&g, limits).child_env(&ex.env);
+            let plain = ex.call(&g).child_env(&ex.env);
             assert!(
                 plain.iter().all(|(k, _)| !SIZING.contains(&k.as_str())),
                 "a number of ours reached the row: {plain:?}"
             );
             ex.env.insert("CARGO_BUILD_JOBS".into(), "7".into());
-            let own = ex.call(&g, limits).child_env(&ex.env);
+            let own = ex.call(&g).child_env(&ex.env);
             assert!(
                 own.contains(&("CARGO_BUILD_JOBS".into(), "7".into())),
                 "the caller's own value passes: {own:?}"
@@ -2515,10 +2403,7 @@ mod tests {
             let mut g = gate("clippy a", "");
             g.program = "cargo".into();
             g.args = crate::cargo_target::with_target_dir(&["clippy".to_string()], "/t");
-            let limits = Limits {
-                stall: Duration::from_secs(60),
-            };
-            let env_of = |ex: &RealExec| ex.call(&g, limits).child_env(&ex.env);
+            let env_of = |ex: &RealExec| ex.call(&g).child_env(&ex.env);
             let plain = env_of(&ex);
             assert!(
                 plain.iter().all(|(k, _)| k != "CARGO_TARGET_DIR" && k != "RUSTC_WRAPPER"),
@@ -2534,7 +2419,7 @@ mod tests {
             // A gate that is not cargo (conformance, a script) is never wrapped.
             let mut s = gate("conformance", "true");
             s.heavy = true;
-            let sh = ex.call(&s, limits).child_env(&ex.env);
+            let sh = ex.call(&s).child_env(&ex.env);
             assert!(sh.iter().all(|(k, _)| k != "RUSTC_WRAPPER"), "{sh:?}");
         }
 
@@ -2623,16 +2508,13 @@ mod tests {
                 bin: "/x/sccache".into(),
                 vars: vec![("RUSTC_WRAPPER".into(), "/x/sccache".into())],
             });
-            let limits = Limits {
-                stall: Duration::from_secs(60),
-            };
             let mut g = gate("conformance-tests", "true");
             g.heavy = true;
             g.env.push(("PADDOCK_GATE_TARGET_DIR".into(), "/t/x".into()));
-            let with = ex.call(&g, limits).child_env(&ex.env);
+            let with = ex.call(&g).child_env(&ex.env);
             assert!(with.contains(&("RUSTC_WRAPPER".into(), "/x/sccache".into())), "{with:?}");
             g.env.clear();
-            let without = ex.call(&g, limits).child_env(&ex.env);
+            let without = ex.call(&g).child_env(&ex.env);
             assert!(
                 without.iter().all(|(k, _)| k != "RUSTC_WRAPPER"),
                 "a gate with no folder is never wrapped: {without:?}"
@@ -2961,7 +2843,8 @@ mod tests {
         #[test]
         fn a_row_waits_for_its_build_folder_before_it_starts() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path());
+            let mut ex = real(d.path());
+            ex.folder_limit = Duration::ZERO;
             let mut g = gate("clippy a", "true");
             g.build_dir = Some("tgt/a".into());
             let lock_path = ex.build_lock_path("tgt/a");

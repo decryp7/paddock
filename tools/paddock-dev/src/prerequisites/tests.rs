@@ -8,7 +8,6 @@ use super::{lock, ready_locked};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
 /// A register of invented entries, one of each kind: a keyed eager one, a dependent on-demand one, a self-checking one and a machine tool.
 const REG: &str = r#"
@@ -437,7 +436,7 @@ fn a_second_preparer_waits_for_the_lock_then_finds_everything_current() {
         let runs: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
-                    let lines = ready_locked(&r, &ids(&["base", "built"]), h, s, Duration::from_secs(60), &|_| {}).unwrap();
+                    let lines = ready_locked(&r, &ids(&["base", "built"]), h, s, &|_| {}).unwrap();
                     lines.iter().filter(|l| l.verdict == Verdict::Prepared).count()
                 })
             })
@@ -450,18 +449,19 @@ fn a_second_preparer_waits_for_the_lock_then_finds_everything_current() {
 }
 
 #[test]
-fn the_lock_is_exclusive_bounded_and_released_on_drop() {
+fn the_worktrees_lock_has_one_holder_that_names_itself() {
     let d = tempfile::tempdir().unwrap();
-    let held = lock(d.path(), Duration::from_secs(5)).unwrap();
-    let started = std::time::Instant::now();
-    let err = lock(d.path(), Duration::from_millis(50)).unwrap_err();
-    assert!(err.contains("holds") && err.contains("Next: wait"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(5), "the wait is bounded by its maximum");
+    let held = lock(d.path(), &|_| {}).unwrap();
+    let file = d.path().join("ready.lock");
+    let another = || {
+        paddock_proc::waiting_lock::LockWait::new(&file, "another")
+            .at_most(std::time::Duration::ZERO)
+            .take(&mut |_| {})
+    };
+    let err = another().unwrap_err().to_string();
+    assert!(err.contains("`./dev worktree ready`") && err.contains("Next:"), "{err}");
     drop(held);
-    assert!(
-        lock(d.path(), Duration::from_millis(50)).is_ok(),
-        "released when the holder is dropped"
-    );
+    assert!(another().is_ok(), "released when the holder is dropped");
 }
 
 // ---- the real host --------------------------------------------------------------------------------------------------------------

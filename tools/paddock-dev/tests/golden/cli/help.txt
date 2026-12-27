@@ -541,7 +541,7 @@ Options:
       --replace
           Replace an entry that is there (a reader found it unusable)
       --lock-wait-secs <LOCK_WAIT_SECS>
-          How long to wait for another writer's lock, in seconds [default: 120]
+          The longest to wait for another writer's lock, in seconds. Without it the wait lasts as long as a writer honestly works
   -h, --help
           Print help
 

@@ -6,7 +6,7 @@
 //! `/sccache/paddock-dev-tools/<hash>/<files of the tool's cache entry>`, so no runner mount changes. It is kept by the one producer,
 //! the plan job (ER-51):
 //!
-//!  - owner: an entry is written by this command only, and the lock names its holder (`.lock-owner`: pid, run, job, time);
+//!  - owner: an entry is written by this command only, and the lock names its holder (`.lock.holder`);
 //!  - lock: one writer at a time, a kernel file lock (`<store>/.lock`) that goes with the process, so a crashed writer leaves none;
 //!  - atomic: an entry is built in a temp folder of the store and renamed into place, so a reader never sees half an entry; a
 //!    reader copies the entry into its own `~/.paddock-dev/bin/<hash>` and runs that copy (ADR 0111: never the shared file), and
@@ -22,8 +22,8 @@
 use crate::safe_remove;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_env::{There, there};
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -69,9 +69,9 @@ struct PublishArgs {
     /// Replace an entry that is there (a reader found it unusable).
     #[arg(long)]
     replace: bool,
-    /// How long to wait for another writer's lock, in seconds.
-    #[arg(long, default_value_t = 120)]
-    lock_wait_secs: u64,
+    /// The longest to wait for another writer's lock, in seconds. Without it the wait lasts as long as a writer honestly works.
+    #[arg(long)]
+    lock_wait_secs: Option<u64>,
 }
 
 /// What a publish did.
@@ -94,8 +94,8 @@ pub struct Limits {
     pub entries: usize,
     /// Most bytes over all entries.
     pub bytes: u64,
-    /// Longest wait for the writer lock.
-    pub lock_wait: Duration,
+    /// Longest wait for the writer lock, when the caller sets one.
+    pub lock_wait: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -104,7 +104,7 @@ impl Default for Limits {
             entry_bytes: MAX_ENTRY_BYTES,
             entries: MAX_ENTRIES,
             bytes: MAX_BYTES,
-            lock_wait: Duration::from_secs(120),
+            lock_wait: None,
         }
     }
 }
@@ -134,43 +134,12 @@ fn touch(dir: &Path) {
     }
 }
 
-/// The writer lock: the kernel's file lock on `<store>/.lock` plus an owner note beside it. Released when dropped.
-struct WriterLock {
-    _lock: HeldLock,
-}
-
-impl WriterLock {
-    fn take(store: &Path, wait: Duration, owner: &str) -> Result<WriterLock, String> {
-        let path = store.join(".lock");
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|e| format!("cannot open the store lock {}: {e}", path.display()))?;
-        let t0 = Instant::now();
-        let mut file = file;
-        let lock = loop {
-            match HeldLock::attempt(file, Mode::Exclusive) {
-                Ok(Attempt::Held(held)) => break held,
-                Ok(Attempt::Busy(back)) => {
-                    file = back;
-                    if t0.elapsed() >= wait {
-                        return Err(format!(
-                            "another writer held the store lock {} for {} s",
-                            path.display(),
-                            wait.as_secs()
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
-            }
-        };
-        // The owner note is information for a person who asks who holds the store; the lock itself is the kernel's.
-        let _ = fs::write(store.join(".lock-owner"), owner);
-        Ok(WriterLock { _lock: lock })
-    }
+/// Takes the writer lock of the store.
+fn writer_lock(store: &Path, at_most: Option<Duration>, owner: &str) -> Result<NamedLock, String> {
+    LockWait::new(&store.join(".lock"), owner)
+        .at_most(at_most)
+        .take(&mut |line| eprintln!("dev-tool-store: {line}"))
+        .map_err(|e| e.to_string())
 }
 
 /// Removes `target` below `store` through the one deleting path of `tools/` (`safe_remove`, tests/it/safe_remove_lint.rs): strictly
@@ -219,7 +188,7 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         ));
     }
     fs::create_dir_all(store).map_err(|e| format!("cannot make the store {}: {e}", store.display()))?;
-    let _lock = WriterLock::take(store, limits.lock_wait, owner)?;
+    let _lock = writer_lock(store, limits.lock_wait, owner)?;
     let entry = store.join(hash);
     // The lock is held: what is there now is there until the end.
     let there_is = match there(entry.metadata()) {
@@ -297,14 +266,12 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
                 .or_else(|| env(PADDOCK_DEV_TOOL_STORE.name).filter(|s| !s.is_empty()).map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE));
             let owner = format!(
-                "pid {} run {} job {} unix {}\n",
-                std::process::id(),
+                "run {} job {}",
                 env("GITHUB_RUN_ID").unwrap_or_default(),
-                env("GITHUB_JOB").unwrap_or_default(),
-                SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+                env("GITHUB_JOB").unwrap_or_default()
             );
             let limits = Limits {
-                lock_wait: Duration::from_secs(p.lock_wait_secs),
+                lock_wait: p.lock_wait_secs.map(Duration::from_secs),
                 ..Limits::default()
             };
             let t0 = Instant::now();
@@ -364,7 +331,7 @@ mod tests {
             entry_bytes: 1000,
             entries: 2,
             bytes: 10_000,
-            lock_wait: Duration::from_millis(300),
+            lock_wait: Some(Duration::ZERO),
         }
     }
 
@@ -392,7 +359,7 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(names.iter().all(|n| n == H1 || n == ".lock" || n == ".lock-owner"), "{names:?}");
+        assert!(names.iter().all(|n| n == H1 || n == ".lock"), "{names:?}");
     }
 
     #[test]
@@ -545,16 +512,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = t.path().join("tools");
         fs::create_dir_all(&store).unwrap();
-        let held = WriterLock::take(&store, Duration::from_millis(100), "holder").unwrap();
+        let held = writer_lock(&store, None, "holder").unwrap();
         let from = tool(t.path(), b"b");
         let e = publish(&store, H1, &from, false, lim(), "o").unwrap_err();
-        assert!(e.contains("held the store lock"), "{e}");
-        assert!(!store.join(H1).try_exists().unwrap());
-        assert_eq!(
-            fs::read_to_string(store.join(".lock-owner")).unwrap(),
-            "holder",
-            "the lock names its holder"
+        assert!(
+            e.contains(".lock is held by") && e.contains("`holder`"),
+            "the lock names its holder: {e}"
         );
+        assert!(!store.join(H1).try_exists().unwrap());
         drop(held);
         // Positive control: once released, the same publish works.
         assert!(matches!(
@@ -572,7 +537,7 @@ mod tests {
                 from: t.path().to_path_buf(),
                 store: Some(t.path().join("s")),
                 replace: false,
-                lock_wait_secs: 1,
+                lock_wait_secs: Some(1),
             }),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());

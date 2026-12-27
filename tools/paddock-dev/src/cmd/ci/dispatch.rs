@@ -271,8 +271,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest).
     if let Some((g, trial_ref)) = &trial
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
-        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, crate::queue::real::CLONE_LOCK_WAIT)
-            .and_then(|_held| trial::delete(g, trial_ref))
+        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, None).and_then(|_held| trial::delete(g, trial_ref))
     {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
@@ -443,9 +442,11 @@ fn trial_merge(
         eprintln!("::error::trial: {why}");
         CliError::failure(why).with_hint("Check the branch name, GITEA_TOKEN's write scope and the network.")
     };
-    let mut g = GitTrain::open(&url, &scratch, Some(token.to_string()), true, false).map_err(fail)?;
-    // The trial's push holds while Gitea is down for at most this command's own --max (already validated by parse_request).
-    g.push_hold = crate::wait::parse_duration(&a.max).ok();
+    // The trial waits for its clone, and its push holds while Gitea is down, for at most this command's own --max (already validated by
+    // parse_request).
+    let max = crate::wait::parse_duration(&a.max).ok();
+    let mut g = GitTrain::open_waiting(&url, &scratch, Some(token.to_string()), true, false, max).map_err(fail)?;
+    g.push_hold = max;
     // The trial runs no code of the branch: generator checks and the member gate need a checkout.
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(

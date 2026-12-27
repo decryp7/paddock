@@ -73,7 +73,6 @@ mod login;
 mod look;
 pub mod own;
 mod owner;
-pub mod queue_stall;
 #[cfg(any(test, feature = "test-support"))]
 pub mod recorded;
 mod run;
@@ -91,6 +90,7 @@ mod sys;
 mod tree;
 mod usage;
 mod waited;
+pub mod waiting_lock;
 mod warm;
 mod watch;
 

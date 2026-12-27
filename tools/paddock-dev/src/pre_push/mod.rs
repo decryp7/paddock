@@ -689,6 +689,7 @@ fn command_in(
             Some(Arc::new(history::History::new(state.join("step-history.jsonl")))),
         )),
         row_cap: ROW_CAP,
+        folder_limit: ROW_CAP + crate::run_step::CAP_GRACE,
         state: state.clone(),
         // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
         open_log: |log| std::fs::File::create(log),

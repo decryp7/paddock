@@ -11,7 +11,7 @@
 //! - `./dev worktree ready [--needs <id>,...]` by hand.
 //!
 //! The lock is `<git dir of the worktree>/paddock-ready/ready.lock` (kernel file lock, [`std::fs::File::try_lock`]), held for a whole run so
-//! two preparers of one worktree never make a prerequisite twice; the second finds it current. It is waited for at most [`LOCK_WAIT`] and
+//! two preparers of one worktree never make a prerequisite twice; the second finds it current. It is waited for by [`paddock_proc::waiting_lock`] and
 //! never taken while holding a cache's per-key lock (ER-43): a setup takes those inside its own process. Stamps (the content key of
 //! the last good setup) live beside it. Commands inherit the caller's environment (ER-47); a machine tool is checked and named, never
 //! installed (ER-14); nothing is written outside the worktree or a cache that has its own entry (ER-51).
@@ -22,7 +22,7 @@ pub mod run;
 
 use clap::Args;
 use paddock_cli::{CliError, Report};
-use paddock_env::held_lock::HeldLock;
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use registry::Registry;
 use run::{Host, Verdict};
 use serde_json::json;
@@ -30,9 +30,6 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The longest a second preparer waits for the worktree's lock: the `./dev` build wait (60 minutes), the longest wait this tool has. A hang
-/// detector, not a speed limit (ER-12).
-pub const LOCK_WAIT: Duration = Duration::from_secs(60 * 60);
 /// The longest one setup runs: a cold `npm ci` and the ui build, with the same wait for the cache's lock (`deps_cache` waits at most
 /// `NPM_CI_TIMEOUT + UI_BUILD_TIMEOUT`); a hang detector.
 const SETUP_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -60,35 +57,17 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir.trim()).join(STATE))
 }
 
-/// Takes the exclusive lock of `dir`, waiting at most `wait` and polling (never blocking forever, ER-32). The returned file holds the
-/// lock until it is dropped (a [`HeldLock`]: unlocked before it closes, user decision 747).
-pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
+/// Takes the lock of `dir`; `log` hears whom it waits for.
+pub fn lock(dir: &Path, log: &dyn Fn(&str)) -> Result<NamedLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    let path = dir.join("ready.lock");
-    crate::waiting_lock::lock_file(
-        &path,
-        wait,
-        || {},
-        || {
-            format!(
-                "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
-                path.display(),
-                wait.as_secs()
-            )
-        },
-    )
+    LockWait::new(&dir.join("ready.lock"), "./dev worktree ready")
+        .take(&mut |line| log(line))
+        .map_err(|e| e.to_string())
 }
 
-/// Makes what `ids` reach ready under the worktree's lock with `host`, the lock waited for at most `wait`.
-pub fn ready_locked(
-    reg: &Registry,
-    ids: &[String],
-    host: &dyn Host,
-    state: &Path,
-    wait: Duration,
-    log: &dyn Fn(&str),
-) -> Result<Vec<run::Line>, String> {
-    let _held = lock(state, wait)?;
+/// Makes what `ids` reach ready under the worktree's lock with `host`.
+pub fn ready_locked(reg: &Registry, ids: &[String], host: &dyn Host, state: &Path, log: &dyn Fn(&str)) -> Result<Vec<run::Line>, String> {
+    let _held = lock(state, log)?;
     run::ready(reg, ids, host, log)
 }
 
@@ -200,7 +179,7 @@ pub fn ready_in(root: &Path, extra: &[String], eager: bool, log: &dyn Fn(&str)) 
         root: root.to_path_buf(),
         state: state.clone(),
     };
-    let lines = ready_locked(&reg, &ids, &host, &state, LOCK_WAIT, log)?;
+    let lines = ready_locked(&reg, &ids, &host, &state, log)?;
     Ok(Some((reg, lines)))
 }
 

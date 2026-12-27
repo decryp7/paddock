@@ -21,23 +21,19 @@ use crate::check::config::Config;
 use crate::check::inline_waiver::CommentView;
 use crate::check::tree::Tree;
 use paddock_cli::{CliError, Exit, Report};
-use paddock_env::held_lock::HeldLock;
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use paddock_proc::{Limits, command as program, run_bounded};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::Duration;
 
 /// The most that one answer of Clippy may hold; an answer that is cut there lacks its end, and [`said`] refuses it.
 const MAX_OUTPUT: usize = 256 << 20;
 
 /// How many of the last lines of a run that failed are shown. A number of its own: a check does not use `crate::ci_tool` (C178, layers.toml).
 const TAIL_LINES: usize = 40;
-
-/// How long one look waits for another in the same folder. A cold one takes well under a minute here (docs/benchmarks.md).
-const WAIT: Duration = Duration::from_secs(600);
 
 /// The target that `--windows` reads.
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
@@ -262,17 +258,11 @@ impl Clippy<'_> {
     }
 
     /// The folder for this look alone.
-    fn lock(&self, wait: Duration) -> Result<HeldLock, String> {
+    fn lock(&self) -> Result<NamedLock, String> {
         std::fs::create_dir_all(&self.target).map_err(|why| format!("{} can't be made: {why}", self.target.display()))?;
-        let file = self.target.join("look.lock");
-        let waits = || eprintln!("dropped-errors: another look uses {}; waiting for it", self.target.display());
-        crate::waiting_lock::lock_file(&file, wait, waits, || {
-            format!(
-                "another look has held {} for {} s: end it, or give another `--target-dir`",
-                file.display(),
-                wait.as_secs()
-            )
-        })
+        LockWait::new(&self.target.join("look.lock"), "a look for dropped errors")
+            .take(&mut |line| eprintln!("dropped-errors: {line}"))
+            .map_err(|why| format!("{why}. Or give another `--target-dir`"))
     }
 
     /// Writes the configuration and [`CONTROL`], and has Clippy find the places planted there.
@@ -307,7 +297,7 @@ impl Clippy<'_> {
     /// Clippy could not look, or its answer is not whole: why.
     pub fn look(&self, root: &Path) -> Result<(BTreeSet<Found>, BTreeSet<String>), String> {
         // Held from the control to the end: another look would write the configuration that this one reads.
-        let _held = self.lock(WAIT)?;
+        let _held = self.lock()?;
         self.control().map_err(|why| format!("Clippy over the control crate: {why}"))?;
         let said = self
             .run(&self.crates.join("Cargo.toml"))

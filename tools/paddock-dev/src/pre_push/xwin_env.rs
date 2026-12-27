@@ -7,7 +7,7 @@
 //! `cargo <command> --target ...` with the environment it printed (the very variables `cargo xwin <command>` sets for its child), so no
 //! row starts `cargo xwin` again and no row touches the cache folder.
 
-use std::path::Path;
+use paddock_proc::waiting_lock::LockWait;
 use std::sync::OnceLock;
 
 /// The `export NAME="value";` lines `cargo xwin env` prints, as pairs. A line that is not an export is left out.
@@ -49,72 +49,26 @@ pub fn apply(mut call: crate::ci_tool::ToolCall, prepared: &[(String, String)], 
     call
 }
 
-/// Runs `prepare` (the call of `cargo xwin env`) while holding the lock file `lock`, which every gate run of the repository's worktrees
-/// takes first: the set-up of the shared cache never runs twice at once, however many rows or runs start together. While another holds
-/// it, one line says so (`say`); the wait ends at `bound` or when `stop` is set (Cancel), as an `Err` that says which. The kernel frees
-/// the lock when its holder ends, so a dead holder never holds it. A lock file that cannot be opened is an `Err` too: no fallback into
-/// the race.
-pub fn prepare_locked<T>(
-    lock: &Path,
-    bound: std::time::Duration,
-    stop: &std::sync::atomic::AtomicBool,
-    say: &dyn Fn(&str),
-    prepare: impl FnOnce() -> T,
-) -> Result<T, String> {
-    if let Some(parent) = lock.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock)
-        .map_err(|e| format!("the lock of the xwin cache {} cannot be opened ({e})", lock.display()))?;
-    let began = std::time::Instant::now();
-    let mut said = false;
-    let mut file = file;
-    let held = loop {
-        use paddock_env::held_lock::{Attempt, HeldLock, Mode};
-        match HeldLock::attempt(file, Mode::Exclusive) {
-            Ok(Attempt::Held(held)) => break held,
-            Ok(Attempt::Busy(back)) => file = back,
-            Err(e) => {
-                return Err(format!("the lock of the xwin cache {} cannot be taken ({e})", lock.display()));
-            }
-        }
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("the push was stopped while waiting for the xwin cache's set-up lock".to_string());
-        }
-        if began.elapsed() >= bound {
-            return Err(format!(
-                "the xwin cache's set-up lock was not free after {} s (another gate run holds it)",
-                bound.as_secs()
-            ));
-        }
-        if !said {
-            said = true;
-            say("pre-push: waiting for another run to finish setting up the shared xwin cache (it holds the lock for a moment)");
-        }
-        // The lock has no event to wait on: it is looked at again after a short pause.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
-    let out = prepare();
-    drop(held);
-    Ok(out)
+/// Runs `prepare` (the call of `cargo xwin env`) while holding `lock`, which every gate run of the repository's worktrees takes first: the
+/// set-up of the shared cache never runs twice at once, however many rows or runs start together. `say` hears whom it waits for. When the
+/// lock is not taken, `prepare` does not run: no fallback into the race.
+pub fn prepare_locked<T>(lock: LockWait<'_>, say: &dyn Fn(&str), prepare: impl FnOnce() -> T) -> Result<T, String> {
+    let _held = lock
+        .take(&mut |line| say(&format!("pre-push: {line}")))
+        .map_err(|e| format!("the set-up of the shared xwin cache did not start: {e}"))?;
+    Ok(prepare())
 }
 
 /// The environment of `cargo xwin env` for the Windows target, once per process, read under [`prepare_locked`] with `run` (which returns
 /// the command's standard output, or why it failed). A failure is kept for the rest of the run: the Windows rows are not measured with it.
 pub fn environment(
-    lock: &Path,
-    bound: std::time::Duration,
-    stop: &std::sync::atomic::AtomicBool,
+    lock: LockWait<'_>,
     say: &dyn Fn(&str),
     run: impl FnOnce() -> Result<String, String>,
 ) -> &'static Result<Vec<(String, String)>, String> {
     static PREPARED: OnceLock<Result<Vec<(String, String)>, String>> = OnceLock::new();
     PREPARED.get_or_init(|| {
-        prepare_locked(lock, bound, stop, say, run)
+        prepare_locked(lock, say, run)
             .and_then(|r| r)
             .map(|text| applied(parse_exports(&text)))
     })
@@ -216,12 +170,12 @@ mod tests {
     #[test]
     fn starts_at_once_never_set_the_shared_cache_up_at_once() {
         let d = tempfile::tempdir().unwrap();
-        let lock = d.path().join("locks").join("xwin-cache.lock");
+        let lock = d.path().join("xwin-cache.lock");
         let c = cache(Duration::from_millis(200));
         std::thread::scope(|s| {
             for _ in 0..6 {
                 s.spawn(|| {
-                    prepare_locked(&lock, Duration::from_secs(60), &AtomicBool::new(false), &|_| {}, || c.setup())
+                    prepare_locked(LockWait::new(&lock, "a row"), &|_| {}, || c.setup())
                         .unwrap()
                         .unwrap()
                 });
@@ -249,27 +203,19 @@ mod tests {
     fn a_held_lock_ends_at_the_bound_or_at_cancel_and_the_preparation_does_not_run() {
         let d = tempfile::tempdir().unwrap();
         let lock = d.path().join("xwin-cache.lock");
-        let holder = prepare_locked(&lock, Duration::from_secs(5), &AtomicBool::new(false), &|_| {}, || {
+        let holder = prepare_locked(LockWait::new(&lock, "a row"), &|_| {}, || {
             let ran = AtomicBool::new(false);
-            let said = Mutex::new(Vec::<String>::new());
-            let late = prepare_locked(
-                &lock,
-                Duration::from_millis(150),
-                &AtomicBool::new(false),
-                &|l| said.lock().unwrap().push(l.into()),
-                || ran.store(true, Ordering::SeqCst),
-            );
-            let cancelled = prepare_locked(&lock, Duration::from_secs(30), &AtomicBool::new(true), &|_| {}, || {
-                ran.store(true, Ordering::SeqCst)
-            });
-            (late, cancelled, ran.load(Ordering::SeqCst), said.into_inner().unwrap())
+            let another = || LockWait::new(&lock, "another row");
+            let run = || ran.store(true, Ordering::SeqCst);
+            let late = prepare_locked(another().at_most(Duration::ZERO), &|_| {}, run);
+            let cancelled = prepare_locked(another().until(&|| true), &|_| {}, run);
+            (late, cancelled, ran.load(Ordering::SeqCst))
         })
         .unwrap();
-        let (late, cancelled, ran, said) = holder;
-        assert!(late.unwrap_err().contains("was not free after"), "the bound");
+        let (late, cancelled, ran) = holder;
+        assert!(late.unwrap_err().contains("`a row`"), "the bound, and who holds it");
         assert!(cancelled.unwrap_err().contains("was stopped"), "Cancel");
         assert!(!ran, "the preparation ran without the lock");
-        assert_eq!(said.len(), 1, "one line while waiting: {said:?}");
     }
 
     /// The applied environment: an empty export removes the variable (`RUSTFLAGS`), the runner and the wine debug level are left out, and

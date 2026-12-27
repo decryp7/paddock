@@ -29,7 +29,8 @@
     silence limit of `./dev run` (its value is `step_silence_min` with `run`; `DEFAULT_SECS` is gone), `paddock_proc::SPIN` (15 minutes) and
     the three callers in the developer tools that take the 5 minutes of `Limits::hang_guarded`: `release_isolation/config.rs`,
     `repo_model/code.rs` and `worktree/procs.rs`;
-  - not built yet: a lock wait whose holder is alive but silent ends at its own bound (package 3d; the amendment to ADR 0118, step 11).
+  - in the change that adds the amendment of 27 December 2026: `paddock_proc::waiting_lock`, the one wait for a lock (package 3d; the amendment to
+    ADR 0118, step 11). It names the holder and ends when the same one has held the lock for 60 minutes.
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
   of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (no check on main yet).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment

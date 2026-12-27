@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier};
 const MARK: Markers<'static> = &["node_modules/.package-lock.json"];
 
 fn cache(dir: &Path) -> Cache {
-    Cache::with_cap_bytes(dir.join("cache"), u64::MAX, paddock_testkit::HANG_GUARD)
+    Cache::with_cap_bytes(dir.join("cache"), u64::MAX)
 }
 
 /// A tree with what an install leaves: a marker, a package, a relative link as in `.bin` and a second workspace folder.
@@ -302,7 +302,7 @@ fn big_entry(c: &Cache, d: &Path, name: &str, kib: usize) {
 #[test]
 fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     let d = tempfile::tempdir().unwrap();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, paddock_testkit::HANG_GUARD);
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024);
     big_entry(&c, d.path(), "node-modules-old", 100);
     big_entry(&c, d.path(), "node-modules-mid", 100);
     age(&d.path().join("cache/node-modules-old"), 3000);
@@ -322,7 +322,7 @@ fn eviction_passes_by_an_entry_that_cannot_be_removed() {
         paddock_testkit::not_measured!("root may remove it", "run it as another user");
     }
     let d = tempfile::tempdir().unwrap();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, paddock_testkit::HANG_GUARD);
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024);
     big_entry(&c, d.path(), "node-modules-old", 100);
     big_entry(&c, d.path(), "node-modules-mid", 100);
     let at = |n: &str| d.path().join("cache").join(n);
@@ -338,7 +338,7 @@ fn eviction_passes_by_an_entry_that_cannot_be_removed() {
 #[test]
 fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     let d = tempfile::tempdir().unwrap();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), 1, paddock_testkit::HANG_GUARD); // every entry is over the cap
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 1); // every entry is over the cap
     big_entry(&c, d.path(), "node-modules-held", 10);
     age(&d.path().join("cache/node-modules-held"), 5000);
     let holder = OpenOptions::new()
@@ -391,7 +391,8 @@ fn try_hit_never_waits_and_never_builds() {
 #[test]
 fn a_waiter_gives_up_with_the_cause_and_the_next_step() {
     let (d, a, b) = trees();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), u64::MAX, Duration::from_millis(300));
+    let mut c = Cache::with_cap_bytes(d.path().join("cache"), u64::MAX);
+    c.at_most = Some(Duration::ZERO);
     c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
     let builder = OpenOptions::new()
         .read(true)
@@ -400,13 +401,13 @@ fn a_waiter_gives_up_with_the_cause_and_the_next_step() {
         .unwrap();
     let _builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free");
     let e = c.fetch("node-modules-k", MARK, &b, never).unwrap_err();
-    assert!(e.contains("did not finish") && e.contains("Next:"), "{e}");
+    assert!(e.contains("node-modules-k.lock") && e.contains("Next:"), "{e}");
 }
 
 #[test]
 fn the_cache_declares_its_owner_cap_and_eviction_rule() {
     let (d, a, _) = trees();
-    let c = Cache::new(d.path().join("cache"), 7, paddock_testkit::HANG_GUARD);
+    let c = Cache::new(d.path().join("cache"), 7);
     c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
     let owner: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("cache/owner.json")).unwrap()).unwrap();
     assert_eq!(owner["cap_bytes"], 7u64 << 30);

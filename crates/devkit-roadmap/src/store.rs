@@ -10,15 +10,15 @@ use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
 use crate::sight::Text;
 use crate::time::Now;
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_env::{There, there};
+use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use paddock_proc::{Limits, Outcome, Output};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The open entries.
 pub const OPEN_FILE: &str = "roadmap.toml";
@@ -36,10 +36,6 @@ const LONGEST_NOTE: u64 = 8 << 20;
 /// program does not see it: git's http helper asks the silent socket again and again and uses a little processor time for that, which held a
 /// push for 901 s.
 const SILENT_SERVER: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
-
-/// The longest a writer waits for another one.
-const LOCK_WAIT: Duration = Duration::from_secs(15);
-const LOCK_POLL: Duration = Duration::from_millis(20);
 
 /// Why a command did not do its work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +160,8 @@ pub struct Store {
     prefix: String,
     lock: PathBuf,
     git: Arc<dyn Fn() -> Command + Send + Sync>,
-    wait: Duration,
+    /// The longest a wait for another writer takes; `None`: as long as that one honestly works.
+    at_most: Option<Duration>,
 }
 
 impl fmt::Debug for Store {
@@ -211,7 +208,7 @@ impl Store {
             prefix: String::new(),
             lock: PathBuf::new(),
             git: Arc::new(git),
-            wait: LOCK_WAIT,
+            at_most: None,
         };
         if !look(folder)?.is_some_and(|found| found.is_dir()) {
             return Err(failed(
@@ -238,10 +235,10 @@ impl Store {
         Ok(store)
     }
 
-    /// The same store that waits `wait` for another writer.
+    /// The same store that waits at most `wait` for another writer.
     #[must_use]
     pub fn with_wait(mut self, wait: Duration) -> Store {
-        self.wait = wait;
+        self.at_most = Some(wait);
         self
     }
 
@@ -516,35 +513,17 @@ impl Store {
         ))
     }
 
-    fn lock(&self) -> Result<HeldLock, Error> {
-        let cannot = |e: std::io::Error| {
-            failed(
-                format!("The lock {} cannot be taken: {e}", self.lock.display()),
-                "Make the folder writable, then run the command again.",
-            )
-        };
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&self.lock)
-            .map_err(cannot)?;
-        let began = Instant::now(); // conformance: clock — the bound of a wait for another writer; no result depends on the time of day
-        loop {
-            match HeldLock::attempt(file, Mode::Exclusive).map_err(cannot)? {
-                Attempt::Held(held) => return Ok(held),
-                Attempt::Busy(back) if began.elapsed() < self.wait => {
-                    file = back;
-                    std::thread::sleep(LOCK_POLL);
-                }
-                Attempt::Busy(_) => {
-                    return Err(Error::Busy(format!(
-                        "Another command has held the roadmap for over {} s",
-                        self.wait.as_secs()
-                    )));
-                }
-            }
-        }
+    fn lock(&self) -> Result<NamedLock, Error> {
+        LockWait::new(&self.lock, "a change of the roadmap")
+            .at_most(self.at_most)
+            .take(&mut |line| eprintln!("roadmap: {line}"))
+            .map_err(|why| match why {
+                NotTaken::Unusable { path, why } => failed(
+                    format!("The lock {} cannot be taken: {why}", path.display()),
+                    "Make the folder writable, then run the command again.",
+                ),
+                held => Error::Busy(held.to_string()),
+            })
     }
 
     fn command(&self) -> Command {

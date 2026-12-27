@@ -2,27 +2,23 @@
 //!
 //! It lives in `<git-common-dir>/paddock-worktree-owners.json` (ADR 0083 §1). Every update is a read-check-write under an exclusive lock on the
 //! sidecar `paddock-worktree-owners.lock` and the write is atomic (temp file, then rename), so two agents claiming at once cannot both win.
-//! Who holds the lock is written to a second sidecar, `paddock-worktree-owners.holder`: on Windows a lock is mandatory, so no other handle
-//! may read the locked file, and a waiter that timed out could not name the holder from the lock file itself (run 7904).
+//! Who holds the lock stands beside it, as for every lock of [`paddock_proc::waiting_lock`].
 //! The `./dev worktree` commands and the guard hook (RT-7) use this one module, so the format has one writer.
 //!
 //! A missing file is an empty map. A file that cannot be read as a map is an error, never an empty map: falling back to
 //! "nobody owns anything" would let the next claim take over a worktree that an agent holds.
 
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_proc::waiting_lock::{LockWait, NotTaken};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The format version written to the file.
 pub const VERSION: u64 = 1;
-/// The longest an update waits for the lock before it gives up and names the next step.
-pub const LOCK_WAIT: Duration = Duration::from_secs(15);
-const LOCK_POLL: Duration = Duration::from_millis(15);
 
 /// Who holds a worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,8 +193,8 @@ pub enum OwnerError {
     Io(String, std::io::Error),
     /// The file is not a valid map; it is left untouched.
     Corrupt(PathBuf, String),
-    /// Another process held the lock for longer than [`LOCK_WAIT`].
-    LockTimeout(PathBuf, String, Duration),
+    /// The lock was not taken.
+    Lock(NotTaken),
 }
 
 impl fmt::Display for OwnerError {
@@ -210,37 +206,18 @@ impl fmt::Display for OwnerError {
                 "The owner map {} is not valid ({why}); it was not changed. Move it aside after checking which agents hold which worktree, then claim again.",
                 p.display()
             ),
-            OwnerError::LockTimeout(p, holder, waited) => write!(
-                f,
-                "Waited {:.1} s for {}, held by {}. Run the command again; if that process is gone or stuck, end it (it holds the lock only while it runs).",
-                waited.as_secs_f32(),
-                p.display(),
-                if holder.is_empty() {
-                    "an unknown process".to_string()
-                } else {
-                    holder.clone()
-                }
-            ),
+            OwnerError::Lock(why) => write!(f, "{why}."),
         }
     }
 }
 
 impl std::error::Error for OwnerError {}
 
-/// Removes the holder file when an update ends, whatever the way out.
-struct ForgetHolder(PathBuf);
-
-impl Drop for ForgetHolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// The owner map of one repository.
 #[derive(Debug, Clone)]
 pub struct OwnerStore {
     dir: PathBuf,
-    wait: Duration,
+    at_most: Option<Duration>,
 }
 
 impl OwnerStore {
@@ -248,13 +225,13 @@ impl OwnerStore {
     pub fn open(common_dir: &Path) -> OwnerStore {
         OwnerStore {
             dir: common_dir.to_path_buf(),
-            wait: LOCK_WAIT,
+            at_most: None,
         }
     }
 
-    /// The same store with another lock wait (tests).
+    /// The same store that waits at most `wait` for the lock (tests).
     pub fn with_wait(mut self, wait: Duration) -> OwnerStore {
-        self.wait = wait;
+        self.at_most = Some(wait);
         self
     }
 
@@ -265,11 +242,6 @@ impl OwnerStore {
 
     fn lock_file(&self) -> PathBuf {
         self.dir.join("paddock-worktree-owners.lock")
-    }
-
-    /// Names the holder of the lock; a file of its own because a locked file cannot be read on Windows.
-    fn holder_file(&self) -> PathBuf {
-        self.dir.join("paddock-worktree-owners.holder")
     }
 
     /// The map as of now (no lock: the writer replaces the file atomically).
@@ -293,44 +265,15 @@ impl OwnerStore {
         self.update_as("update", f)
     }
 
-    /// Like [`OwnerStore::update`]; `what` names the caller in the lock file, so a waiter that times out can say who holds it (in the holder file beside the lock file).
+    /// Like [`OwnerStore::update`]; `what` names the caller to those who wait for the lock.
     pub fn update_as<T>(&self, what: &str, f: impl FnOnce(&mut OwnerMap) -> T) -> Result<T, OwnerError> {
         let lock_path = self.lock_file();
         crate::safe_remove::only_a_tests_own(&lock_path)
             .map_err(|why| OwnerError::Io(format!("Opening {}", lock_path.display()), std::io::Error::other(why)))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .map_err(|e| OwnerError::Io(format!("Opening {}", lock_path.display()), e))?;
-        let started = Instant::now();
-        let mut lock = lock;
-        let _lock = loop {
-            match HeldLock::attempt(lock, Mode::Exclusive) {
-                Ok(Attempt::Held(held)) => break held,
-                Ok(Attempt::Busy(back)) if started.elapsed() < self.wait => {
-                    lock = back;
-                    std::thread::sleep(LOCK_POLL);
-                }
-                Ok(Attempt::Busy(_)) => {
-                    // The holder writes its name just after it takes the lock, so a waiter can read an empty or partial name while the
-                    // file is being written; that only shortens the name in this message, never the lock's behaviour.
-                    let holder = std::fs::read_to_string(self.holder_file()).unwrap_or_default();
-                    return Err(OwnerError::LockTimeout(lock_path, holder.trim().to_string(), self.wait));
-                }
-                Err(e) => return Err(OwnerError::Io(format!("Locking {}", lock_path.display()), e)),
-            }
-        };
-        // Say who holds it (the file is only written by the holder, and removed again when it lets go).
-        let holder = format!(
-            "pid {} running `{what}` since {}",
-            std::process::id(),
-            super::note::format_utc(super::note::now_secs())
-        );
-        let _ = std::fs::write(self.holder_file(), holder.as_bytes());
-        // Dropped before `_lock`, so the lock is still held while the holder file goes; the lock is released when `_lock` is dropped.
-        let _forget = ForgetHolder(self.holder_file());
+        let _lock = LockWait::new(&lock_path, what)
+            .at_most(self.at_most)
+            .take(&mut |line| eprintln!("worktree: {line}"))
+            .map_err(OwnerError::Lock)?;
         let before = self.read()?;
         let mut map = before.clone();
         let out = f(&mut map);
@@ -461,56 +404,24 @@ mod tests {
         assert!(s.read().unwrap().is_empty());
     }
 
+    /// Whoever waits reads the name of the update that runs, and the name goes with it, also when the change panics.
     #[test]
-    fn a_lock_timeout_names_the_holder_and_never_says_hung() {
+    fn an_update_that_cannot_have_the_lock_names_the_one_that_has_it_and_never_says_hung() {
         let (_d, s) = store();
-        let s = s.with_wait(Duration::from_millis(80));
-        let held = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(s.lock_file())
-            .unwrap();
-        let held = HeldLock::lock(held, Mode::Exclusive).unwrap();
-        std::fs::write(
-            s.holder_file(),
-            "pid 4242 running `worktree add (confirm)` since 2026-11-10T00:00:00Z",
-        )
-        .unwrap();
-        let err = s.update(|_| ()).unwrap_err();
+        let late = s.clone().with_wait(Duration::ZERO);
+        let err = s.update_as("worktree add (confirm)", |_| late.update(|_| ()).unwrap_err()).unwrap();
+        assert!(matches!(err, OwnerError::Lock(NotTaken::Held { .. })), "{err:?}");
         let text = err.to_string();
-        assert!(matches!(err, OwnerError::LockTimeout(..)));
-        assert!(
-            text.contains("pid 4242") && text.contains("worktree add (confirm)") && !text.contains("hung"),
-            "{text}"
-        );
-        drop(held);
-        assert!(s.update(|_| ()).is_ok(), "once the holder is gone the lock is free");
-    }
-
-    #[test]
-    fn the_holder_file_names_the_holder_while_an_update_runs() {
-        let (_d, s) = store();
-        let text = s
-            .update_as("worktree claim", |_| std::fs::read_to_string(s.holder_file()).unwrap())
-            .unwrap();
-        assert!(
-            text.contains(&format!("pid {}", std::process::id())) && text.contains("worktree claim"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn no_holder_file_is_left_after_an_update_also_when_the_closure_panics() {
-        let (_d, s) = store();
-        s.update_as("worktree claim", |_| ()).unwrap();
-        assert!(!s.holder_file().try_exists().unwrap(), "removed when the update returned");
+        let me = format!("pid {} (`worktree add (confirm)`)", std::process::id());
+        assert!(text.contains(&me) && !text.contains("hung"), "{text}");
+        let note = paddock_proc::waiting_lock::note_file(&s.lock_file());
+        assert!(!note.try_exists().unwrap(), "removed when the update returned");
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = s.update_as("worktree add", |_| -> () { panic!("the closure fails") });
         }));
         assert!(panicked.is_err());
-        assert!(!s.holder_file().try_exists().unwrap(), "removed on the way out of a panic too");
-        assert!(s.update(|_| ()).is_ok(), "and the lock was released");
+        assert!(!note.try_exists().unwrap(), "removed on the way out of a panic too");
+        assert!(late.update(|_| ()).is_ok(), "and the lock was released");
     }
 
     #[test]

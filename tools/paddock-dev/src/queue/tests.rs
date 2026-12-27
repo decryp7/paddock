@@ -1911,13 +1911,13 @@ fn a_second_run_cannot_use_the_clone_while_the_first_holds_it_and_gets_it_once_t
     let w = World::new();
     let scratch = tempfile::tempdir().unwrap();
     let url = w.repos.origin.to_str().unwrap();
-    let wait = Duration::from_millis(300);
+    let wait = Some(Duration::ZERO);
     let mut first = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
     let err = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait)
         .err()
         .expect("the clone is held");
     assert!(
-        err.contains("is held by another run") && err.contains(&format!("pid {}", std::process::id())),
+        err.contains("clone.lock is held by") && err.contains(&format!("pid {}", std::process::id())),
         "{err}"
     );
     // The wait ends at its limit, never before, and says which run holds the clone.

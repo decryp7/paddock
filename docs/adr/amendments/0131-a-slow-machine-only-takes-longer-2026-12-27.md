@@ -30,6 +30,18 @@ of them have ended for 5 minutes. After 10 s, and then every minute, it names wh
 `TreeEnding::unread` says when a list of programs could not be read. Such a program was perhaps never told to end, so the phase warns about it. Who
 was only slow to end is not in it.
 
+## Locks
+
+`paddock_proc::waiting_lock` is the one wait for a file lock that another program holds. Nine waits with ends from 15 s to 90 minutes use it now. The
+kernel frees a lock when its holder ends, so the wait needs no short end.
+
+- **The holder names itself** in `<lock>.holder`: process id, start time, since when, and what it does. The waiter says this at once and then every
+  minute. The note is only for the message. When it is missing or its program has ended, the waiter says that the holder is not known.
+- **The wait ends** when the same holder has held the lock for 60 minutes, counted look by look. A new holder starts the count again. A caller's own
+  limit (`--max`) holds for the whole wait. A build folder's holder has the time of a whole row and 30 minutes more, as before.
+- **Two that wait for each other** would wait until that end. So the order of the locks stands at the function, with the one pair that is known.
+- Not in it: SQLite, the slots, the wait for a free machine, and the locks that nobody waits for (`InstanceLock`).
+
 ## What it costs
 
 A program that nobody can look at, or whose output is held, costs 5 minutes, where it held its caller for ever. One that asks again and again is

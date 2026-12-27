@@ -9,13 +9,12 @@
 //! A name is a link on Unix, so one whose copy is gone leads nowhere and a search along `PATH` passes over it; on Windows it is a hard
 //! link, or a copy where the disk has none.
 
-use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_env::{There, there};
 use paddock_proc::cleanup;
+use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// The names installed when none is given and the folder has none yet. Not git: a front costs each call of it over 5 ms (docs/benchmarks.md), and it is called often and by
 /// other programs. Who wants it names it.
@@ -25,9 +24,6 @@ pub const DEFAULT_NAMES: &[&str] = &["cargo", "npm", "npx", "node", "rustup"];
 const COPY: &str = "front-";
 /// The start of the name of anything that is being made.
 const NEW: &str = ".front-";
-
-/// How long an install waits for another one. Both write a few files and ask a program three questions, which takes seconds.
-const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
 /// What an install did.
 #[derive(Debug)]
@@ -231,40 +227,16 @@ fn put_back(dir: &Path, moved: &[(PathBuf, Option<PathBuf>)]) -> String {
 ///
 /// # Errors
 ///
-/// When it cannot be locked, or another one holds it for too long.
-pub fn lock(dir: &Path) -> Result<HeldLock, String> {
+/// When it cannot be locked, or another one holds it for too long ([`paddock_proc::waiting_lock`]).
+pub fn lock(dir: &Path) -> Result<NamedLock, String> {
     let mut name = dir.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
     let path = dir.with_file_name(name);
-    let said = |e: std::io::Error| format!("cannot lock {}: {e}", path.display());
-    std::fs::create_dir_all(path.parent().unwrap_or(dir)).map_err(said)?;
-    let mut options = std::fs::File::options();
-    options.read(true).write(true).create(true).truncate(false);
-    let mut file = options.open(&path).map_err(said)?;
-    let started = Instant::now();
-    let mut told = false;
-    loop {
-        match HeldLock::attempt(file, Mode::Exclusive).map_err(said)? {
-            Attempt::Held(held) => return Ok(held),
-            Attempt::Busy(_) if started.elapsed() > LONGEST_WAIT => {
-                return Err(format!(
-                    "another install or removal has held {} for {} s. Next: wait until it has ended, then run this again",
-                    path.display(),
-                    LONGEST_WAIT.as_secs()
-                ));
-            }
-            Attempt::Busy(back) => file = back,
-        }
-        if !told {
-            eprintln!(
-                "run: waiting for another install or removal in {} (at most {} s)",
-                dir.display(),
-                LONGEST_WAIT.as_secs()
-            );
-            told = true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    std::fs::create_dir_all(path.parent().unwrap_or(dir))
+        .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+    LockWait::new(&path, "an install or removal of run")
+        .take(&mut |line| eprintln!("run: {line}"))
+        .map_err(|e| e.to_string())
 }
 
 /// The names in `dir` that this module wrote, without the program's own.

@@ -12,6 +12,7 @@
 
 use super::green::FixItem;
 use crate::registers::LESSONS;
+use paddock_proc::waiting_lock::LockWait;
 use std::path::Path;
 
 /// One line a comment gives for each item: workflow, run, job (with its id), test and the job's page.
@@ -185,38 +186,27 @@ fn append_note(text: &str, entry: &str, cap: usize) -> String {
 /// Notes the fix items in the file at `file` instead of the lessons file (a landing must leave its worktree clean): the same bullet
 /// with the run, each test and each job, added once whatever the number of calls. The file and its folder are made when missing.
 pub fn record_note(file: &Path, workflow: &str, run: u64, sha: &str, items: &[FixItem]) -> Result<Recorded, String> {
-    record_note_waiting(file, workflow, run, sha, items, NOTE_LOCK_WAIT)
+    record_note_waiting(file, workflow, run, sha, items, None)
 }
 
-/// The longest the note's lock is waited for: far above one read and one write.
-pub const NOTE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// [`record_note`] with the wait for the note's lock given. The read and the write are one step under the lock (`<note>.lock` beside
-/// the file, [`crate::prerequisites::lock_file`]), so two landings of this repository never both read the old text and one lose its bullet.
+/// [`record_note`] with a limit for the wait for the note's lock (tests). The read and the write are one step under the lock (`<note>.lock` beside
+/// the file, [`paddock_proc::waiting_lock`]), so two landings of this repository never both read the old text and one lose its bullet.
 pub fn record_note_waiting(
     file: &Path,
     workflow: &str,
     run: u64,
     sha: &str,
     items: &[FixItem],
-    wait: std::time::Duration,
+    at_most: Option<std::time::Duration>,
 ) -> Result<Recorded, String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made ({e})", dir.display()))?;
     }
     let lock = file.with_extension("lock");
-    let _held = crate::waiting_lock::lock_file(
-        &lock,
-        wait,
-        || {},
-        || {
-            format!(
-                "another landing holds {} and did not finish within {} s: run it again",
-                lock.display(),
-                wait.as_secs()
-            )
-        },
-    )?;
+    let _held = LockWait::new(&lock, "the fix items of a landing")
+        .at_most(at_most)
+        .take(&mut |line| eprintln!("fix-items: {line}"))
+        .map_err(|e| e.to_string())?;
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -365,16 +355,18 @@ mod tests {
         let file = dir.path().join("fix-notes").join("fix-items.md");
         let items = [item(44761, "t::a")];
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let held = crate::waiting_lock::lock_file(&file.with_extension("lock"), std::time::Duration::ZERO, || {}, String::new).unwrap();
-        let e = record_note_waiting(&file, "ci.yml", 8610, SHA, &items, std::time::Duration::ZERO).unwrap_err();
-        assert!(e.contains("fix-items.lock") && e.contains("another landing holds"), "{e}");
+        let held = LockWait::new(&file.with_extension("lock"), "another landing")
+            .take(&mut |_| {})
+            .unwrap();
+        let e = record_note_waiting(&file, "ci.yml", 8610, SHA, &items, Some(std::time::Duration::ZERO)).unwrap_err();
+        assert!(e.contains("fix-items.lock") && e.contains("`another landing`"), "{e}");
         assert!(
             !file.try_exists().unwrap(),
             "nothing was written while another landing held the lock"
         );
-        held.release().unwrap();
+        drop(held);
         assert_eq!(
-            record_note_waiting(&file, "ci.yml", 8610, SHA, &items, std::time::Duration::ZERO),
+            record_note_waiting(&file, "ci.yml", 8610, SHA, &items, Some(std::time::Duration::ZERO)),
             Ok(Recorded::Added)
         );
     }

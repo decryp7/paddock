@@ -1016,7 +1016,7 @@ fn the_owner_map_file_is_versioned_and_lives_in_the_common_dir_under_the_adrs_na
     assert!(m["pending"].as_object().unwrap().is_empty(), "no reservation is left behind");
     assert!(fx.primary.join(".git/paddock-worktree-owners.lock").try_exists().unwrap());
     assert!(
-        !fx.primary.join(".git/paddock-worktree-owners.holder").try_exists().unwrap(),
+        !fx.primary.join(".git/paddock-worktree-owners.lock.holder").try_exists().unwrap(),
         "the holder file is removed when the command ends"
     );
     assert!(
