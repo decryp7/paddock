@@ -635,8 +635,37 @@ pub mod probe {
             let n = libc::backtrace(frames.as_mut_ptr(), 96);
             libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
             libc::write(2, c"PROBE stack end\n".as_ptr().cast(), 16);
+            // What the main thread does at this moment, by its own hand; two seconds at most.
+            if libc::syscall(libc::SYS_tgkill, libc::getpid(), libc::getpid(), libc::SIGUSR2) == 0 {
+                let pause = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 10_000_000,
+                };
+                for _ in 0..200 {
+                    if MAIN_SHOWN.load(super::Ordering::SeqCst) {
+                        break;
+                    }
+                    libc::nanosleep(&pause, std::ptr::null_mut());
+                }
+            }
             libc::raise(sig);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    static MAIN_SHOWN: super::AtomicBool = super::AtomicBool::new(false);
+
+    #[cfg(target_os = "linux")]
+    extern "C" fn main_thread(_: libc::c_int) {
+        // SAFETY: as in `crashed`.
+        unsafe {
+            libc::write(2, c"PROBE main thread\n".as_ptr().cast(), 18);
+            let mut frames = [std::ptr::null_mut(); 96];
+            let n = libc::backtrace(frames.as_mut_ptr(), 96);
+            libc::backtrace_symbols_fd(frames.as_ptr(), n, 2);
+            libc::write(2, c"PROBE main thread end\n".as_ptr().cast(), 22);
+        }
+        MAIN_SHOWN.store(true, super::Ordering::SeqCst);
     }
 
     pub fn arm() {
@@ -648,6 +677,7 @@ pub mod probe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = crashed as *const () as usize;
             action.sa_flags = libc::SA_SIGINFO;
+            libc::signal(libc::SIGUSR2, main_thread as *const () as libc::sighandler_t);
             for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
                 libc::sigaction(sig, &action, std::ptr::null_mut());
             }

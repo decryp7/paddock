@@ -339,6 +339,77 @@ pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, state: &Arc<WindowState>, enab
     Ok(watched)
 }
 
+/// PROBE: what [`set`] does with the store, without a Tauri app: same store, same session, same threads, same release of
+/// the last reference; only the events to the window are left out.
+#[cfg(test)]
+pub(crate) fn probe_without_tauri(
+    state: &Arc<WindowState>,
+    roots: &[PathBuf],
+    debounce: Duration,
+    batch_begins: std::sync::mpsc::Sender<()>,
+    flush_begins: std::sync::mpsc::Sender<()>,
+) {
+    let options = LiveOptions::default().resolved();
+    *state.live.options() = Some(options.clone());
+    let store = state.engine.store().unwrap();
+    state.live.session().start(&*store).unwrap();
+    drop(store);
+    let weak: Weak<WindowState> = Arc::downgrade(state);
+    let stop = StopToken::default();
+    let batch_stop = stop.clone();
+    let live = LiveTail::start_with(
+        roots,
+        watch_settings(debounce, &options),
+        Arc::new(NotifyFactory),
+        Box::new(move |paths| {
+            if batch_stop.is_stopped() {
+                return;
+            }
+            let Some(state) = weak.upgrade() else { return };
+            let _ = batch_begins.send(());
+            apply_unless_stopped(&state, &paths, &batch_stop);
+            if state.live.flush_wanted.load(Ordering::SeqCst) && state.live.flush.ask(batch_stop.clone()) == Answer::Start {
+                let (weak, first, begins) = (weak.clone(), batch_stop.clone(), flush_begins.clone());
+                std::thread::Builder::new()
+                    .name("debrief-live-flush".into())
+                    .spawn(move || probe_flush_loop(&weak, first, &begins, &|wait| std::thread::sleep(wait)))
+                    .unwrap();
+            }
+            release_off_worker(state);
+        }),
+        Box::new(|_root, why| log::warn!(Reason = why; "Live tail falls back to polling")),
+        stop,
+    );
+    let replaced = state.live.lock().replace(live);
+    drop(replaced);
+}
+
+/// PROBE: [`flush_loop`] without the events to the window.
+#[cfg(test)]
+fn probe_flush_loop(state: &Weak<WindowState>, first: StopToken, begins: &std::sync::mpsc::Sender<()>, wait: &dyn Fn(Duration)) {
+    let mut stop = first;
+    loop {
+        let Some(win) = state.upgrade() else { return };
+        let idle = Duration::from_millis(tail_options(&win).carry_flush_ms);
+        drop(win);
+        wait(idle + Duration::from_millis(100));
+        let Some(win) = state.upgrade() else { return };
+        while stop.is_stopped() {
+            match win.live.flush.end() {
+                Some(newer) => stop = newer,
+                None => return,
+            }
+        }
+        let _ = begins.send(());
+        apply_unless_stopped(&win, &[], &stop);
+        let wanted = &win.live.flush_wanted;
+        match win.live.flush.end_with(|_, _| wanted.load(Ordering::SeqCst).then(|| stop.clone())) {
+            Some(next) => stop = next,
+            None => return,
+        }
+    }
+}
+
 /// Lists the window's live tail as background work that the tray can stop.
 fn register_task<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let Some(tasks) = app.try_state::<BackgroundTasks>() else { return };

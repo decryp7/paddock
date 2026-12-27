@@ -1010,65 +1010,44 @@ mod tests {
         let variant = std::env::var("DEBRIEF_PROBE").unwrap_or_else(|_| "store".into());
         debrief_store_duck::probe::arm();
         match variant.as_str() {
-            "store" => probe_store_alone(),
+            "store-batch" => probe_store_alone(false),
+            "store" => probe_store_alone(true),
             v => quitting(v),
         }
     }
 
     #[test]
     fn probe_crowd() {
-        debrief_store_duck::probe::crowd("lifecycle::tests::probe_copy", &["as-it-is", "no-sleeping-job", "store"]);
+        debrief_store_duck::probe::crowd("lifecycle::tests::probe_copy", &["as-it-is", "store-batch", "store"]);
     }
 
-    /// PROBE: the store of [`quitting`] and its threads, without the Tauri app.
-    fn probe_store_alone() {
-        use debrief_core::ports::{Ingest as _, Query as _};
+    /// PROBE: all that [`quitting`] does with the store, without a Tauri app: open, live tail and its follow-ups, and the
+    /// window's state dropped by a teardown step just before the process ends.
+    fn probe_store_alone(end_at_flush: bool) {
         debrief_store_duck::stop_store_threads_when_this_thread_ends();
         let dir = crate::test_support::TempDir::new("quit-bounded");
         let log = dir.0.join("a.log");
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
-        let store = debrief_store_duck::DuckStore::create(
-            &crate::test_support::process_scratch_dir("test-stores"),
-            debrief_core::Profile::default_profile(),
-            debrief_core::PluginRegistry::new(),
-        )
-        .unwrap();
+        let state = std::sync::Arc::new(crate::windows::tests::window_state("main", debrief_core::PluginRegistry::new()));
+        let store = state.engine.store().unwrap();
         store.open(std::slice::from_ref(&log)).unwrap().wait().unwrap();
-        let _ = store.summary();
-        // The live tail and its follow-up loop: threads that nobody waits for. Each round of one starts the next of
-        // the other, so both are at work when the process ends.
-        let (to_tail, tail_turn) = std::sync::mpsc::channel::<()>();
-        let (to_flush, flush_turn) = std::sync::mpsc::channel::<()>();
-        let (rounds, round) = std::sync::mpsc::channel::<()>();
-        to_tail.send(()).unwrap();
+        drop(store);
+        let (batch, batch_begins) = std::sync::mpsc::channel();
+        let (flush, flush_begins) = std::sync::mpsc::channel();
+        crate::live::probe_without_tauri(
+            &state,
+            std::slice::from_ref(&log),
+            crate::settings::DEFAULT_LIVE_TAIL_DEBOUNCE,
+            batch,
+            flush,
+        );
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
-        for (name, turn, next, paths, rounds) in [
-            ("probe-tail", tail_turn, to_flush, vec![log.clone()], None),
-            ("probe-flush", flush_turn, to_tail, vec![], Some(rounds)),
-        ] {
-            let store = store.clone();
-            std::thread::Builder::new()
-                .name(name.into())
-                .spawn(move || {
-                    while turn.recv().is_ok() {
-                        if store.append_tail(&paths).is_err() || next.send(()).is_err() {
-                            return;
-                        }
-                        if let Some(rounds) = &rounds {
-                            // The test may have ended already.
-                            let _ = rounds.send(());
-                        }
-                    }
-                })
-                .unwrap();
+        // The end comes while the tail, or its follow-up, is at work.
+        paddock_testkit::recv("a batch of the live tail", &batch_begins);
+        if end_at_flush {
+            paddock_testkit::recv("a follow-up of the live tail", &flush_begins);
         }
-        // The stuck job: a thread that never ends by itself.
-        std::thread::spawn(|| loop {
-            std::thread::park();
-        });
-        for _ in 0..5 {
-            paddock_testkit::recv("a round of tail and flush", &round);
-        }
+        teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
     }
 
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
