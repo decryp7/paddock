@@ -5133,8 +5133,9 @@ mod tests {
             let mut listener = paddock_proc::Supervised::spawn(listener).unwrap();
             // The shell has become or started its `sleep` a moment after it was started itself.
             paddock_testkit::wait::wait_until("the listener is as the script says", || {
-                let command = listener_command(port).expect("lsof and ps see it");
-                command.contains("sleep 30") && command.contains("wait") == compiles && listener_has_children(port) == compiles
+                // No answer is one of these moments too: whoever `lsof` named may be gone before `ps` asks.
+                let as_said = |c: String| c.contains("sleep 30") && c.contains("wait") == compiles;
+                listener_command(port).is_some_and(as_said) && listener_has_children(port) == compiles
             });
             assert_eq!(listener.kill(), paddock_proc::Leftover::Nobody);
         }

@@ -25,14 +25,7 @@ fn env(w: &World) -> Vec<(String, String)> {
 }
 
 fn run_logs(w: &World, agent: &str) -> Vec<PathBuf> {
-    std::fs::read_dir(dev_targets(w).join("runs").join(agent))
-        .map(|r| {
-            r.filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| paddock_testkit::path::is_file(p))
-                .collect()
-        })
-        .unwrap_or_default()
+    paddock_testkit::path::files_below(dev_targets(w).join("runs").join(agent)).unwrap()
 }
 
 fn bin(w: &World) -> PathBuf {
@@ -264,26 +257,6 @@ fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
     }
 }
 
-/// Everything below `dir`, as path and text.
-pub(crate) fn below(dir: &Path) -> Vec<(PathBuf, String)> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-    {
-        if paddock_testkit::path::is_dir(e.path()) {
-            out.extend(below(&e.path()));
-        } else {
-            out.push((
-                e.path(),
-                String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned(),
-            ));
-        }
-    }
-    out
-}
-
 /// Runs a stand-in that says the secret, with the secret and a telling word on its command line.
 fn say_secret(w: &World, more: &[&str], set: &[(&str, &str)]) -> (String, Vec<(PathBuf, String)>) {
     let (name, value) = secret();
@@ -421,10 +394,9 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
         &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()),
     );
     wait_until("the clean-up says that it is done", || {
-        std::fs::read_dir(&logs)
-            .unwrap()
-            .flatten()
-            .any(|f| w.read(f.path()).contains("old run logs removed"))
+        below(&logs)
+            .iter()
+            .any(|(_, text)| text.contains("old run logs removed"))
     });
     assert!(!old.try_exists().unwrap(), "the old day is gone");
     w.release();

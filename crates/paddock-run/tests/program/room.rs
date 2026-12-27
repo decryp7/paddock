@@ -196,13 +196,11 @@ fn what_a_step_used_is_known_the_next_time() {
     let mut a = start(&w, &tool, "A", &env);
     // A program is written down at the second look at it.
     wait_until("the launcher has looked at the program", || {
-        crate::capture::below(&w.path("dev-targets"))
-            .iter()
-            .any(|(p, text)| {
-                let name = p.file_name().unwrap().to_string_lossy();
-                // The step's own first line names the command too, before any look.
-                name.starts_with("programs-") && text.contains("program.start")
-            })
+        below(&w.path("dev-targets")).iter().any(|(p, text)| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            // The step's own first line names the command too, before any look.
+            name.starts_with("programs-") && text.contains("program.start")
+        })
     });
     w.release();
     assert!(a.finish().success());
@@ -235,17 +233,11 @@ fn a_late_step_without_a_thread_count_is_in_the_record() {
     );
     assert_eq!(code, 0, "{e}");
     assert!(e.contains("threads unchanged"), "{e}");
-    let mut left = vec![w.path("dev-targets/runs/A")];
-    let mut record = String::new();
-    while let Some(dir) = left.pop() {
-        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-            if paddock_testkit::path::is_dir(&path) {
-                left.push(path);
-            } else if path.extension().is_some_and(|x| x == "clef") {
-                record.push_str(&std::fs::read_to_string(path).unwrap());
-            }
-        }
-    }
+    let record: String = below(&w.path("dev-targets/runs/A"))
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_some_and(|x| x == "clef"))
+        .map(|(_, text)| text)
+        .collect();
     assert!(
         record.contains(r#""Service":"room-threads""#)
             && record.contains(r#""Answer":"unchanged""#),

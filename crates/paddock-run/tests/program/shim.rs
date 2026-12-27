@@ -657,8 +657,14 @@ fn a_search_by_the_words_of_the_command_finds_the_tool_alone() {
     wait_until("the helper is there, under the name of the tool", || {
         lines(shims).iter().any(|l| l.trim_end().ends_with("cargo"))
     });
-    let found = lines(word.to_str().unwrap());
-    assert_eq!(found.len(), 1, "{found:?}");
+    // Between its fork and its exec a new process still shows the command line of the tool that started it.
+    let tool = r.w.path("real").join("cargo");
+    paddock_testkit::wait::wait_for_seen("the tool alone has the word", || {
+        match &lines(word.to_str().unwrap())[..] {
+            [one] if one.contains(tool.to_str().unwrap()) => Ok(()),
+            found => Err(found.to_vec()),
+        }
+    });
     r.w.release();
     assert!(g.finish().success());
 }
@@ -1021,7 +1027,7 @@ fn not_on_record(r: &Rig) -> String {
         "\"SourceContext\":\"{}\"",
         paddock_run::testing::NOT_RECORDED
     );
-    let logs = crate::capture::below(&r.w.root().join("logs"));
+    let logs = below(&r.w.root().join("logs"));
     let lines = logs.iter().flat_map(|(_, text)| text.lines());
     lines.filter(|l| l.contains(&source)).collect()
 }
@@ -1167,7 +1173,7 @@ fn a_remove_takes_the_front_out_again() {
 
 /// The typed commands of the world that are on record to their end: the run log's path and the exit code.
 fn ended(r: &Rig) -> Vec<(PathBuf, i32)> {
-    crate::capture::below(&r.w.path("dev-targets/runs"))
+    below(&r.w.path("dev-targets/runs"))
         .iter()
         // One that got its name just now is found by the next look.
         .filter_map(|(p, _)| {
@@ -1194,7 +1200,7 @@ fn let_go_on(r: &Rig, fifo: &Path) {
 /// The command lines of the typed commands of the world, as their records hold them.
 fn typed(r: &Rig) -> Vec<String> {
     let runs = r.w.path("dev-targets/runs");
-    crate::capture::below(&runs)
+    below(&runs)
         .iter()
         .filter(|(p, _)| {
             p.file_name()
@@ -1227,7 +1233,7 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
         line.starts_with("cargo publish ") && line.chars().count() <= 1000,
         "{line}"
     );
-    let everything = crate::capture::below(&r.w.path("dev-targets"));
+    let everything = below(&r.w.path("dev-targets"));
     for (path, text) in &everything {
         assert!(!text.contains("planted"), "{}", path.display());
         assert!(
@@ -1259,7 +1265,7 @@ fn of_git_only_the_subcommand_is_recorded() {
     );
     assert_eq!(ends(&r, 1), [0]);
     assert_eq!(typed(&r), ["git commit"]);
-    for (path, text) in crate::capture::below(&r.w.path("dev-targets")) {
+    for (path, text) in below(&r.w.path("dev-targets")) {
         assert!(!text.contains("not-for-any-record"), "{}", path.display());
     }
 }
@@ -1340,7 +1346,7 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
     wait_until("the log says that no rule judged it", || {
-        let logs = crate::capture::below(&r.w.root().join("logs"));
+        let logs = below(&r.w.root().join("logs"));
         let said = "no command rule judged a typed command";
         logs.iter().any(|(_, text)| text.contains(said))
     });
