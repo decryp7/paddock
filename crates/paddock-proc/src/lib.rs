@@ -103,6 +103,13 @@ pub fn effective_uid() -> u32 {
     sys::effective_uid()
 }
 
+/// Whether this process ignores `signal` now (Unix only). Ask it before you listen for a stop: `nohup` starts a program with the hang-up
+/// ignored, and a script its background programs with Ctrl+C ignored. Whoever did that wants the program to go on, and a listener would undo it.
+#[cfg(unix)]
+pub fn signal_is_ignored(signal: i32) -> bool {
+    sys::signal_is_ignored(signal)
+}
+
 #[cfg(all(test, unix))]
 mod uid_tests {
     use std::os::unix::fs::MetadataExt;

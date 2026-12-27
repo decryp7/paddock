@@ -23,6 +23,16 @@ mod unix {
         unsafe { libc::geteuid() }
     }
 
+    /// Whether this process ignores `signal` now; false when the system does not say.
+    pub fn signal_is_ignored(signal: i32) -> bool {
+        // SAFETY: a structure of numbers for which zeros are valid, written by a call that changes nothing when it is given no new meaning.
+        unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &raw mut now) == 0
+                && now.sa_sigaction == libc::SIG_IGN
+        }
+    }
+
     /// Sends `signal` to the process group `pgid`; false when there is no such group.
     #[expect(
         clippy::disallowed_methods,

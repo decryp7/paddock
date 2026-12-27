@@ -74,7 +74,7 @@ fn unheard(e: &dyn std::fmt::Display) -> String {
 }
 
 impl Signals {
-    /// Hears them from now on: they no longer end this process by themselves.
+    /// Hears them from now on: they no longer end this process by themselves. One that this process was started to ignore stays ignored.
     fn hear() -> Signals {
         let s = Signals {
             int: Arc::default(),
@@ -83,7 +83,12 @@ impl Signals {
             any: Arc::default(),
         };
         #[cfg(unix)]
-        let refused = s.ask(&|signal, flag| signal_hook::flag::register(signal, flag).map(drop));
+        let refused = s.ask(
+            &|signal, flag| match paddock_proc::signal_is_ignored(signal) {
+                true => Ok(()),
+                false => signal_hook::flag::register(signal, flag).map(drop),
+            },
+        );
         #[cfg(windows)]
         let refused = {
             let (i, a) = (Arc::clone(&s.int), Arc::clone(&s.any));

@@ -101,3 +101,18 @@ fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
     assert_eq!(code, 0, "{e}");
     assert!(o.contains("jobs=7 nextest=unset rust=unset"), "{o}");
 }
+
+/// `nohup run ...`: the step goes on when the terminal is gone.
+#[test]
+fn a_hang_up_that_the_starter_ignores_does_not_stop_the_step() {
+    let code = |before: &str, seconds: &str| {
+        let w = World::new();
+        let mut c = paddock_testkit::TestCommand::new("/bin/sh");
+        base_env(&mut c, &w);
+        let line = format!("{before} R=$$ exec \"$0\" S -- sh -c 'kill -HUP $R; sleep {seconds}'");
+        let out = c.args(["-c", &line]).arg(BIN).output().unwrap();
+        out.status.code()
+    };
+    assert_eq!(code("trap '' HUP;", "1"), Some(0));
+    assert_eq!(code("", "50"), Some(129), "control");
+}

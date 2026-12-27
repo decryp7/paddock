@@ -50,10 +50,18 @@ pub fn came() -> bool {
     LISTENER.get().is_some_and(|l| l.stop.load(Ordering::SeqCst))
 }
 
+/// The stops to listen for. One that this process was started to ignore stays ignored: `nohup ./dev ...` goes on after a hang-up.
+#[cfg(unix)]
+fn to_hear() -> impl Iterator<Item = i32> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    [SIGHUP, SIGINT, SIGTERM]
+        .into_iter()
+        .filter(|sig| !paddock_proc::signal_is_ignored(*sig))
+}
+
 #[cfg(unix)]
 fn hear(l: &Listener) {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    for sig in [SIGHUP, SIGINT, SIGTERM] {
+    for sig in to_hear() {
         // In this order: the first stop finds the flag unset and only sets it, the second one leaves.
         let _ = signal_hook::flag::register_conditional_default(sig, Arc::clone(&l.unread));
         let _ = signal_hook::flag::register_conditional_shutdown(sig, SECOND_SIGNAL_EXIT, Arc::clone(&l.stop));
@@ -79,9 +87,8 @@ impl Told {
     /// Takes the stop signals from now on. The process no longer ends by them: the caller passes them on.
     #[cfg(unix)]
     pub fn listen() -> Told {
-        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
         let last = Arc::default();
-        for sig in [SIGHUP, SIGINT, SIGTERM] {
+        for sig in to_hear() {
             let number = usize::try_from(sig).unwrap_or_default();
             // One that cannot be taken keeps ending this process, as before.
             let _ = signal_hook::flag::register_usize(sig, Arc::clone(&last), number);
@@ -119,6 +126,69 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Set for the process that [`listening_child`] listens in.
+    #[cfg(unix)]
+    const CHILD: &str = "PADDOCK_STOP_LISTENING_CHILD";
+
+    /// The other half of [`a_stop_that_the_starter_ignores_stays_ignored`]: says when it listens, then what came first, a stop or the end of
+    /// its input.
+    #[cfg(unix)]
+    #[test]
+    fn listening_child() {
+        use std::io::Read;
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let stop = stop_flag();
+        println!("listens");
+        let input = std::thread::spawn(|| std::io::stdin().read_to_end(&mut Vec::new()));
+        while !stop.load(Ordering::SeqCst) && !input.is_finished() {
+            // pace: the test sends one or the other at once
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("{}", if came() { "was stopped" } else { "went on" });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_that_the_starter_ignores_stays_ignored() {
+        use paddock_testkit::TestCommand;
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::Stdio;
+        let said = |before: &str, signal: &str| {
+            let mut child = TestCommand::new("/bin/sh")
+                .args([
+                    "-c",
+                    &format!("{before} exec \"$0\" --exact stop_signals::tests::listening_child --nocapture"),
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            while !line.contains("listens") {
+                line.clear();
+                assert_ne!(out.read_line(&mut line).unwrap(), 0, "it never listened");
+            }
+            let pid = child.id().to_string();
+            assert!(TestCommand::new("kill").args([signal, &pid]).output().unwrap().status.success());
+            if !before.is_empty() {
+                drop(child.stdin.take());
+            }
+            let mut rest = String::new();
+            out.read_to_string(&mut rest).unwrap();
+            child.wait().unwrap();
+            rest.contains("went on")
+        };
+        for signal in ["-HUP", "-INT"] {
+            assert!(said("trap '' HUP INT;", signal), "{signal}");
+            assert!(!said("", signal), "control: {signal}");
+        }
+    }
 
     /// A program that reads the flag only in one step is ended at once by a stop before and after it.
     #[test]
