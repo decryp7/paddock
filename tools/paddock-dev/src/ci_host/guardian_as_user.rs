@@ -440,14 +440,14 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
             Err(e) => step.say(format!("The guardian's log {} cannot be read: {e}", guardian_log.display())),
         }
         text.push_str(&format!("| `{TESTS}` | uid {uid} | failed ({how}) | {took} s |\n"));
-        write_summary(&summary, &text);
+        write_summary(&mut step, &summary, &text);
         return step.fail(
             format!("`{TESTS}` failed as uid {uid} ({how}, {took} s): {}.", argv.join(" ")),
             "run the same command in the CI image to see it.",
         );
     }
     text.push_str(&format!("| `{TESTS}` | uid {uid} | passed | {took} s |\n"));
-    write_summary(&summary, &text);
+    write_summary(&mut step, &summary, &text);
     step.say(format!("The guardian's acting tests passed as uid {uid}"));
     0
 }
@@ -459,10 +459,15 @@ fn flush(step: &mut Step<'_>, log: &mut Vec<u8>) {
     log.clear();
 }
 
-/// Appends to the job's summary file (`/dev/null` without one); a summary that cannot be written never fails the step.
-fn write_summary(path: &Path, text: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-        let _ = f.write_all(text.as_bytes());
+/// Appends to the job's summary file (`/dev/null` without one). A summary that cannot be written is said and never fails the step.
+fn write_summary(step: &mut Step<'_>, path: &Path, text: &str) {
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()));
+    if let Err(e) = written {
+        step.say(format!("::warning::the job's summary {} cannot be written: {e}", path.display()));
     }
 }
 
@@ -664,6 +669,17 @@ mod tests {
         assert!(f.chowned.lock().unwrap().is_empty());
         let (_, out, _) = go(&Fake::new(0), &[]);
         assert!(out.contains("Running as uid 65534: setpriv --reuid=65534"), "{out}");
+    }
+
+    #[test]
+    fn a_summary_that_cannot_be_written_is_said_and_fails_nothing() {
+        // A folder is no file that takes a line.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().display().to_string();
+        let (code, out, _) = go(&Fake::new(501), &[("GITHUB_STEP_SUMMARY", &path)]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("the job's summary") && out.contains("cannot be written"), "{out}");
+        assert!(!go(&Fake::new(501), &[]).1.contains("cannot be written"));
     }
 
     #[test]
