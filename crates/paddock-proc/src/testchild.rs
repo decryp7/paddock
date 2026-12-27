@@ -156,11 +156,11 @@ pub struct Chain {
 }
 
 /// The links of one chain. All chains of a test run together must stay under 10,000 starts, also when no end works: many starts broke
-/// macOS's program checker for the whole Mac (27 December 2026). A chain has one more program, the step itself or the last link.
+/// macOS's program checker for the whole Mac (27 December 2026). That is for one try of each test. A chain has one more program, the step itself or the last link.
 const LINKS: usize = 280;
 /// How many chains one test ends.
 const ROUNDS: usize = 10;
-/// The tests that call [`chains_end_whole`]. Each has a chain more, as its control.
+/// The tests that call [`chains_end_whole`]. Each has a chain more, as its control. Count a new caller here.
 const CHAIN_TESTS: usize = 3;
 const _: () = assert!(CHAIN_TESTS * (ROUNDS + 1) * (LINKS + 2) < 10_000);
 
