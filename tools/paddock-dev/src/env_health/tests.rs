@@ -443,58 +443,54 @@ fn a_disk_that_reports_no_size_is_not_a_percentage() {
 
 // ---- machine config ----
 
-fn git_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
-    let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    move |k: &str| m.get(k).cloned()
+fn git_of(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs.iter().map(|(k, v)| (format!("paddock.health.{k}"), v.to_string())).collect()
 }
 
 #[test]
 fn defaults_live_in_code_and_need_no_file_or_git_setting() {
-    let r = config::resolve(&git_of(&[]), None);
-    assert_eq!(r.config, Config::default());
-    assert!(r.notes.is_empty());
-    assert_eq!((r.config.disk_warn_percent, r.config.disk_emergency_percent), (70, 85));
-    assert_eq!(r.config.disk_prune_to_percent, 80, "kubelet's 85 to 80");
+    let c = config::resolve(&git_of(&[]), None).unwrap();
+    assert_eq!(c, Config::default());
+    assert_eq!((c.disk_warn_percent, c.disk_emergency_percent), (70, 85));
+    assert_eq!(c.disk_prune_to_percent, 80, "kubelet's 85 to 80");
 }
 
 #[test]
 fn git_config_beats_the_machine_file_which_beats_the_default() {
-    let file = "disk-warn-percent = 60\ndisk-emergency-percent = 90\nmemory-low-mib = 512\nload-warn = 9.5\n";
-    let r = config::resolve(&git_of(&[("paddock.health.disk-warn-percent", "65")]), Some(file));
-    assert_eq!(r.config.disk_warn_percent, 65, "git config wins");
-    assert_eq!(r.config.disk_emergency_percent, 90, "the file beats the default");
-    assert_eq!(r.config.memory_low_mib, 512);
-    assert_eq!(r.config.load_warn, Some(9.5));
-    assert_eq!(r.config.swap_used_percent, 50, "the rest are the defaults");
-    assert!(r.notes.is_empty(), "{:?}", r.notes);
-    let r = config::resolve(&git_of(&[("paddock.health.disk-prune-to-percent", "75")]), None);
-    assert_eq!(r.config.disk_prune_to_percent, 75);
-    let r = config::resolve(&git_of(&[("paddock.health.disk-prune-to-percent", "90")]), None);
-    assert_eq!(
-        r.config.disk_prune_to_percent, 80,
-        "a prune-to level at or over the emergency level is refused"
-    );
-    assert_eq!(r.notes.len(), 1, "{:?}", r.notes);
+    let file = "disk-warn-percent = 60\ndisk-emergency-percent = 90\nmemory-low-mib = \"512\"\nload-warn = 9.5\n";
+    let c = config::resolve(&git_of(&[("disk-warn-percent", "65")]), Some(file)).unwrap();
+    assert_eq!(c.disk_warn_percent, 65, "git config wins");
+    assert_eq!(c.disk_emergency_percent, 90, "the file beats the default");
+    assert_eq!((c.memory_low_mib, c.load_warn), (512, Some(9.5)));
+    assert_eq!(c.swap_used_percent, 50, "the rest are the defaults");
+    let c = config::resolve(&git_of(&[("disk-prune-to-percent", "75")]), None).unwrap();
+    assert_eq!(c.disk_prune_to_percent, 75);
 }
 
+/// A person who wrote 95 and mistyped it did not ask for a prune at 85: the reason says what is wrong and what to do.
 #[test]
-fn a_wrong_setting_is_ignored_with_a_note_and_never_stops_the_run() {
-    let r = config::resolve(
-        &git_of(&[("paddock.health.memory-low-mib", "lots")]),
-        Some("disk-warn-percent = 90\n"),
-    );
-    assert_eq!(r.config.memory_low_mib, 2048);
-    assert_eq!(
-        (r.config.disk_warn_percent, r.config.disk_emergency_percent),
-        (70, 85),
-        "warn 90 is not under emergency 85"
-    );
-    assert_eq!(r.notes.len(), 2, "{:?}", r.notes);
-    let r = config::resolve(&git_of(&[]), Some("this is [not toml"));
-    assert_eq!(r.config, Config::default());
-    assert!(r.notes[0].contains("not valid TOML"), "{:?}", r.notes);
-    let r = config::resolve(&git_of(&[]), Some("load-warn = true\n"));
-    assert!(r.notes[0].contains("must be a number"), "{:?}", r.notes);
+fn a_wrong_setting_makes_the_limits_not_known() {
+    for (git, file, wrong) in [
+        (&[][..], "this is [not toml", "not valid TOML"),
+        (
+            &[],
+            "disk-emergency-precent = 95\n",
+            "health.toml: disk-emergency-precent is no setting",
+        ),
+        (&[("disk-warn", "95")], "", "git config: disk-warn is no setting"),
+        (
+            &[],
+            "disk-emergency-percent = \"95%\"\n",
+            "health.toml: disk-emergency-percent = \"95%\"",
+        ),
+        (&[], "load-warn = true\n", "load-warn = \"a boolean\" is not a number"),
+        (&[("memory-low-mib", "lots")], "", "git config: memory-low-mib = \"lots\""),
+        (&[], "disk-warn-percent = 90\n", "must satisfy"),
+        (&[("disk-prune-to-percent", "90")], "", "must satisfy"),
+    ] {
+        let why = config::resolve(&git_of(git), Some(file)).unwrap_err();
+        assert!(why.contains(wrong) && why.contains("Next: correct"), "{why}");
+    }
 }
 
 #[test]
@@ -549,13 +545,17 @@ fn limits_that_git_could_not_say_are_not_known_and_nothing_is_pruned() {
         ("a line git could not read", ran(3, set), false, false),
     ] {
         let set = config::git_values(&mut |_| Said::of(&ran).map_err(|cut| cut.to_string()));
-        let limits = set.map(|found| config::resolve(&|k| found.get(k).cloned(), None).config);
+        let limits = set.and_then(|found| config::resolve(&found, None));
         assert_eq!(limits.is_ok(), known, "{what}: {limits:?}");
         let mut g = Fake::new(96, four());
         let o = run_with(&reading(96), &limits, &mut g, true, Some(Level::Warn));
         assert_eq!(!g.removed.is_empty(), pruned, "{what}: {:?}", g.removed);
         for f in o.findings.iter().filter(|f| !matches!(f.item, Item::Cpu | Item::Sccache)) {
             assert_eq!(f.level != Level::NotMeasured, known, "{what}: {f:?}");
+            assert!(
+                f.item != Item::Disk || f.text.starts_with("96% used"),
+                "{what}: the figure is shown: {f:?}"
+            );
         }
         assert_eq!(
             o.notes
@@ -576,8 +576,11 @@ fn a_limits_file_that_cannot_be_read_is_not_an_absent_one() {
     assert!(super::setup(env.clone(), tmp.path(), None).limits.is_ok(), "no file: the defaults");
     // A folder in the file's place: there, and no text on any system.
     std::fs::create_dir_all(tmp.path().join("paddock").join("health.toml")).unwrap();
-    let why = super::setup(env, tmp.path(), None).limits.unwrap_err();
-    assert!(why.contains("health.toml") && why.contains("cannot be read"), "{why}");
+    let limits = super::setup(env, tmp.path(), None).limits;
+    let o = run_with(&reading(96), &limits, &mut Fake::new(96, four()), true, None);
+    let said = o.notes.join("\n");
+    assert!(said.contains("cannot be read") && said.contains("the right to read it"), "{said}");
+    assert!(!said.contains("--get-regexp"), "git is not the one to ask: {said}");
 }
 
 // ---- the real ground ----

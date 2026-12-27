@@ -89,7 +89,7 @@ pub struct Outcome {
     pub biggest: Vec<(PathBuf, u64)>,
     /// What the emergency prune removed.
     pub removed: Vec<Removed>,
-    /// Lines of its own: a prune that could not remove something, a setting that was ignored.
+    /// Lines of its own: a prune that could not remove something, limits that are not known.
     pub notes: Vec<String>,
 }
 
@@ -134,7 +134,7 @@ pub fn run(reading: &Reading, limits: &Limits, ground: &mut dyn Ground, prune: b
         Ok(c) if disk_level == Level::Emergency && prune => emergency_prune(c, ground, &mut out),
         Ok(_) => {}
         Err(why) => out.notes.push(format!(
-            "the limits set on this machine are not known, so nothing is judged by them and nothing is pruned: {why}. Next: `git config --get-regexp '^paddock.health'` shows what git says"
+            "the limits set on this machine are not known, so nothing is judged by them and nothing is pruned: {why}"
         )),
     }
     out

@@ -65,8 +65,6 @@ pub struct Setup {
     pub env: HashMap<String, String>,
     /// The thresholds, or why they are not known.
     pub limits: Limits,
-    /// Settings that were ignored, with the cause.
-    pub notes: Vec<String>,
     /// The dev-targets folder, when it can be derived.
     pub dev_targets: Option<PathBuf>,
     /// The folder whose disk is judged.
@@ -82,13 +80,12 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
         None => Ok(None),
         Some((Ok(text), _)) => Ok(Some(text)),
         Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Some((Err(e), p)) => Err(format!("{} cannot be read: {e}", p.display())),
+        Some((Err(e), p)) => Err(format!(
+            "{} cannot be read: {e}. Next: give this user the right to read it",
+            p.display()
+        )),
     };
-    let resolved = config::from_git(cwd).and_then(|set| Ok(config::resolve(&|k| set.get(k).cloned(), file?.as_deref())));
-    let (limits, notes) = match resolved {
-        Ok(r) => (Ok(r.config), r.notes),
-        Err(why) => (Err(why), Vec::new()),
-    };
+    let limits = config::from_git(cwd).and_then(|set| config::resolve(&set, file?.as_deref()));
     // A CI job names only its own kept folder: walking the dev-targets folder is a developer machine's business (as `self_clean`).
     let dev_targets = (!crate::disk::self_clean::in_ci(&get))
         .then(|| crate::places::dev_targets(cwd, &get).ok())
@@ -110,7 +107,6 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
     Setup {
         env,
         limits,
-        notes,
         dev_targets,
         disk_path,
         disk_note,
@@ -160,7 +156,6 @@ pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: Option<
     let machine = RealMachine { env: &s.env, wait_for_cpu };
     let mut g = ground(s);
     let mut o = check::check_machine(&machine, &s.disk_path, &s.limits, &mut g, prune, name_from);
-    o.notes.splice(0..0, s.notes.iter().cloned());
     if let Some(note) = &s.disk_note {
         // Only when the disk was really read: a reading that failed says why in its own words, and no parent was measured.
         for f in o

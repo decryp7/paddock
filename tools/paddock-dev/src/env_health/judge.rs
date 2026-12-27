@@ -88,115 +88,107 @@ pub fn load_limit(c: &Config, cores: usize) -> f64 {
     c.load_warn.unwrap_or_else(|| super::config::machine_load_limit(cores))
 }
 
-/// [`judge`] with limits that may not be known: then every resource that has a limit is not measured, whatever was read.
+/// Judges one reading. Every resource gets a finding, `Ok` ones too, so the status shows what was looked at. Without known limits a figure
+/// is shown and not judged.
 pub fn judge_by(r: &Reading, limits: &Limits) -> Vec<Finding> {
-    let Ok(c) = limits else {
-        let mut all = judge(r, &Config::default());
-        for x in all.iter_mut().filter(|x| !matches!(x.item, Item::Cpu | Item::Sccache)) {
-            (x.level, x.text) = (Level::NotMeasured, "(its limit on this machine is not known)".to_string());
-        }
-        return all;
+    let c = limits.as_ref().ok();
+    // `by` gives the level and what to say about the limit.
+    let judged = |item: Item, figure: String, by: &dyn Fn(&Config) -> (Level, String)| match c.map(by) {
+        Some((level, limit)) => f(item, level, format!("{figure}{limit}")),
+        None => f(
+            item,
+            Level::NotMeasured,
+            format!("{figure} (its limit on this machine is not known)"),
+        ),
     };
-    judge(r, c)
-}
-
-/// Judges one reading. Every resource gets a finding, `Ok` ones too, so the status shows what was looked at.
-pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
+    let warn_if = |bad: bool| if bad { Level::Warn } else { Level::Ok };
+    let unread = |item: Item, why: &String| f(item, Level::NotMeasured, format!("({why})"));
     let mut out = Vec::new();
     out.push(match &r.disk {
-        Err(why) => f(Item::Disk, Level::NotMeasured, format!("({why})")),
-        Ok(d) => {
-            let level = if d.used_percent >= c.disk_emergency_percent {
-                Level::Emergency
-            } else if d.used_percent >= c.disk_warn_percent {
-                Level::Warn
-            } else {
-                Level::Ok
-            };
-            f(
-                Item::Disk,
-                level,
-                format!(
-                    "{}% used, {} free on {} (warns at {}%, prunes the oldest build output at {}%)",
-                    d.used_percent,
-                    gib(d.free_bytes),
-                    d.path.display(),
-                    c.disk_warn_percent,
-                    c.disk_emergency_percent
-                ),
-            )
-        }
+        Err(why) => unread(Item::Disk, why),
+        Ok(d) => judged(
+            Item::Disk,
+            format!("{}% used, {} free on {}", d.used_percent, gib(d.free_bytes), d.path.display()),
+            &|c| {
+                let level = if d.used_percent >= c.disk_emergency_percent {
+                    Level::Emergency
+                } else {
+                    warn_if(d.used_percent >= c.disk_warn_percent)
+                };
+                let limit = format!(
+                    " (warns at {}%, prunes the oldest build output at {}%)",
+                    c.disk_warn_percent, c.disk_emergency_percent
+                );
+                (level, limit)
+            },
+        ),
     });
     out.push(match &r.load {
-        Err(why) => f(Item::Load, Level::NotMeasured, format!("({why})")),
-        Ok((l1, l5)) => {
+        Err(why) => unread(Item::Load, why),
+        Ok((l1, l5)) => judged(Item::Load, format!("{l1:.1} (1 min), {l5:.1} (5 min) on {} cores", r.cores), &|c| {
             let limit = load_limit(c, r.cores);
-            let level = if *l5 > limit { Level::Warn } else { Level::Ok };
-            f(
-                Item::Load,
-                level,
-                format!("{l1:.1} (1 min), {l5:.1} (5 min) on {} cores; the limit is {limit:.1}", r.cores),
-            )
-        }
+            (warn_if(*l5 > limit), format!("; the limit is {limit:.1}"))
+        }),
     });
     out.push(match &r.idle_percent {
-        Err(why) => f(Item::Cpu, Level::NotMeasured, format!("({why})")),
+        Err(why) => unread(Item::Cpu, why),
         Ok(idle) => f(Item::Cpu, Level::Ok, format!("{idle:.0}% idle")),
     });
     match &r.memory {
-        Err(why) => {
-            out.push(f(Item::Memory, Level::NotMeasured, format!("({why})")));
-            out.push(f(Item::Swap, Level::NotMeasured, format!("({why})")));
-        }
+        Err(why) => out.extend([unread(Item::Memory, why), unread(Item::Swap, why)]),
         Ok(m) => {
-            let low = m.available_mb < c.memory_low_mib;
-            out.push(f(
+            out.push(judged(
                 Item::Memory,
-                if low { Level::Warn } else { Level::Ok },
-                format!(
-                    "{} MiB available of {} MiB (warns under {} MiB)",
-                    m.available_mb, m.total_mb, c.memory_low_mib
-                ),
-            ));
-            let pct = (m.swap_used_mb * 100).checked_div(m.swap_total_mb).unwrap_or(0);
-            let swapping = m.swap_total_mb > 0 && pct > u64::from(c.swap_used_percent);
-            out.push(f(
-                Item::Swap,
-                if swapping { Level::Warn } else { Level::Ok },
-                if m.swap_total_mb == 0 {
-                    "no swap".to_string()
-                } else {
-                    format!(
-                        "{} MiB of {} MiB in use, {pct}% (warns over {}%)",
-                        m.swap_used_mb, m.swap_total_mb, c.swap_used_percent
+                format!("{} MiB available of {} MiB", m.available_mb, m.total_mb),
+                &|c| {
+                    (
+                        warn_if(m.available_mb < c.memory_low_mib),
+                        format!(" (warns under {} MiB)", c.memory_low_mib),
                     )
                 },
             ));
+            let pct = (m.swap_used_mb * 100).checked_div(m.swap_total_mb);
+            out.push(match pct {
+                None => f(Item::Swap, Level::Ok, "no swap".to_string()),
+                Some(pct) => judged(
+                    Item::Swap,
+                    format!("{} MiB of {} MiB in use, {pct}%", m.swap_used_mb, m.swap_total_mb),
+                    &|c| {
+                        (
+                            warn_if(pct > u64::from(c.swap_used_percent)),
+                            format!(" (warns over {}%)", c.swap_used_percent),
+                        )
+                    },
+                ),
+            });
         }
     }
     out.push(match &r.open_files {
-        Err(why) => f(Item::OpenFiles, Level::NotMeasured, format!("({why})")),
+        Err(why) => unread(Item::OpenFiles, why),
         Ok(None) => f(Item::OpenFiles, Level::Ok, "no limit".to_string()),
-        Ok(Some(n)) => f(
-            Item::OpenFiles,
-            if *n < c.open_files_min { Level::Warn } else { Level::Ok },
-            format!("soft limit {n} (warns under {})", c.open_files_min),
-        ),
+        Ok(Some(n)) => judged(Item::OpenFiles, format!("soft limit {n}"), &|c| {
+            (warn_if(*n < c.open_files_min), format!(" (warns under {})", c.open_files_min))
+        }),
     });
-    out.push(if r.sccache_listening {
-        f(Item::Sccache, Level::Ok, format!("a server listens on port {}", r.sccache_port))
-    } else {
-        f(
-            Item::Sccache,
-            // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
-            Level::Ok,
+    out.push(f(
+        Item::Sccache,
+        // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
+        Level::Ok,
+        if r.sccache_listening {
+            format!("a server listens on port {}", r.sccache_port)
+        } else {
             format!(
                 "no server listens on port {} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)",
                 r.sccache_port
-            ),
-        )
-    });
+            )
+        },
+    ));
     out
+}
+
+/// [`judge_by`] with limits that are known.
+pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
+    judge_by(r, &Ok(c.clone()))
 }
 
 /// The worst level of a set of findings.

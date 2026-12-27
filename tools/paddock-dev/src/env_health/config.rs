@@ -8,9 +8,9 @@
 //!
 //! The keys: `disk-warn-percent` (70), `disk-emergency-percent` (85), `disk-prune-to-percent` (80: the emergency prune stops below it),
 //! `load-warn` (the machine limit of `./dev load`, scaled to the
-//! core count), `memory-low-mib` (2048), `swap-used-percent` (50), `open-files-min` (4096). A value that is not a number, or a warn
-//! level not under the emergency level, is ignored with a note and the default is used: a wrong setting never stops a job (decision 805).
-//! Settings that could not be read at all are not known: then nothing is judged by a default and nothing is pruned ([`Limits`]).
+//! core count), `memory-low-mib` (2048), `swap-used-percent` (50), `open-files-min` (4096). A wrong setting (a name that is none of these, a value
+//! that is not a number, a warn level not under the emergency level) or one that could not be read makes the limits not known ([`Limits`]):
+//! then nothing is judged by a default and nothing is pruned, and the reason is said. It never stops a job (decision 805).
 
 use crate::git_ask;
 use std::collections::HashMap;
@@ -86,15 +86,6 @@ impl Default for Config {
 /// The thresholds of this machine, or why they are not known.
 pub type Limits = Result<Config, String>;
 
-/// The thresholds and what was wrong with the settings that gave them.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Resolved {
-    /// The thresholds to use.
-    pub config: Config,
-    /// One line per setting that was ignored, with the cause and the default used instead.
-    pub notes: Vec<String>,
-}
-
 /// The machine's config file: `$XDG_CONFIG_HOME/paddock/health.toml`, else `<home>/.config/paddock/health.toml`.
 pub fn file_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let non_empty = |k: &str| env(k).filter(|v| !v.is_empty());
@@ -106,83 +97,65 @@ pub fn file_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(base.join("paddock").join("health.toml"))
 }
 
-/// Resolves the thresholds. `git` answers `git config --get paddock.health.<key>`; `file` is the text of the machine's config file.
-pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Resolved {
-    let mut notes = Vec::new();
-    let table = match file.map(str::parse::<toml::Table>) {
-        Some(Ok(t)) => Some(t),
-        Some(Err(e)) => {
-            notes.push(format!(
-                "the machine's health.toml is not valid TOML ({}); its settings are ignored",
-                e.message()
-            ));
-            None
+const SECTION: &str = "paddock.health.";
+
+/// Resolves the thresholds. `git` holds git's settings by their whole key ([`from_git`]); `file` is the text of the machine's config file.
+///
+/// # Errors
+/// Every setting that is wrong, and what to do: nobody knows then which limits the person wanted.
+pub fn resolve(git: &HashMap<String, String>, file: Option<&str>) -> Limits {
+    let table = file.unwrap_or_default().parse::<toml::Table>().map_err(|e| {
+        format!(
+            "the machine's health.toml is not valid TOML ({}). Next: correct the file",
+            e.message().trim()
+        )
+    })?;
+    let mut wrong = Vec::new();
+    let names = git.keys().map(|k| (k.strip_prefix(SECTION).unwrap_or(k), "git config"));
+    for (name, from) in names.chain(table.keys().map(|k| (k.as_str(), "health.toml"))) {
+        if !KEYS.contains(&name) {
+            wrong.push(format!("{from}: {name} is no setting; there are {}", KEYS.join(", ")));
         }
-        None => None,
-    };
-    let pick = |key: &str, notes: &mut Vec<String>| -> Option<(String, &'static str)> {
-        if let Some(v) = git(&format!("paddock.health.{key}"))
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-        {
-            return Some((v, "git config"));
-        }
-        let v = table.as_ref()?.get(key)?;
-        let text = match v {
-            toml::Value::Integer(i) => i.to_string(),
-            toml::Value::Float(f) => f.to_string(),
-            toml::Value::String(s) => s.trim().to_string(),
-            other => {
-                notes.push(format!(
-                    "health.toml: {key} must be a number, not {}; the default is used",
-                    other.type_str()
-                ));
-                return None;
-            }
+    }
+    let mut number = |key: &str| -> Option<f64> {
+        let (text, from) = match (git.get(&format!("{SECTION}{key}")).map(|v| v.trim()), table.get(key)) {
+            (Some(v), _) if !v.is_empty() => (v.to_string(), "git config"),
+            (_, Some(toml::Value::String(s))) => (s.trim().to_string(), "health.toml"),
+            (_, Some(toml::Value::Integer(n))) => (n.to_string(), "health.toml"),
+            (_, Some(toml::Value::Float(n))) => (n.to_string(), "health.toml"),
+            (_, Some(other)) => (format!("a {}", other.type_str()), "health.toml"),
+            _ => return None,
         };
-        Some((text, "health.toml"))
-    };
-    let mut c = Config::default();
-    let number = |key: &str, notes: &mut Vec<String>| -> Option<f64> {
-        let (text, from) = pick(key, notes)?;
-        match text.parse::<f64>() {
-            Ok(n) if n.is_finite() && n >= 0.0 => Some(n),
-            _ => {
-                notes.push(format!(
-                    "{from}: {key} = {text:?} is not a number of zero or more; the default is used"
-                ));
-                None
-            }
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+        if n.is_none() {
+            wrong.push(format!("{from}: {key} = {text:?} is not a number of zero or more"));
         }
+        n
     };
-    let warn = number("disk-warn-percent", &mut notes);
-    let emergency = number("disk-emergency-percent", &mut notes);
-    let prune_to = number("disk-prune-to-percent", &mut notes);
-    c.load_warn = number("load-warn", &mut notes);
-    if let Some(n) = number("memory-low-mib", &mut notes) {
-        c.memory_low_mib = n as u64;
-    }
-    if let Some(n) = number("swap-used-percent", &mut notes) {
-        c.swap_used_percent = n.min(100.0) as u8;
-    }
-    if let Some(n) = number("open-files-min", &mut notes) {
-        c.open_files_min = n as u64;
-    }
-    let w = warn.map_or(c.disk_warn_percent, |n| n.min(100.0) as u8);
-    let e = emergency.map_or(c.disk_emergency_percent, |n| n.min(100.0) as u8);
-    let p = prune_to.map_or(c.disk_prune_to_percent, |n| n.min(100.0) as u8);
+    let percent = |n: Option<f64>, default: u8| n.map_or(default, |n| n.min(100.0) as u8);
+    let c = Config {
+        disk_warn_percent: percent(number("disk-warn-percent"), DEFAULT_DISK_WARN_PERCENT),
+        disk_emergency_percent: percent(number("disk-emergency-percent"), DEFAULT_DISK_EMERGENCY_PERCENT),
+        disk_prune_to_percent: percent(number("disk-prune-to-percent"), DEFAULT_DISK_PRUNE_TO_PERCENT),
+        load_warn: number("load-warn"),
+        memory_low_mib: number("memory-low-mib").map_or(DEFAULT_MEMORY_LOW_MIB, |n| n as u64),
+        swap_used_percent: percent(number("swap-used-percent"), DEFAULT_SWAP_USED_PERCENT),
+        open_files_min: number("open-files-min").map_or(DEFAULT_OPEN_FILES_MIN, |n| n as u64),
+    };
     // The warn level is under the emergency level, and the prune stops between them or at the warn level.
-    if w >= 1 && w < e && e <= 100 && p >= w && p < e {
-        c.disk_warn_percent = w;
-        c.disk_emergency_percent = e;
-        c.disk_prune_to_percent = p;
-    } else {
-        notes.push(format!(
-            "disk-warn-percent {w}, disk-prune-to-percent {p} and disk-emergency-percent {e} must satisfy 1 <= warn <= prune-to < emergency <= 100; the defaults {}, {} and {} are used",
-            DEFAULT_DISK_WARN_PERCENT, DEFAULT_DISK_PRUNE_TO_PERCENT, DEFAULT_DISK_EMERGENCY_PERCENT
+    let (w, e, p) = (c.disk_warn_percent, c.disk_emergency_percent, c.disk_prune_to_percent);
+    if !(w >= 1 && w < e && p >= w && p < e) {
+        wrong.push(format!(
+            "disk-warn-percent {w}, disk-prune-to-percent {p} and disk-emergency-percent {e} must satisfy 1 <= warn <= prune-to < emergency <= 100"
         ));
     }
-    Resolved { config: c, notes }
+    if wrong.is_empty() {
+        return Ok(c);
+    }
+    Err(format!(
+        "{}. Next: correct it in the machine's health.toml or with `git config`",
+        wrong.join("; ")
+    ))
 }
 
 /// The settings of the machine in git's configuration, by their whole key.
