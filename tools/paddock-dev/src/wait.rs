@@ -1759,6 +1759,11 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 path.display()
             )));
         }
+        Some(Err(crate::wait_lock::LockError::NotKnown(why))) => {
+            let msg = format!("::error::wait: {why}.");
+            let _ = writeln!(log, "{msg}");
+            return Err(CliError::failure(msg));
+        }
         Some(Err(crate::wait_lock::LockError::Io(e))) => {
             let _ = writeln!(log, "wait: no waiter lock ({e}); waiting without one");
             None

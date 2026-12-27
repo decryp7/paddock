@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool: what can't be read isn't deleted, replaced or taken over (roadmap 1850)
+
+- A folder stays when the kind of something in it can't be read, because a git repository may be in it. It also stays when nobody can say where the
+  home folder really is.
+- `./dev worktree add` and `./dev disk adopt` leave a `.git/info/exclude` that can't be read alone. Before, the user's lines went. The tool's line is now added at
+  the end, so a link in the file's place, its rights and lines that aren't UTF-8 stay.
+- An owner record that can't be read is no longer replaced. A build that wants the folder stops and says what to do, `./dev worktree drop` lists the
+  folder as kept, and a CI job goes on with a warning.
+- A lock file that can't be read counts as held, whatever its age, and the message says when a person may delete it. The daily clean and the scheduled
+  prune then don't start, and the step that would have started them says why.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in

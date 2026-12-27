@@ -59,16 +59,26 @@ pub fn worktree_key(root: &Path) -> String {
 pub const WINDOWS_LINT: &str = "xwin";
 
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
-/// touched (its last use moves), so the folder keeps its creation time and owner.
+/// touched (its last use moves), so the folder keeps its creation time and owner. One that cannot be read is left as it is, and `Err` says
+/// so: whose folder it is is not known.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    if matches!(record::read(dir), Ok(Some(_))) {
+    if record::read(dir).map_err(|e| not_known_whose(dir, &e))?.is_some() {
         record::touch(dir);
         return Ok(());
     }
     let mut r = Record::new(Kind::Build, owner);
     r.link = key(worktree);
     record::write(dir, &r)
+}
+
+/// Why nobody takes or removes `dir`, whose owner record cannot be read, and what to do.
+fn not_known_whose(dir: &Path, why: &str) -> String {
+    format!(
+        "its owner record is unreadable ({why}), so whose folder {} is is not known; repair the record, or delete {} when the folder is this worktree's",
+        dir.display(),
+        record::path_of(dir).display()
+    )
 }
 
 /// The container under the dev-targets folder that holds each worktree's test temp folder ([`test_tmp`]). Short on purpose: a Unix
@@ -265,18 +275,18 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
 pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
     let found = folders_of(dev_targets, worktree);
     let mut kept = found.unread;
-    kept.extend(lookalikes(dev_targets, worktree));
-    Eviction {
-        removed: found
-            .folders
-            .into_iter()
-            .map(|p| Evicted {
+    let mut removed = Vec::new();
+    for p in found.folders {
+        match record::read(&p) {
+            Ok(_) => removed.push(Evicted {
                 bytes: folder_size(&p, MEASURE_LIMIT).bytes,
                 path: p,
-            })
-            .collect(),
-        kept,
+            }),
+            Err(e) => kept.push((p.clone(), not_known_whose(&p, &e))),
+        }
     }
+    kept.extend(lookalikes(dev_targets, worktree));
+    Eviction { removed, kept }
 }
 
 /// Removes the recorded folders of `worktree` through [`crate::safe_remove`] (the owner record proves the folder is ours; a folder a
@@ -293,9 +303,12 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
     out.kept = found.unread;
     for p in found.folders {
         // A folder found by its name only has no record of its own (the one on its workspace folder does not count): the name's
-        // hash proves it is this worktree's, so it takes the record the removal needs.
-        if !matches!(record::read(&p), Ok(Some(_))) {
-            let _ = record_owner(&p, "dev:keyed", worktree);
+        // hash proves it is this worktree's, so it takes the record the removal needs. One with a record nobody can read stays.
+        if !matches!(record::read(&p), Ok(Some(_)))
+            && let Err(why) = record_owner(&p, "dev:keyed", worktree)
+        {
+            out.kept.push((p, why));
+            continue;
         }
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
         match crate::safe_remove::remove_with(&p, &roots, processes.clone()) {

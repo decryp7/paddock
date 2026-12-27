@@ -136,8 +136,8 @@ pub struct Deps<'a> {
     pub stamps: &'a dyn Fn() -> Result<Stamps, String>,
     /// Whether the running tool is main's: `Err` says why not, or why that is not known.
     pub landed: &'a dyn Fn() -> Result<(), String>,
-    /// Whether no clean holds the lock now.
-    pub lock_free: &'a dyn Fn() -> bool,
+    /// Whether no clean holds the lock now (`Err`: that is not known, and why).
+    pub lock_free: &'a dyn Fn() -> Result<bool, String>,
     /// Starts the detached clean and gives its pid.
     pub spawn: &'a dyn Fn(&Why) -> Result<u32, String>,
 }
@@ -182,8 +182,11 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
     if let Err(not) = (d.landed)() {
         return Outcome::NotLanded(not, why);
     }
-    if !(d.lock_free)() {
-        return Outcome::Busy;
+    match (d.lock_free)() {
+        Ok(true) => {}
+        Ok(false) => return Outcome::Busy,
+        // Said by the step itself: no clean starts, so no log would ever tell why.
+        Err(why) => return Outcome::Failed(why),
     }
     match (d.spawn)(&why) {
         Ok(pid) => Outcome::Started(pid, why),
@@ -218,9 +221,15 @@ pub fn start_detached(cmd: &mut std::process::Command) -> Result<std::process::C
 }
 
 /// Tries the lock the clean holds for its whole run; free means this call could take it (and it is given back at once).
-pub fn lock_is_free(dir: &Path) -> bool {
-    // A lock that cannot be made (no folder, no permission) is not free: nothing is started on a guess.
-    take_lock(dir).is_ok()
+/// `Err`: that is not known (its file cannot be read, or none can be made), so nothing is started, and somebody has to hear why.
+pub fn lock_is_free(dir: &Path) -> Result<bool, String> {
+    use crate::wait_lock::LockError;
+    match take_lock(dir) {
+        Ok(_) => Ok(true),
+        Err(LockError::Held { .. }) => Ok(false),
+        Err(LockError::NotKnown(why)) => Err(why),
+        Err(LockError::Io(e)) => Err(format!("the lock cannot be taken: {e}")),
+    }
 }
 
 /// Reads the stamps from the index file: none when there is no index yet (a machine that never cleaned), `Err` when it exists and
@@ -345,6 +354,11 @@ pub fn run_scheduled(
             note(&msg);
             return Ok(Report::new(serde_json::json!({"skipped": "lock held", "pid": pid}), msg));
         }
+        Err(LockError::NotKnown(why)) => {
+            let msg = format!("::warning::disk clean (scheduled): nothing was cleaned: {why}.");
+            note(&msg);
+            return Ok(Report::new(serde_json::json!({"skipped": "lock not known", "why": why}), msg));
+        }
         Err(LockError::Io(e)) => return Err(CliError::failure(format!("disk clean (scheduled): the lock cannot be taken: {e}"))),
     };
     let began = std::time::Instant::now();
@@ -448,7 +462,7 @@ mod tests {
             assert!(why.contains("cannot read which folders are in use"), "{why}");
         }
         let spawn = |_: &Why| -> Result<u32, String> { panic!("started off Unix") };
-        let (stamps, free) = (|| Ok(Stamps::default()), || true);
+        let (stamps, free) = (|| Ok(Stamps::default()), || Ok(true));
         let o = trigger(
             &no_env,
             false,
@@ -556,7 +570,7 @@ mod tests {
                 &Deps {
                     now: NOW,
                     stamps: &|| Ok(Stamps::default()),
-                    lock_free: &|| true,
+                    lock_free: &|| Ok(true),
                     landed: &|| landed.map_err(str::to_string),
                     spawn: &spawn,
                 },
@@ -586,9 +600,59 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let first = take_lock(d.path()).unwrap();
         assert!(take_lock(d.path()).is_err());
-        assert!(!lock_is_free(d.path()));
+        assert_eq!(lock_is_free(d.path()), Ok(false));
         drop(first);
-        assert!(lock_is_free(d.path()));
+        assert_eq!(lock_is_free(d.path()), Ok(true));
+    }
+
+    /// A lock file that cannot be read (a folder in its place, on every system) keeps the clean from starting. The step that would start it
+    /// says so, and so does the log of a scheduled clean, which is no failure. Removing it, as the text says, lets the next one run.
+    #[test]
+    fn a_lock_that_cannot_be_read_stops_the_clean_and_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("dev-targets");
+        let index = root.join(".paddock-disk.sqlite");
+        let lock = lock_dir_of(&index).join(crate::wait_lock::file_name("disk-clean"));
+        std::fs::create_dir_all(&lock).unwrap();
+        let named = |why: &str| {
+            assert!(
+                why.contains(&*lock.to_string_lossy()) && why.contains("delete it and try again"),
+                "{why}"
+            )
+        };
+        let free = || lock_is_free(&lock_dir_of(&index));
+        named(&free().unwrap_err());
+        if cfg!(unix) {
+            let o = trigger(
+                &no_env,
+                false,
+                &Deps {
+                    now: NOW,
+                    stamps: &|| Ok(Stamps::default()),
+                    landed: &|| Ok(()),
+                    lock_free: &free,
+                    spawn: &|_| panic!("started"),
+                },
+            );
+            assert!(matches!(&o, Outcome::Failed(_)), "{o:?}");
+        }
+        let args = super::super::clean::CleanArgs {
+            common: CommonArgs {
+                roots: vec![root.clone()],
+                index: Some(index.clone()),
+                jobs: Some(1),
+                ..CommonArgs::default()
+            },
+            apply: true,
+            dry_run: false,
+            scheduled: true,
+        };
+        let mut logged = Vec::new();
+        let r = run_scheduled(&args, &|_| None, &mut |l| logged.push(l.to_string())).unwrap();
+        named(&r.text);
+        assert_eq!(logged, [r.text]);
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(free(), Ok(true));
     }
 
     /// The positive control for the skips: the very same facts do start a clean when nothing skips it.
@@ -612,7 +676,7 @@ mod tests {
     fn an_unreadable_index_warns_and_starts_nothing() {
         let w = world();
         let bad = || Err("the index is locked".to_string());
-        let free = || true;
+        let free = || Ok(true);
         let spawn = |_: &Why| -> Result<u32, String> { panic!("started") };
         let o = trigger(
             &no_env,
