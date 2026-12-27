@@ -65,10 +65,12 @@ pub fn node_modules_key(lock: &[u8], node_version: &str, os: &str, arch: &str) -
 }
 
 /// The entry name of the `ui/dist` and css build: the two source hashes of the build guard, the `node_modules` entry it was built
-/// with and the hash of the other files the build reads. Pure.
+/// with and the hash of the other files the build reads. Pure. An entry of the older name holds the stamps too, so it is not used.
 pub fn ui_key(dist_hash: &str, css_hash: &str, deps_name: &str, other_inputs: &str) -> String {
     let mut h = Sha256::new();
-    h.update(format!("ui-dist\0{dist_hash}\0{css_hash}\0{deps_name}\0{other_inputs}\0"));
+    h.update(format!(
+        "ui-dist without stamps\0{dist_hash}\0{css_hash}\0{deps_name}\0{other_inputs}\0"
+    ));
     format!("ui-dist-{}", &hex(&h.finalize())[..32])
 }
 
@@ -476,9 +478,10 @@ mod tests;
 
 /// A file that a complete `npm ci` always leaves (npm's hidden lockfile).
 const NODE_MARKERS: Markers<'static> = &["node_modules/.package-lock.json"];
-/// Files a complete `ui` build always leaves: the two stamps and the generated css.
-const UI_MARKERS: Markers<'static> = &[UI_STAMPS[0], UI_STAMPS[1], "ui/projects/paddock-ui/css/tokens.css"];
-/// The sources that `ui/dist` and the css were built from (`source-hash.ts` writes both).
+/// Files a complete `ui` build always leaves, besides its stamps.
+const UI_MARKERS: Markers<'static> = &["ui/dist/paddock-ui/package.json", "ui/projects/paddock-ui/css/tokens.css"];
+/// The sources that `ui/dist` and the css were built from (`source-hash.ts` writes both). They say that the build is whole, so an entry of
+/// the cache has none, and a tree gets them after everything else: a copy that is stopped half way has no stamp.
 const UI_STAMPS: [&str; 2] = ["ui/dist/.source-hash", "ui/projects/paddock-ui/css/.source-hash"];
 /// What docs/prerequisites.toml calls the two things made here.
 const NODE_ID: &str = "node-modules";
@@ -752,14 +755,7 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
     }
     crate::prerequisites::forget(root, UI_ID)?;
     // A build or a copy that ends half way leaves files that no stamp describes, not even the old one.
-    for stamp in UI_STAMPS {
-        match std::fs::remove_file(root.join(stamp)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("the ui build was not started, because {stamp} cannot be removed: {e}"));
-            }
-            _ => {}
-        }
-    }
+    remove_stamps(root).map_err(|why| format!("the ui build was not started: {why}"))?;
     let how = cache.fetch(&name, UI_MARKERS, root, || {
         eprintln!("deps: no cached ui build for {name}: running npm run build -w ui (once; the next worktree clones it)");
         let ran = tool("npm", root)
@@ -774,9 +770,29 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
                 root.display()
             ));
         }
+        if !(stamp_is(root, UI_STAMPS[0], &dist) && stamp_is(root, UI_STAMPS[1], &css)) {
+            return Err(
+                "the ui build left no stamp of the sources it was started for, so it is not stored. Did they change meanwhile? Next: run it again"
+                    .into(),
+            );
+        }
+        remove_stamps(root)?;
         Ok(UI_ROOTS.iter().map(|r| (*r).to_string()).collect())
     })?;
+    for (stamp, hash) in UI_STAMPS.into_iter().zip([&dist, &css]) {
+        std::fs::write(root.join(stamp), hash).map_err(|e| format!("the ui build is there, and {stamp} cannot be written: {e}"))?;
+    }
     Ok((how, name))
+}
+
+fn remove_stamps(root: &Path) -> Result<(), String> {
+    for stamp in UI_STAMPS {
+        match std::fs::remove_file(root.join(stamp)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{stamp} cannot be removed: {e}")),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn stamp_is(root: &Path, rel: &str, hash: &str) -> bool {

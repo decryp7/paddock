@@ -540,3 +540,52 @@ fn a_ui_build_that_did_not_end_well_leaves_no_stamp_of_the_one_before() {
     sources("dist1\ncss1\n");
     assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
 }
+
+/// `cp` copies in any order, so what it leaves when it is stopped may hold every file but one.
+#[test]
+fn a_copy_of_the_ui_that_stopped_half_way_is_not_taken_for_a_build() {
+    use paddock_testkit::{Actions, StandIn};
+    let (d, a, b) = trees();
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for tree in [&a, &b] {
+        std::fs::write(tree.join("package-lock.json"), "{}").unwrap();
+        git_repo(tree);
+    }
+    let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
+    StandIn::new(&bin, "node")
+        .stdout("dist1\ncss1\n")
+        .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
+        .install()
+        .unwrap();
+    let files = [
+        ("ui/dist/paddock-ui/package.json", "{}"),
+        ("ui/dist/paddock-ui/index.js", "x"),
+        ("ui/dist/.source-hash", "dist1"),
+        ("ui/projects/paddock-ui/css/tokens.css", ""),
+        ("ui/projects/paddock-ui/css/.source-hash", "css1"),
+    ];
+    let mut npm = StandIn::new(&bin, "npm");
+    for (rel, text) in files {
+        std::fs::create_dir_all(a.join(rel).parent().unwrap()).unwrap();
+        npm = npm.writes(&a.join(rel), text);
+    }
+    npm.install().unwrap();
+    let cache = cache(d.path());
+    let (how, name) = build_ui(&a, &cache, &env).unwrap();
+    assert_eq!(how, Fetched::Built);
+    StandIn::new(&bin, "npm").exit(1).install().unwrap();
+    assert_eq!(
+        build_ui(&a, &cache, &env).unwrap().0,
+        Fetched::Hit,
+        "the stamps of the build are back"
+    );
+
+    let payload = d.path().join("cache").join(name).join("payload/ui");
+    clone_tree(&b, &payload, &b.join("ui")).unwrap();
+    let lost = b.join("ui/dist/paddock-ui/index.js");
+    std::fs::remove_file(&lost).unwrap();
+    assert_eq!(build_ui(&b, &cache, &env).unwrap().0, Fetched::Hit);
+    assert!(lost.try_exists().unwrap(), "the copy was made again");
+    assert!(stamp_is(&b, UI_STAMPS[0], "dist1") && stamp_is(&b, UI_STAMPS[1], "css1"));
+}
