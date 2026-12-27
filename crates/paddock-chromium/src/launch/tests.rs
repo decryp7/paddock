@@ -12,7 +12,7 @@ thread_local! {
     /// Whether a browser that is ended on this thread has ended is not known, whatever has become of it.
     pub(super) static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the search for helpers that left the tree can read nothing on this thread.
-    pub(super) static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Not a test: the fake browser process re-runs this binary on this function (see [`crate::fake`]).
@@ -1952,6 +1952,8 @@ fn the_profile_of_a_browser_that_may_still_run_stays() {
     BLIND.set(true);
     b.close();
     assert_eq!(profiles(), before + 2, "after a search that saw nothing");
+    assert!(Chromium::launch(&f.exe(), &o).is_err());
+    assert_eq!(profiles(), before + 3, "the same after a failed start");
 }
 
 #[test]

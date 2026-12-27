@@ -13,7 +13,7 @@ use crate::discover::{Browser, this_os};
 use paddock_download::Downloader;
 use paddock_env::{There, there};
 use paddock_jobs::JobContext;
-use paddock_proc::{Limits, Outcome};
+use paddock_proc::{Leftover, Limits, Outcome};
 use paddock_runtime::{Catalogue, OsKind, RuntimeKind, RuntimeStore, SelfTestError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,8 +119,7 @@ fn windows_self_test(
             )));
         }
     }
-    let profile =
-        std::env::temp_dir().join(format!("paddock-cft-self-test-{}", std::process::id()));
+    let profile = self_test_profile();
     let mut cmd = paddock_proc::command(executable);
     cmd.args([
         "--headless=new",
@@ -131,7 +130,14 @@ fn windows_self_test(
     .arg(format!("--user-data-dir={}", profile.display()))
     .arg(crate::launch::START_PAGE);
     let out = paddock_proc::run_bounded(cmd, Limits::new(SELF_TEST_LIMIT).max_output(64 * 1024));
-    paddock_proc::cleanup::remove_dir_all_warn(&profile);
+    // The program names the profile in its command line, so it is found, too, when it did not end in time.
+    match crate::launch::end_leftovers(&profile) {
+        Leftover::Nobody => paddock_proc::cleanup::remove_dir_all_warn(&profile),
+        left => left.logged(&format!(
+            "Chrome's self-test (its profile {} stays)",
+            profile.display()
+        )),
+    }
     let out = out.map_err(|e| SelfTestError::NotKnown(e.to_string()))?;
     check_dump(
         out.outcome == Outcome::TimedOut,
@@ -139,6 +145,10 @@ fn windows_self_test(
         &printed(&out)?,
         version,
     )
+}
+
+fn self_test_profile() -> PathBuf {
+    std::env::temp_dir().join(format!("paddock-cft-self-test-{}", std::process::id()))
 }
 
 /// What the program printed: all of it when it ended well, for that decides; else what there is, for the message.
@@ -521,6 +531,23 @@ mod tests {
             matches!(k.self_test(&exe, "8.8"), Err(SelfTestError::NotKnown(_))),
             "a program that does not run"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_of_the_windows_self_test_stays_when_nobody_could_look_who_uses_it() {
+        use crate::launch::tests::BLIND;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("9.9.manifest"), "<assembly/>").unwrap();
+        let profile = self_test_profile();
+        for blind in [true, false] {
+            std::fs::create_dir_all(&profile).unwrap();
+            BLIND.set(blind);
+            let ran = windows_self_test(&d.path().join("no-program"), "9.9");
+            BLIND.set(false);
+            assert!(ran.is_err());
+            assert_eq!(profile.try_exists().unwrap(), blind);
+        }
     }
 
     #[test]

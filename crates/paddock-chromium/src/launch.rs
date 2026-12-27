@@ -750,8 +750,7 @@ impl Chromium {
             }
             Err(e) => {
                 stop.cancel();
-                let left = end_browser(&process);
-                cleanup(&dir, throwaway, &left);
+                end_and_clean_up(&process, &dir, throwaway);
                 Err(e)
             }
         }
@@ -983,11 +982,7 @@ impl Chromium {
                 self.close_answered
             );
         }
-        let mut left = end_browser(&self.process);
-        if self.throwaway {
-            left = left.and(end_leftovers(&self.dir));
-        }
-        cleanup(&self.dir, self.throwaway, &left);
+        end_and_clean_up(&self.process, &self.dir, self.throwaway);
         exited
     }
 
@@ -1202,7 +1197,7 @@ fn watchdog(
 /// Ends processes that still name the throwaway profile after the tree was ended: a helper that left the browser's process
 /// group (a crash handler that daemonised) would otherwise outlive it. The folder name is unique to this launch, so only
 /// this browser's processes match. Returns who is left of them.
-fn end_leftovers(dir: &Path) -> Leftover {
+pub(crate) fn end_leftovers(dir: &Path) -> Leftover {
     let found = paddock_proc::processes_mentioning(&dir.to_string_lossy());
     #[cfg(all(test, unix))]
     let found = found.filter(|_| !tests::BLIND.get());
@@ -1217,6 +1212,15 @@ fn end_leftovers(dir: &Path) -> Leftover {
         paddock_proc::end(id);
     }
     Leftover::of(&found)
+}
+
+/// The end of every browser that was started: ends what is left of its tree and the helpers that left it, then removes a throwaway profile.
+fn end_and_clean_up(process: &Mutex<Supervised>, dir: &Path, throwaway: bool) {
+    let mut left = end_browser(process);
+    if throwaway {
+        left = left.and(end_leftovers(dir));
+    }
+    cleanup(dir, throwaway, &left);
 }
 
 /// Ends the browser's tree now, and says in the log and to the caller who is left of it.
@@ -1494,4 +1498,4 @@ fn connect(
 #[cfg(test)]
 mod pure_tests;
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;
