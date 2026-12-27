@@ -183,7 +183,9 @@ run_bounded() {
 # (F_LCK_MANDATORY of Cygwin's fcntl.h) makes it a lock of Windows itself; "held" is then EBUSY. It is asked for again every half second:
 # that Cygwin's waiting form of this lock works is not measured. tests/it/dev_lock.rs runs this text.
 # Who has the lock writes its process id, on Windows the one that Windows knows, into <file>.holder (nobody else can read a file that is
-# locked there). Only the message after a wait that was too long reads it: whether the lock is held is the kernel's answer alone.
+# locked there), and takes it away again at the end. It is information for a person, never a reason to take a lock over or to end anything:
+# whether the lock is held is the kernel's answer alone. Only the message after a wait that was too long reads it, and says "not known"
+# when it isn't there. A record that a killed run left goes when the next one gets the lock.
 # shellcheck disable=SC2016 # perl's variables, not the shell's
 under_lock_pl='
   my ($file, $most, $what) = (shift, shift, shift);
@@ -213,9 +215,11 @@ under_lock_pl='
     if (open(my $w, "<", "/proc/$$/winpid")) { $id = <$w> // ""; chomp $id; }
   }
   # The lock is held also where this cannot be written.
+  unlink "$file.holder";
   my $h;
   (open($h, ">", "$file.holder") and print $h "$id\n" and close $h) or print STDERR "dev: cannot write $file.holder ($!): a run that waits cannot say who holds the lock.\n";
   my $rc = system(@ARGV);
+  unlink "$file.holder";
   exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
 '
 under_lock() { perl -MFcntl=:flock -MErrno -e "$under_lock_pl" "$@"; }

@@ -918,10 +918,7 @@ fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
 #[cfg(unix)]
 #[test]
 fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
-    const LOCK: [&str; 2] = [
-        ".paddock-install-1.90.0.machine-lock",
-        ".paddock-install-1.90.0.machine-lock.holder",
-    ];
+    const LOCK: [&str; 1] = [".paddock-install-1.90.0.machine-lock"];
     let windows = |shims: &Path| {
         StandIn::new(shims, "uname")
             .stdout("MINGW64_NT-10.0")

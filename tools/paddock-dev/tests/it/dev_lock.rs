@@ -234,13 +234,19 @@ fn a_wait_has_an_end_and_says_so() {
 }
 
 /// That message names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
-/// Git's Unix layer). A record that says nothing is "not known".
+/// Git's Unix layer). A record of an earlier run is never read as this one's: a missing one, and one that cannot be written, is "not known".
 #[test]
 fn the_message_after_the_wait_names_the_holder() {
     let sides = sides!();
     let lock = Lock::new();
     let after = |lock: &Lock| end(lock.run(&sides[1], "0", "echo in")).2;
-    assert_eq!(end(lock.run(&sides[0], MOST, "true")).0, Some(0), "an earlier holder");
+    let record = lock.dir.path().join("the.lock.holder");
+    std::fs::write(&record, "1\n").unwrap();
+    assert_eq!(end(lock.run(&sides[0], MOST, "true")).0, Some(0));
+    assert!(
+        !record.try_exists().unwrap(),
+        "a run takes its record away, and one that a killed run left"
+    );
     let mut holder = lock.run(
         &sides[0],
         MOST,
@@ -250,13 +256,20 @@ fn the_message_after_the_wait_names_the_holder() {
     BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut id).unwrap();
     let err = after(&lock);
     assert!(err.contains(&format!(". Process {} holds it. Next step:", id.trim())), "{err}");
-    std::fs::write(lock.dir.path().join("the.lock.holder"), "").unwrap();
+    std::fs::remove_file(&record).unwrap();
     let err = after(&lock);
     assert!(
         err.contains("Which process holds it is not known") && err.contains("Next step:"),
         "{err}"
     );
     assert_eq!(end(holder).0, Some(0));
+    std::fs::create_dir(&record).unwrap();
+    let holder = lock.holder(&sides[0], "true");
+    let err = after(&lock);
+    assert!(err.contains("Which process holds it is not known"), "{err}");
+    let (code, _, err) = end(holder);
+    assert_eq!(code, Some(0), "it had the lock all the same");
+    assert!(err.contains("cannot say who holds the lock"), "{err}");
 }
 
 /// "Another run holds it" is the only answer that is waited out. A lock that cannot be asked for is not a free one.
