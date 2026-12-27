@@ -40,8 +40,11 @@ fn current_test() -> String {
 }
 
 /// Records and prints that the running test, of Cargo package `package`, could not measure. The one writer: [`not_measured!`] calls it
-/// with the caller's package. `file` is where the record goes (`None`: only print). Never panics: a record that cannot be written is
-/// printed, because the line is the evidence.
+/// with the caller's package. `file` is where the record goes (`None`: only print).
+///
+/// # Panics
+/// A gate named `file` and the record cannot be written to it: nextest would count the test as passed and the gate would not know better, so
+/// the test fails.
 pub fn record_to(file: Option<&Path>, package: &str, reason: &str, next: &str) {
     let r = Record {
         test: current_test(),
@@ -54,8 +57,9 @@ pub fn record_to(file: Option<&Path>, package: &str, reason: &str, next: &str) {
     if let Some(path) = file
         && let Err(e) = append(path, &r)
     {
-        println!(
-            "NOT MEASURED: the record could not be written to {}: {e}. The gate will not see this test.",
+        panic!(
+            "this test could not look, and the file that the gate reads could not be written: {}: {e}. Next step: look at the rights and the \
+             free space there, then run the test again",
             path.display()
         );
     }

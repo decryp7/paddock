@@ -31,9 +31,10 @@ fn with_no_file_the_call_only_prints_and_writes_nothing() {
 }
 
 #[test]
-fn a_file_that_cannot_be_written_does_not_panic_the_test() {
+#[should_panic(expected = "the file that the gate reads could not be written")]
+fn a_record_that_the_gate_would_not_see_fails_the_test() {
     let d = paddock_testkit::tempdir();
-    // A folder where the file should be: the append fails, the call prints and goes on.
+    // A folder where the file should be: the append fails, and a pass would hide the test from the gate.
     record_to(Some(d.path()), "pkg", "no browser", "install it");
 }
 

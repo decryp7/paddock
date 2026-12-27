@@ -217,6 +217,81 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
     ),
 ];
 
+/// Roadmap 1784: Debrief's tests find in run-test what its own CI gives them. Without the step they linked the image's DuckDB, another
+/// one than Debrief pins (run 12409: `async_threads` is unknown to it), and on Windows none (run 12410).
+#[test]
+fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
+    let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
+    let job = &doc["jobs"]["run-test"];
+    for name in ["PADDOCK_BROWSER_NO_SANDBOX", "DEBRIEF_BROWSER_NO_SANDBOX"] {
+        assert_eq!(job["env"][name].as_str(), Some("1"), "{name}");
+    }
+    let steps = job["steps"].as_vec().unwrap();
+    let at = |what: &str| steps.iter().position(|s| s["run"].as_str().is_some_and(|r| r.contains(what)));
+    // The one place that knows the version, as debrief.yml calls it.
+    let (library, tests) = (at("scripts/ci/libduckdb-env.sh"), at("cargo nextest run").unwrap());
+    let library = library.expect("no step puts Debrief's libduckdb on the paths");
+    assert!(library < tests, "the library comes before the tests");
+    let when = steps[library]["if"].as_str().unwrap_or_default();
+    assert!(when.contains("inputs.workspace == 'apps/debrief'"), "{when}");
+    let own = read_real(".gitea/workflows/debrief.yml");
+    let theirs = step_script(&own, Some("rust-test"), "libduckdb").unwrap();
+    assert_eq!(
+        steps[library]["run"].as_str(),
+        Some(theirs.as_str()),
+        "the same command as Debrief's own CI"
+    );
+    let script = steps[tests]["run"].as_str().unwrap();
+    assert!(
+        script.contains("apps/debrief:Linux) wrap=(xvfb-run -a)"),
+        "a display, as in debrief.yml: {script}"
+    );
+    assert!(
+        script.contains("-- ${wrap[@]+\"${wrap[@]}\"} cargo nextest run "),
+        "the display is around the tests: {script}"
+    );
+    assert_eq!(
+        steps[library]["env"]["ACTIONS_RUNTIME_TOKEN"].as_str(),
+        Some(""),
+        "the step that runs the branch's script does not see the job's token"
+    );
+}
+
+/// What is wrong with how the workflow asks which tests could not look (`paddock_env::not_measured`): the tests step makes the file empty and
+/// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
+fn not_measured_problems(text: &str) -> Vec<String> {
+    let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
+    let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
+    let file = format!("\"$RUNNER_TEMP/run-test-results/{}\"", paddock_env::not_measured::FILE_NAME);
+    let mut p = Vec::new();
+    let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
+    let made = tests.find(&format!(": > \"${}\"", paddock_env::not_measured::VAR));
+    let run = tests.find("cargo nextest run");
+    if !(named.is_some() && named < made && made < run) {
+        p.push("the tests step does not name the file and empty it before the tests".into());
+    }
+    if !collect.contains(&format!("${{TESTS_RAN:+--not-measured {file}}}")) {
+        p.push("the step after the tests does not read the file".into());
+    }
+    p
+}
+
+#[test]
+fn a_test_that_could_not_look_is_asked_for_and_read() {
+    let w = workflow();
+    assert_eq!(not_measured_problems(&w), Vec::<String>::new());
+    for (what, broken) in [
+        (
+            "the name",
+            w.replace("export PADDOCK_NOT_MEASURED_FILE", "PADDOCK_NOT_MEASURED_FILE"),
+        ),
+        ("the empty file", w.replace(": > \"$PADDOCK_NOT_MEASURED_FILE\"", "")),
+        ("the reader", w.replace("--not-measured", "--not-read")),
+    ] {
+        assert_eq!(not_measured_problems(&broken).len(), 1, "without {what}");
+    }
+}
+
 /// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
 const BUILD_FLAGS: [&str; 7] = [
     "--all-features",

@@ -409,6 +409,8 @@ pub enum Outcome {
         same_head: bool,
         /// The failing tests with their first error, for a red run.
         failures: Vec<String>,
+        /// Why the run is not measured, and each test that could not look with its reason.
+        notes: Vec<String>,
     },
 }
 
@@ -451,13 +453,14 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 ran,
                 same_head,
                 failures,
+                notes,
             } => {
                 let n = c.named.iter().filter(|t| ran.contains(t)).count();
                 lines.push(format!("{} {}: {verdict} (run {run}): {n} of {} ran", c.os, c.ws, c.named.len()));
                 if !same_head {
                     lines.push(format!("{} {}: the run tested another commit than the one checked", c.os, c.ws));
                 }
-                lines.extend(failures.iter().map(|f| format!("  {f}")));
+                lines.extend(failures.iter().chain(notes).map(|f| format!("  {f}")));
                 red |= verdict == "red";
                 bad |= verdict != "green" || !same_head;
             }
@@ -763,7 +766,27 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, stress: u32, left: Durati
         ran,
         same_head: r.data["head"].as_str() == Some(head),
         failures,
+        notes: notes(&r.data),
     }
+}
+
+/// From the data of one run-test: why it is not measured, each test that could not look with its reason, and that nobody asked when so.
+fn notes(data: &Value) -> Vec<String> {
+    let texts = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let blind = &data["not_measured"];
+    let mut out: Vec<String> = data["verdict"]["not_measured"].as_str().map(str::to_string).into_iter().collect();
+    out.extend(
+        texts(&blind["tests"])
+            .iter()
+            .zip(texts(&blind["reasons"]))
+            .map(|(test, reason)| format!("{test}: could not look: {reason}")),
+    );
+    out.extend(blind["unknown"].as_str().map(str::to_string));
+    out
 }
 
 #[cfg(test)]
@@ -1074,6 +1097,32 @@ mod tests {
         );
     }
 
+    /// Roadmap 1784: `--new` names the test that could not look and why, and says when a run did not ask.
+    #[test]
+    fn a_new_test_that_could_not_look_is_named_with_its_reason() {
+        let mut cell = cell("linux", ran("not measured", &["t::x", "t::y"], true, &[]));
+        let Outcome::Ran { notes: said, .. } = &mut cell.outcome else {
+            unreachable!()
+        };
+        *said = notes(&json!({
+            "verdict": {"not_measured": "1 passed, not measured: 1 tests (a t::y)"},
+            "not_measured": {"tests": ["a t::y"], "reasons": ["root may read every folder"], "unreadable_lines": 0},
+        }));
+        let (lines, exit) = judge(&[cell]);
+        assert_eq!(exit, Exit::NotMeasured);
+        for want in [
+            "  1 passed, not measured: 1 tests (a t::y)",
+            "  a t::y: could not look: root may read every folder",
+        ] {
+            assert!(lines.contains(&want.to_string()), "{want:?} missing from {lines:?}");
+        }
+        assert_eq!(
+            notes(&json!({"verdict": "green", "not_measured": {"unknown": "this run did not ask"}})),
+            ["this run did not ask"]
+        );
+        assert!(notes(&json!({"verdict": "green", "not_measured": {"tests": [], "reasons": []}})).is_empty());
+    }
+
     fn ran(verdict: &str, got: &[&str], same_head: bool, failures: &[&str]) -> Outcome {
         let ran = got.iter().map(|g| ("a".to_string(), g.to_string())).collect();
         Outcome::Ran {
@@ -1082,6 +1131,7 @@ mod tests {
             ran,
             same_head,
             failures: failures.iter().map(|f| f.to_string()).collect(),
+            notes: Vec::new(),
         }
     }
 

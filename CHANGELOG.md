@@ -13,6 +13,14 @@ Conventional Commits; one semver tag for the whole repo.
 - "No sccache server answered" is no longer read as a cache without hits: the client prints counters of 0 by itself then. The stats step of CI,
   setup-rust, the checks of the local server and the launcher `./dev` say that nobody answered, or that it is not known and why.
 
+### Developer tool: `./dev ci run-test` names the tests that could not look (roadmap 1784)
+
+- A test that says "not measured" (`paddock_testkit::not_measured!`) no longer counts as passed: the answer says "12 passed, not measured: 1 tests
+  (package test)", and the run is not green. The job itself is red, because `ci test-results collect --not-measured <file>` ends with exit 6.
+- The line of such a test has its reason. A run whose branch does not ask yet says that such a test counts as passed there.
+- `paddock_testkit::not_measured!` fails the test when the file that a gate named cannot be written. Before, the gate counted that test as passed.
+- On Linux the browser starts as root, and Debrief's tests get their DuckDB library and a display.
+
 ### Coverage: one cut profile no longer fails the whole measurement (roadmap 1823)
 
 - `paddock-proc`: the children made by `testchild` write no coverage profile. Most tests end such a child, and one that was ended while it

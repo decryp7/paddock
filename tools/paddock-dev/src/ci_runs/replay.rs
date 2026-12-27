@@ -1028,6 +1028,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_NEW_STRESS20_SHAPE,
                 RUN_TEST_MASKED_SHAPE,
                 RUN_TEST_RED_SHAPE,
+                RUN_TEST_BLIND_SHAPE,
             ]
             .map(str::to_string),
         )
@@ -1365,6 +1366,24 @@ fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
     assert_eq!(found.failed, [test("a_guarded"), test("an_unguarded")].into());
     // The recorder keeps the end of each iteration, by which the failures are counted.
     assert_eq!(crate::log_text::plain(&log).matches("iteration 1/5: ").count(), 1);
+}
+
+/// Run 12634 (Linux, 20 tests): nextest passed all of them, but two could not look, because root may read every folder. Before roadmap 1784
+/// such a run was green.
+const RUN_TEST_BLIND_SHAPE: &str = "run-test-could-not-look";
+
+#[test]
+fn a_recorded_run_with_two_tests_that_could_not_look_names_them_and_is_not_green() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_BLIND_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 12634, 1).unwrap();
+    assert_eq!(
+        r.verdict,
+        super::run_test::Verdict::NotMeasured(
+            "18 passed, not measured: 2 tests (paddock-dev deps_cache::tests::an_entry_whose_files_cannot_be_counted_stays, \
+             paddock-dev deps_cache::tests::eviction_passes_by_an_entry_that_cannot_be_removed)"
+                .into()
+        )
+    );
 }
 
 /// Run 11224 (`--stress 20` of 10 tests on the Linux runner). The reader of an earlier build said "11 passed, 9 not run of 20" for tests
