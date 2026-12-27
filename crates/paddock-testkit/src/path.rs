@@ -252,29 +252,17 @@ mod tests {
         assert_eq!(contents_of(listed).unwrap(), [(two, b"2".to_vec())]);
     }
 
-    #[cfg(unix)]
+    /// A file in place of the folder, and a folder in place of a file: no account can read those, an administrator neither.
     #[test]
     fn what_can_not_be_read_is_an_error_and_never_an_empty_folder() {
         let d = crate::tempdir();
-        let folder = d.path().join("shut");
-        std::fs::create_dir(&folder).unwrap();
-        let file = folder.join("file");
+        let file = d.path().join("file");
         std::fs::write(&file, "x").unwrap();
-        {
-            let _shut = crate::shut_folder(&folder, 0o000);
-            if std::fs::read_dir(&folder).is_ok() {
-                crate::not_measured!(
-                    "this account may read every folder",
-                    "run it as a normal user"
-                );
-            }
-            let why = files_below(d.path()).unwrap_err();
-            assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
-            assert!(why.to_string().contains("shut"), "{why}");
+        let listed = files_below(&file).map(drop);
+        let read = contents_of(vec![d.path().to_path_buf()]).map(drop);
+        for (looked, at) in [(listed, file.as_path()), (read, d.path())] {
+            let why = looked.unwrap_err().to_string();
+            assert!(why.contains(&at.display().to_string()), "{why}");
         }
-        let _shut = crate::shut_folder(&file, 0o000);
-        let why = contents_below(d.path()).unwrap_err();
-        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
-        assert!(why.to_string().contains("file"), "{why}");
     }
 }
