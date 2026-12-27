@@ -66,6 +66,9 @@ struct Machine<'a> {
     gap: Option<Micros>,
     /// The time its readings are about, piece by piece.
     seen: Vec<(Micros, Micros)>,
+    /// When one of its steps began or somebody looked at it, over the whole run: the first of them, and every look.
+    began: Option<Micros>,
+    looks: Vec<Micros>,
     /// The readings that say that it was full, and those that say that it was not.
     full: usize,
     not_full: usize,
@@ -87,6 +90,8 @@ enum Was {
 
 impl<'a> Machine<'a> {
     fn add(&mut self, step: &StepView, (from, to): (Micros, Micros)) {
+        self.began = Some(self.began.map_or(step.at, |b| b.min(step.at)));
+        self.looks.extend(step.readings.iter().map(|(at, _)| *at));
         let mut before = step.at;
         let mut gap = 0;
         for (at, s) in &step.readings {
@@ -159,8 +164,8 @@ impl<'a> Machine<'a> {
     /// The longest time that touches `from` to `to` and in which no step of the machine had a reading, when it is [`GAP`] or more. A reading
     /// after it is only the middle of that time: something short in it can be missed.
     fn unseen(&self, (from, to): (Micros, Micros)) -> Option<Micros> {
-        let mut looks: Vec<Micros> = self.seen.iter().map(|(_, at)| *at).collect();
-        looks.extend(self.seen.iter().map(|(before, _)| *before).min());
+        // The begin of another step is no look; only before the first one there is nothing else to count from.
+        let mut looks: Vec<Micros> = self.looks.iter().copied().chain(self.began).collect();
         looks.sort_unstable();
         let between = looks.windows(2).filter(|w| w[1] >= from && w[0] <= to).map(|w| w[1] - w[0]);
         between.max().filter(|gap| *gap >= GAP)
@@ -521,6 +526,18 @@ mod tests {
         let all = [on("tests", "small", Ok(&steady)), on("apps", "large", Ok(&full))];
         let (text, _) = at_red(&all, "tests", &[red("parts a", 37, 44)]);
         assert!(!text.join("\n").contains("nobody looked"), "{text:?}");
+        // A look shortly before the test counts, also when another step is the only one with a look that began earlier.
+        let beside = record(vec![step(Some(16), &[calm(40)])]);
+        let all = [
+            on("tests", "small", Ok(&steady)),
+            on("lint", "small", Ok(&beside)),
+            on("apps", "large", Ok(&full)),
+        ];
+        let (text, _) = at_red(&all, "tests", &[red("parts a", 37, 44)]);
+        assert!(
+            text.last().unwrap().ends_with("but another one of this run was: large."),
+            "{text:?}"
+        );
         // It begins in the middle of that time and looks only at its end: that is no look before.
         let mut late = step(Some(16), &[calm(31)]);
         late.at = 15 * S;
