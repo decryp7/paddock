@@ -170,8 +170,10 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     let ctx = context(s, now);
     for (row, unread) in par_map(&found, s.jobs, |f| row_of(f, &ctx)) {
         if let Some(why) = unread {
-            snap.notes
-                .push(format!("{}: {why}; it counts as unsaved until this user may look there", row.path));
+            snap.notes.push(format!(
+                "{}: {why}; it counts as {} until this user may look there",
+                row.path, row.state
+            ));
         }
         snap.folders.push(row);
     }
@@ -289,6 +291,26 @@ mod tests {
         assert_eq!(snap.folders.len(), 3);
         assert_eq!(snap.notes.len(), 1, "{:?}", snap.notes);
         assert!(snap.notes[0].contains("cannot be listed"), "{:?}", snap.notes);
+    }
+
+    /// A folder whose own time cannot be read (a zero byte in the name, on every system) is in the list with the reason, whether it has a record or
+    /// not, so it does not stay for ever unseen.
+    #[test]
+    fn a_folder_whose_time_cannot_be_read_is_listed_with_the_reason() {
+        for record in [None, Some(Record::new(Kind::Build, "builder:test"))] {
+            let f = Found {
+                path: PathBuf::from("a\0b"),
+                record,
+                record_error: None,
+            };
+            let ctx = Context {
+                now: 1,
+                live_secs: 1,
+                process_folders: Some(Vec::new()),
+            };
+            let (row, unread) = row_of(&f, &ctx);
+            assert!(unread.is_some_and(|why| why.contains("last written to cannot be read")), "{row:?}");
+        }
     }
 
     /// The folder of a worktree that cannot be looked at is told with the reason, not only as "unsaved".

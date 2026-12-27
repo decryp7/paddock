@@ -14,6 +14,10 @@ Conventional Commits; one semver tag for the whole repo.
   folder as kept, and a CI job goes on with a warning.
 - A lock file that can't be read counts as held, whatever its age, and the message says when a person may delete it. The daily clean and the scheduled
   prune then don't start, and the step that would have started them says why.
+- A build folder whose time can't be read is no longer the oldest one, which went first. It stays and is listed with the reason.
+- The CI runners' store of built tools keeps an entry whose time or size can't be read, names it, and says that the store holds "at least" so many
+  bytes. A store that can't be listed is named too.
+- The log folder of a push or a landing stays when it can't be read whose it is. Where the file that says so is empty, it stays for a week.
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
