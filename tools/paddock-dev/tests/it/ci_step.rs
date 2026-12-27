@@ -15,6 +15,18 @@ struct Job {
 
 impl Job {
     fn new() -> Job {
+        let job = Job::with_broken_git();
+        let made = TestCommand::new("git")
+            .args(["init", "-q"])
+            .current_dir(job.repo())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", text(&made.stderr));
+        job
+    }
+
+    /// A checkout whose `.git` is empty: git cannot read it.
+    fn with_broken_git() -> Job {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("repo/.git")).unwrap();
         std::fs::create_dir_all(dir.path().join("repo/docs")).unwrap();
@@ -183,6 +195,24 @@ fn a_file_that_the_job_names_is_left_to_the_job() {
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
 }
 
+/// The key of its record is missing then; the step itself is not touched.
+#[test]
+fn a_step_in_a_repository_git_cannot_read_says_so_and_ends_as_its_command_did() {
+    let job = Job::with_broken_git();
+    let out = job.step(true, &["--", "bash", "-c", "echo made; exit 3"]).output().unwrap();
+    assert_eq!((out.status.code(), text(&out.stdout).as_str()), (Some(3), "made\n"));
+    assert!(
+        text(&out.stderr).contains("the tree this step ran on is not known"),
+        "{}",
+        text(&out.stderr)
+    );
+    // Outside a repository there is nothing to record, and no git to complain about.
+    std::fs::remove_dir(job.repo().join(".git")).unwrap();
+    let out = job.step(true, &["--", "bash", "-c", "exit 3"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!text(&out.stderr).contains("not known"), "{}", text(&out.stderr));
+}
+
 #[test]
 fn arguments_and_output_pass_unchanged() {
     let job = Job::new();
@@ -282,8 +312,6 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
         ]);
         assert!(c.args(args).current_dir(job.repo()).output().unwrap().status.success(), "{args:?}");
     };
-    std::fs::remove_dir(job.repo().join(".git")).unwrap();
-    git(&["init", "-q"]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
     let args = |script| ["--name", "Build it", "--kind", "compile", "--", "bash", "-c", script];
